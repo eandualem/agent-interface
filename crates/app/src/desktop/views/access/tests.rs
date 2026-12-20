@@ -1150,288 +1150,159 @@ fn revoking_a_grant_surfaces_pending_revocation_notice(cx: &mut gpui::TestAppCon
     h.finish();
 }
 
+/// Taking a folder from the running launch that uses it asks first, and Escape
+/// keeps it; a grant that applies live, or whose agent isn't using it, is
+/// revoked at once.
 #[gpui::test]
-fn secret_form_exists_conflict_wipes_value_offering_replace(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "secret-exists", r#"{"items":[]}"#);
-    h.core.route(
-        "GET",
-        "/api/profile/machines",
-        FakeReply::ok(json!({
-            "machines": [{
-                "id": "5f2c9e0d1b7a4e38",
-                "name": "laptop",
-                "home": true,
-                "state": "online"
-            }]
-        })),
-    );
-    h.core.enqueue(
-        "POST",
-        "/api/agents/worker/secrets",
-        FakeReply::refused(409, "secret_exists", "Secret already exists."),
-    );
+fn revoking_asks_first_only_where_it_stops_the_agent(cx: &mut gpui::TestAppContext) {
+    const FOLDER: &str = "019c0000000070008000000000000001";
+    const REPOSITORY: &str = "019c0000000070008000000000000002";
+    let mut h = AccessHarness::open(cx, "grant-revoke-asks", r#"{"items":[]}"#);
+    h.open_fold(agents::Fold::Folders);
+    let revoke = |pane: &mut Pane, id: &str, cx: &mut gpui::Context<Pane>| {
+        pane.revoke("revoke".into(), "worker".into(), id.into(), cx);
+    };
 
-    let cursor = h.core.request_cursor();
     h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            let worker = pane
-                .model
-                .as_ref()
-                .unwrap()
-                .agent("worker")
-                .unwrap()
-                .clone();
-            pane.open_secret(&worker, window, cx);
-        })
+        .update(&mut h.visual, |pane, _, cx| revoke(pane, FOLDER, cx))
         .unwrap();
-    drive_until_request(
-        &h.core,
-        &mut h.visual,
-        cursor,
-        "GET",
-        "/api/profile/machines",
-        TEST_TIMEOUT,
-    );
-    wait_until(
-        &mut h.visual,
-        h.window,
-        TEST_TIMEOUT,
-        |pane, _| matches!(pane.machines, Some(Ok(ref list)) if list.len() == 1),
-    );
     draw_window(&mut h.visual);
-
     h.window
         .update(&mut h.visual, |pane, window, cx| {
-            let form = pane.secret.as_ref().expect("secret form open");
-            form.name
-                .update(cx, |field, cx| field.set_value("DEPLOY_TOKEN", cx));
-            let focus = form.value.read(cx).focus.clone();
-            window.focus(&focus, cx);
+            assert_eq!(pane.revoking.as_deref(), Some(FOLDER));
+            assert!(pane.sending.is_none());
+            assert!(pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
+            assert!(pane.revoking.is_none() && pane.sending.is_none());
+
+            // Nothing is asked while another change is being sent.
+            pane.sending = Some("other".into());
+            revoke(pane, FOLDER, cx);
+            assert!(pane.revoking.is_none());
+            pane.sending = None;
+
+            // The question goes once the launch no longer uses the grant.
+            revoke(pane, FOLDER, cx);
+            let access = &mut pane.model.as_mut().unwrap().overview.agents[0].access;
+            access.execution_access.grants[0].status = GrantStatus::Configured;
+            pane.sync_revoking();
+            assert!(pane.revoking.is_none());
+            for id in [FOLDER, REPOSITORY] {
+                revoke(pane, id, cx);
+                assert!(pane.revoking.is_none());
+                assert!(pane.sending.take().is_some());
+            }
         })
         .unwrap();
-    h.visual.simulate_keystrokes("t o k e n 1 2 3");
-
-    let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.submit_secret(window, cx);
-        })
-        .unwrap();
-
-    let req = drive_until_request(
-        &h.core,
-        &mut h.visual,
-        cursor,
-        "POST",
-        "/api/agents/worker/secrets",
-        TEST_TIMEOUT,
-    );
-    assert_eq!(
-        req.json(),
-        json!({
-            "name": "DEPLOY_TOKEN",
-            "value": "token123",
-            "machine": "5f2c9e0d1b7a4e38",
-            "replace": false
-        })
-    );
-
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none() && pane.secret.as_ref().is_some_and(|form| form.exists)
-    });
-    draw_window(&mut h.visual);
-
-    h.window
-        .read_with(&h.visual, |pane, cx| {
-            let form = pane.secret.as_ref().expect("secret form stays open");
-            assert!(form.exists);
-            assert!(!form.value.read(cx).takes());
-            assert!(
-                form.error
-                    .as_deref()
-                    .is_some_and(|msg| msg.contains("Choose Replace"))
-            );
-            assert!(pane.notice.is_none());
-        })
-        .unwrap();
-
     h.finish();
 }
 
+/// Cleanup notices are read once, not with every poll; dismissing one asks
+/// Core, hides it and reads them again.
 #[gpui::test]
-fn secret_form_replace_overwrites_existing_secret_closing_form(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "secret-replace", r#"{"items":[]}"#);
-    h.core.route(
-        "GET",
-        "/api/profile/machines",
-        FakeReply::ok(json!({
-            "machines": [{
-                "id": "5f2c9e0d1b7a4e38",
-                "name": "laptop",
-                "home": true,
-                "state": "online"
-            }]
-        })),
-    );
-
-    let secret_grant = json!({
-        "id": "019c0000000070008000000000000099",
-        "grant": {
-            "kind": "secret_variable",
-            "machine": "5f2c9e0d1b7a4e38",
-            "machine_name": "laptop",
-            "name": "DEPLOY_TOKEN"
-        },
-        "status": "active_in_launch",
-        "agent_machine": "5f2c9e0d1b7a4e38",
-        "agent_machine_name": "laptop",
-        "granted_at": "2026-11-10T09:15:00Z",
-        "granted_by": null,
-        "status_detail": null
-    });
-    let mut updated_worker = h.worker_access.clone();
-    updated_worker["access_revision"] = json!(2);
-    updated_worker["execution_access"]["grants"]
-        .as_array_mut()
-        .unwrap()
-        .push(secret_grant.clone());
-    let mut updated_agents = h.agents_json.clone();
-    updated_agents["items"][0]["access_revision"] = json!(2);
-    updated_agents["items"][0]["execution_access"]["grants"]
-        .as_array_mut()
-        .unwrap()
-        .push(secret_grant);
-
-    h.core.enqueue(
-        "POST",
-        "/api/agents/worker/secrets",
-        FakeReply::refused(409, "secret_exists", "Secret already exists."),
-    );
-    h.core.enqueue(
-        "POST",
-        "/api/agents/worker/secrets",
-        FakeReply::ok(json!({ "access": updated_worker })),
-    );
-    h.core
-        .route("GET", "/api/agents", FakeReply::ok(&updated_agents));
-    h.core.route(
-        "GET",
-        "/api/agents/worker/access",
-        FakeReply::ok(&updated_worker),
-    );
-
-    let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            let worker = pane
-                .model
-                .as_ref()
-                .unwrap()
-                .agent("worker")
-                .unwrap()
-                .clone();
-            pane.open_secret(&worker, window, cx);
-        })
-        .unwrap();
-    drive_until_request(
-        &h.core,
-        &mut h.visual,
-        cursor,
-        "GET",
-        "/api/profile/machines",
-        TEST_TIMEOUT,
-    );
-    wait_until(
-        &mut h.visual,
-        h.window,
-        TEST_TIMEOUT,
-        |pane, _| matches!(pane.machines, Some(Ok(ref list)) if list.len() == 1),
-    );
-
-    // First attempt hits 409 secret_exists, setting form.exists = true and clearing value.
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            let form = pane.secret.as_mut().expect("secret form open");
-            form.name
-                .update(cx, |field, cx| field.set_value("DEPLOY_TOKEN", cx));
-            let focus = form.value.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        })
-        .unwrap();
-    h.visual.simulate_keystrokes("o l d 1 2 3");
-
-    let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.submit_secret(window, cx);
-        })
-        .unwrap();
-    drive_until_request(
-        &h.core,
-        &mut h.visual,
-        cursor,
-        "POST",
-        "/api/agents/worker/secrets",
-        TEST_TIMEOUT,
-    );
+fn dismissing_a_cleanup_notice_asks_core_and_hides_it(cx: &mut gpui::TestAppContext) {
+    const NOTICES: &str =
+        include_str!("../../../../../roster/src/profiles/access/fixtures/cleanup-notices.json");
+    const ROUTE: &str = "/api/cleanup-notices";
+    let mut h = AccessHarness::open(cx, "cleanup", r#"{"items":[]}"#);
+    let mut notices: Value = serde_json::from_str(NOTICES).unwrap();
+    h.core.route("GET", ROUTE, FakeReply::ok(&notices));
+    let wake = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.wake(cx))
+            .unwrap()
+    };
+    wake(&mut h);
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none() && pane.secret.as_ref().is_some_and(|form| form.exists)
+        pane.cleanup.len() == 2 && !pane.reading
     });
     draw_window(&mut h.visual);
-
-    // Now choose Replace, re-enter value, and resubmit.
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            let form = pane.secret.as_mut().expect("secret form still open");
-            form.replace = true;
-            let focus = form.value.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        })
+    let words = h
+        .window
+        .read_with(&h.visual, |pane, _| cleanup_words(&pane.cleanup[0]))
         .unwrap();
-    h.visual.simulate_keystrokes("n e w 4 5 6");
-
-    let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.submit_secret(window, cx);
-        })
-        .unwrap();
-
-    let req = drive_until_request(
-        &h.core,
-        &mut h.visual,
-        cursor,
-        "POST",
-        "/api/agents/worker/secrets",
-        TEST_TIMEOUT,
-    );
     assert_eq!(
-        req.json(),
-        json!({
-            "name": "DEPLOY_TOKEN",
-            "value": "new456",
-            "machine": "5f2c9e0d1b7a4e38",
-            "replace": true
-        })
+        words,
+        "An old program secrets file is still on disk on laptop, and Agent Interface Core no \
+         longer uses it: /home/user/.local/share/example/program-secrets.env. It names API_KEY. \
+         Used before by deployer. Dismissing this notice does not delete it."
     );
 
+    // A poll does not read them again.
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none() && pane.secret.is_none()
+        !pane.reading
     });
-    draw_window(&mut h.visual);
+    assert!(
+        h.core.requests()[cursor..]
+            .iter()
+            .all(|request| request.path != ROUTE)
+    );
 
+    let id = "019c0000000070008000000000000041";
+    let gone = format!("{ROUTE}/{id}");
+    h.core.enqueue("DELETE", &gone, FakeReply::raw(204, ""));
+    notices["items"].as_array_mut().unwrap().remove(0);
+    h.core.route("GET", ROUTE, FakeReply::ok(&notices));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                format!("access-cleanup-{id}"),
+                Change::DismissCleanup(id.into()),
+                cx,
+            );
+        })
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        &gone,
+        TEST_TIMEOUT,
+    );
+    drive_until_request(&h.core, &mut h.visual, cursor, "GET", ROUTE, TEST_TIMEOUT);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none() && !pane.reading_cleanup
+    });
     h.window
         .read_with(&h.visual, |pane, _| {
-            let worker = pane
-                .model
-                .as_ref()
-                .and_then(|model| model.agent("worker"))
-                .expect("worker present");
-            assert_eq!(model::secrets(worker), 1);
-            assert!(pane.notice.is_none());
+            assert_eq!(pane.cleanup.len(), 1);
+            assert_eq!(pane.notice, None);
         })
         .unwrap();
 
+    // A refused dismissal keeps its notice, and says so with no agent chosen.
+    let id = "019c0000000070008000000000000042";
+    h.core.enqueue(
+        "DELETE",
+        &format!("{ROUTE}/{id}"),
+        FakeReply::raw(500, "{}"),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                format!("access-cleanup-{id}"),
+                Change::DismissCleanup(id.into()),
+                cx,
+            );
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.notice.is_some() && !pane.reading_cleanup
+    });
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            assert_eq!(pane.cleanup.len(), 1);
+            pane.selected = None;
+            cx.notify();
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-notice").is_some());
     h.finish();
 }
 
@@ -1625,7 +1496,7 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
 
     let mut updated_worker = h.worker_access.clone();
     updated_worker["access_revision"] = json!(2);
-    updated_worker["capabilities"]["secrets"] = json!(true);
+    updated_worker["capabilities"]["named_browsers"] = json!(true);
 
     h.core.enqueue(
         "POST",
@@ -1654,7 +1525,7 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
             pane.select_agent("reviewer".into(), window, cx);
             let bulk = pane.bulk.as_mut().expect("bulk form open");
             bulk.edit = bulk::Edit::Capability;
-            bulk.capability = Capability::Secrets;
+            bulk.capability = Capability::NamedBrowsers;
             bulk.enable = true;
             pane.apply_bulk(cx);
         })
@@ -1672,7 +1543,7 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
         req.json(),
         json!({
             "agents": ["worker", "reviewer"],
-            "set_capabilities": { "secrets": true }
+            "set_capabilities": { "named_browsers": true }
         })
     );
 
@@ -1696,7 +1567,7 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
                 .as_ref()
                 .and_then(|model| model.agent("worker"))
                 .expect("worker present");
-            assert!(worker.access.has(Capability::Secrets));
+            assert!(worker.access.has(Capability::NamedBrowsers));
             assert_eq!(worker.access.revision, 2);
         })
         .unwrap();
@@ -1709,6 +1580,15 @@ fn bulk_edit_says_how_it_went_for_agents_the_reply_has_no_single_row_for(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut h = AccessHarness::open(cx, "bulk-unanswered", r#"{"items":[]}"#);
+    // No later read says what Core holds while verifying the read-only state.
+    h.core.route("GET", "/api/agents", FakeReply::raw(500, ""));
+    h.core
+        .route("GET", "/api/agents/worker/access", FakeReply::raw(500, ""));
+    h.core.route(
+        "GET",
+        "/api/agents/reviewer/access",
+        FakeReply::raw(500, ""),
+    );
     let mut updated_worker = h.worker_access.clone();
     updated_worker["access_revision"] = json!(2);
     // Two rows for worker, none for reviewer.
@@ -1730,7 +1610,7 @@ fn bulk_edit_says_how_it_went_for_agents_the_reply_has_no_single_row_for(
             pane.select_agent("reviewer".into(), window, cx);
             let bulk = pane.bulk.as_mut().expect("bulk form open");
             bulk.edit = bulk::Edit::Capability;
-            bulk.capability = Capability::Secrets;
+            bulk.capability = Capability::NamedBrowsers;
             bulk.enable = true;
             pane.apply_bulk(cx);
         })
@@ -1787,7 +1667,7 @@ fn closed_bulk_form_says_which_edits_were_refused_and_which_are_unknown(
             pane.select_agent("reviewer".into(), window, cx);
             let bulk = pane.bulk.as_mut().expect("bulk form open");
             bulk.edit = bulk::Edit::Capability;
-            bulk.capability = Capability::Secrets;
+            bulk.capability = Capability::NamedBrowsers;
             bulk.enable = true;
             pane.apply_bulk(cx);
             pane.bulk = None;
@@ -2511,6 +2391,149 @@ fn a_grant_whose_outcome_is_unknown_is_said_even_with_its_form_gone(cx: &mut gpu
     h.finish();
 }
 
+/// A status line no HTTP client can read: the change was sent, and its
+/// answer is lost.
+fn unanswered() -> FakeReply {
+    FakeReply::raw(0, "")
+}
+
+fn writable(pane: &Pane, agent: &str) -> bool {
+    let model = pane.model.as_ref().unwrap();
+    model.agent(agent).unwrap().access.writable()
+}
+
+#[gpui::test]
+fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "change-unanswered", r#"{"items":[]}"#);
+    h.core.enqueue(
+        "PUT",
+        "/api/agents/worker/capabilities/docker",
+        unanswered(),
+    );
+    h.core.enqueue("POST", "/api/access/bulk", unanswered());
+    // No later read says what Core holds.
+    h.core.route("GET", "/api/agents", FakeReply::raw(500, ""));
+    h.core
+        .route("GET", "/api/agents/worker/access", FakeReply::raw(500, ""));
+    h.core.route(
+        "GET",
+        "/api/agents/reviewer/access",
+        FakeReply::raw(500, ""),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            assert!(writable(pane, "worker") && writable(pane, "reviewer"));
+            pane.send(
+                "access-capability-docker".into(),
+                Change::Capability("worker".into(), Capability::Docker, true),
+                cx,
+            );
+            // Nothing else is sent meanwhile, and every control shows it.
+            assert!(pane.busy(div()).style().opacity.is_some());
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.busy(div()).style().opacity.is_none());
+            assert!(!writable(pane, "worker") && writable(pane, "reviewer"));
+            pane.open_bulk(window, cx);
+            pane.select_agent("reviewer".into(), window, cx);
+            let bulk = pane.bulk.as_mut().expect("bulk form open");
+            bulk.edit = bulk::Edit::Capability;
+            bulk.capability = Capability::NamedBrowsers;
+            bulk.enable = true;
+            pane.apply_bulk(cx);
+            assert!(pane.sending.is_some());
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert!(pane.bulk.as_ref().unwrap().error.is_some());
+            assert!(!writable(pane, "reviewer"));
+        })
+        .unwrap();
+    // Wait for any in-flight 500 reads to settle, then verify a later good read restores writability.
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.reading && pane.records_reading.is_empty()
+    });
+    h.core
+        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+    h.core.route(
+        "GET",
+        "/api/agents/worker/access",
+        FakeReply::ok(&h.worker_access),
+    );
+    h.core.route(
+        "GET",
+        "/api/agents/reviewer/access",
+        FakeReply::ok(&h.reviewer_access),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.reading
+            && pane.records_reading.is_empty()
+            && writable(pane, "worker")
+            && writable(pane, "reviewer")
+    });
+    h.finish();
+}
+
+#[gpui::test]
+fn a_record_overtaken_by_a_list_read_is_read_again(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "record-overtaken", r#"{"items":[]}"#);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            // As a list read leaves it: the record is there, its sentences not.
+            let mut listed = pane.model.as_ref().unwrap().overview.clone();
+            for agent in &mut listed.agents {
+                agent.access.consequences.clear();
+            }
+            pane.model.as_mut().unwrap().overview = listed.clone();
+            pane.read_record("worker".into(), cx);
+            // A list read that began after the record's lands before it.
+            let later = pane.next_fetch_seq();
+            let model = pane.model.as_mut().unwrap();
+            let _ = model.read_overview_seq(listed, later);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let agent = pane.model.as_ref().and_then(|model| model.agent("worker"));
+        agent.is_some_and(|agent| !agent.access.consequences.is_empty())
+    });
+    h.finish();
+}
+
+#[test]
+fn a_docker_grant_says_what_core_says_of_it_before_its_risk() {
+    let entry = |detail: Value| -> agent_interface_roster::profiles::access::GrantEntry {
+        serde_json::from_value(json!({
+            "id": "g-1",
+            "grant": { "kind": "docker" },
+            "status": "revocation_pending",
+            "agent_machine": null,
+            "agent_machine_name": null,
+            "granted_at": "2026-12-19T10:00:00Z",
+            "granted_by": null,
+            "status_detail": detail
+        }))
+        .unwrap()
+    };
+    let risk = agents::docker_note(None);
+    assert_eq!(agents::docker_note(Some(&entry(Value::Null))), risk);
+    assert_eq!(
+        agents::docker_note(Some(&entry(json!("Stops when worker does.")))),
+        format!("Stops when worker does. {risk}")
+    );
+}
+
 use agent_interface_roster::profiles::github_setup::{SignInState, Source};
 
 const GITHUB_IDENTITY_FIXTURE: &str = include_str!(
@@ -2737,6 +2760,67 @@ fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui:
     h.finish();
 }
 
+/// At the default window size the pane is 750 wide: a grant's path, its
+/// revoke mark, the add form and the scope all have to fit beside the list.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui::TestAppContext) {
+    let path = "/home/user/projects/example/research/data/archive";
+    let mut h = AccessHarness::open_with(cx, "access-narrow", r#"{"items":[]}"#, |agents| {
+        agents["items"][0]["execution_access"]["grants"][0]["grant"]["path"] = json!(path);
+    });
+    h.visual.simulate_resize(gpui::size(px(750.0), px(634.0)));
+    // The detail's padding is what a row may not reach into.
+    let edge = px(750.0 - tokens().space.s24);
+    let inside = |h: &mut AccessHarness, selector: &'static str, least: f32| {
+        let bounds = h.visual.debug_bounds(selector).expect(selector);
+        assert!(
+            bounds.right() <= edge && bounds.size.width >= px(least),
+            "{selector} is cut off: {bounds:?}"
+        );
+    };
+
+    for (fold, adding, remove, field, submit) in [
+        (
+            agents::Fold::Folders,
+            Adding::Folder(Access::Read),
+            "access-folder-5f2c9e0d1b7a4e38-/home/user/projects/example/research/data/archive-remove",
+            "access-add-folder-field",
+            "access-add-folder-submit",
+        ),
+        (
+            agents::Fold::GitHub,
+            Adding::Repository(RepositoryAccess::ReadIssues),
+            "access-repo-example/library-remove",
+            "access-add-repo-field",
+            "access-add-repo-submit",
+        ),
+    ] {
+        h.open_fold(fold);
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.start_add(adding, window, cx);
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        inside(&mut h, "access-grant-target", 100.0);
+        if fold == agents::Fold::Folders {
+            // The whole path shows, on more than one line.
+            let path = h.visual.debug_bounds("access-grant-target").unwrap();
+            assert!(
+                path.size.height > px(tokens().text.status.size * 2.0),
+                "{path:?}"
+            );
+        }
+        inside(&mut h, remove, 1.0);
+        inside(&mut h, field, 150.0);
+        inside(&mut h, submit, 1.0);
+    }
+    h.open_fold(agents::Fold::Manages);
+    inside(&mut h, "access-scope", 1.0);
+    h.finish();
+}
+
 #[gpui::test]
 fn copying_a_github_notice_takes_precedence_over_the_child_selection(
     cx: &mut gpui::TestAppContext,
@@ -2901,7 +2985,7 @@ fn the_git_author_and_token_change_on_the_identity_routes(cx: &mut gpui::TestApp
         json!({"name": "Example Person", "email": "person@example.com"})
     );
     h.wait_github(|github| github.read.is_some());
-    h.github(|github, _| assert!(github.note.is_none()));
+    h.github(|github, _| assert!(github.form_error.is_none()));
     h.core.enqueue("PUT", pat, FakeReply::raw(200, "{}"));
     let cursor = h.core.request_cursor();
     h.github(|github, cx| github.send_token("example-token".into(), cx));
@@ -2947,10 +3031,13 @@ fn the_git_author_and_token_change_on_the_identity_routes(cx: &mut gpui::TestApp
         );
         github.remove_token(cx);
     });
-    h.wait_github(|github| github.note.is_some());
+    h.wait_github(|github| github.form_error.is_some());
     h.github(|github, _| {
-        let (note, warning) = github.note.clone().unwrap();
-        assert!(warning && note.contains("home machine"), "{note}");
+        let (form, error) = github.form_error.clone().unwrap();
+        assert!(
+            form == github::Form::Token && error.contains("home machine"),
+            "{error}"
+        );
     });
 
     // A sign-in connected here tells of the token it was first read with:
@@ -3028,7 +3115,7 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
     assert_eq!(req.json()["name"], json!("Example Person"));
     h.wait_github(|github| !github.reading());
     h.github(|github, cx| {
-        assert!(github.note.is_none(), "{:?}", github.note);
+        assert!(github.form_error.is_none(), "{:?}", github.form_error);
         assert_eq!(typed(github, cx), "Another Person");
     });
 
@@ -3049,7 +3136,23 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
         github.save_author(window, cx);
     });
     h.wait_github(|github| !github.reading());
-    h.github(|github, _| assert!(github.author_form.is_none() && github.note.is_none()));
+    h.github(|github, _| assert!(github.author_form.is_none() && github.form_error.is_none()));
+
+    // A form short of something says so itself, until it is put away.
+    h.github_in(|github, window, cx| {
+        github.open_author(window, cx);
+        fill(github, "", cx);
+        github.save_author(window, cx);
+        assert!(github.note.is_none());
+        let at = |github: &github::GitHub| github.form_error.as_ref().map(|(form, _)| *form);
+        assert_eq!(at(github), Some(github::Form::Author));
+        github.open_token(window, cx);
+        assert_eq!(at(github), None);
+        github.save_token(window, cx);
+        assert_eq!(at(github), Some(github::Form::Token));
+        github.close_forms(window, cx);
+        assert_eq!(at(github), None);
+    });
 
     // A token typed while the one before is on its way stays in its form.
     h.core.enqueue("PUT", pat, FakeReply::raw(200, "{}"));
@@ -3807,4 +3910,1749 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
     h.settled();
 
     h.finish();
+}
+
+#[gpui::test]
+fn github_oauth_stays_offered_when_unknown_and_hides_only_on_missing_client_setting(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open_github(cx, "github-oauth-gating", FakeReply::raw(404, ""));
+    h.github(|github, _| assert!(github.sign_in_off.is_none()));
+    #[cfg(debug_assertions)]
+    {
+        assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
+        assert!(h.visual.debug_bounds("access-github-sign-in").is_some());
+    }
+
+    // Wrong code with the same setting, or unrelated setting with unavailable, does not hide OAuth.
+    for reply in [
+        FakeReply::raw(
+            503,
+            r#"{"detail":{"code":"internal","message":"Transient.","setting":"github.oauth_client_id"}}"#,
+        ),
+        FakeReply::raw(
+            503,
+            r#"{"detail":{"code":"unavailable","message":"Other setting.","setting":"other.key"}}"#,
+        ),
+    ] {
+        h.core.enqueue("POST", "/api/github/sign-in", reply);
+        h.github(|github, cx| github.sign_in(false, cx));
+        h.wait_github(|github| github.sign_in_note.is_some());
+        h.github(|github, _| assert!(github.sign_in_off.is_none()));
+        #[cfg(debug_assertions)]
+        assert!(h.visual.debug_bounds("access-github-sign-in").is_some());
+    }
+
+    // Confirmed unavailable + github.oauth_client_id hides OAuth while keeping Paste a token.
+    h.core.enqueue(
+        "POST",
+        "/api/github/sign-in",
+        FakeReply::raw(503, github_fixture!("github-signin-client-missing.json")),
+    );
+    h.github(|github, cx| github.sign_in(false, cx));
+    h.wait_github(|github| github.sign_in_off.is_some());
+    #[cfg(debug_assertions)]
+    {
+        assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
+        assert!(h.visual.debug_bounds("access-github-sign-in").is_none());
+    }
+
+    // Leaving and revisiting clears the session refusal so OAuth is not hidden forever.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Agents, window, cx)
+        })
+        .unwrap();
+    h.github(|github, _| assert!(github.sign_in_off.is_none()));
+    h.finish();
+}
+
+#[gpui::test]
+fn github_pat_autofill_requires_visible_active_focused_empty_form_and_paste_replaces(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open_github(cx, "github-pat-autofill", FakeReply::raw(404, ""));
+    let pat_path = "/api/github/identity/pat";
+    let first_pat = "ghp_1234567890abcdef";
+    let second_pat = "github_pat_11AABBCCDD_EEFF0011";
+    let activate = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |_, window, _| window.activate_window())
+            .unwrap();
+        h.visual.run_until_parked();
+    };
+    let focus_token = |h: &mut AccessHarness| {
+        h.github_in(|github, window, cx| {
+            let focus = github
+                .token_form
+                .as_ref()
+                .unwrap()
+                .value
+                .read(cx)
+                .focus
+                .clone();
+            window.focus(&focus, cx);
+        });
+    };
+    let assert_empty = |h: &mut AccessHarness| {
+        h.github(|github, cx| {
+            assert!(
+                github
+                    .token_form
+                    .as_ref()
+                    .unwrap()
+                    .value
+                    .read(cx)
+                    .is_empty()
+            );
+        });
+    };
+
+    assert_eq!(
+        github::github_pat_candidate(&format!("  {first_pat}\n")),
+        Some(first_pat)
+    );
+    assert_eq!(github::github_pat_candidate(second_pat), Some(second_pat));
+    assert_eq!(github::github_pat_candidate("not a token"), None);
+    assert_eq!(github::github_pat_candidate("ghp_"), None);
+    assert_eq!(github::github_pat_candidate("ghp_1234 extra"), None);
+
+    // 1. Active visible window: opening PAT form with a token on clipboard fills immediately
+    //    and never submits without Save.
+    activate(&mut h);
+    h.github_in(|github, window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(first_pat.into()));
+        github.open_token(window, cx);
+        let field = github.token_form.as_ref().unwrap().value.read(cx);
+        assert!(!field.is_empty() && field.is_autofilled());
+        github.close_forms(window, cx);
+    });
+
+    // 2. Inactive window: opening PAT form does not read clipboard.
+    h.visual.deactivate_window();
+    h.github_in(|github, window, cx| github.open_token(window, cx));
+    h.visual.run_until_parked();
+    assert_empty(&mut h);
+
+    // 3. Hidden pane, unfocused field, or blocked view with retained focus do not read clipboard.
+    h.visible.set(false);
+    activate(&mut h);
+    assert_empty(&mut h);
+
+    h.visible.set(true);
+    h.visual.deactivate_window();
+    h.github_in(|_, window, cx| window.blur(cx));
+    activate(&mut h);
+    assert_empty(&mut h);
+
+    h.visual.deactivate_window();
+    focus_token(&mut h);
+    h.github(|github, _| {
+        github.read.as_mut().unwrap().blocked = Some(
+            serde_json::from_value(json!({"code": "forbidden", "reason": "home_only"})).unwrap(),
+        );
+    });
+    activate(&mut h);
+    assert_empty(&mut h);
+    h.github(|github, _| github.read.as_mut().unwrap().blocked = None);
+
+    // 4. Clicking "Create token on GitHub" after blur restores focus to Masked,
+    //    and after window occlusion (Hidden -> Visible) activation before pane.wake
+    //    does not fill on stale identity; once wake refreshes the same credential,
+    //    the retained empty form autofills without submitting.
+    h.github_in(|_, window, cx| window.blur(cx));
+    #[cfg(debug_assertions)]
+    {
+        h.visual.simulate_resize(gpui::size(px(900.0), px(1200.0)));
+        draw_window(&mut h.visual);
+        let create = h
+            .visual
+            .debug_bounds("access-github-token-create")
+            .expect("create token button visible");
+        h.visual
+            .simulate_click(create.center(), gpui::Modifiers::none());
+        h.github_in(|github, window, cx| {
+            assert!(
+                github
+                    .token_form
+                    .as_ref()
+                    .unwrap()
+                    .value
+                    .read(cx)
+                    .focus
+                    .is_focused(window)
+            );
+        });
+    }
+    #[cfg(not(debug_assertions))]
+    focus_token(&mut h);
+    h.visual
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    h.visible.set(false);
+    h.visual.deactivate_window();
+    h.visual
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    h.visible.set(true);
+    activate(&mut h);
+    assert_empty(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.wake(cx))
+        .unwrap();
+    h.wait_github(|github| github.read.is_some());
+    h.github(|github, cx| {
+        let field = github.token_form.as_ref().unwrap().value.read(cx);
+        assert!(!field.is_empty() && field.is_autofilled());
+    });
+    assert!(
+        !h.core
+            .requests()
+            .iter()
+            .any(|request| request.method == "PUT" && request.path == pat_path)
+    );
+
+    // 5. Manual paste over an autofilled token replaces it instead of appending;
+    //    Save sends only the replacement, and reactivation after a failed Save
+    //    does not repopulate the emptied field.
+    h.github_in(|_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(second_pat.into()));
+    });
+    h.visual.simulate_keystrokes("secondary-v");
+    draw_window(&mut h.visual);
+    h.core.enqueue("PUT", pat_path, FakeReply::raw(500, ""));
+    let cursor = h.core.request_cursor();
+    h.github_in(|github, window, cx| {
+        let field = github.token_form.as_ref().unwrap().value.read(cx);
+        assert!(!field.is_autofilled());
+        github.save_token(window, cx);
+    });
+    let req = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "PUT",
+        pat_path,
+        TEST_TIMEOUT,
+    );
+    assert_eq!(req.json(), json!({"value": second_pat}));
+    h.wait_github(|github| !github.reading());
+    h.visual.deactivate_window();
+    focus_token(&mut h);
+    activate(&mut h);
+    assert_empty(&mut h);
+
+    // 6. An entered secret is never retained across hide/wake.
+    h.visual.simulate_keystrokes("t y p e d");
+    h.visible.set(false);
+    h.visible.set(true);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.wake(cx))
+        .unwrap();
+    h.github(|github, _| assert!(github.token_form.is_none()));
+
+    // 7. A retained empty awaiting-read form is dropped on wake if the stored
+    //    credential changed while hidden.
+    h.wait_github(|github| github.read.is_some());
+    h.visual.deactivate_window();
+    h.github_in(|github, window, cx| github.open_token(window, cx));
+    h.visual
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    h.visible.set(false);
+    let mut changed: Value = serde_json::from_str(GITHUB_IDENTITY_FIXTURE).unwrap();
+    changed["personal_token_stored"] = json!(true);
+    changed["pat"] = json!({"present": true, "set_at": "2026-12-19T14:00:00Z"});
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::ok(&changed));
+    h.visual
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    h.visible.set(true);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.wake(cx))
+        .unwrap();
+    h.wait_github(|github| github.read.is_some());
+    h.github(|github, _| assert!(github.token_form.is_none()));
+    h.finish();
+}
+
+/// When an overview drops a known grant status to unknown, only the selected
+/// agent is re-read once; staying unknown does not loop, and unselected agents
+/// are not refetched.
+#[gpui::test]
+fn a_known_grant_turning_unknown_rereads_only_the_selected_agent_once(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut harness =
+        AccessHarness::open_with(cx, "access-unknown-reread", BROWSERS_FIXTURE, |a| {
+            let grant = a["items"][0]["execution_access"]["grants"][0].clone();
+            a["items"][1]["execution_access"]["grants"] = json!([grant]);
+        });
+    let grant_id = "019c0000000070008000000000000001";
+    harness.agents_json["items"][0]["execution_access"]["grants"][0]["status"] = json!("unknown");
+    harness.agents_json["items"][1]["execution_access"]["grants"][0]["status"] = json!("unknown");
+    harness.worker_access["execution_access"]["grants"][0]["status"] = json!("unknown");
+    harness
+        .core
+        .route("GET", "/api/agents", FakeReply::ok(&harness.agents_json));
+    // First detail read fails (500): no immediate retry, retried on next overview.
+    harness
+        .core
+        .route("GET", "/api/agents/worker/access", FakeReply::raw(500, ""));
+
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents/worker/access",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+    );
+    assert!(
+        !harness.core.requests()[cursor..]
+            .iter()
+            .any(|request| request.path == "/api/agents/reviewer/access")
+    );
+    assert!(
+        !harness
+            .window
+            .read_with(&harness.visual, |pane, _| {
+                pane.is_grant_changeable("worker", grant_id)
+            })
+            .unwrap()
+    );
+
+    // Next overview retries the failed detail read; once it succeeds (even
+    // still unknown), the grant stays locked and later overviews stop retrying.
+    harness.core.route(
+        "GET",
+        "/api/agents/worker/access",
+        FakeReply::ok(&harness.worker_access),
+    );
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents/worker/access",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+    );
+    assert!(
+        !harness
+            .window
+            .read_with(&harness.visual, |pane, _| {
+                pane.is_grant_changeable("worker", grant_id)
+            })
+            .unwrap()
+    );
+
+    // Staying unknown after a successful detail read does not trigger another reread.
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+    );
+    assert!(
+        !harness.core.requests()[cursor..]
+            .iter()
+            .any(|request| request.path == "/api/agents/worker/access")
+    );
+    harness.finish();
+}
+
+#[test]
+fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_validation() {
+    use agent_interface_roster::profiles::access::{Agent, PendingChange};
+
+    const RUNNING: &str = include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
+    );
+    const STOPPED: &str = include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-stopped.json"
+    );
+    const UNKNOWN: &str = include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-unknown.json"
+    );
+
+    let make_agent = |raw: &str, reg: Option<&str>| -> Agent {
+        let access: AgentAccess = serde_json::from_str(raw).unwrap();
+        Agent {
+            name: access.name.clone(),
+            registration_id: reg.map(str::to_owned),
+            access,
+            ..Agent::default()
+        }
+    };
+
+    // Identifiable running launch with pending changes and no revocation -> Choices.
+    let running = make_agent(RUNNING, Some("019c0000000070008000000000000101"));
+    // Its file grant is listed with the folders, and not under Other.
+    let summary =
+        |fold, agent: &Agent| agents::fold_summary(fold, agent, &model::Model::default(), false);
+    assert_eq!(
+        summary(agents::Fold::Folders, &running),
+        Some((
+            "/home/user/keys/service.json (read · next launch)".into(),
+            agents::Summary::Plain
+        ))
+    );
+    assert_eq!(summary(agents::Fold::Other, &running), None);
+    let mut unrecognized = running.clone();
+    unrecognized.access.execution_access.grants[0].grant = Grant::Unknown;
+    assert_eq!(
+        summary(agents::Fold::Other, &unrecognized),
+        Some((
+            "1 grant this version can't change".into(),
+            agents::Summary::Quiet
+        ))
+    );
+    assert_eq!(
+        restart::classify(&running, None, false, false),
+        restart::CardKind::Choices
+    );
+    // Held refreshing after stale/lost/terminal outcome -> Refreshing until fresh detail read.
+    assert_eq!(
+        restart::classify(&running, None, true, false),
+        restart::CardKind::Refreshing
+    );
+
+    // Mismatched registration or revision -> ContextInvalid (never offers choices).
+    let wrong_reg = make_agent(RUNNING, Some("019c0000000070008000000000000999"));
+    assert_eq!(
+        restart::classify(&wrong_reg, None, false, false),
+        restart::CardKind::ContextInvalid
+    );
+    let mut wrong_rev_json: Value = serde_json::from_str(RUNNING).unwrap();
+    wrong_rev_json["restart_context"]["access_revision"] = json!(8);
+    let wrong_rev = make_agent(
+        &wrong_rev_json.to_string(),
+        Some("019c0000000070008000000000000101"),
+    );
+    assert_eq!(
+        restart::classify(&wrong_rev, None, false, false),
+        restart::CardKind::ContextInvalid
+    );
+
+    // Revocation pending (via restart_context, pending_revocation hold, OR grant status)
+    // hides ALL 3 choices and outranks refreshing even with no RevocationPending grant.
+    let mut revoking_json: Value = serde_json::from_str(RUNNING).unwrap();
+    revoking_json["restart_context"]["revocation_pending"] = json!(true);
+    let revoking = make_agent(
+        &revoking_json.to_string(),
+        Some("019c0000000070008000000000000101"),
+    );
+    assert_eq!(
+        restart::classify(&revoking, None, false, false),
+        restart::CardKind::RevocationPending
+    );
+    assert_eq!(
+        restart::classify(&revoking, None, true, false),
+        restart::CardKind::RevocationPending
+    );
+    assert_eq!(
+        restart::classify(&running, None, true, true),
+        restart::CardKind::RevocationPending
+    );
+    let mut revoking_grant = running.clone();
+    revoking_grant.access.execution_access.grants[0].status = GrantStatus::RevocationPending;
+    assert_eq!(
+        restart::classify(&revoking_grant, None, false, false),
+        restart::CardKind::RevocationPending
+    );
+
+    // Stopped with no pending changes -> Hidden; stopped with pending changes -> StoppedWithPending.
+    let stopped = make_agent(STOPPED, Some("019c0000000070008000000000000102"));
+    assert_eq!(
+        restart::classify(&stopped, None, false, false),
+        restart::CardKind::Hidden
+    );
+    let mut stopped_pending_json: Value = serde_json::from_str(STOPPED).unwrap();
+    stopped_pending_json["restart_context"]["pending_changes"] = json!([{"kind": "mode"}]);
+    let stopped_pending = make_agent(
+        &stopped_pending_json.to_string(),
+        Some("019c0000000070008000000000000102"),
+    );
+    assert_eq!(
+        restart::classify(&stopped_pending, None, false, false),
+        restart::CardKind::StoppedWithPending
+    );
+
+    // Unknown launch state -> LaunchUnknown; Running without launch_id fails guard -> ContextInvalid.
+    let unknown = make_agent(UNKNOWN, Some("019c0000000070008000000000000102"));
+    assert_eq!(
+        restart::classify(&unknown, None, false, false),
+        restart::CardKind::LaunchUnknown
+    );
+    let mut no_launch_id: Value = serde_json::from_str(RUNNING).unwrap();
+    no_launch_id["restart_context"]["launch_id"] = Value::Null;
+    let unidentifiable = make_agent(
+        &no_launch_id.to_string(),
+        Some("019c0000000070008000000000000101"),
+    );
+    assert_eq!(
+        restart::classify(&unidentifiable, None, false, false),
+        restart::CardKind::ContextInvalid
+    );
+
+    // Absent restart_context (older Core) -> Hidden.
+    let mut legacy_json: Value = serde_json::from_str(RUNNING).unwrap();
+    legacy_json
+        .as_object_mut()
+        .unwrap()
+        .remove("restart_context");
+    let legacy = make_agent(
+        &legacy_json.to_string(),
+        Some("019c0000000070008000000000000101"),
+    );
+    assert_eq!(
+        restart::classify(&legacy, None, false, false),
+        restart::CardKind::Hidden
+    );
+
+    // Pending change labels resolve grant names and keep unknown kinds visible in plain words.
+    assert_eq!(
+        restart::pending_change_label(&PendingChange::SkipPrompts, &running.access),
+        "Skip prompts will turn on"
+    );
+    assert_eq!(
+        restart::pending_change_label(
+            &PendingChange::Folder {
+                grant_id: Some("019c0000000070008000000000000099".into()),
+            },
+            &running.access
+        ),
+        "File /home/user/keys/service.json"
+    );
+    assert_eq!(
+        restart::pending_change_label(
+            &PendingChange::Unknown {
+                kind: "custom_policy".into(),
+                grant_id: None,
+            },
+            &running.access
+        ),
+        "Pending change: custom_policy"
+    );
+}
+
+#[test]
+fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_pending() {
+    use agent_interface_roster::profiles::access::Agent;
+
+    const RUNNING: &str = include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
+    );
+    const STOPPED: &str = include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-stopped.json"
+    );
+    const UNKNOWN: &str = include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-unknown.json"
+    );
+
+    let agent_from = |val: &Value| -> Agent {
+        let access: AgentAccess = serde_json::from_value(val.clone()).unwrap();
+        Agent {
+            name: access.name.clone(),
+            registration_id: Some("019c0000000070008000000000000101".into()),
+            access,
+            ..Agent::default()
+        }
+    };
+
+    // Actual running fixture: live_unsandboxed_skip_prompts=false, saved=true, pending=true.
+    let running_val: Value = serde_json::from_str(RUNNING).unwrap();
+    let running = agent_from(&running_val);
+    let (summary, _) = agents::runs_summary(&running, false);
+    assert_eq!(
+        summary,
+        "Unsandboxed · asks now, skips prompts on next start"
+    );
+    assert_eq!(
+        agents::confinement_mode_copy(&running, false),
+        ("Mode", "Runs without OS confinement.".into())
+    );
+    assert!(
+        agents::skip_prompts_state_note(&running.access, false)
+            .is_some_and(|n| n.contains("still asks") && n.contains("will turn on"))
+    );
+
+    // Reverse: live_unsandboxed_skip_prompts=true, saved=false, pending=true.
+    let mut reverse_val = running_val.clone();
+    reverse_val["unsandboxed_skip_prompts"] = json!(false);
+    reverse_val["live_unsandboxed_skip_prompts"] = json!(true);
+    reverse_val["skip_prompts_pending_until_restart"] = json!(true);
+    let reverse = agent_from(&reverse_val);
+    let (summary, _) = agents::runs_summary(&reverse, false);
+    assert_eq!(
+        summary,
+        "Unsandboxed · runs commands without asking now, asks on next start"
+    );
+    assert!(
+        agents::skip_prompts_state_note(&reverse.access, false)
+            .is_some_and(|n| n.contains("without asking") && n.contains("will turn off"))
+    );
+
+    // Cleared restart_context after a stale/lost/terminal outcome still honors known live
+    // skip-prompts evidence (never treats live=true, saved=false as legacy "asks before running").
+    let mut cleared_ctx = reverse_val.clone();
+    cleared_ctx
+        .as_object_mut()
+        .unwrap()
+        .remove("restart_context");
+    let cleared_agent = agent_from(&cleared_ctx);
+    assert_eq!(
+        agents::runs_summary(&cleared_agent, true).0,
+        "Unsandboxed · runs commands without asking now, asks on next start"
+    );
+
+    // Unknown launch fixture: explicitly unknown, confinement uses Next start phrasing.
+    let unknown_val: Value = serde_json::from_str(UNKNOWN).unwrap();
+    let unknown = agent_from(&unknown_val);
+    let (summary, _) = agents::runs_summary(&unknown, false);
+    assert!(summary.contains("live state unknown"));
+    let (label, desc) = agents::confinement_mode_copy(&unknown, false);
+    assert_eq!(label, "Next start");
+    assert!(desc.starts_with("From its next start"));
+    assert!(
+        agents::skip_prompts_state_note(&unknown.access, false)
+            .is_some_and(|n| n.contains("not known"))
+    );
+
+    // Stopped fixture: labelled as next start.
+    let stopped_val: Value = serde_json::from_str(STOPPED).unwrap();
+    let stopped = agent_from(&stopped_val);
+    let (summary, _) = agents::runs_summary(&stopped, false);
+    assert_eq!(summary, "Sandboxed · next start");
+    let (label, desc) = agents::confinement_mode_copy(&stopped, false);
+    assert_eq!(label, "Next start");
+    assert!(desc.starts_with("From its next start"));
+
+    // Null mode_pending_until_restart and unknown/null live_mode use Next start phrasing.
+    let mut null_mode_pending = running_val.clone();
+    null_mode_pending["mode_pending_until_restart"] = Value::Null;
+    let null_mode = agent_from(&null_mode_pending);
+    let (summary, _) = agents::runs_summary(&null_mode, false);
+    assert!(summary.contains("live mode unknown"));
+    assert_eq!(
+        agents::confinement_mode_copy(&null_mode, false).0,
+        "Next start"
+    );
+
+    let mut null_live_mode = running_val.clone();
+    null_live_mode["live_mode"] = Value::Null;
+    let unknown_live = agent_from(&null_live_mode);
+    assert_eq!(
+        agents::confinement_mode_copy(&unknown_live, false).0,
+        "Next start"
+    );
+
+    // Sandboxed -> Unsandboxed pending switch: live_mode=sandboxed, top-level & context mode=unsandboxed.
+    let mut mode_switch_val = running_val.clone();
+    mode_switch_val["live_mode"] = json!("sandboxed");
+    mode_switch_val["mode"] = json!("unsandboxed");
+    mode_switch_val["mode_pending_until_restart"] = json!(true);
+    mode_switch_val["restart_context"]["mode"] = json!("unsandboxed");
+    mode_switch_val["restart_context"]["pending_changes"] = json!([{"kind": "mode"}]);
+    let mode_switch = agent_from(&mode_switch_val);
+    let (summary, _) = agents::runs_summary(&mode_switch, false);
+    assert_eq!(summary, "Running sandboxed, unsandboxed from next start");
+    assert_eq!(
+        agents::confinement_mode_copy(&mode_switch, false).0,
+        "Next start"
+    );
+    assert_eq!(
+        restart::classify(&mode_switch, None, false, false),
+        restart::CardKind::Choices
+    );
+
+    // Legacy record from an older Core (omitting restart_context and new live skip fields)
+    // preserves legacy wording, while refreshing=true stays unknown.
+    let mut legacy_val = running_val;
+    let legacy_obj = legacy_val.as_object_mut().unwrap();
+    legacy_obj.remove("restart_context");
+    legacy_obj.remove("live_unsandboxed_skip_prompts");
+    legacy_obj.remove("skip_prompts_pending_until_restart");
+    let legacy = agent_from(&legacy_val);
+    let (summary, _) = agents::runs_summary(&legacy, false);
+    assert_eq!(summary, "Unsandboxed · runs commands without asking");
+    assert_eq!(
+        agents::confinement_mode_copy(&legacy, false),
+        ("Mode", "Runs without OS confinement.".into())
+    );
+    assert!(
+        agents::runs_summary(&legacy, true)
+            .0
+            .contains("live state unknown")
+    );
+}
+
+const RESTART_REG_ID: &str = "019c0000000070008000000000000101";
+
+fn worker_access_with_restart_context() -> Value {
+    let mut val: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
+    ))
+    .unwrap();
+    val["name"] = json!("worker");
+    val["consequences"] = Value::Object(all_consequences());
+    val
+}
+
+fn open_restart_harness(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+    detail: &Value,
+) -> AccessHarness {
+    let mut harness = AccessHarness::open_with(cx, label, BROWSERS_FIXTURE, |agents| {
+        let worker = &mut agents["items"][0];
+        worker["registration_id"] = json!(RESTART_REG_ID);
+        worker["access_revision"] = json!(9);
+    });
+    harness
+        .core
+        .route("GET", "/api/agents/worker/access", FakeReply::ok(detail));
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.read_record("worker".into(), cx);
+        })
+        .unwrap();
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.records_reading.is_empty()
+                && pane
+                    .model
+                    .as_ref()
+                    .and_then(|m| m.agent("worker"))
+                    .is_some_and(|a| a.access.restart_context.is_some())
+        },
+    );
+    harness
+}
+
+#[gpui::test]
+fn restart_choices_apply_next_ask_and_registration_changed_and_unknown_ask(
+    cx: &mut gpui::TestAppContext,
+) {
+    let detail = worker_access_with_restart_context();
+    let mut harness = open_restart_harness(cx, "restart-ask", &detail);
+
+    // Choice 1: Apply on next restart sends zero requests.
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.apply_on_next_restart("worker", Some(RESTART_REG_ID), cx);
+        })
+        .unwrap();
+    assert_eq!(harness.core.requests()[cursor..].len(), 0);
+    assert!(
+        harness
+            .window
+            .read_with(&harness.visual, |pane, _| matches!(
+                pane.restart.operations.get("worker").map(|op| &op.status),
+                Some(restart::Status::ApplyOnNextRestart)
+            ))
+            .unwrap()
+    );
+
+    // Choice 2: Ask agent to restart -> POST /api/messages with expected_registration_id (no from_entity) -> Asked.
+    harness.core.enqueue(
+        "POST",
+        "/api/messages",
+        FakeReply::ok(json!({
+            "ok": false,
+            "queued": true,
+            "outcome": "agent_working",
+            "detail": "Queued for worker"
+        })),
+    );
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.ask_agent_to_restart("worker", Some(RESTART_REG_ID), cx);
+        })
+        .unwrap();
+    let req = drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "POST",
+        "/api/messages",
+        TEST_TIMEOUT,
+    );
+    let posted = req.json();
+    assert_eq!(posted["target_session"], json!("worker"));
+    assert_eq!(posted["expected_registration_id"], json!(RESTART_REG_ID));
+    assert_eq!(posted["priority"], json!(false));
+    assert!(posted.get("from_entity").is_none());
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            matches!(
+                pane.restart.operations.get("worker").map(|op| &op.status),
+                Some(restart::Status::Asked(detail)) if detail == "Queued for worker"
+            )
+        },
+    );
+
+    // 409 registration_changed -> distinct plain message ("Nothing was delivered") and triggers refresh.
+    harness.core.enqueue(
+        "POST",
+        "/api/messages",
+        FakeReply::raw(
+            409,
+            include_str!(
+                "../../../../../roster/src/profiles/access/fixtures/error-tell-registration-changed.json"
+            ),
+        ),
+    );
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.ask_agent_to_restart("worker", Some(RESTART_REG_ID), cx);
+        })
+        .unwrap();
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.records_reading.is_empty()
+                && matches!(
+                    pane.restart.operations.get("worker").map(|op| &op.status),
+                    Some(restart::Status::RegistrationChanged(msg)) if msg.contains("Nothing was delivered")
+                )
+        },
+    );
+
+    // 500 -> AskUnknown ("may have arrived"), no auto-retry.
+    harness
+        .core
+        .enqueue("POST", "/api/messages", FakeReply::raw(500, "{}"));
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.ask_agent_to_restart("worker", Some(RESTART_REG_ID), cx);
+        })
+        .unwrap();
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            matches!(
+                pane.restart.operations.get("worker").map(|op| &op.status),
+                Some(restart::Status::AskUnknown(msg)) if msg.contains("may have arrived")
+            )
+        },
+    );
+    assert_eq!(
+        harness.core.requests()[cursor..]
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == "/api/messages")
+            .count(),
+        1
+    );
+    harness.finish();
+}
+
+#[gpui::test]
+fn restart_now_validates_reason_handles_stale_409_lost_answer_and_drops_on_selection_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    let detail = worker_access_with_restart_context();
+    let mut harness = open_restart_harness(cx, "restart-now", &detail);
+
+    // Empty and >500 char reasons preserve typed text with zero POSTs.
+    // Separate typing and confirming into distinct GPUI updates so queued Changed events settle first.
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+        })
+        .unwrap();
+    harness.visual.run_until_parked();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.confirm_restart_now(cx);
+        })
+        .unwrap();
+    assert!(
+        harness
+            .window
+            .read_with(&harness.visual, |pane, _| {
+                pane.restart
+                    .confirming
+                    .as_ref()
+                    .and_then(|c| c.error.as_deref())
+                    .is_some_and(|e| e.contains("1 to 500"))
+            })
+            .unwrap()
+    );
+    let too_long = "é".repeat(501);
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            let field = pane.restart.confirming.as_ref().unwrap().reason.clone();
+            field.update(cx, |f, cx| f.set_value(&too_long, cx));
+        })
+        .unwrap();
+    harness.visual.run_until_parked();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.confirm_restart_now(cx);
+        })
+        .unwrap();
+    assert!(
+        harness
+            .window
+            .read_with(&harness.visual, |pane, cx| {
+                let c = pane.restart.confirming.as_ref().unwrap();
+                c.reason.read(cx).value() == too_long
+                    && c.error.as_deref().is_some_and(|e| e.contains("500"))
+            })
+            .unwrap()
+    );
+    assert!(
+        !harness.core.requests()[cursor..]
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/api/agents/worker/restart")
+    );
+
+    // 422 refusal preserves typed reason and sends no fallback POST.
+    harness.core.enqueue(
+        "POST",
+        "/api/agents/worker/restart",
+        FakeReply::raw(
+            422,
+            r#"{"detail":{"code":"invalid_request","message":"reason rejected by Core"}}"#,
+        ),
+    );
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            let field = pane.restart.confirming.as_ref().unwrap().reason.clone();
+            field.update(cx, |f, cx| f.set_value("Apply pending secret", cx));
+        })
+        .unwrap();
+    harness.visual.run_until_parked();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.confirm_restart_now(cx);
+        })
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "POST",
+        "/api/agents/worker/restart",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, cx| {
+            pane.restart.confirming.as_ref().is_some_and(|c| {
+                !c.sending
+                    && c.reason.read(cx).value() == "Apply pending secret"
+                    && c.error.as_deref() == Some("reason rejected by Core")
+            })
+        },
+    );
+    assert_eq!(
+        harness.core.requests()[cursor..]
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == "/api/agents/worker/restart")
+            .count(),
+        1
+    );
+
+    // Selection change drops open confirmation draft & reason.
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.select_agent("reviewer".into(), window, cx);
+        })
+        .unwrap();
+    assert!(
+        harness
+            .window
+            .read_with(&harness.visual, |pane, _| pane.restart.confirming.is_none())
+            .unwrap()
+    );
+
+    // Select worker again, hit 409 stale_restart_context -> closes confirmation, refreshes access, no auto-resend.
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.select_agent("worker".into(), window, cx);
+        })
+        .unwrap();
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.records_reading.is_empty()
+                && pane
+                    .model
+                    .as_ref()
+                    .and_then(|m| m.agent("worker"))
+                    .is_some_and(|a| a.access.restart_context.is_some())
+        },
+    );
+    harness.core.enqueue(
+        "POST",
+        "/api/agents/worker/restart",
+        FakeReply::raw(
+            409,
+            include_str!(
+                "../../../../../roster/src/profiles/access/fixtures/error-restart-stale-context.json"
+            ),
+        ),
+    );
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+            let field = pane.restart.confirming.as_ref().unwrap().reason.clone();
+            field.update(cx, |f, cx| f.set_value("Apply pending secret", cx));
+        })
+        .unwrap();
+    harness.visual.run_until_parked();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.confirm_restart_now(cx);
+        })
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents/worker/access",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.records_reading.is_empty()
+                && pane.restart.confirming.is_none()
+                && matches!(
+                    pane.restart.operations.get("worker").map(|op| &op.status),
+                    Some(restart::Status::StaleContext(_))
+                )
+        },
+    );
+    assert_eq!(
+        harness.core.requests()[cursor..]
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == "/api/agents/worker/restart")
+            .count(),
+        1
+    );
+
+    // 200 without job ID -> RestartUnknown, refreshes access, never adopts /restarts history.
+    harness.core.enqueue(
+        "POST",
+        "/api/agents/worker/restart",
+        FakeReply::ok(json!({"session": "worker", "status": "pending"})),
+    );
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+            let field = pane.restart.confirming.as_ref().unwrap().reason.clone();
+            field.update(cx, |f, cx| f.set_value("Apply pending secret", cx));
+        })
+        .unwrap();
+    harness.visual.run_until_parked();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.confirm_restart_now(cx);
+        })
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents/worker/access",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.records_reading.is_empty()
+                && pane.restart.confirming.is_none()
+                && matches!(
+                    pane.restart.operations.get("worker").map(|op| &op.status),
+                    Some(restart::Status::RestartUnknown(_))
+                )
+        },
+    );
+    assert!(
+        !harness.core.requests()[cursor..]
+            .iter()
+            .any(|r| r.path.starts_with("/api/agents/worker/restarts"))
+    );
+    harness.finish();
+}
+
+#[gpui::test]
+fn restart_now_retains_accepted_job_across_selection_switch_and_settles_failed_with_reason(
+    cx: &mut gpui::TestAppContext,
+) {
+    let detail = worker_access_with_restart_context();
+    let mut harness = open_restart_harness(cx, "restart-job-switch", &detail);
+
+    let mut recovery: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-restart-guarded-recovery.json"
+    ))
+    .unwrap();
+    recovery["session"] = json!("worker");
+    harness.core.enqueue(
+        "POST",
+        "/api/agents/worker/restart",
+        FakeReply::ok(&recovery),
+    );
+    harness.core.enqueue(
+        "GET",
+        "/api/agents/worker/restarts?limit=10&cursor=start",
+        FakeReply::raw(500, "{}"),
+    );
+    harness.core.enqueue(
+        "GET",
+        "/api/agents/worker/restarts?limit=10&cursor=start",
+        FakeReply::ok(json!({
+            "items": [{
+                "id": 12,
+                "status": "failed",
+                "result": {
+                    "reason_code": "stale_restart_context",
+                    "reason": "Pending changes moved before restart ran."
+                }
+            }],
+            "next_cursor": null
+        })),
+    );
+
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+            let field = pane.restart.confirming.as_ref().unwrap().reason.clone();
+            field.update(cx, |f, cx| f.set_value("Apply updated settings", cx));
+        })
+        .unwrap();
+    harness.visual.run_until_parked();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.confirm_restart_now(cx);
+        })
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "POST",
+        "/api/agents/worker/restart",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            matches!(
+                pane.restart.operations.get("worker").map(|op| &op.status),
+                Some(restart::Status::Job {
+                    id: 12,
+                    phase: Some(phase),
+                    state: restart::JobState::Accepted
+                }) if phase == "stopping"
+            )
+        },
+    );
+
+    // Switch A -> B -> A mid-job: job #12 is retained and busy guard still blocks a second restart or Apply.
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.select_agent("reviewer".into(), window, cx);
+            pane.select_agent("worker".into(), window, cx);
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+            pane.apply_on_next_restart("worker", Some(RESTART_REG_ID), cx);
+        })
+        .unwrap();
+    assert!(
+        harness
+            .window
+            .read_with(&harness.visual, |pane, _| {
+                pane.restart.confirming.is_none()
+                    && matches!(
+                        pane.restart.operations.get("worker").map(|op| &op.status),
+                        Some(restart::Status::Job {
+                            id: 12,
+                            state: restart::JobState::Accepted,
+                            ..
+                        })
+                    )
+            })
+            .unwrap()
+    );
+
+    // A status read that fails keeps job #12 and still blocks a second restart.
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.poll_restart_jobs(cx);
+        })
+        .unwrap();
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| pane.restart.operations["worker"].poll_failed,
+    );
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            assert!(matches!(
+                pane.restart.operations["worker"].status,
+                restart::Status::Job {
+                    id: 12,
+                    state: restart::JobState::Accepted,
+                    ..
+                }
+            ));
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+            assert!(pane.restart.confirming.is_none());
+        })
+        .unwrap();
+
+    // Switch away to reviewer while job #12 settles as Failed; returning to worker shows Failed + refreshes access.
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.select_agent("reviewer".into(), window, cx);
+        })
+        .unwrap();
+    let poll_cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.poll_restart_jobs(cx);
+        })
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        poll_cursor,
+        "GET",
+        "/api/agents/worker/access",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.records_reading.is_empty()
+                && matches!(
+                    pane.restart.operations.get("worker").map(|op| &op.status),
+                    Some(restart::Status::Job {
+                        id: 12,
+                        phase: None,
+                        state: restart::JobState::Failed(Some(reason)),
+                    }) if reason == "Pending changes moved before restart ran."
+                )
+        },
+    );
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_newer_overview_closes_the_restart_form_and_says_why(cx: &mut gpui::TestAppContext) {
+    let detail = worker_access_with_restart_context();
+    let mut harness = open_restart_harness(cx, "restart-overview-newer", &detail);
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+            assert!(pane.restart.confirming.is_some());
+        })
+        .unwrap();
+
+    // The overview carries the newer revision without its restart context.
+    let mut newer = harness.agents_json.clone();
+    newer["items"][0]["registration_id"] = json!(RESTART_REG_ID);
+    newer["items"][0]["access_revision"] = json!(10);
+    harness
+        .core
+        .route("GET", "/api/agents", FakeReply::ok(&newer));
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.restart.confirming.is_none()
+                && matches!(
+                    pane.restart.operations.get("worker").map(|op| &op.status),
+                    Some(restart::Status::StaleContext(_))
+                )
+        },
+    );
+    harness.finish();
+}
+
+#[gpui::test]
+fn revocation_preserved_across_denied_detail_then_clears_and_drops_stale_notice(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut revoking = worker_access_with_restart_context();
+    revoking["restart_context"]["revocation_pending"] = json!(true);
+    let mut harness = open_restart_harness(cx, "restart-revoke-clear", &revoking);
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, _| {
+            pane.notice = Some(Notice {
+                text: "Revocation pending: stopping launch.".into(),
+                refused: false,
+            });
+            pane.revocation_notice_agent = Some("worker".into());
+        })
+        .unwrap();
+
+    // Newer overview at revision 10 omits restart_context AND detail GET is refused (403):
+    // known context-only revocation_pending must stay active until explicitly cleared.
+    let mut newer_overview = harness.agents_json.clone();
+    newer_overview["items"][0]["registration_id"] = json!(RESTART_REG_ID);
+    newer_overview["items"][0]["access_revision"] = json!(10);
+    harness
+        .core
+        .route("GET", "/api/agents", FakeReply::ok(&newer_overview));
+    harness.core.enqueue(
+        "GET",
+        "/api/agents/worker/access",
+        FakeReply::raw(403, "{}"),
+    );
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents/worker/access",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+    );
+    assert!(
+        harness
+            .window
+            .read_with(&harness.visual, |pane, _| {
+                let model = pane.model.as_ref().unwrap();
+                let worker = model.agent("worker").unwrap();
+                model.has_pending_revocation(worker)
+                    && restart::classify(worker, None, false, true)
+                        == restart::CardKind::RevocationPending
+            })
+            .unwrap()
+    );
+
+    // Subsequent detail GET confirms revocation_pending=false at revision 10 ->
+    // clears pending revocation AND drops the stale DELETE pending notice.
+    let mut cleared = revoking.clone();
+    cleared["revision"] = json!(10);
+    cleared["restart_context"]["access_revision"] = json!(10);
+    cleared["restart_context"]["revocation_pending"] = json!(false);
+    harness
+        .core
+        .route("GET", "/api/agents/worker/access", FakeReply::ok(&cleared));
+
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents/worker/access",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.records_reading.is_empty()
+                && pane.notice.is_none()
+                && pane.model.as_ref().is_some_and(|m| {
+                    let worker = m.agent("worker").unwrap();
+                    !m.has_pending_revocation(worker)
+                        && restart::classify(worker, None, false, false)
+                            == restart::CardKind::Choices
+                })
+        },
+    );
+    harness.finish();
+}
+
+#[gpui::test]
+fn detail_registration_mismatch_invalidates_obsolete_record_without_hot_loop(
+    cx: &mut gpui::TestAppContext,
+) {
+    const NEW_REG_ID: &str = "019c0000000070008000000000000999";
+    let detail = worker_access_with_restart_context();
+    let mut harness = open_restart_harness(cx, "restart-reg-mismatch", &detail);
+
+    // Detail endpoint now returns NEW_REG_ID while overview still holds RESTART_REG_ID.
+    let mut moved_detail = detail.clone();
+    moved_detail["restart_context"]["registration_id"] = json!(NEW_REG_ID);
+    harness.core.route(
+        "GET",
+        "/api/agents/worker/access",
+        FakeReply::ok(&moved_detail),
+    );
+
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.read_record("worker".into(), cx);
+        })
+        .unwrap();
+    // Triggers one overview refresh without recursively re-reading detail in a loop.
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+    );
+    harness.visual.run_until_parked();
+    assert_eq!(
+        harness.core.requests()[cursor..]
+            .iter()
+            .filter(|r| r.path == "/api/agents/worker/access")
+            .count(),
+        1
+    );
+    assert!(
+        harness
+            .window
+            .read_with(&harness.visual, |pane, _| {
+                let worker = pane.model.as_ref().unwrap().agent("worker").unwrap();
+                !worker.access.writable() && worker.access.restart_context.is_none()
+            })
+            .unwrap()
+    );
+
+    // Once overview updates to NEW_REG_ID, worker recovers cleanly as writable.
+    let mut updated_overview = harness.agents_json.clone();
+    updated_overview["items"][0]["registration_id"] = json!(NEW_REG_ID);
+    updated_overview["items"][0]["access_revision"] = json!(9);
+    harness
+        .core
+        .route("GET", "/api/agents", FakeReply::ok(&updated_overview));
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.records_reading.is_empty()
+                && pane
+                    .model
+                    .as_ref()
+                    .and_then(|m| m.agent("worker"))
+                    .is_some_and(|w| {
+                        w.registration_id.as_deref() == Some(NEW_REG_ID)
+                            && w.access.writable()
+                            && w.access
+                                .restart_context
+                                .as_deref()
+                                .is_some_and(|ctx| ctx.registration_id == NEW_REG_ID)
+                    })
+        },
+    );
+    harness.finish();
+}
+
+#[test]
+fn github_sign_in_availability_and_token_guidance_follow_core_fixtures() {
+    use agent_interface_roster::profiles::github_identity::Identity;
+
+    let available: Identity = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-available.json"
+    ))
+    .unwrap();
+    let unavailable: Identity = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-unavailable.json"
+    ))
+    .unwrap();
+    let legacy: Identity = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+    ))
+    .unwrap();
+
+    assert!(github::offers_sign_in(Some(&available), None));
+    assert!(!github::offers_sign_in(Some(&unavailable), None));
+    // Missing sign_in_available means unknown, not false: keep legacy fallback.
+    assert!(github::offers_sign_in(Some(&legacy), None));
+    assert!(!github::offers_sign_in(Some(&legacy), Some("disabled")));
+
+    // Legacy identity without token guidance does not invent hard-coded lists.
+    assert!(github::token_guidance_rows(&legacy).is_empty());
+
+    // Classic scopes and fine-grained permissions stay strictly separated by token kind.
+    let rows = github::token_guidance_rows(&available);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].heading, "Classic personal access token");
+    assert_eq!(
+        rows[0].detail.as_deref(),
+        Some("Required scopes: repo, read:org, workflow, read:project")
+    );
+    assert_eq!(rows[0].note, None);
+
+    assert_eq!(rows[1].heading, "Fine-grained personal access token");
+    assert_eq!(
+        rows[1].detail.as_deref(),
+        Some("Repository: issues (write), metadata (read), pull_requests (read), statuses (read)")
+    );
+    let note = rows[1].note.as_deref().expect("intake-only label rule");
+    assert!(note.contains("intake only"));
+    assert!(note.contains("does not verify"));
+    assert!(note.contains("push code"));
+    assert!(note.contains("write pull requests"));
+    assert!(note.contains("edit workflows"));
+
+    // Unknown token kind renders by name alone without inventing permissions.
+    let mut custom: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-unavailable.json"
+    ))
+    .unwrap();
+    custom["supported_token_kinds"] = json!(["fine_grained", "enterprise_pat"]);
+    let custom: Identity = serde_json::from_value(custom).unwrap();
+    let custom_rows = github::token_guidance_rows(&custom);
+    assert_eq!(custom_rows.len(), 2);
+    assert_eq!(custom_rows[0].heading, "Fine-grained personal access token");
+    assert_eq!(
+        custom_rows[1],
+        github::TokenGuidance {
+            heading: "enterprise_pat".into(),
+            detail: None,
+            note: None,
+        }
+    );
+}
+
+#[gpui::test]
+fn github_sign_in_false_hides_and_guards_device_flow_while_preserving_paste_flow(
+    cx: &mut gpui::TestAppContext,
+) {
+    let unavailable = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-unavailable.json"
+    );
+    let available = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-available.json"
+    );
+    let mut h = AccessHarness::open_github(cx, "github-signin-guard", FakeReply::raw(404, ""));
+    h.core.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::raw(200, unavailable),
+    );
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| {
+        github
+            .read
+            .as_ref()
+            .and_then(|r| r.identity.as_ref())
+            .is_some_and(|i| i.sign_in_available == Some(false))
+    });
+
+    // Sign-in is hidden AND guarded against POST /api/github/sign-in.
+    let cursor = h.core.request_cursor();
+    h.github(|github, cx| {
+        let identity = github.read.as_ref().and_then(|r| r.identity.as_ref());
+        assert!(!github::offers_sign_in(
+            identity,
+            github.sign_in_off.as_deref()
+        ));
+        github.replacing_token = Some("existing".into());
+        github.sign_in_off = Some("missing client id".into());
+        github.sign_in(false, cx);
+        assert!(!github.sending);
+    });
+    // Read with sign_in_available=false clears replacing_token so Paste is unblocked.
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.replacing_token.is_none());
+    assert!(
+        !h.core.requests()[cursor..]
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/api/github/sign-in")
+    );
+
+    // Token paste flow stays available and functional on the editable home machine.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.github.update(cx, |github, cx| {
+                github.open_token(window, cx);
+                assert!(github.token_form.is_some());
+                github.close_forms(window, cx);
+            });
+        })
+        .unwrap();
+
+    // Explicit sign_in_available=true clears stale sign_in_off so sign-in re-enables.
+    h.core.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::raw(200, available),
+    );
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| {
+        github.sign_in_off.is_none()
+            && github
+                .read
+                .as_ref()
+                .and_then(|r| r.identity.as_ref())
+                .is_some_and(|i| i.sign_in_available == Some(true))
+    });
+    h.finish();
+}
+
+#[test]
+fn ssh_revocation_keeps_choices_and_polling_until_another_grant_is_stopping() {
+    use agent_interface_roster::profiles::access::Agent;
+    let mut record: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
+    ))
+    .unwrap();
+    record["restart_context"]["revocation_pending"] = json!(true);
+    record["restart_context"]["pending_changes"] = json!([]);
+    let mut access: AgentAccess = serde_json::from_value(record).unwrap();
+    let mut model = model::Model::default();
+    model.overview.agents.push(Agent {
+        name: access.name.clone(),
+        ..Default::default()
+    });
+    let card = |model: &model::Model| {
+        let agent = &model.overview.agents[0];
+        let retained = model.has_pending_revocation(agent);
+        assert!(restart::needs_detail_refresh(agent, retained));
+        restart::classify(agent, None, false, retained)
+    };
+    assert!(model.apply_access(access.clone()));
+    assert_eq!(card(&model), restart::CardKind::RevocationPending);
+    let ssh: AgentAccess = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-ssh.json"
+    ))
+    .unwrap();
+    access
+        .execution_access
+        .grants
+        .extend(ssh.execution_access.grants);
+    let mut transient = model.overview.clone();
+    transient.agents[0].access = access.clone();
+    transient.agents[0].access.restart_context = None;
+    model.read_overview(transient);
+    assert_eq!(card(&model), restart::CardKind::RevocationPending);
+    assert!(model.apply_access(access.clone()));
+    assert_eq!(card(&model), restart::CardKind::Choices);
+    access.execution_access.grants[0].status = GrantStatus::RevocationPending;
+    assert!(model.apply_access(access.clone()));
+    assert_eq!(card(&model), restart::CardKind::RevocationPending);
+    let commands: AgentAccess = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/access/fixtures/agent-access-commands.json"
+    ))
+    .unwrap();
+    access.execution_access.grants[0].grant = commands.execution_access.grants[0].grant.clone();
+    assert!(model.apply_access(access));
+    assert_eq!(card(&model), restart::CardKind::RevocationPending);
 }

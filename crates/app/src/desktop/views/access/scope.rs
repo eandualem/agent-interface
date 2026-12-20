@@ -37,11 +37,11 @@ impl Pane {
                 }))
             };
             self.busy(
-                "access-scope",
                 ui::segments()
                     .child(segment(ScopeKind::None))
                     .child(segment(ScopeKind::Team))
-                    .child(segment(ScopeKind::Profile)),
+                    .child(segment(ScopeKind::Profile))
+                    .debug_selector(|| "access-scope".into()),
             )
             .into_any_element()
         } else {
@@ -70,7 +70,6 @@ impl Pane {
                         .when(writable, |el| {
                             el.child(
                                 self.busy(
-                                    &key,
                                     ui::icon_button(
                                         SharedString::from(format!("{key}-remove")),
                                         "x",
@@ -162,7 +161,7 @@ impl Pane {
             ))
     }
 
-    /// The eleven capabilities, each with what it lets this agent do, then
+    /// The ten capabilities, each with what it lets this agent do, then
     /// any key this version does not know, read-only. A capability is
     /// switched only once its sentence has been read.
     pub(super) fn capabilities(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
@@ -172,29 +171,26 @@ impl Pane {
             let key = capability.key();
             let on = access.capabilities.get(key).copied();
             let sentence = access.consequences.get(key).cloned();
-            let control: AnyElement = match (on, &sentence) {
-                (Some(on), Some(_)) if access.writable() => {
-                    let (name, id) = (agent.name.clone(), format!("access-capability-{key}"));
-                    let busy = id.clone();
-                    self.busy(
-                        &busy,
-                        ui::switch(SharedString::from(id.clone()), on).on_click(cx.listener(
-                            move |pane, _, _, cx| {
+            let control: AnyElement =
+                match (on, &sentence) {
+                    (Some(on), Some(_)) if access.writable() => {
+                        let (name, id) = (agent.name.clone(), format!("access-capability-{key}"));
+                        self.busy(ui::switch(SharedString::from(id.clone()), on).on_click(
+                            cx.listener(move |pane, _, _, cx| {
                                 pane.send(
                                     id.clone(),
                                     Change::Capability(name.clone(), capability, !on),
                                     cx,
                                 );
-                            },
-                        )),
-                    )
-                    .into_any_element()
-                }
-                (Some(_), None) if access.writable() => {
-                    meta("Waiting for a fresh read.".into()).into_any_element()
-                }
-                (on, _) => on_off(on).into_any_element(),
-            };
+                            }),
+                        ))
+                        .into_any_element()
+                    }
+                    (Some(_), None) if access.writable() => {
+                        meta("Waiting for a fresh read.".into()).into_any_element()
+                    }
+                    (on, _) => on_off(on).into_any_element(),
+                };
             card = card.child(capability_row(
                 self,
                 cx,

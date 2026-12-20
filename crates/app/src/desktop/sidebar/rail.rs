@@ -163,9 +163,7 @@ impl Browser {
                         {
                             return;
                         }
-                        if let Some(focus) = &browser.navigation {
-                            window.focus(focus, cx);
-                        }
+                        browser.focus_selected(window, cx);
                         cx.notify();
                     })),
                 );

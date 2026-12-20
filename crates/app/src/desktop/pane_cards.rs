@@ -650,12 +650,24 @@ impl Browser {
                             // A long name gives way, so the marks at the
                             // right stay in view.
                             div()
+                                .id(SharedString::from(format!("pane-name-{}", leaf.id)))
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .text_color(title_color)
                                 .font_weight(t.text.row_selected.weight())
-                                .child(attachment.session.clone()),
+                                .child(attachment.session.clone())
+                                // An agent of this profile shows its plan.
+                                .when(cards.leaf_agents.contains_key(&leaf.id), |name| {
+                                    let (agent, pane) =
+                                        (attachment.session.clone(), leaf.id.clone());
+                                    name.on_hover(cx.listener(
+                                        move |browser, over: &bool, window, cx| {
+                                            let at = browser.peek_below_header(&pane, window);
+                                            browser.peek_agent(&agent, *over, at, cx);
+                                        },
+                                    ))
+                                }),
                         );
                 }
                 row = match state {
@@ -832,6 +844,22 @@ impl Browser {
                             }))
                     }),
             )
+            // Signed out with no sign-in to offer: Usage says what to do.
+            .children(account.show.map(|(machine, id)| {
+                let origin = cards.origin.clone();
+                div()
+                    .id(SharedString::from(format!("pane-show-account-{}", leaf.id)))
+                    .debug_selector(|| "pane-show-account".into())
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(|el| el.text_color(c.text))
+                    .child("Usage")
+                    .on_click(cx.listener(move |browser, _, window, cx| {
+                        if browser.selected_origin_is_current(origin.as_ref()) {
+                            browser.show_account(machine.clone(), id.clone(), window, cx);
+                        }
+                    }))
+            }))
             .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
         });
         row.children(account)

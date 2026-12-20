@@ -508,6 +508,29 @@ pub(super) fn unsaved() -> Option<String> {
     lock(&UNSAVED).clone()
 }
 
+/// Flush dirty note edits before quitting or closing the last window,
+/// serialized under `WRITE` so an in-flight debounced save settles first.
+/// Returns `None` when no unsaved edits remain (including for an untouched
+/// unreadable file), or the failure reason when dirty edits could not be
+/// written.
+pub(super) fn flush_for_quit() -> Option<String> {
+    let _write = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    write_now();
+    if DIRTY.load(Ordering::SeqCst) {
+        unsaved().or_else(|| Some("Not saved: notes could not be written".into()))
+    } else {
+        None
+    }
+}
+
+/// Drop pending unsaved note edits after the user chooses Discard on quit or
+/// last-window close, so `on_app_quit` will not retry the failed write.
+pub(super) fn discard_unsaved() {
+    let _write = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    DIRTY.store(false, Ordering::SeqCst);
+    *lock(&UNSAVED) = None;
+}
+
 /// Note `id` as it is now.
 pub(super) fn note(id: u64) -> Option<Note> {
     book().get(id).cloned()
@@ -550,8 +573,18 @@ fn write_now() {
     if KEEP_OFF.load(Ordering::SeqCst) || !DIRTY.swap(false, Ordering::SeqCst) {
         return;
     }
-    let (Some(path), Ok(json)) = (path(), serde_json::to_vec_pretty(&*book)) else {
+    let Some(path) = path() else {
+        *lock(&UNSAVED) = Some("Not saved: no place for notes".into());
+        DIRTY.store(true, Ordering::SeqCst);
         return;
+    };
+    let json = match serde_json::to_vec_pretty(&*book) {
+        Ok(json) => json,
+        Err(error) => {
+            *lock(&UNSAVED) = Some(format!("Not saved: {error}"));
+            DIRTY.store(true, Ordering::SeqCst);
+            return;
+        }
     };
     drop(book);
     // Held by one copy of the app at a time, from the check below to the
@@ -881,15 +914,22 @@ fn copy_new(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()>
 }
 
 /// Told when a note changes, so every window's pad shows it; `by` is the
-/// pad that changed it, which shows it already.
+/// pad that changed it, which shows it already, and `generation` counts
+/// edits so a quit/close flow notices edits made while it waited.
 #[derive(Default)]
 struct Changed {
     by: Option<EntityId>,
+    generation: u64,
 }
 impl gpui::Global for Changed {}
 
+pub(super) fn edit_generation(cx: &App) -> u64 {
+    cx.try_global::<Changed>().map_or(0, |c| c.generation)
+}
+
 fn changed(by: Option<EntityId>, cx: &mut App) {
-    cx.set_global(Changed { by });
+    let generation = edit_generation(cx).wrapping_add(1);
+    cx.set_global(Changed { by, generation });
     save_soon(cx);
 }
 
@@ -1113,7 +1153,6 @@ impl NotesPad {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| NameField::bare_filter(window, cx));
-        // Up to 80 characters; a longer paste is cut.
         let title = cx.new(|cx| NameField::bare("", window, cx));
         let body = cx.new(|cx| {
             let mut body = NameField::feedback(window, cx).filling();
@@ -2392,8 +2431,61 @@ mod tests {
         });
     }
 
+    #[test]
+    fn quit_flush_ignores_untouched_unreadable_notes_and_surfaces_failed_dirty_saves() {
+        // Initialize BOOK first so a later book().add() does not reset KEEP_OFF.
+        LazyLock::force(&BOOK);
+
+        // Untouched unreadable file: no false failure on quit.
+        DIRTY.store(false, Ordering::SeqCst);
+        *lock(&UNSAVED) = None;
+        KEEP_OFF.store(true, Ordering::SeqCst);
+        assert!(flush_for_quit().is_none());
+
+        // Edited while unreadable (with no Notes pad open): surfaces failure and keeps dirty state.
+        book().add("", "Edited while unreadable", now());
+        DIRTY.store(true, Ordering::SeqCst);
+        let kept_off = flush_for_quit().expect("dirty edit on unreadable file must fail");
+        assert!(kept_off.contains("notes.json can't be read"), "{kept_off}");
+        assert!(DIRTY.load(Ordering::SeqCst));
+        KEEP_OFF.store(false, Ordering::SeqCst);
+
+        // Deterministic I/O failure (directory at notes.lock) without chmod or root dependence.
+        let notes_path = path().unwrap();
+        let lock_path = notes_path.with_file_name(LOCK);
+        let _ = std::fs::remove_file(&lock_path);
+        std::fs::create_dir_all(&lock_path).unwrap();
+        let failed = flush_for_quit().expect("directory at notes.lock must fail quit flush");
+        assert!(failed.starts_with("Not saved: "), "{failed}");
+        assert!(DIRTY.load(Ordering::SeqCst));
+
+        // Removing the blocking directory lets retry write the note and clear unsaved state.
+        std::fs::remove_dir(&lock_path).unwrap();
+        assert!(flush_for_quit().is_none());
+        assert!(!DIRTY.load(Ordering::SeqCst));
+        assert!(unsaved().is_none());
+        assert!(
+            std::fs::read_to_string(&notes_path)
+                .unwrap()
+                .contains("Edited while unreadable")
+        );
+
+        // Explicit discard drops pending unsaved failure so a later quit flush is clean
+        // while leaving KEEP_OFF intact.
+        book().add("", "Discard me", now());
+        DIRTY.store(true, Ordering::SeqCst);
+        let _ = std::fs::remove_file(&lock_path);
+        std::fs::create_dir_all(&lock_path).unwrap();
+        assert!(flush_for_quit().is_some());
+        discard_unsaved();
+        std::fs::remove_dir(&lock_path).unwrap();
+        assert!(!DIRTY.load(Ordering::SeqCst));
+        assert!(unsaved().is_none());
+        assert!(flush_for_quit().is_none());
+    }
+
     #[gpui::test]
-    fn a_title_typed_past_its_length_is_cut_never_emptied(cx: &mut gpui::TestAppContext) {
+    fn a_long_title_keeps_all_typed_characters(cx: &mut gpui::TestAppContext) {
         let (pad, vcx) =
             cx.add_window_view(|window, cx| NotesPad::new(WeakEntity::new_invalid(), window, cx));
         pad.update_in(vcx, |pad, window, cx| {
@@ -2403,6 +2495,6 @@ mod tests {
         vcx.simulate_input(&"x".repeat(200));
         vcx.simulate_input("y");
         vcx.run_until_parked();
-        assert_eq!(all_for_test()[0].title, "x".repeat(80));
+        assert_eq!(all_for_test()[0].title, format!("{}y", "x".repeat(200)));
     }
 }

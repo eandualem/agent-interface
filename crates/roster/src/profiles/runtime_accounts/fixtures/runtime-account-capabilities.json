@@ -7,9 +7,7 @@
     ],
     "confinement_reason": null,
     "opencode_unconfined": null,
-    "caveats": [
-      "keychain_refresh_unsandboxed_macos"
-    ],
+    "caveats": [],
     "sign_in": true,
     "remote_sign_in": false,
     "renew": {
@@ -83,7 +81,7 @@
     "remote_sign_in": false,
     "renew": {
       "supported": false,
-      "reason": "renew_unsupported"
+      "reason": "confinement_unavailable"
     },
     "pin": true,
     "quota": false,
@@ -108,8 +106,8 @@
     "sign_in": true,
     "remote_sign_in": false,
     "renew": {
-      "supported": false,
-      "reason": "renew_unsupported"
+      "supported": true,
+      "reason": null
     },
     "pin": true,
     "quota": false,
@@ -135,8 +133,8 @@
     "sign_in": true,
     "remote_sign_in": false,
     "renew": {
-      "supported": false,
-      "reason": "renew_unsupported"
+      "supported": true,
+      "reason": null
     },
     "pin": true,
     "quota": false,

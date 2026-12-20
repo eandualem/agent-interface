@@ -101,7 +101,12 @@ fn step_mark(step: Step, turning: bool) -> Div {
             .bg(gpui::Rgba { a: 0.14, ..c.ok })
             .child(icon("step-check", size * 2.0 / 3.0, c.ok)),
         // A dot at its centre, so it reads as working when the arc is still.
-        Step::Now => ring(frame, gpui::Rgba { a: 0.3, ..c.accent })
+        // The ring is laid under the arc: a border would push the arc inward.
+        Step::Now => frame
+            .child(ring(
+                div().absolute().inset_0().rounded_full(),
+                gpui::Rgba { a: 0.3, ..c.accent },
+            ))
             .child(if turning {
                 turning_arc(size)
             } else {

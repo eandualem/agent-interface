@@ -453,3 +453,39 @@ fn a_join_carries_its_root_and_reads_cores_refusals_over_one() {
         }))
     );
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn create_and_join_enforce_local_os_utf8_byte_path_limit() {
+    let limit = if cfg!(target_os = "macos") {
+        1023
+    } else {
+        4095
+    };
+    let exact = format!("/{}", "é".repeat((limit - 1) / 2));
+    let padded = format!("  {exact}  ");
+    let over = format!("{exact}a");
+    assert_eq!(exact.len(), limit);
+
+    let created = crate::profiles::operations::Prepared::create("req-root", "Work")
+        .unwrap()
+        .with_root(&padded)
+        .unwrap();
+    assert_eq!(created.root().as_deref(), Some(exact.as_str()));
+    assert!(
+        crate::profiles::operations::Prepared::create("req-root", "Work")
+            .unwrap()
+            .with_root(&over)
+            .is_err()
+    );
+
+    let start = Start::Code {
+        code: "eyJ2IjoxLCJwcm9maWxlX2lkIjoiYzBmZmVlIn0".into(),
+    };
+    let joined = Request::join_in(JOIN, &start, Some(&padded)).unwrap();
+    assert_eq!(
+        value(joined.bytes(Action::Join).unwrap())["join"]["root"],
+        exact
+    );
+    assert!(Request::join_in(JOIN, &start, Some(&over)).is_err());
+}

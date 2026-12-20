@@ -14,6 +14,8 @@ pub(crate) mod location;
 mod shells;
 mod window;
 pub use location::library_directory;
+#[cfg(test)]
+pub(crate) use shells::TEST_REGISTRY;
 pub use shells::{
     existing_shell_sessions, existing_shell_socket, ordinary_session, reconnect_shells_from,
     remember_shell_directory,

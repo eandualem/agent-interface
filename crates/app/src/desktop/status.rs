@@ -91,8 +91,9 @@ fn word_frame(id: impl Into<SharedString>, open: bool) -> gpui::Stateful<gpui::D
         })
 }
 
-/// A count beside a word, in the mono font.
-fn count_text(count: usize, color: Rgba) -> AnyElement {
+/// A count beside a word, in the mono font; with a plus when there may be
+/// more.
+fn count_text(count: usize, more: bool, color: Rgba) -> AnyElement {
     let t = tokens();
     ui::text(
         div()
@@ -101,7 +102,7 @@ fn count_text(count: usize, color: Rgba) -> AnyElement {
             .text_color(color),
         &t.text.key,
     )
-    .child(count.to_string())
+    .child(ui::count_label(count, more))
     .into_any_element()
 }
 
@@ -116,13 +117,19 @@ fn count_color(kind: Quick) -> Rgba {
 
 /// A quick view in the status row: its name and what waits there, lifted
 /// while it is open.
-fn quick_item(kind: Quick, open: bool, count: usize, cx: &mut Context<Browser>) -> AnyElement {
+fn quick_item(
+    kind: Quick,
+    open: bool,
+    count: usize,
+    more: bool,
+    cx: &mut Context<Browser>,
+) -> AnyElement {
     word_frame(format!("quick-{}", kind.id()), open)
         .child(kind.label())
         .children((count > 0).then(|| match kind {
             // What the accounts need is shown in the view, not counted here.
             Quick::Usage => ui::dot(colors().attention_text).into_any_element(),
-            _ => count_text(count, count_color(kind)),
+            _ => count_text(count, more, count_color(kind)),
         }))
         .on_click(cx.listener(move |browser, _, window, cx| browser.toggle_quick(kind, window, cx)))
         .into_any_element()
@@ -319,7 +326,7 @@ impl<'a> Measure<'a> {
     /// A word with a dot after it when `dot`.
     fn dotted(&mut self, label: &str, dot: bool) -> f32 {
         let t = tokens();
-        let width = self.word(label, 0, false);
+        let width = self.word(label, 0, false, false);
         if dot {
             width + t.space.s6 + t.size.dot
         } else {
@@ -327,13 +334,16 @@ impl<'a> Measure<'a> {
         }
     }
 
-    fn word(&mut self, label: &str, count: usize, chevron: bool) -> f32 {
+    fn word(&mut self, label: &str, count: usize, more: bool, chevron: bool) -> f32 {
         let t = tokens();
         let mut width = self.text(label, false) + t.space.s6 * 2.0;
         if count > 0 {
             let mut buf = [0u8; 20];
             let digits = format_count(count, &mut buf);
             width += t.space.s6 + self.text(digits, true);
+            if more {
+                width += self.text("+", true);
+            }
         }
         if chevron {
             width += t.space.s6 + t.space.s8;
@@ -505,7 +515,7 @@ impl Browser {
                     .iter()
                     .map(|kind| self.quick_count(*kind, cx))
                     .sum();
-                measure.word(&label, total, true)
+                measure.word(&label, total, self.quick_more(&drawn.views), true)
             } else {
                 drawn
                     .views
@@ -514,7 +524,9 @@ impl Browser {
                         let count = self.quick_count(*kind, cx);
                         match kind {
                             Quick::Usage => measure.dotted(kind.label(), count > 0),
-                            _ => measure.word(kind.label(), count, false),
+                            _ => {
+                                measure.word(kind.label(), count, self.quick_more(&[*kind]), false)
+                            }
                         }
                     })
                     .sum::<f32>()
@@ -612,7 +624,8 @@ impl Browser {
         if !drawn.folded {
             for &kind in &drawn.views {
                 let count = self.quick_count(kind, cx);
-                items.push(quick_item(kind, open == Some(kind), count, cx));
+                let more = self.quick_more(&[kind]);
+                items.push(quick_item(kind, open == Some(kind), count, more, cx));
             }
             return items;
         }
@@ -631,7 +644,11 @@ impl Browser {
         items.push(
             word_frame(format!("row-group-{}", group.id()), inside.is_some())
                 .child(label)
-                .children((total > 0).then(|| count_text(total, c.attention_text)))
+                .children(
+                    (total > 0).then(|| {
+                        count_text(total, self.quick_more(&drawn.views), c.attention_text)
+                    }),
+                )
                 .child(ui::icon(
                     "chevron-right",
                     t.space.s8 + t.space.s2,
@@ -855,8 +872,9 @@ impl Browser {
             if let Some((state, ..)) = &presence
                 && mode.is_none()
             {
-                left_width +=
-                    t.size.icon + t.space.s4 + measure.word(presence_words(*state).0, 0, false);
+                left_width += t.size.icon
+                    + t.space.s4
+                    + measure.word(presence_words(*state).0, 0, false, false);
             }
             for (words, _) in mode.iter().flatten() {
                 left_width += measure.text(words, false) + t.space.s12;

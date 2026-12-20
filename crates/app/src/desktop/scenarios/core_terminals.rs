@@ -120,6 +120,147 @@ fn remote_run_rechecks_retained_output_on_reconnect_and_stops_when_access_ends(
     );
 }
 
+/// A connected terminal takes the keys when Jump goes to it, and when closing
+/// another pane leaves it selected.
+#[gpui::test]
+fn a_connected_terminal_takes_the_keys_once_selected(cx: &mut TestAppContext) {
+    use crate::desktop::Create;
+    let core = FakeCore::start("keys-selected");
+    route_default_core(&core);
+    let mut agents = local_agents_fixture(&core, "busy");
+    agents["items"][0]["machine"]["id"] = json!("other-machine");
+    core.route("GET", "/api/agents", FakeReply::ok(agents));
+    let (_, session) = retained_run(&core);
+    core.enable_remote_terminal(&session, "watch", 100, 24, b"FIRST_SCREEN".to_vec());
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser
+            .agent_target("worker")
+            .is_some_and(|a| a.remote_profile.is_some())
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let target = browser.agent_target("worker").unwrap();
+            browser.open_run_view(&target, &session, "Review", window, cx);
+        })
+        .unwrap();
+    wait_for_save(window, &mut vcx);
+    let selected = |vcx: &gpui::VisualTestContext| {
+        window
+            .read_with(vcx, |browser, _| {
+                let model = browser.layout.as_ref().unwrap().model();
+                (
+                    model.tab().unwrap().id.clone(),
+                    model.pane().unwrap().id.clone(),
+                )
+            })
+            .unwrap()
+    };
+    let (tab, pane) = selected(&vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    let has_keys = |vcx: &mut gpui::VisualTestContext| {
+        vcx.refresh().unwrap();
+        vcx.run_until_parked();
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.terminals[&pane].read(cx).has_focus(window, cx)
+            })
+            .unwrap()
+    };
+    let create = |vcx: &mut gpui::VisualTestContext, what| {
+        window
+            .update(vcx, |browser, window, cx| browser.create(what, window, cx))
+            .unwrap();
+        wait_for_save(window, vcx);
+    };
+
+    // Closing the pane beside it.
+    create(
+        &mut vcx,
+        Create::Split(agent_interface_model::Direction::Below),
+    );
+    assert!(!has_keys(&mut vcx));
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            // Past the check for a running command, which needs tmux.
+            let origin = browser.selected_navigation_origin().unwrap();
+            let model = browser.layout.as_ref().unwrap().model();
+            let (tab, pane) = (
+                model.tab().unwrap().id.clone(),
+                model.pane().unwrap().clone(),
+            );
+            let closed = browser.close_pane_for(&origin, &tab, &pane).unwrap();
+            browser.save_edit(closed, window, cx);
+        })
+        .unwrap();
+    wait_for_save(window, &mut vcx);
+    assert_eq!(selected(&vcx), (tab.clone(), pane.clone()));
+    assert!(has_keys(&mut vcx), "pane close");
+
+    // Jump, from another tab.
+    create(&mut vcx, Create::Tab);
+    assert!(!has_keys(&mut vcx));
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_jump(Default::default(), window, cx)
+        })
+        .unwrap();
+    vcx.refresh().unwrap();
+    vcx.simulate_input("Review");
+    vcx.refresh().unwrap();
+    vcx.simulate_keystrokes("enter");
+    assert_eq!(selected(&vcx).0, tab);
+    assert!(has_keys(&mut vcx), "Jump");
+
+    // Jump already focused before Connected keeps the keys.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_jump(Default::default(), window, cx);
+            browser.terminal_to_focus = Some(pane.clone());
+            browser.terminals[&pane].update(cx, |_, cx| {
+                cx.emit(crate::desktop::terminal::Connected);
+            });
+        })
+        .unwrap();
+    vcx.refresh().unwrap();
+    vcx.run_until_parked();
+    assert!(
+        window
+            .update(&mut vcx, |browser, window, cx| {
+                browser
+                    .jump
+                    .as_ref()
+                    .is_some_and(|jump| jump.field.read(cx).focus.is_focused(window))
+                    && browser.terminal_to_focus.is_none()
+            })
+            .unwrap(),
+        "Jump keeps focus across Connected"
+    );
+
+    // New profile hiding the pane keeps focus_selected and give_keys_back off
+    // the underlying terminal.
+    let client = crate::profiles::Client::for_test(
+        "/usr/bin/false".into(),
+        dir.path().to_owned(),
+        Vec::new(),
+    );
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.profile_client = Some(Ok(client));
+            browser.open_profile_flow(String::new(), window, cx);
+            assert!(browser.profile_flow_here(cx));
+            assert!(!browser.focus_selected(window, cx));
+            assert!(!browser.terminals[&pane].read(cx).has_focus(window, cx));
+            let flow_focus = cx.focus_handle();
+            browser.terminal_to_focus = Some(pane.clone());
+            browser.focus_before_overlay = Some((flow_focus.downgrade(), Some(pane.clone())));
+            browser.give_keys_back(window, cx);
+            assert!(!browser.terminals[&pane].read(cx).has_focus(window, cx));
+        })
+        .unwrap();
+    close_browser(window, &mut vcx);
+}
+
 #[test]
 fn remote_run_refuses_typing_and_never_opens_an_expired_view() {
     let core = FakeCore::start("run-expiry");

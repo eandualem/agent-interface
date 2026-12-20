@@ -4,7 +4,10 @@
 use super::{Input, InputReservation, PaneId, PaneLayout, Rgba, Screen, backend::Backend};
 use crate::panes::Update;
 use agent_interface_roster::profiles::terminal::{Access, Close, Event, Stream, Writer};
-use agent_interface_term::{Terminal, input::Scroll};
+use agent_interface_term::{
+    Terminal,
+    input::{Scroll, stream_paste},
+};
 use std::{
     io,
     ops::Range,
@@ -32,9 +35,20 @@ pub(crate) fn layout(size: (u16, u16)) -> PaneLayout {
 
 enum Work {
     Wire(io::Result<Event>),
-    Input(Input, mpsc::Sender<io::Result<()>>),
+    Input(Input, mpsc::Sender<io::Result<Vec<u8>>>),
+    PreparePaste {
+        placed: bool,
+        has_newline: bool,
+        reply: mpsc::Sender<io::Result<bool>>,
+    },
     Rows(Range<usize>, mpsc::Sender<io::Result<Screen>>),
+    Paused(bool),
+    WriteFailed(io::Error),
+}
+
+enum WriteOp {
     Viewport,
+    Input(Vec<u8>, mpsc::Sender<io::Result<()>>),
 }
 
 #[derive(Default)]
@@ -56,6 +70,7 @@ pub(crate) struct Remote {
     access: Access,
     state: Arc<Mutex<State>>,
     work: SyncSender<Work>,
+    writer: SyncSender<WriteOp>,
     close: Arc<Close>,
 }
 
@@ -69,24 +84,36 @@ impl Remote {
         let state = Arc::new(Mutex::new(State::default()));
         let close = Arc::new(close);
         let (work, pending) = mpsc::sync_channel(32);
+        let (writer_tx, writer_rx) = mpsc::sync_channel(1);
         let size = stream.size;
         let access = stream.access;
+        let writer_state = Arc::clone(&state);
+        let writer_work = work.clone();
+        std::thread::Builder::new()
+            .name("remote-terminal-write".into())
+            .spawn(move || {
+                run_writer(writer_rx, writer, &writer_state, &writer_work, size);
+            })?;
         let worker_state = state.clone();
         let worker_close = close.clone();
+        let worker_writer = writer_tx.clone();
         std::thread::Builder::new()
             .name("remote-terminal-grid".into())
             .spawn(move || {
-                let reason = run(pending, writer, size, access, &worker_state, &wake)
-                    .unwrap_or_else(|error| match error.kind() {
-                        // The transport went away; the service may answer again.
-                        io::ErrorKind::UnexpectedEof
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::BrokenPipe => CONNECTION_LOST.to_owned(),
-                        _ => error.to_string(),
+                let reason =
+                    run(pending, size, access, &worker_state, &wake).unwrap_or_else(|error| {
+                        match error.kind() {
+                            // The transport went away; the service may answer again.
+                            io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::BrokenPipe => CONNECTION_LOST.to_owned(),
+                            _ => error.to_string(),
+                        }
                     });
                 worker_close.detach();
                 worker_state.lock().unwrap().ended = Some(reason);
+                let _ = worker_writer.try_send(WriteOp::Viewport);
                 wake();
             })?;
         let incoming = work.clone();
@@ -105,25 +132,59 @@ impl Remote {
             access,
             state,
             work,
+            writer: writer_tx,
             close,
         })
     }
 
     fn viewport(&self, paused: Option<bool>, size: Option<(u16, u16)>) -> io::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        if let Some(paused) = paused {
-            state.paused = paused;
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.ended.is_some() {
+                return Err(io::Error::other("Remote terminal closed"));
+            }
+            if let Some(paused) = paused {
+                state.paused = paused;
+            }
+            if size.is_some() {
+                state.size = size;
+            }
         }
-        if size.is_some() {
-            state.size = size;
-        }
-        // If full, the next event already wakes the worker to read these values.
-        match self.work.try_send(Work::Viewport) {
+        // If full, the queued op will flush the latest viewport state before
+        // and after running.
+        match self.writer.try_send(WriteOp::Viewport) {
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 Err(io::Error::other("Remote terminal closed"))
             }
             _ => Ok(()),
         }
+    }
+
+    fn write_input(&self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let (tx, rx) = mpsc::channel();
+        self.writer
+            .send(WriteOp::Input(bytes.to_vec(), tx))
+            .map_err(|_| io::Error::other("Remote terminal stopped accepting input"))?;
+        rx.recv()
+            .map_err(|_| io::Error::other("Remote terminal stopped accepting input"))?
+    }
+
+    fn send_paste(&self, text: &str, placed: bool) -> io::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        self.work
+            .send(Work::PreparePaste {
+                placed,
+                has_newline: text.contains(['\r', '\n']),
+                reply: tx,
+            })
+            .map_err(|_| io::Error::other("Remote terminal closed"))?;
+        let bracketed = rx
+            .recv()
+            .map_err(|_| io::Error::other("Remote terminal closed"))??;
+        stream_paste(text, bracketed, |chunk| self.write_input(chunk))
     }
 }
 
@@ -165,9 +226,91 @@ fn publish(
     Ok(())
 }
 
+/// Sole socket writer: flushes coalesced pause/resize state before and after
+/// every input chunk so viewport updates never starve behind a large paste and
+/// the grid worker never performs blocking socket I/O.
+fn run_writer(
+    ops: Receiver<WriteOp>,
+    mut writer: Writer,
+    state: &Mutex<State>,
+    work: &SyncSender<Work>,
+    initial_size: (u16, u16),
+) {
+    let mut sent_paused = false;
+    let mut sent_size = Some(initial_size);
+    let mut flush_viewport = |writer: &mut Writer| -> io::Result<bool> {
+        loop {
+            let (ended, hide, requested) = {
+                let shared = state.lock().unwrap();
+                (shared.ended.is_some(), shared.paused, shared.size)
+            };
+            if ended {
+                return Ok(false);
+            }
+            let need_pause = hide != sent_paused;
+            let need_resize = !hide && requested.is_some() && sent_size != requested;
+            if !need_pause && !need_resize {
+                return Ok(true);
+            }
+            if need_pause {
+                writer.pause(hide)?;
+                sent_paused = hide;
+                let _ = work.send(Work::Paused(hide));
+            }
+            if !sent_paused
+                && let Some(wanted) = requested
+                && sent_size != Some(wanted)
+            {
+                writer.resize(wanted.0, wanted.1)?;
+                sent_size = Some(wanted);
+            }
+        }
+    };
+    while let Ok(op) = ops.recv() {
+        match flush_viewport(&mut writer) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let WriteOp::Input(_, reply) = op {
+                    let _ = reply.send(Err(io::Error::other("Remote terminal closed")));
+                }
+                return;
+            }
+            Err(error) => {
+                if let WriteOp::Input(_, reply) = op {
+                    let _ = reply.send(Err(io::Error::other(
+                        "Remote terminal stopped accepting input",
+                    )));
+                }
+                let _ = work.send(Work::WriteFailed(error));
+                return;
+            }
+        }
+        if let WriteOp::Input(bytes, reply) = op {
+            // A partial write cannot be retried without duplicating input.
+            let result = writer.input(&bytes);
+            let failed = result
+                .as_ref()
+                .err()
+                .map(|error| io::Error::new(error.kind(), error.to_string()));
+            let _ = reply.send(result);
+            if let Some(error) = failed {
+                let _ = work.send(Work::WriteFailed(error));
+                return;
+            }
+            match flush_viewport(&mut writer) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    let _ = work.send(Work::WriteFailed(error));
+                    return;
+                }
+            }
+        }
+    }
+}
+
 fn run(
     pending: Receiver<Work>,
-    mut writer: Writer,
     mut size: (u16, u16),
     access: Access,
     state: &Mutex<State>,
@@ -180,35 +323,9 @@ fn run(
     let mut write_failure: Option<(Instant, io::Error)> = None;
     let mut dirty = false;
     let mut paused = false;
-    let mut sent_size = Some(size);
     let mut last = Instant::now();
     let interval = Duration::from_millis(16);
     loop {
-        let (hide, requested) = {
-            let shared = state.lock().unwrap();
-            (shared.paused, shared.size)
-        };
-        if write_failure.is_none() {
-            let sent = (|| {
-                if hide != paused {
-                    writer.pause(hide)?;
-                    paused = hide;
-                    repaint_deadline =
-                        (repaint && !paused).then(|| Instant::now() + REPAINT_TIMEOUT);
-                }
-                if !paused
-                    && let Some(wanted) = requested
-                    && sent_size != Some(wanted)
-                {
-                    writer.resize(wanted.0, wanted.1)?;
-                    sent_size = Some(wanted);
-                }
-                Ok(())
-            })();
-            if let Err(error) = sent {
-                write_failure = Some((Instant::now() + CLOSE_GRACE, error));
-            }
-        }
         let now = Instant::now();
         if write_failure
             .as_ref()
@@ -306,39 +423,57 @@ fn run(
                     Err(io::Error::other("Waiting for terminal repaint"))
                 } else if access == Access::Watch && matches!(input, Input::Mouse(..)) {
                     // It selects in the view instead.
-                    Ok(())
+                    Ok(Vec::new())
                 } else if access == Access::Watch && !matches!(input, Input::Scroll(_)) {
                     Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "Watch-only terminal",
                     ))
-                } else if let Some(why) = crate::panes::place_refused(&input, &terminal) {
-                    Err(io::Error::other(why))
                 } else {
-                    // Key and paste inputs scroll the viewport back to the bottom before
-                    // encoding; mark dirty on entry so even an encoder error cannot strand
-                    // the published viewport in scrollback history.
+                    // Key and scroll inputs update the viewport before encoding; mark
+                    // dirty on entry so even an encoder error cannot strand the
+                    // published viewport in scrollback history.
                     dirty = true;
-                    match terminal.encode_input(&input).map_err(io::Error::other) {
-                        Ok(bytes) => {
-                            if !bytes.is_empty() && access == Access::Type {
-                                // A partial write cannot be retried without duplicating input.
-                                writer.input(&bytes).inspect_err(|error| {
-                                    write_failure = Some((
-                                        Instant::now() + CLOSE_GRACE,
-                                        io::Error::new(error.kind(), error.to_string()),
-                                    ));
-                                })
-                            } else {
-                                Ok(())
-                            }
-                        }
-                        Err(error) => Err(error),
-                    }
+                    terminal.encode_input(&input).map_err(io::Error::other)
                 };
                 let _ = reply.send(result);
             }
-            Work::Viewport => {}
+            Work::PreparePaste {
+                placed,
+                has_newline,
+                reply,
+            } => {
+                let result = if write_failure.is_some() {
+                    Err(io::Error::other("Remote terminal stopped accepting input"))
+                } else if repaint {
+                    Err(io::Error::other("Waiting for terminal repaint"))
+                } else if access == Access::Watch {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "Watch-only terminal",
+                    ))
+                } else if let Some(why) =
+                    crate::panes::paste_refused(placed, has_newline, &terminal)
+                {
+                    Err(io::Error::other(why))
+                } else {
+                    dirty = true;
+                    terminal
+                        .prepare_paste(placed, has_newline)
+                        .map_err(io::Error::other)
+                };
+                let _ = reply.send(result);
+            }
+            Work::Paused(hide) => {
+                if hide != paused {
+                    paused = hide;
+                    repaint_deadline =
+                        (repaint && !paused).then(|| Instant::now() + REPAINT_TIMEOUT);
+                }
+            }
+            Work::WriteFailed(error) => {
+                write_failure.get_or_insert_with(|| (Instant::now() + CLOSE_GRACE, error));
+            }
         }
     }
     Ok("Remote terminal detached".into())
@@ -365,12 +500,23 @@ impl Backend for Remote {
         input: Input,
         _reservation: Option<Arc<InputReservation>>,
     ) -> io::Result<()> {
-        let (tx, rx) = mpsc::channel();
-        self.work
-            .send(Work::Input(input, tx))
-            .map_err(|_| io::Error::other("Remote terminal closed"))?;
-        rx.recv()
-            .map_err(|_| io::Error::other("Remote terminal closed"))?
+        match input {
+            Input::Paste(text) => self.send_paste(&text, false),
+            Input::Place(text) => self.send_paste(&text, true),
+            other => {
+                let (tx, rx) = mpsc::channel();
+                self.work
+                    .send(Work::Input(other, tx))
+                    .map_err(|_| io::Error::other("Remote terminal closed"))?;
+                let bytes = rx
+                    .recv()
+                    .map_err(|_| io::Error::other("Remote terminal closed"))??;
+                if !bytes.is_empty() && self.access == Access::Type {
+                    self.write_input(&bytes)?;
+                }
+                Ok(())
+            }
+        }
     }
     fn read_rows(&self, _: PaneId, rows: Range<usize>) -> io::Result<Screen> {
         let (tx, rx) = mpsc::channel();

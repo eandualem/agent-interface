@@ -6,12 +6,23 @@ use std::fmt::Write;
 
 use super::git::{File, ROW_LIMIT, Row};
 
-/// A diff's view, or `None` if it would be longer than `limit` bytes. One
+/// Why rendering a Git figure did not produce HTML.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RenderError {
+    /// Leave the authored figure untouched (empty or invalid line range).
+    Unchanged,
+    /// Exceeded [`ROW_LIMIT`] lines.
+    RowLimit,
+    /// Rendered view HTML exceeded the per-figure byte limit.
+    ViewLimit,
+}
+
+/// A diff's view, or an error if it would be longer than `limit` bytes. One
 /// file is one `<details open>`, its summary the caption, given as authored
 /// HTML, with the file's header under it, or else the header. Several files
 /// are one `<details open>` per file inside another, whose summary is the
 /// caption or their count.
-pub fn diff(files: &[File], caption: Option<&str>, limit: usize) -> Option<String> {
+pub fn diff(files: &[File], caption: Option<&str>, limit: usize) -> Result<String, RenderError> {
     let header = |file: &File| {
         let mut header = String::new();
         if let Some(from) = &file.from {
@@ -54,10 +65,14 @@ pub fn diff(files: &[File], caption: Option<&str>, limit: usize) -> Option<Strin
         }
     }
     out.push_str("</details>");
-    (out.len() <= limit).then_some(out)
+    if out.len() <= limit {
+        Ok(out)
+    } else {
+        Err(RenderError::ViewLimit)
+    }
 }
 
-/// A code view of `text`, numbered from its first line, or `None` when the
+/// A code view of `text`, numbered from its first line, or an error when the
 /// file has none of `lines`, or more than [`ROW_LIMIT`] of them, or the view
 /// would be longer than `limit` bytes. Its summary is the caption, with the
 /// file's header under it, or else the header.
@@ -67,25 +82,28 @@ pub fn code(
     lines: Option<(u32, u32)>,
     caption: Option<&str>,
     limit: usize,
-) -> Option<String> {
+) -> Result<String, RenderError> {
     let (first, shown): (usize, Vec<&str>) = match lines {
         Some((first, req_last)) => {
             let first = first as usize;
             let req_last = req_last as usize;
             if first == 0 || req_last < first {
-                return None;
+                return Err(RenderError::Unchanged);
             }
             let want = (req_last - first).saturating_add(1).min(ROW_LIMIT + 1);
             let collected: Vec<&str> = text.lines().skip(first - 1).take(want).collect();
-            if collected.is_empty() || collected.len() > ROW_LIMIT {
-                return None;
+            if collected.is_empty() {
+                return Err(RenderError::Unchanged);
+            }
+            if collected.len() > ROW_LIMIT {
+                return Err(RenderError::RowLimit);
             }
             (first, collected)
         }
         None => {
             let collected: Vec<&str> = text.lines().take(ROW_LIMIT + 1).collect();
             if collected.len() > ROW_LIMIT {
-                return None;
+                return Err(RenderError::RowLimit);
             }
             (1, collected)
         }
@@ -100,7 +118,7 @@ pub fn code(
     open(&mut out, caption, &header);
     out.push_str(r#"<div class="ai-git-scroll"><table class="ai-git-lines"><tbody>"#);
     if out.len() > limit {
-        return None;
+        return Err(RenderError::ViewLimit);
     }
     for (offset, line) in shown.into_iter().enumerate() {
         let _ = write!(
@@ -109,15 +127,19 @@ pub fn code(
             first + offset
         );
         if out.len() > limit || !escape_limited(line, &mut out, limit) {
-            return None;
+            return Err(RenderError::ViewLimit);
         }
         out.push_str("</td></tr>");
         if out.len() > limit {
-            return None;
+            return Err(RenderError::ViewLimit);
         }
     }
     out.push_str("</tbody></table></div></details>");
-    (out.len() <= limit).then_some(out)
+    if out.len() <= limit {
+        Ok(out)
+    } else {
+        Err(RenderError::ViewLimit)
+    }
 }
 
 /// Open a view of one file, summarised by the caption or its header.
@@ -152,14 +174,15 @@ fn view(out: &mut String, class: &str, caption: Option<&str>) {
 }
 
 /// A file's rows: hunk headers, then lines with their old and new numbers
-/// and their sign as text. `None` once `out` is longer than `limit`.
-fn table(out: &mut String, rows: &[Row], limit: usize) -> Option<()> {
+/// and their sign as text. Returns [`RenderError::ViewLimit`] once `out` is
+/// longer than `limit`.
+fn table(out: &mut String, rows: &[Row], limit: usize) -> Result<(), RenderError> {
     if rows.is_empty() {
-        return Some(());
+        return Ok(());
     }
     out.push_str(r#"<div class="ai-git-scroll"><table class="ai-git-lines"><tbody>"#);
     if out.len() > limit {
-        return None;
+        return Err(RenderError::ViewLimit);
     }
     for row in rows {
         match row {
@@ -171,7 +194,7 @@ fn table(out: &mut String, rows: &[Row], limit: usize) -> Option<()> {
                 };
                 let _ = write!(out, r#"<tr class="{class}"><td colspan="4">"#);
                 if out.len() > limit || !escape_limited(text, out, limit) {
-                    return None;
+                    return Err(RenderError::ViewLimit);
                 }
                 out.push_str("</td></tr>");
             }
@@ -202,17 +225,17 @@ fn table(out: &mut String, rows: &[Row], limit: usize) -> Option<()> {
                     r#"</td><td class="ai-git-s">{sign}</td><td class="ai-git-t">"#
                 );
                 if out.len() > limit || !escape_limited(text, out, limit) {
-                    return None;
+                    return Err(RenderError::ViewLimit);
                 }
                 out.push_str("</td></tr>");
             }
         }
         if out.len() > limit {
-            return None;
+            return Err(RenderError::ViewLimit);
         }
     }
     out.push_str("</tbody></table></div>");
-    Some(())
+    Ok(())
 }
 
 /// Append HTML-escaped `text` into `out`, copying plain spans in bulk and
@@ -310,6 +333,9 @@ mod tests {
         assert!(html.contains("ai-git-remark"));
         assert!(!html.contains("<script"));
         // Past its limit, a view is not made.
-        assert_eq!(diff(&[file("a.rs", vec![Row::Binary])], None, 100), None);
+        assert_eq!(
+            diff(&[file("a.rs", vec![Row::Binary])], None, 100),
+            Err(RenderError::ViewLimit)
+        );
     }
 }

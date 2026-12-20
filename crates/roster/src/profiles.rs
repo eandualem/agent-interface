@@ -11,6 +11,7 @@ use std::{
 pub mod access;
 pub mod agent_browser;
 pub mod browsers;
+pub mod commands;
 pub mod files;
 pub mod github_identity;
 pub mod github_setup;
@@ -20,9 +21,9 @@ use serde::Deserialize;
 
 pub mod join_requests;
 pub mod machine_settings;
+pub mod machines;
 pub mod peers;
 pub mod presence;
-pub mod program_secrets;
 pub mod runs;
 pub mod runtime_accounts;
 pub mod runtime_catalog;
@@ -31,6 +32,7 @@ pub mod secrets;
 mod served;
 pub mod setup;
 pub mod sharing;
+pub mod ssh;
 pub(crate) mod stream;
 pub mod terminal;
 pub mod workspace;
@@ -338,10 +340,16 @@ pub struct Connection {
     local_machine: served::LocalMachine,
 }
 
-/// How long an existing agent start, stop, or restart may wait for Core to
-/// answer, matching Core's `POST /api/agents/{name}/start` timeout and leaving
-/// headroom above Core's stop/restart waits.
+/// How long an existing agent start, stop, or restart, or an access change
+/// that may stop agents, may wait for Core to answer, matching Core's
+/// `POST /api/agents/{name}/start` timeout and leaving headroom above Core's
+/// stop/restart waits.
 pub(super) const LIFECYCLE_WAIT: Duration = Duration::from_secs(180);
+
+/// How long the roster's swarms and machines may each hold back the agents
+/// read with them, well under the 30 seconds after which a window calls an
+/// agent's state out of date.
+const OPTIONAL_WAIT: Duration = Duration::from_secs(10);
 
 impl Connection {
     /// Cache identity shared only by clones of this verified snapshot.
@@ -375,6 +383,15 @@ impl Connection {
         self.local_machine.name.as_deref()
     }
 
+    /// Whether the connected Core listed `document_streams_v1` in
+    /// `GET /api/profile`'s `capabilities`. Set only in [`Profile::connect`]
+    /// from the reply whose `instance_id` matched, and never carried over to
+    /// another connection. A connection held across a Core restart keeps its
+    /// answer until it reconnects, and [`Self::verify`] leaves it unchanged.
+    pub fn document_streams_listed(&self) -> bool {
+        self.local_machine.document_streams_listed
+    }
+
     /// The tmux socket the service's entry names for this profile.
     pub fn tmux_socket(&self) -> &Path {
         &self.tmux.socket_path
@@ -391,29 +408,33 @@ impl Connection {
         if snapshot.error.is_some() {
             return Err(Error::Invalid);
         }
-        // Swarms only group agents, so their own failure clears them. A refused
-        // binding is about the connection and is never hidden.
-        let swarms = match self.response("/api/swarms", None, RESPONSE_LIMIT) {
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => return Err(error),
-            Err(_) => None,
-            Ok(response) => successful(&response).is_ok().then_some(response),
+        // The rest only adds to the agents, whose states age from the read above:
+        // read at once and within `OPTIONAL_WAIT`, so a slow one can't publish
+        // them already out of date. One that fails is left out without failing
+        // the roster, as from an older service without it. A refused binding is
+        // about the connection and is never hidden.
+        let optional = |path| match self.response_within(path, None, RESPONSE_LIMIT, OPTIONAL_WAIT)
+        {
+            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => Err(error),
+            Err(_) => Ok(None),
+            Ok(response) => Ok(successful(&response).is_ok().then_some(response.body)),
         };
-        snapshot.update_swarms(swarms.as_ref().map(|response| response.body.as_slice()));
-        // Machine status comes from the profile's services endpoint; an older
-        // service without it leaves machines unread without failing the roster.
-        let services = match self.response("/api/status/services", None, RESPONSE_LIMIT) {
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => return Err(error),
-            Err(_) => None,
-            Ok(response) => successful(&response).is_ok().then_some(response),
-        };
-        snapshot.update_machines(services.as_ref().map(|response| response.body.as_slice()));
-        // An older service has no presence; one that can't be read is not
-        // shown either, and neither fails the roster.
-        snapshot.presence = match self.presence() {
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => return Err(error),
-            Err(_) => None,
-            Ok(presence) => presence,
-        };
+        let (swarms, services, presence) = std::thread::scope(|scope| {
+            let swarms = scope.spawn(|| optional("/api/swarms"));
+            let services = scope.spawn(|| optional("/api/status/services"));
+            let presence = match self.presence() {
+                Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => Err(error),
+                Err(_) => Ok(None),
+                Ok(presence) => Ok(presence),
+            };
+            let read = |thread: std::thread::ScopedJoinHandle<'_, _>| {
+                thread.join().unwrap_or(Err(Error::Unavailable))
+            };
+            (read(swarms), read(services), presence)
+        });
+        snapshot.update_swarms(swarms?.as_deref());
+        snapshot.update_machines(services?.as_deref());
+        snapshot.presence = presence?;
         Ok(snapshot)
     }
 
@@ -569,7 +590,7 @@ impl Connection {
             &format!("/api/agents/{name}/stop?{query}"),
             Some(Vec::new()),
             RESPONSE_LIMIT,
-            Duration::from_secs(45),
+            LIFECYCLE_WAIT,
         )?;
         if response.status == 404 {
             return Ok(());
@@ -815,6 +836,38 @@ impl Connection {
         .map_err(|_| Error::Unavailable)?;
         check_response(response, limit)
     }
+
+    /// Stream one `GET` or `HEAD` transfer on this verified profile binding
+    /// without a whole-transfer deadline. Stops on `cancel`, `live`, or when
+    /// no byte arrives for `stall_timeout`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn transfer<E>(
+        &self,
+        method: local::TransferMethod,
+        path: &str,
+        headers: &[(&str, &str)],
+        stall_timeout: Duration,
+        cancel: Option<&local::Cancel>,
+        live: &dyn Fn() -> bool,
+        on_head: &mut dyn FnMut(&local::TransferHead) -> Result<(), E>,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), local::TransferError<E>> {
+        let Some(socket) = self.socket.to_str() else {
+            return Err(local::TransferError::Invalid);
+        };
+        local::profile_transfer(
+            socket,
+            method,
+            path,
+            &self.identity.profile_id,
+            headers,
+            stall_timeout,
+            cancel,
+            live,
+            on_head,
+            on_chunk,
+        )
+    }
 }
 
 /// Refuse a response over `limit` bytes or one the binding refused; otherwise
@@ -882,6 +935,18 @@ fn successful(response: &local::Response) -> Result<(), Error> {
     Err(binding_refusal(response).unwrap_or(Error::Refused(response.status)))
 }
 
+/// Whether the service has no such route: one older than the route. Agent
+/// Interface Core answers every unknown route with this refusal
+/// (`Failure::no_such_route` in its daemon), while a route's own 404 says
+/// what it doesn't know.
+fn no_such_route(response: &local::Response) -> bool {
+    response.status == 404
+        && serde_json::from_slice::<serde_json::Value>(&response.body).is_ok_and(|refusal| {
+            refusal["detail"]["code"] == "not_found"
+                && refusal["detail"]["message"] == "the API has no such route"
+        })
+}
+
 /// A refused addition keeps the provider's reason, written to be shown to the person.
 fn added(response: &local::Response) -> Result<(), AddError> {
     if (200..300).contains(&response.status) {
@@ -920,8 +985,8 @@ fn removal_step(response: &local::Response) -> Result<(), Error> {
     successful(response)
 }
 
-fn binding_refusal(response: &local::Response) -> Option<Error> {
-    if response.status == 409 {
+pub(crate) fn binding_refusal_for(status: u16, body: &[u8]) -> Option<Error> {
+    if status == 409 {
         #[derive(Deserialize)]
         struct Refusal {
             detail: Detail,
@@ -930,7 +995,7 @@ fn binding_refusal(response: &local::Response) -> Option<Error> {
         struct Detail {
             code: String,
         }
-        if let Ok(refusal) = serde_json::from_slice::<Refusal>(&response.body) {
+        if let Ok(refusal) = serde_json::from_slice::<Refusal>(body) {
             match refusal.detail.code.as_str() {
                 "binding_required" => return Some(Error::BindingRequired),
                 "binding_mismatch" => return Some(Error::BindingMismatch),
@@ -939,6 +1004,10 @@ fn binding_refusal(response: &local::Response) -> Option<Error> {
         }
     }
     None
+}
+
+fn binding_refusal(response: &local::Response) -> Option<Error> {
+    binding_refusal_for(response.status, &response.body)
 }
 
 fn schema(version: u32) -> Result<(), Error> {

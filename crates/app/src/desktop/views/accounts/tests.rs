@@ -1,6 +1,6 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    BindingKind, Pool, Quota, QuotaState, Snapshot,
+    AlertKind, BindingKind, Pool, Quota, QuotaState, Snapshot,
 };
 use chrono::{TimeZone, Utc};
 
@@ -64,6 +64,7 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
             tip: "Runs on Personal · 9% left this week".into(),
             low: true,
             sign_in: None,
+            show: None,
         })
     );
     // Pinned to Personal from its next start, it still runs on Work Max.
@@ -132,10 +133,18 @@ fn a_pane_offers_sign_in_for_a_signed_out_account_or_a_first_one_where_core_can(
     // Signed out: on its machine, where Core can renew it from the app.
     snapshot.runtimes[0].items[0].quota.state = QuotaState::SignedOut;
     assert_eq!(offer(&snapshot, true), Some(snapshot.machine.clone()));
+    // Where it can't, the pane leads to the account in Usage instead.
+    let show = |snapshot: &Snapshot, local| {
+        super::pane_account(snapshot, "r1", "codex", local).and_then(|account| account.show)
+    };
+    let account = Some((snapshot.machine.clone(), "a".to_owned()));
+    assert_eq!(show(&snapshot, true), None);
     snapshot.runtimes[0].capabilities.remote_sign_in = None;
     assert_eq!(offer(&snapshot, false), None);
+    assert_eq!(show(&snapshot, false), account);
     capabilities(&mut snapshot, true, false);
     assert_eq!(offer(&snapshot, true), None);
+    assert_eq!(show(&snapshot, true), account);
 
     // No account yet: only the CLI's first on the machine is offered.
     snapshot.agents[0].effective_account_id = None;
@@ -242,6 +251,28 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     (earlier.mode, earlier.share_pct) = ("unsandboxed".into(), Some(5.0));
     switched.runtimes[0].items[0].usage_by_agent.push(earlier);
     assert_eq!(words::agent_share(writer, &switched), Some(80.0));
+    // So the account lists it once, by that sum.
+    let listed = |snapshot: &Snapshot| -> Vec<_> {
+        let account = &snapshot.runtimes[0].items[0];
+        words::shares(account)
+            .into_iter()
+            .map(|(share, pct)| (pct, words::share_note(share, account, snapshot)))
+            .collect()
+    };
+    let others = snapshot.runtimes[0].items[0].usage_by_agent.len() - 1;
+    assert_eq!(listed(&switched).len(), others + 1);
+    assert_eq!(listed(&switched)[0], (Some(80.0), None));
+    // Another registration under the same name is another agent's use: it
+    // keeps its own row, which says it isn't one the machine has now.
+    let mut again = switched.clone();
+    let last = again.runtimes[0].items[0]
+        .usage_by_agent
+        .last_mut()
+        .unwrap();
+    last.registration_id = "r1-before".into();
+    assert_eq!(listed(&again).len(), others + 2);
+    assert_eq!(listed(&again)[0], (Some(75.0), None));
+    assert!(listed(&again).contains(&(Some(5.0), Some("no longer registered here"))));
     switched.runtimes[0].items[0]
         .usage_by_agent
         .last_mut()
@@ -692,7 +723,7 @@ fn an_alert_says_whose_account_where_and_what_is_the_matter() {
     let said: Vec<_> = page
         .alerts
         .iter()
-        .map(|alert| words::alert(alert, "srv1", false))
+        .map(|alert| words::alert(alert, None, "srv1", false))
         .collect();
     assert_eq!(
         said,
@@ -706,7 +737,84 @@ fn an_alert_says_whose_account_where_and_what_is_the_matter() {
     // An account never named is said by its CLI.
     let mut unnamed = page.alerts[3].clone();
     unnamed.account_label = None;
-    assert!(words::alert(&unnamed, "srv1", false).starts_with("A Claude Code account on srv1 "));
+    assert!(
+        words::alert(&unnamed, None, "srv1", false).starts_with("A Claude Code account on srv1 ")
+    );
+    // Some models' own limit is said to be theirs, by the name the account
+    // last read gives them, and never as the whole account's.
+    let mut scoped = page.alerts[1].clone();
+    (scoped.kind, scoped.group_id) = (AlertKind::Exhausted, Some("fable".into()));
+    let mut held = snapshot();
+    let account = &mut held.runtimes[0].items[0];
+    account.id = scoped.account_id.clone();
+    account.quota = capped_model();
+    let name = words::alert_group(&scoped, Some(&held));
+    assert_eq!(name, Some("Fable"));
+    assert_eq!(
+        words::alert(&scoped, name, "srv1", false),
+        "Work (Claude Code) on srv1 has nothing left for Fable this week. The account is used by guide."
+    );
+    assert_eq!(words::alert_group(&scoped, None), None);
+    assert_eq!(
+        words::alert(&scoped, None, "srv1", false),
+        "Work (Claude Code) on srv1 has nothing left for some of its models this week. The account is used by guide."
+    );
+}
+
+/// An account with a quarter of its week left and one model's week spent.
+fn capped_model() -> Quota {
+    serde_json::from_value(serde_json::json!({
+        "state": "healthy", "fresh": true, "observed_at": "2026-12-18T12:00:00Z",
+        "groups": [
+            {"id": "default", "label": null, "windows": [
+                {"id": "session", "minutes": 300, "used_pct": 20.0,
+                 "resets_at": "2026-12-18T14:00:00Z"},
+                {"id": "week", "minutes": 10080, "used_pct": 75.0,
+                 "resets_at": "2026-12-20T16:00:00Z"}]},
+            {"id": "fable", "label": "Fable", "windows": [
+                {"id": "week", "minutes": 10080, "used_pct": 100.0,
+                 "resets_at": "2026-12-20T16:00:00Z"}]}]
+    }))
+    .unwrap()
+}
+
+/// One model's limit used up never reads as the account's: the headline
+/// stays the account's own, and the model's limit is said beside it.
+#[test]
+fn a_spent_model_limit_is_said_apart_from_the_account() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 18, 12, 0, 30).unwrap();
+    let mut quota = capped_model();
+    assert_eq!(words::state_tag(&quota), None);
+    assert_eq!(words::row_figure(&quota), "25% left");
+    let fable = "Fable 0% left · week resets Sun 20 Dec";
+    assert_eq!(words::scoped(&quota, now), [fable]);
+    let mut snapshot = snapshot();
+    snapshot.runtimes[0].items[0].quota = quota.clone();
+    let badge = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
+    assert!(!badge.low);
+    assert!(
+        badge
+            .tip
+            .starts_with("Runs on Personal · 25% left this week · Fable 0% left"),
+        "{}",
+        badge.tip
+    );
+    // The account's own week low is the account's warning, not Fable's.
+    quota.groups.as_mut().unwrap()[0].windows[1].used_pct = Some(92.0);
+    assert_eq!(words::state_tag(&quota), Some("Low"));
+    assert_eq!(words::row_figure(&quota), "8% left");
+    // Stopped by the provider, it waits for its own reset, though
+    // another limit resets first.
+    quota.state = QuotaState::Limited;
+    let groups = quota.groups.as_mut().unwrap();
+    groups[0].windows[1].used_pct = Some(100.0);
+    groups[1].windows[0].resets_at = Some("2026-12-19T00:00:00Z".into());
+    let read = words::tightest(&quota);
+    assert_eq!(
+        (read.group, read.quota.week_resets_at.as_deref()),
+        (None, Some("2026-12-20T16:00:00Z"))
+    );
+    assert!(words::scoped(&quota, now).is_empty());
 }
 
 const ALERTS: &str = include_str!(
@@ -855,6 +963,39 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
             format!("Moves to Team when nothing is left · can’t move there: {said}")
         );
     }
+    stuck.target_unavailable = serde_json::from_value("exhausted".into()).unwrap();
+    assert_eq!(
+        words::strategy_line(&stuck),
+        "Moves to Team when nothing is left · can’t move there now: it has nothing left"
+    );
+    // Work that was not saved first is said however far the move has come,
+    // and why when this version knows.
+    stuck.target_unavailable = None;
+    for (state, why, said) in [
+        (
+            "starting",
+            "provider_blocked",
+            "taking action now without saving its work first, as its provider had already blocked it",
+        ),
+        (
+            "done",
+            "provider_blocked",
+            "its last automatic action was made without saving its work first, as its provider had already blocked it",
+        ),
+        (
+            "failed",
+            "later_reason",
+            "its last automatic action failed without saving its work first",
+        ),
+    ] {
+        stuck.handoff =
+            serde_json::from_value(serde_json::json!({"state": state, "save_skipped": why}))
+                .unwrap();
+        assert_eq!(
+            words::strategy_line(&stuck),
+            format!("Moves to Team when nothing is left · {said}")
+        );
+    }
     // One read as stopping its agent may have been set while a move was
     // starting, which goes on: from there the row doesn't say which it is.
     let mut stops = page.strategies[3].clone();
@@ -945,7 +1086,7 @@ fn a_refused_strategy_says_what_core_said_of_it() {
     );
     assert_eq!(
         said("runtime_unsupported"),
-        "builder’s CLI has no managed sign-in, so it has no account to act on. Nothing was saved."
+        "This agent's CLI has no managed sign-in."
     );
 }
 
@@ -1060,15 +1201,31 @@ fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContex
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
     let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
     let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let mut snapshot: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    snapshot["machine"] = "machine-work".into();
+    snapshot["agents"][0]["registration_id"] = GUIDE.into();
     let mut harness = BoundViewHarness::open(
         "work",
         View::of(ViewKind::Usage),
-        |core| core.route("GET", ROUTE, FakeReply::ok(&strategies)),
+        |core| {
+            core.route("GET", ROUTE, FakeReply::ok(&strategies));
+            core.route(
+                "GET",
+                "/api/runtime-accounts?machine=machine-work",
+                FakeReply::ok(snapshot),
+            );
+        },
         cx,
     );
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
     harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
-    harness.wait_until(|_, cx| accounts.read(cx).strategies.list.len() == 4);
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.snapshot().is_some() && pane.strategies.list.len() == 4
+    });
     harness.draw();
 
     let codex: ValidTarget =
@@ -1096,6 +1253,27 @@ fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContex
             pane.name_model(GUIDE, &codex, "", window, cx);
         })
     });
+    harness.draw();
+    // One too long pasted into the field keeps its full draft open and shows MODEL_LONG.
+    let too_long = "m".repeat(words::MODEL_LIMIT + 500);
+    harness
+        .visual
+        .write_to_clipboard(gpui::ClipboardItem::new_string(too_long.clone()));
+    harness.visual.simulate_keystrokes("secondary-v");
+    harness.visual.simulate_keystrokes("enter");
+    harness.draw();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            let modelling = pane.modelling.as_ref().expect("model field stays open");
+            assert_eq!(modelling.field.read(cx).value(), too_long.as_str());
+            assert_eq!(pane.notice.take().as_deref(), Some(words::MODEL_LONG));
+        })
+    });
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "PUT" && request.path == put)
+    );
     // A poll shows a newer revision while the field is open.
     let mut later = strategies.clone();
     later["revision"] = json!(7);
@@ -1144,7 +1322,7 @@ fn a_strategy_answer_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestApp
     use crate::desktop::tests::FakeReply;
     use agent_interface_model::{View, ViewKind};
     use agent_interface_roster::profiles::runtime_accounts::{
-        AgentStrategy, Failure, Refusal, Saved, Strategy, Unavailable,
+        AgentStrategy, CurrentStrategy, Failure, Refusal, Saved, Strategy, Unavailable,
     };
     use serde_json::Value;
     const ROUTE: &str = "/api/runtime-accounts/strategies";
@@ -1167,7 +1345,10 @@ fn a_strategy_answer_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestApp
     // at 7. The refusal shows the builder as it stands and nothing else.
     let stale: Refusal =
         serde_json::from_value(requests["stale_revision"]["reply"]["detail"].clone()).unwrap();
-    let theirs: AgentStrategy = stale.current.clone().unwrap();
+    let Some(CurrentStrategy::Agent(theirs)) = stale.current.clone() else {
+        panic!("expected agent current strategy");
+    };
+    let theirs: AgentStrategy = *theirs;
     let mut later = strategies.clone();
     later["revision"] = serde_json::json!(7);
     harness.core.route("GET", ROUTE, FakeReply::ok(&later));
@@ -1680,10 +1861,7 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
         ..Pool::default()
     };
     let notes = |name: &str, runtime: &str| words::pool_notes(&pool(name, runtime), "srv1", false);
-    assert_eq!(
-        notes("confined_mac_claude", "claude"),
-        ["Unsandboxed Claude Code agents on a Mac renew their login through its keychain."]
-    );
+    assert!(notes("confined_mac_claude", "claude").is_empty());
     assert_eq!(
         notes("sandboxless_codex", "codex"),
         [
@@ -1749,8 +1927,26 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
     assert!(words::pool_notes(&kept, "srv1", false).is_empty());
 
     // Why a signed-out account can't be signed in to again leads what to do.
-    let opencode = pool("opencode_opted_in", "opencode");
-    let why = words::renew_reason(&opencode, "srv1", false);
+    assert_eq!(
+        words::renew_reason(&pool("opencode_opted_in", "opencode"), "srv1", true),
+        None
+    );
+    assert_eq!(
+        words::renew_reason(&pool("opencode_off", "opencode"), "srv1", false).as_deref(),
+        Some("srv1 can’t isolate this sign-in.")
+    );
+    assert_eq!(
+        words::renew_reason(&pool("sandboxless_codex", "codex"), "srv1", false).as_deref(),
+        Some("srv1 can’t isolate this sign-in.")
+    );
+    assert_eq!(
+        words::renew_reason(&pool("sandboxless_codex", "codex"), "mac", true).as_deref(),
+        Some(format!("{} can’t isolate this sign-in.", words::this_machine()).as_str())
+    );
+    let mut no_renew = pool("opencode_opted_in", "opencode");
+    no_renew.capabilities.renew.supported = false;
+    no_renew.capabilities.renew.reason = Some("renew_unsupported".into());
+    let why = words::renew_reason(&no_renew, "srv1", false);
     assert_eq!(
         why.as_deref(),
         Some("OpenCode can’t renew a login in place.")
@@ -1764,10 +1960,6 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
         "OpenCode can’t renew a login in place. Add a replacement OpenCode account on srv1, then switch default or assigned agents to it."
     );
     assert_eq!(said(false), "OpenCode can’t renew a login in place.");
-    assert_eq!(
-        words::renew_reason(&pool("sandboxless_codex", "codex"), "srv1", false).as_deref(),
-        Some("Codex accounts can’t be added on srv1 because sandboxing isn’t available there.")
-    );
     assert_eq!(
         words::renew_reason(&pool("confined_mac_claude", "claude"), "srv1", true),
         None
@@ -1846,33 +2038,35 @@ fn an_unknown_outcome_is_never_called_a_refusal() {
         words::refusal(Failure::Refused(Box::new(refusal)), None),
         "Move pinned agents before removal. Still used by: x1, x2, x3 and 2 more."
     );
-    // A sign-in Core holds back names the agents to stop first, as Core's
-    // own refusal has them.
+    // Shared login disclosure names every sharing agent neutrally.
+    let others = ["writer", "editor", "reviewer"].map(String::from);
+    assert_eq!(
+        words::shared_login("guide", &others),
+        "guide shares this login with writer, editor, reviewer. If you sign in to a different \
+         account, only guide moves."
+    );
+    // Renewal failure messages from Core's fixtures.
     let renewals: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-renewals.json"
     ))
     .unwrap();
-    let stop: agent_interface_roster::profiles::runtime_accounts::Refusal =
-        serde_json::from_value(renewals["stop_required"]["detail"].clone()).unwrap();
+    let oob: agent_interface_roster::profiles::runtime_accounts::Refusal =
+        serde_json::from_value(renewals["out_of_band_unsupported"]["detail"].clone()).unwrap();
     assert_eq!(
-        words::refusal(Failure::Refused(Box::new(stop.clone())), None),
-        "Stop the agents running on this account, then sign in. Running now: guide, writer."
+        words::sign_in_refusal(Failure::Refused(Box::new(oob)), "srv1", false),
+        "Sign in on srv1. This CLI can’t sign in remotely."
     );
-    // Every one of them is named, however many: one left out would hold
-    // the sign-in back unseen.
-    let mut four = stop;
-    four.running_agents = ["guide", "writer", "editor", "reviewer"]
-        .map(String::from)
-        .to_vec();
+    let unrecorded: agent_interface_roster::profiles::runtime_accounts::SignIn =
+        serde_json::from_value(renewals["identity_unrecorded"].clone()).unwrap();
     assert_eq!(
-        words::shared_login("guide", &four.running_agents),
-        "guide shares this login with guide, writer, editor, reviewer. Signing in changes it \
-         for them too."
+        words::sign_in_body(&unrecorded, "Claude Code"),
+        "This account cannot be signed in to again. Add the login as a new account."
     );
+    let unverified: agent_interface_roster::profiles::runtime_accounts::SignIn =
+        serde_json::from_value(renewals["verification_failed"].clone()).unwrap();
     assert_eq!(
-        words::refusal(Failure::Refused(Box::new(four)), None),
-        "Stop the agents running on this account, then sign in. Running now: guide, writer, \
-         editor, reviewer."
+        words::sign_in_body(&unverified, "Claude Code"),
+        words::VERIFICATION_FAILED_RENEW
     );
 }
 
@@ -2084,7 +2278,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
     harness.wait_until(|_, cx| accounts.read(cx).writable_here());
 
-    // Refresh reads the shown machine again and asks Core for no check.
+    // Refresh posts /refresh (never /check) and reads the shown machine again.
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.refresh(cx)));
     harness.drive_until_request(
@@ -2733,6 +2927,8 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
         assert!(pane.several());
         assert_eq!(pane.chosen, devbox);
         assert_eq!(pane.machine_scope(), "devbox");
+        // Nor end a sign-in there: it was online when last read.
+        assert!(pane.spots().iter().all(|spot| !spot.unavailable));
     });
     harness.core.route(
         "GET",
@@ -2745,6 +2941,7 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
         let pane = accounts.read(cx);
         assert!(pane.held_of(devbox).snapshot.is_some(), "kept as last read");
         assert!(!pane.writable(devbox));
+        assert!(!pane.remote_available(devbox));
         assert!(!pane.pinnable(devbox, "r1", "codex"));
     });
     harness.finish();
@@ -3329,8 +3526,8 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
             ("14 days", "8% left", ""),
         ]
     );
-    // A window of another group is low: the row, its tag and its caption
-    // all read that window, never the one switched off beside it.
+    // Only some models' window is low: the account works on the others, so
+    // its row reads those and the low one is said apart.
     let account = |quota: &Quota| {
         let mut snapshot = snapshot();
         snapshot.runtimes[0].items[1].quota = quota.clone();
@@ -3347,7 +3544,11 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
     };
     assert_eq!(
         said(&quota),
-        "Low | 8% left | Claude and GPT models · 14 days"
+        "- | 78% left | Gemini Models · week resets Wed 16 Dec"
+    );
+    assert_eq!(
+        words::scoped(&quota, now),
+        ["Claude and GPT models 8% left · 14 days"]
     );
     // Nothing low: the first group's week, its session beside it.
     quota.groups.as_mut().unwrap()[1].windows.truncate(1);
@@ -3682,12 +3883,57 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
              "resets_at":"2026-12-19T04:20:37Z","disabled":false}]}],
         "week_used_pct":50.0,"week_resets_at":"2026-12-19T21:51:46Z",
         "session_used_pct":25.0,"session_resets_at":"2026-12-18T14:05:02Z"});
+    let usable = "- | 50% left | Gemini Models · week resets Sat 19 Dec | ";
+    assert_eq!(said("antigravity", antigravity.clone()), usable);
+    let apart = |quota: &serde_json::Value| {
+        words::scoped(&serde_json::from_value(quota.clone()).unwrap(), now)
+    };
+    let spent_group = "Claude and GPT models 0% left · week resets Sat 19 Dec";
+    assert_eq!(apart(&antigravity), [spent_group]);
+    // Whichever group comes first in the list, the usable one is read.
+    let mut turned = antigravity.clone();
+    turned["groups"].as_array_mut().unwrap().reverse();
+    assert_eq!(said("antigravity", turned.clone()), usable);
+    assert_eq!(apart(&turned), [spent_group]);
+    // Neither group low: the first is the headline, and every window of
+    // both is drawn, a full one with no reset included.
+    let mut both = antigravity.clone();
+    both["groups"][0]["windows"][0]["used_pct"] = 27.49.into();
+    both["groups"][0]["windows"][1]["used_pct"] = 58.27.into();
+    for window in both["groups"][1]["windows"].as_array_mut().unwrap() {
+        window["used_pct"] = 0.0.into();
+        window["resets_at"] = serde_json::Value::Null;
+        window["disabled"] = false.into();
+    }
     assert_eq!(
-        said("antigravity", antigravity.clone()),
-        "Low | 0% left | Claude and GPT models · week resets Sat 19 Dec | "
+        said("antigravity", both.clone()),
+        "- | 42% left | Gemini Models · week resets Sat 19 Dec | "
     );
-    // With its other models' week not spent, the switched-off session
-    // beside it counts for nothing.
+    assert!(apart(&both).is_empty());
+    let drawn: Vec<_> = words::groups(&serde_json::from_value(both).unwrap(), now)
+        .unwrap()
+        .into_iter()
+        .flat_map(|group| group.tiles)
+        .map(|tile| (tile.label, tile.left.text, tile.left.low))
+        .collect();
+    let tile = |label: &str, left: &str| (label.to_owned(), left.to_owned(), false);
+    assert_eq!(
+        drawn,
+        [
+            tile("This session", "73% left"),
+            tile("This week", "42% left"),
+            tile("This session", "100% left"),
+            tile("This week", "100% left"),
+        ]
+    );
+    // Every group low: the account is, by the one with the most left.
+    let mut low = antigravity.clone();
+    low["groups"][0]["windows"][1]["used_pct"] = 95.0.into();
+    assert_eq!(
+        said("antigravity", low.clone()),
+        "Low | 5% left | Gemini Models · week resets Sat 19 Dec | "
+    );
+    assert_eq!(apart(&low), [spent_group]);
     // Every group spent: the account waits for the reset that comes first.
     let mut spent = antigravity.clone();
     spent["state"] = "limited".into();
@@ -3769,10 +4015,10 @@ fn cores_readings_on_demand_read_as_they_should() {
              "resets_at":"2026-12-23T16:00:00Z","disabled":false}]}],
         "week_used_pct":71.0,"week_resets_at":"2026-12-23T16:00:00Z",
         "session_used_pct":42.0,"session_resets_at":"2026-12-18T18:00:00Z"});
-    // Low by the Opus week, which is what the row then reads.
+    // The Opus week is low; the account's own, which the row reads, isn't.
     assert_eq!(
         said("claude", claude.clone()),
-        "Low | 7% left | Opus · week resets Wed 23 Dec | "
+        "- | 29% left | week resets Wed 23 Dec | "
     );
     // The reading kept when a later one fails: not acted on, and why.
     let mut failed = claude;
@@ -3827,4 +4073,1332 @@ fn cores_readings_on_demand_read_as_they_should() {
         "- | Not read | signed out | \
          This account is signed out of Codex, so what is left can’t be read."
     );
+}
+
+/// What a change came to is said with no accounts read, where the body
+/// tells only why there are none.
+#[gpui::test]
+fn a_changes_outcome_shows_with_no_accounts_read(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use agent_interface_model::{View, ViewKind};
+    let mut harness = BoundViewHarness::open("work", View::of(ViewKind::Usage), |_| {}, cx);
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| accounts.read(cx).shown().error.is_some());
+    harness.draw();
+    assert!(harness.visual.debug_bounds("accounts-notice").is_none());
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.failures.push("coder couldn't be restarted.".into());
+            cx.notify();
+        })
+    });
+    harness.draw();
+    assert!(harness.read(|_, cx| accounts.read(cx).snapshot().is_none()));
+    assert!(harness.visual.debug_bounds("accounts-notice").is_some());
+    harness.finish();
+}
+
+/// An alert leads to its account, on whichever listed machine it is.
+#[gpui::test]
+fn an_alert_shows_its_account_on_its_machine(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let (local, devbox) = ("machine-usage-alert", "devbox-alert");
+    let mut alerts: serde_json::Value = serde_json::from_str(ALERTS).unwrap();
+    alerts["alerts"][1]["machine_id"] = devbox.into();
+    alerts["alerts"][1]["account_id"] = "b".into();
+    let mut harness = BoundViewHarness::open(
+        "usage-alert",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route(
+                "GET",
+                "/api/runtime-accounts/alerts",
+                FakeReply::ok(&alerts),
+            );
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(serde_json::json!({"machines": [
+                    {"id": local, "name": "macbook", "home": true, "state": "online"},
+                    {"id": devbox, "name": "devbox", "home": false, "state": "online"},
+                ]})),
+            );
+            for machine in [local, devbox] {
+                let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+                ))
+                .unwrap();
+                snapshot["machine"] = machine.into();
+                core.route(
+                    "GET",
+                    &format!("/api/runtime-accounts?machine={machine}"),
+                    FakeReply::ok(snapshot),
+                );
+            }
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.alerts.list.len() == 4 && pane.held_of(devbox).snapshot.is_some()
+    });
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.draw();
+    let (low, unlisted) = (&alerts["alerts"][1]["id"], &alerts["alerts"][0]["id"]);
+    let link = |id: &serde_json::Value| -> &'static str {
+        format!("alert-account-{}", id.as_str().unwrap()).leak()
+    };
+    assert!(harness.visual.debug_bounds(link(unlisted)).is_none());
+    let show = harness.visual.debug_bounds(link(low)).unwrap();
+    harness
+        .visual
+        .simulate_click(show.center(), gpui::Modifiers::none());
+    harness.read(|pane, cx| {
+        assert_eq!(pane.selected_usage_tab(), super::Tab::Accounts);
+        let pane = accounts.read(cx);
+        assert_eq!(
+            (pane.chosen.as_str(), pane.selected_id()),
+            (devbox, Some("b"))
+        );
+    });
+    harness.finish();
+}
+
+/// From an agent's pane, Usage opens on the account, on its own machine,
+/// even before that machine has been read.
+#[gpui::test]
+fn a_pane_shows_its_account_in_usage(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::{
+        scenarios::{TwoProfileBrowser, wait_until},
+        tests::{FakeCore, FakeReply},
+    };
+    let devbox = "devbox-shown";
+    let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    snapshot["machine"] = devbox.into();
+    let setup = |core: &FakeCore| {
+        core.route(
+            "GET",
+            "/api/profile/machines",
+            FakeReply::ok(serde_json::json!({"machines": [
+                {"id": devbox, "name": "devbox", "state": "online"}
+            ]})),
+        );
+        core.route(
+            "GET",
+            &format!("/api/runtime-accounts?machine={devbox}"),
+            FakeReply::ok(&snapshot),
+        );
+    };
+    let mut app = TwoProfileBrowser::start_without_tmux("show-a", "show-b", setup, setup, cx);
+    let window = app.window;
+    let workspace = app.workspace_a.clone();
+    app.select_workspace(&workspace);
+    let accounts = window
+        .update(&mut app.vcx, |browser, window, cx| {
+            browser.show_account(devbox.into(), "b".into(), window, cx);
+            let pane = browser.quick.shown().unwrap().read(cx);
+            pane.accounts.clone().unwrap()
+        })
+        .unwrap();
+    wait_until(&mut app.vcx, window, |_, cx| {
+        let pane = accounts.read(cx);
+        pane.chosen == devbox && pane.selected_id() == Some("b")
+    });
+    drop(accounts);
+    app.close();
+}
+
+#[test]
+fn missing_optional_login_hint_uses_neutral_fallback() {
+    let desktop = snapshot();
+    let personal = desktop.account("a").unwrap();
+    assert_eq!(words::login(personal), "p•••@example.org");
+    assert_eq!(
+        words::login(desktop.account("b").unwrap()),
+        "Login not reported"
+    );
+
+    let mut blank = personal.clone();
+    blank.hint = Some("   ".into());
+    assert_eq!(words::login(&blank), "Login not reported");
+}
+
+const CLI_STRATEGIES_FIXTURE: &str = include_str!(
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/d2/runtime-account-strategies.json"
+);
+
+const CLI_AGENT_REQUESTS_FIXTURE: &str = include_str!(
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/d2/runtime-account-strategy-requests.json"
+);
+
+const CLI_STRATEGY_REQUESTS_FIXTURE: &str = include_str!(
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/d2/runtime-account-cli-strategy-requests.json"
+);
+
+fn has_strategy_write(requests: &[crate::desktop::tests::RecordedRequest]) -> bool {
+    requests
+        .iter()
+        .any(|r| matches!(r.method.as_str(), "PUT" | "DELETE"))
+}
+
+/// Strategy wording: agent origins (with no origin claim when missing or
+/// unknown), CLI rows (action, target/model, conditions, grace, unavailability,
+/// offline read-only, never a "default" label), and CLI refusals including
+/// same-source `switch_cli` not blaming the model and 5xx unconfirmed outcomes.
+#[test]
+fn per_cli_strategy_words_cover_origins_cli_lines_and_refusals() {
+    use agent_interface_roster::profiles::{
+        Error,
+        runtime_accounts::{Failure, Refusal, Strategies, Strategy, StrategyOrigin},
+    };
+    let mut page: Strategies = serde_json::from_str(CLI_STRATEGIES_FIXTURE).unwrap();
+    let agent_lines: Vec<_> = page.strategies.iter().map(words::strategy_line).collect();
+    assert_eq!(
+        agent_lines,
+        [
+            "If its account gives out: only tells you · default",
+            "Moves to Claude Code · Personal (opus) at 90% used or when nothing is left · set for this agent · saving its work to move now",
+            "Moves to Team when nothing is left · from CLI setting · can’t move there now: it is signed out · its last automatic action failed",
+        ]
+    );
+    // Missing or unknown origin makes no origin claim.
+    page.strategies[0].origin = Some(StrategyOrigin::Unknown);
+    assert_eq!(
+        words::strategy_line(&page.strategies[0]),
+        "If its account gives out: only tells you"
+    );
+    page.strategies[0].origin = None;
+    assert_eq!(
+        words::strategy_line(&page.strategies[0]),
+        "If its account gives out: only tells you"
+    );
+
+    let cli = page.cli_strategies.as_ref().unwrap();
+    let cli_lines: Vec<_> = cli.iter().map(words::cli_strategy_line).collect();
+    assert_eq!(
+        cli_lines,
+        [
+            "Moves to Team when nothing is left · 5 minutes to save work first · can’t move there now: it is signed out",
+            "If an account gives out: only tells you",
+        ]
+    );
+    assert!(!cli_lines[1].to_ascii_lowercase().contains("default"));
+    let mut zero_grace = cli[0].clone();
+    zero_grace.grace_seconds = 0;
+    zero_grace.target_unavailable = None;
+    assert_eq!(
+        words::cli_strategy_line(&zero_grace),
+        "Moves to Team when nothing is left · no time to save work first"
+    );
+    assert_eq!(
+        words::cli_offline_readonly("devbox"),
+        "Read-only while devbox is offline."
+    );
+
+    let cli_reqs: serde_json::Value = serde_json::from_str(CLI_STRATEGY_REQUESTS_FIXTURE).unwrap();
+    let refused_for = |case: &str, source: &str, asked: Strategy| {
+        let refusal: Refusal =
+            serde_json::from_value(cli_reqs[case]["reply"]["detail"].clone()).unwrap();
+        words::cli_strategy_refusal(Failure::Refused(Box::new(refusal)), source, &asked)
+    };
+    let notify = Strategy::NotifyOnly;
+    assert_eq!(
+        refused_for("stale_revision", "codex", notify.clone()),
+        "Codex’s strategy changed since it was shown, so nothing was saved. Showing it as it is now."
+    );
+    assert_eq!(
+        refused_for("grace_out_of_range", "codex", notify.clone()),
+        "The time Codex gets to save its work must be from 0 to 900 seconds. Nothing was saved."
+    );
+    assert_eq!(
+        refused_for("used_pct_out_of_range", "codex", notify.clone()),
+        "The percentage used must be from 1 to 100. Nothing was saved."
+    );
+    assert_eq!(
+        refused_for("runtime_unsupported_opencode", "opencode", notify.clone()),
+        "OpenCode has no quota readings for automatic strategies."
+    );
+    // Same-source switch_cli must not falsely blame the model.
+    let same_source = Strategy::SwitchCli {
+        runtime: "claude".into(),
+        model: "opus".into(),
+        target_account_id: "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4".into(),
+    };
+    let same_source_msg = refused_for("same_source_switch_cli", "claude", same_source);
+    assert!(!same_source_msg.contains("model opus"), "{same_source_msg}");
+    assert!(
+        same_source_msg.contains("Personal, Default"),
+        "{same_source_msg}"
+    );
+    assert_eq!(
+        words::cli_strategy_refusal(Failure::Connection(Error::Refused(500)), "codex", &notify),
+        "Whether that change was made isn't known yet. Showing what Agent Interface Core holds now."
+    );
+}
+
+/// Agent override rules vs legacy Core fallback, plus top-level
+/// `migration_notices`:
+/// - `cli_strategies` present (even `[]`): "Only tell me" PUTs `notify_only`
+///   (no triggers/grace) even when effective strategy is already `notify_only`
+///   from `cli` or `default`; same choice is a no-op only when `origin` is
+///   `agent`; `Plan::Clear` DELETEs only when `origin` is `agent` and shows
+///   Core's returned effective row.
+/// - `cli_strategies` absent (older Core): preserves legacy DELETE and no-op.
+#[gpui::test]
+fn agent_override_semantics_legacy_fallback_and_migration_notices(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use super::Plan;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::{Strategy, StrategyOrigin};
+    use serde_json::{Value, json};
+    const ROUTE: &str = "/api/runtime-accounts/strategies";
+    const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    const BUILDER: &str = "019a7b201f007a528b136c4d2e9f0a18";
+
+    let mut page: Value = serde_json::from_str(CLI_STRATEGIES_FIXTURE).unwrap();
+    // Guide inherits notify_only from CLI; identical choice must still PUT.
+    page["strategies"][0]["origin"] = "cli".into();
+    let reqs: Value = serde_json::from_str(CLI_AGENT_REQUESTS_FIXTURE).unwrap();
+
+    let mut harness = BoundViewHarness::open(
+        "cli-overrides",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", ROUTE, FakeReply::ok(&page)),
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.list.len() == 3);
+    harness.draw();
+
+    // Plan::Clear is guarded when origin is not `agent`.
+    let before = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.plan(GUIDE, Plan::Clear, cx)));
+    assert!(harness.read(|_, cx| accounts.read(cx).strategies.saving.is_none()));
+    assert!(!has_strategy_write(&harness.core.requests()[before..]));
+
+    // Identical inherited notify_only PUTs save_defaults (no triggers/grace).
+    let save_defaults = &reqs["save_defaults"];
+    let mut after_put = page.clone();
+    after_put["revision"] = save_defaults["reply"]["revision"].clone();
+    after_put["strategies"][0] = save_defaults["reply"].clone();
+    after_put["strategies"][0]["origin"] = "agent".into();
+    after_put["migration_notices"] = json!(["guide now uses notify only. Pending stop canceled."]);
+    let put_path = save_defaults["path"].as_str().unwrap();
+    harness.core.route("GET", ROUTE, FakeReply::ok(&after_put));
+    harness
+        .core
+        .route("PUT", put_path, FakeReply::ok(&save_defaults["reply"]));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.plan(GUIDE, Plan::Kind(Strategy::NotifyOnly), cx)
+        })
+    });
+    let req = harness.drive_until_request(since, "PUT", put_path);
+    assert_eq!(req.json(), save_defaults["request"]);
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none()
+            && !pane.strategies.settling
+            && pane.strategies.revision == 5
+    });
+    harness.draw();
+    assert!(
+        harness
+            .visual
+            .debug_bounds("accounts-strategy-migration-notice-0")
+            .is_some()
+    );
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert_eq!(
+            pane.strategy(GUIDE).unwrap().origin,
+            Some(StrategyOrigin::Agent)
+        );
+        assert_eq!(
+            pane.strategies.migration_notices,
+            ["guide now uses notify only. Pending stop canceled."]
+        );
+    });
+
+    // Now origin is `agent` + notify_only: clicking NotifyOnly again is a no-op.
+    let before = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.plan(GUIDE, Plan::Kind(Strategy::NotifyOnly), cx)
+        })
+    });
+    assert!(harness.read(|_, cx| accounts.read(cx).strategies.saving.is_none()));
+    assert!(!has_strategy_write(&harness.core.requests()[before..]));
+
+    // Plan::Clear sends DELETE and shows Core's returned inherited CLI row.
+    let mut cleared_reply = page["strategies"][2].clone();
+    cleared_reply["revision"] = json!(6);
+    cleared_reply["agent"] = "guide".into();
+    cleared_reply["registration_id"] = GUIDE.into();
+    cleared_reply["origin"] = "cli".into();
+    let mut after_clear = after_put.clone();
+    after_clear["revision"] = json!(6);
+    after_clear["strategies"][0] = cleared_reply.clone();
+    after_clear["cli_strategies"] = json!([]);
+    let del_path = "/api/agents/guide/account-strategy?expected_revision=5";
+    harness
+        .core
+        .route("GET", ROUTE, FakeReply::ok(&after_clear));
+    harness
+        .core
+        .route("DELETE", del_path, FakeReply::ok(&cleared_reply));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.plan(GUIDE, Plan::Clear, cx)));
+    let req = harness.drive_until_request(since, "DELETE", del_path);
+    assert!(req.body.is_empty());
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none()
+            && !pane.strategies.settling
+            && pane.strategies.revision == 6
+    });
+    harness.draw();
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        let guide = pane.strategy(GUIDE).unwrap();
+        assert_eq!(guide.origin, Some(StrategyOrigin::Cli));
+        assert!(matches!(guide.strategy, Strategy::SwitchAccount { .. }));
+        // Empty `cli_strategies: []` still signals per-CLI strategy support.
+        assert!(pane.strategies.cli_supported);
+    });
+
+    // Empty `cli_strategies: []` still PUTs notify_only (not DELETE).
+    let mut put_empty_reply = save_defaults["reply"].clone();
+    put_empty_reply["revision"] = json!(7);
+    let mut after_empty_put = after_clear.clone();
+    after_empty_put["revision"] = json!(7);
+    after_empty_put["strategies"][0] = put_empty_reply.clone();
+    harness
+        .core
+        .route("GET", ROUTE, FakeReply::ok(&after_empty_put));
+    harness
+        .core
+        .route("PUT", put_path, FakeReply::ok(&put_empty_reply));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.plan(GUIDE, Plan::Kind(Strategy::NotifyOnly), cx)
+        })
+    });
+    let req = harness.drive_until_request(since, "PUT", put_path);
+    assert_eq!(
+        req.json(),
+        json!({"strategy": {"kind": "notify_only"}, "expected_revision": 6})
+    );
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none()
+            && !pane.strategies.settling
+            && pane.strategies.revision == 7
+    });
+
+    // Legacy Core (`cli_strategies` field absent): Plan::Clear is guarded,
+    // and NotifyOnly on a non-notify agent sends DELETE.
+    let mut legacy: Value = serde_json::from_str(STRATEGIES).unwrap();
+    legacy["revision"] = json!(8);
+    harness.core.route("GET", ROUTE, FakeReply::ok(&legacy));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.revision == 8 && !pane.strategies.cli_supported
+    });
+    harness.draw();
+    let legacy_del = "/api/agents/builder/account-strategy?expected_revision=8";
+    let mut legacy_cleared = legacy["strategies"][0].clone();
+    legacy_cleared["revision"] = json!(9);
+    legacy_cleared["agent"] = "builder".into();
+    legacy_cleared["registration_id"] = BUILDER.into();
+    harness
+        .core
+        .route("DELETE", legacy_del, FakeReply::ok(&legacy_cleared));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.plan(BUILDER, Plan::Clear, cx);
+            assert!(pane.strategies.saving.is_none());
+            pane.plan(GUIDE, Plan::Kind(Strategy::NotifyOnly), cx);
+            assert!(pane.strategies.saving.is_none());
+            pane.plan(BUILDER, Plan::Kind(Strategy::NotifyOnly), cx);
+        })
+    });
+    let req = harness.drive_until_request(since, "DELETE", legacy_del);
+    assert!(req.body.is_empty());
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none() && !pane.strategies.settling
+    });
+    harness.finish();
+}
+
+/// Per-CLI strategy rows render independently of agents/pools/offline state,
+/// enforce `(machine_id, source_runtime)` pair isolation, display and guard
+/// switch eligibility strictly, and quietly close menus/model fields when a
+/// row vanishes or loses a current managed snapshot.
+#[gpui::test]
+fn cli_strategy_eligibility_pair_isolation_offline_and_disappearance(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use super::{Plan, StrategyTarget};
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::{Strategy, ValidTarget};
+    use serde_json::json;
+    const ROUTE: &str = "/api/runtime-accounts/strategies";
+    let local = "machine-cli-rows";
+    let peer = "peer-offline";
+
+    let machines = json!({"machines": [
+        {"id": local, "name": "macbook", "home": true, "state": "online"},
+        {"id": peer, "name": "devbox", "home": false, "state": "offline"},
+    ]});
+    let targets = json!([
+        {"runtime": "claude", "account_id": "acc-c", "label": "Personal", "models": ["opus"]},
+        {"runtime": "codex", "account_id": "acc-x", "label": "Default", "models": ["gpt-example"]},
+    ]);
+    // Local snapshot has 0 agents, managed claude, unmanaged codex, managed opencode,
+    // and NO pool for antigravity.
+    let local_snapshot = json!({
+        "schema_version": 1,
+        "machine": local,
+        "machine_name": "macbook",
+        "revision": 10,
+        "config_revision": 2,
+        "runtimes": [
+            {
+                "runtime": "claude",
+                "capabilities": {"managed": true, "managed_modes": ["sandboxed"]},
+                "items": []
+            },
+            {
+                "runtime": "codex",
+                "capabilities": {"managed": false, "managed_modes": []},
+                "items": []
+            },
+            {
+                "runtime": "opencode",
+                "capabilities": {"managed": true, "managed_modes": ["unsandboxed"]},
+                "items": []
+            }
+        ],
+        "agents": []
+    });
+    let cli_row = |machine: &str, runtime: &str| {
+        json!({
+            "machine_id": machine,
+            "source_runtime": runtime,
+            "strategy": {"kind": "notify_only"},
+            "trigger": {"used_pct": null, "exhausted": false, "expired_login": false},
+            "grace_seconds": 300,
+            "target": null,
+            "target_unavailable": null,
+            "valid_targets": targets
+        })
+    };
+    let page = json!({
+        "revision": 4,
+        "strategies": [],
+        "cli_strategies": [
+            cli_row(local, "claude"),
+            cli_row(local, "codex"),
+            cli_row(local, "opencode"),
+            cli_row(local, "antigravity"),
+            cli_row(peer, "claude"),
+        ],
+        "migration_notices": []
+    });
+
+    let mut harness = BoundViewHarness::open(
+        "cli-rows",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", "/api/profile/machines", FakeReply::ok(&machines));
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={local}"),
+                FakeReply::ok(&local_snapshot),
+            );
+            core.route("GET", ROUTE, FakeReply::ok(&page));
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.cli_list.len() == 5
+            && pane.held_of(local).snapshot.is_some()
+            && pane.machines.list.len() == 2
+    });
+    harness.draw();
+    for selector in [
+        "cli-strategy-machine-cli-rows-claude",
+        "cli-strategy-machine-cli-rows-codex",
+        "cli-strategy-machine-cli-rows-opencode",
+        "cli-strategy-machine-cli-rows-antigravity",
+        "cli-strategy-peer-offline-claude",
+    ] {
+        assert!(
+            harness.visual.debug_bounds(selector).is_some(),
+            "{selector}"
+        );
+    }
+
+    // Menu display check on managed claude: notify, clear, same-source account,
+    // other-CLI model + other-model entry, and NEVER Stop and wait.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.planning = Some(StrategyTarget::Cli {
+                machine_id: local.into(),
+                source_runtime: "claude".into(),
+            });
+            cx.notify();
+        })
+    });
+    harness.draw();
+    assert!(harness.visual.debug_bounds("strategy-notify").is_some());
+    assert!(harness.visual.debug_bounds("strategy-clear").is_some());
+    assert!(
+        harness
+            .visual
+            .debug_bounds("strategy-account-acc-c")
+            .is_some()
+    );
+    assert!(
+        harness
+            .visual
+            .debug_bounds("strategy-cli-acc-x-gpt-example")
+            .is_some()
+    );
+    assert!(
+        harness
+            .visual
+            .debug_bounds("strategy-model-acc-x")
+            .is_some()
+    );
+    assert!(harness.visual.debug_bounds("strategy-stop").is_none());
+
+    // Menu display check on unmanaged codex WITH valid_targets: notify and clear
+    // only, zero switch choices and no Stop and wait.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.planning = Some(StrategyTarget::Cli {
+                machine_id: local.into(),
+                source_runtime: "codex".into(),
+            });
+            cx.notify();
+        })
+    });
+    harness.draw();
+    assert!(harness.visual.debug_bounds("strategy-notify").is_some());
+    assert!(harness.visual.debug_bounds("strategy-clear").is_some());
+    assert!(
+        harness
+            .visual
+            .debug_bounds("strategy-account-acc-x")
+            .is_none()
+    );
+    assert!(
+        harness
+            .visual
+            .debug_bounds("strategy-cli-acc-c-opus")
+            .is_none()
+    );
+    assert!(
+        harness
+            .visual
+            .debug_bounds("strategy-model-acc-c")
+            .is_none()
+    );
+    assert!(harness.visual.debug_bounds("strategy-stop").is_none());
+
+    let codex_target: ValidTarget = serde_json::from_value(targets[1].clone()).unwrap();
+    let claude_target: ValidTarget = serde_json::from_value(targets[0].clone()).unwrap();
+    let since = harness.core.requests().len();
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            assert!(pane.cli_plannable(local, "claude"));
+            assert!(pane.cli_switchable(local, "claude"));
+            assert!(!pane.cli_plannable(peer, "claude"));
+            assert!(!pane.cli_switchable(peer, "claude"));
+            assert!(!pane.cli_switchable(local, "codex"));
+            assert!(!pane.cli_switchable(local, "opencode"));
+            assert!(!pane.cli_switchable(local, "antigravity"));
+
+            // Guarded disallowed actions send nothing and open no model field.
+            let switch_to_claude = Strategy::SwitchAccount {
+                target_account_id: "acc-c".into(),
+            };
+            let switch_to_codex_cli = Strategy::SwitchCli {
+                runtime: "codex".into(),
+                model: "gpt-example".into(),
+                target_account_id: "acc-x".into(),
+            };
+            let same_source_cli = Strategy::SwitchCli {
+                runtime: "claude".into(),
+                model: "opus".into(),
+                target_account_id: "acc-c".into(),
+            };
+            pane.plan_cli(local, "claude", Plan::Kind(Strategy::StopAndWait), cx);
+            pane.plan_cli(local, "claude", Plan::Kind(same_source_cli), cx);
+            pane.plan_cli(local, "codex", Plan::Kind(switch_to_claude), cx);
+            pane.plan_cli(
+                local,
+                "opencode",
+                Plan::Kind(switch_to_codex_cli.clone()),
+                cx,
+            );
+            pane.plan_cli(local, "antigravity", Plan::Kind(switch_to_codex_cli), cx);
+            pane.plan_cli(peer, "claude", Plan::Clear, cx);
+            pane.name_cli_model(local, "codex", &claude_target, "", window, cx);
+            pane.name_cli_model(local, "opencode", &codex_target, "", window, cx);
+            pane.name_cli_model(local, "claude", &claude_target, "", window, cx);
+            assert!(pane.strategies.saving.is_none());
+            assert!(pane.modelling.is_none());
+        })
+    });
+    assert!(!has_strategy_write(&harness.core.requests()[since..]));
+
+    // Vanished row on GET closes open menu and model field quietly (no notice).
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.name_cli_model(local, "claude", &codex_target, "", window, cx);
+            pane.planning = Some(StrategyTarget::Cli {
+                machine_id: local.into(),
+                source_runtime: "antigravity".into(),
+            });
+            assert!(pane.modelling.is_some() && pane.planning.is_some());
+        })
+    });
+    let mut vanished = page.clone();
+    vanished["revision"] = json!(5);
+    vanished["cli_strategies"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| {
+            !(row["machine_id"] == local
+                && matches!(
+                    row["source_runtime"].as_str(),
+                    Some("claude" | "antigravity")
+                ))
+        });
+    harness.core.route("GET", ROUTE, FakeReply::ok(&vanished));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.revision == 5);
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.planning.is_none());
+        assert!(pane.modelling.is_none());
+        assert!(pane.notice.is_none());
+    });
+
+    // DELETE on unmanaged codex replies notify_only, then next GET drops it.
+    let del_path = format!("/api/runtime-accounts/strategies/{local}/codex?expected_revision=5");
+    let mut del_reply = cli_row(local, "codex");
+    del_reply["revision"] = json!(6);
+    let mut after_drop = page.clone();
+    after_drop["revision"] = json!(6);
+    after_drop["cli_strategies"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| !(row["machine_id"] == local && row["source_runtime"] == "codex"));
+    harness
+        .core
+        .route("DELETE", &del_path, FakeReply::ok(&del_reply));
+    harness.core.route("GET", ROUTE, FakeReply::ok(&after_drop));
+    harness.draw();
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.plan_cli(local, "codex", Plan::Clear, cx)
+        })
+    });
+    let req = harness.drive_until_request(since, "DELETE", &del_path);
+    assert!(req.body.is_empty());
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none()
+            && !pane.strategies.settling
+            && pane.cli_strategy(local, "codex").is_none()
+            && pane.cli_strategy(local, "claude").is_some()
+    });
+
+    // Fixture Claude row has saved Team (...b2c8, signed out, NOT in valid_targets):
+    // WHEN/time controls must be suppressed and trigger/grace edits guarded so no
+    // stale PUT is sent, while notify_only, clear, and valid replacements stay open.
+    let mut unlisted_page: serde_json::Value =
+        serde_json::from_str(CLI_STRATEGIES_FIXTURE).unwrap();
+    unlisted_page["revision"] = json!(7);
+    for entry in unlisted_page["strategies"].as_array_mut().unwrap() {
+        entry["machine_id"] = local.into();
+    }
+    for entry in unlisted_page["cli_strategies"].as_array_mut().unwrap() {
+        entry["machine_id"] = local.into();
+    }
+    harness
+        .core
+        .route("GET", ROUTE, FakeReply::ok(&unlisted_page));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.revision == 7);
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.planning = Some(StrategyTarget::Cli {
+                machine_id: local.into(),
+                source_runtime: "claude".into(),
+            });
+            cx.notify();
+        })
+    });
+    harness.draw();
+    assert!(harness.visual.debug_bounds("strategy-notify").is_some());
+    assert!(harness.visual.debug_bounds("strategy-clear").is_some());
+    assert!(
+        harness
+            .visual
+            .debug_bounds("strategy-account-019b1c2d3e4f7a5b8c6d7e8f90a1b2c4")
+            .is_some()
+    );
+    assert!(
+        harness
+            .visual
+            .debug_bounds("strategy-cli-019b1c2d3e4f7a5b8c6d7e8f90a1b2c5-gpt-example")
+            .is_some()
+    );
+    assert!(
+        harness
+            .visual
+            .debug_bounds("strategy-model-019b1c2d3e4f7a5b8c6d7e8f90a1b2c5")
+            .is_some()
+    );
+    for suppressed in [
+        "strategy-used-80",
+        "strategy-exhausted",
+        "strategy-expired-login",
+        "strategy-grace-0",
+        "strategy-grace-300",
+    ] {
+        assert!(
+            harness.visual.debug_bounds(suppressed).is_none(),
+            "{suppressed}"
+        );
+    }
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.plan_cli(local, "claude", Plan::Exhausted(false), cx);
+            pane.plan_cli(local, "claude", Plan::UsedPct(Some(90)), cx);
+            pane.plan_cli(local, "claude", Plan::Grace(60), cx);
+            assert!(pane.strategies.saving.is_none());
+        })
+    });
+    assert!(!has_strategy_write(&harness.core.requests()[since..]));
+
+    // Choosing a valid listed replacement target on that same row still saves.
+    let put_claude = format!("/api/runtime-accounts/strategies/{local}/claude");
+    let mut replaced_reply = unlisted_page["cli_strategies"][0].clone();
+    replaced_reply["revision"] = json!(8);
+    replaced_reply["strategy"] = json!({
+        "kind": "switch_account",
+        "target_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4"
+    });
+    let mut after_replace = unlisted_page.clone();
+    after_replace["revision"] = json!(8);
+    after_replace["cli_strategies"][0] = replaced_reply.clone();
+    harness
+        .core
+        .route("PUT", &put_claude, FakeReply::ok(&replaced_reply));
+    harness
+        .core
+        .route("GET", ROUTE, FakeReply::ok(&after_replace));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.plan_cli(
+                local,
+                "claude",
+                Plan::Kind(Strategy::SwitchAccount {
+                    target_account_id: "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4".into(),
+                }),
+                cx,
+            )
+        })
+    });
+    let req = harness.drive_until_request(since, "PUT", &put_claude);
+    assert_eq!(req.json()["expected_revision"], json!(7));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none()
+            && !pane.strategies.settling
+            && pane.strategies.revision == 8
+    });
+
+    // Failed local snapshot read retains the old snapshot but disables switching
+    // and closes any open CLI model field.
+    let fixture_codex: ValidTarget =
+        serde_json::from_value(unlisted_page["cli_strategies"][0]["valid_targets"][1].clone())
+            .unwrap();
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.name_cli_model(local, "claude", &fixture_codex, "", window, cx);
+            assert!(pane.modelling.is_some());
+        })
+    });
+    harness.core.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={local}"),
+        FakeReply::raw(500, ""),
+    );
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(local.into(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).held_of(local).error.is_some());
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.held_of(local).snapshot.is_some());
+        assert!(!pane.cli_switchable(local, "claude"));
+        assert!(pane.modelling.is_none());
+    });
+
+    // Removing a peer from `/api/profile/machines` while stale strategies still
+    // hold its pair must close an open CLI menu and model field, clear
+    // `menu_open()`, and block CLI writes (even though `offline(peer)` is false).
+    let mut peer_snapshot = local_snapshot.clone();
+    peer_snapshot["machine"] = peer.into();
+    let peer_online = json!({"machines": [
+        {"id": local, "name": "macbook", "home": true, "state": "online"},
+        {"id": peer, "name": "devbox", "home": false, "state": "online"},
+    ]});
+    let peer_removed = json!({"machines": [
+        {"id": local, "name": "macbook", "home": true, "state": "online"},
+    ]});
+    let mut peer_strategies = page.clone();
+    peer_strategies["revision"] = json!(9);
+    harness.core.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={peer}"),
+        FakeReply::ok(&peer_snapshot),
+    );
+    harness
+        .core
+        .route("GET", ROUTE, FakeReply::ok(&peer_strategies));
+    harness
+        .core
+        .route("GET", "/api/profile/machines", FakeReply::ok(&peer_online));
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.read_machines(cx);
+            pane.read_strategies(cx);
+        })
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.revision == 9 && pane.cli_switchable(peer, "claude")
+    });
+
+    // 1. Open CLI menu on peer, then remove peer from machines only.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.planning = Some(StrategyTarget::Cli {
+                machine_id: peer.into(),
+                source_runtime: "claude".into(),
+            });
+            assert!(pane.menu_open());
+            cx.notify();
+        })
+    });
+    harness
+        .core
+        .route("GET", "/api/profile/machines", FakeReply::ok(&peer_removed));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).machines.list.len() == 1);
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            assert!(pane.cli_strategy(peer, "claude").is_some());
+            assert!(!pane.menu_open());
+            assert!(pane.planning.is_none());
+            assert!(!pane.cli_plannable(peer, "claude"));
+            assert!(!pane.cli_switchable(peer, "claude"));
+            pane.plan_cli(peer, "claude", Plan::Clear, cx);
+            pane.plan_cli(peer, "claude", Plan::Kind(Strategy::NotifyOnly), cx);
+            assert!(pane.strategies.saving.is_none());
+        })
+    });
+    assert!(!has_strategy_write(&harness.core.requests()[since..]));
+
+    // 2. Bring peer back online, open CLI model field, then remove peer again.
+    harness
+        .core
+        .route("GET", "/api/profile/machines", FakeReply::ok(&peer_online));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).cli_switchable(peer, "claude"));
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.name_cli_model(peer, "claude", &codex_target, "", window, cx);
+            assert!(pane.modelling.is_some());
+        })
+    });
+    harness
+        .core
+        .route("GET", "/api/profile/machines", FakeReply::ok(&peer_removed));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).machines.list.len() == 1);
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.cli_strategy(peer, "claude").is_some());
+        assert!(pane.modelling.is_none());
+        assert!(!pane.menu_open());
+        assert!(!pane.cli_plannable(peer, "claude"));
+        assert!(!pane.cli_switchable(peer, "claude"));
+    });
+    harness.finish();
+}
+
+/// Shared revision races between agent and CLI editors, `account.cli_strategy`
+/// invalidation discarding stale in-flight reads without patching, unknown 5xx
+/// outcomes, and failed GET blocking stale edits until Retry succeeds.
+#[gpui::test]
+fn shared_revision_races_cli_invalidation_and_unknown_outcomes(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use super::{Plan, StrategyTarget};
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::{
+        CliStrategyChanged, Strategies, Strategy, ValidTarget,
+    };
+    use serde_json::{Value, json};
+    const ROUTE: &str = "/api/runtime-accounts/strategies";
+    const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    let local = "machine-cli-races";
+
+    let mut page: Value = serde_json::from_str(CLI_STRATEGIES_FIXTURE).unwrap();
+    for entry in page["strategies"].as_array_mut().unwrap() {
+        entry["machine_id"] = local.into();
+    }
+    for entry in page["cli_strategies"].as_array_mut().unwrap() {
+        entry["machine_id"] = local.into();
+    }
+    let snapshot = json!({
+        "schema_version": 1,
+        "machine": local,
+        "machine_name": "macbook",
+        "revision": 10,
+        "config_revision": 2,
+        "runtimes": [
+            {
+                "runtime": "claude",
+                "capabilities": {"managed": true, "managed_modes": ["sandboxed"]},
+                "items": []
+            },
+            {
+                "runtime": "codex",
+                "capabilities": {"managed": true, "managed_modes": ["sandboxed"]},
+                "items": []
+            }
+        ],
+        "agents": []
+    });
+    let mut harness = BoundViewHarness::open(
+        "cli-races",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={local}"),
+                FakeReply::ok(&snapshot),
+            );
+            core.route("GET", ROUTE, FakeReply::ok(&page));
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.revision == 4
+            && pane.strategies.cli_list.len() == 2
+            && pane.held_of(local).snapshot.is_some()
+    });
+    harness.draw();
+
+    // Open CLI model field at drawn=4, let a poll move revision to 6, then save:
+    // PUT carries expected_revision=4; competing agent edit while CLI saves is
+    // rejected; 409 stale_revision decodes CLI current shape and rereads whole.
+    let claude_target: ValidTarget =
+        serde_json::from_value(page["cli_strategies"][1]["valid_targets"][0].clone()).unwrap();
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.name_cli_model(local, "codex", &claude_target, "", window, cx);
+            assert!(pane.modelling.is_some());
+        })
+    });
+    let mut rev6 = page.clone();
+    rev6["revision"] = json!(6);
+    harness.core.route("GET", ROUTE, FakeReply::ok(&rev6));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.revision == 6);
+    harness.draw();
+
+    let cli_reqs: Value = serde_json::from_str(CLI_STRATEGY_REQUESTS_FIXTURE).unwrap();
+    let mut stale_reply = cli_reqs["stale_revision"]["reply"].clone();
+    stale_reply["detail"]["current"]["machine_id"] = local.into();
+    let mut rev7 = rev6.clone();
+    rev7["revision"] = json!(7);
+    let put_codex = format!("/api/runtime-accounts/strategies/{local}/codex");
+    harness
+        .core
+        .route("PUT", &put_codex, FakeReply::json(409, &stale_reply));
+    harness.core.route("GET", ROUTE, FakeReply::ok(&rev7));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            assert_eq!(pane.strategies.drawn, 6);
+            pane.finish_model("opus".into(), cx);
+            // Competing agent edit while CLI save is in flight is rejected.
+            pane.plan(GUIDE, Plan::Kind(Strategy::NotifyOnly), cx);
+            assert_eq!(
+                pane.strategies.saving,
+                Some(StrategyTarget::Cli {
+                    machine_id: local.into(),
+                    source_runtime: "codex".into(),
+                })
+            );
+            assert!(!pane.plannable(GUIDE));
+            assert!(!pane.cli_plannable(local, "codex"));
+        })
+    });
+    let req = harness.drive_until_request(since, "PUT", &put_codex);
+    assert_eq!(req.json()["expected_revision"], json!(4));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none()
+            && !pane.strategies.settling
+            && pane.strategies.revision == 7
+    });
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|r| r.path.contains("/api/agents/guide/account-strategy"))
+    );
+    assert!(harness.read(|_, cx| {
+        accounts
+            .read(cx)
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Codex’s strategy changed"))
+    }));
+
+    // account.cli_strategy invalidation during an in-flight read discards the
+    // stale read without patching cli_list and blocks both editors until fresh.
+    let mut rev8 = rev7.clone();
+    rev8["revision"] = json!(8);
+    rev8["cli_strategies"][1]["strategy"] = json!({
+        "kind": "switch_account",
+        "target_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5"
+    });
+    harness.core.route("GET", ROUTE, FakeReply::ok(&rev8));
+    let stale_page: Strategies = serde_json::from_value(rev6).unwrap();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.strategies.reading = true;
+            pane.take_cli_strategy_changed(
+                CliStrategyChanged {
+                    machine_id: local.into(),
+                    source_runtime: "codex".into(),
+                    revision: 8,
+                },
+                cx,
+            );
+            assert!(pane.strategies.settling);
+            assert!(pane.strategies.stale);
+            assert!(!pane.plannable(GUIDE));
+            assert!(!pane.cli_plannable(local, "codex"));
+            // Stale read arriving after invalidation is discarded and queues fresh read.
+            pane.take_strategies(Ok(stale_page), cx);
+            assert_eq!(pane.strategies.revision, 7);
+            assert!(pane.strategies.settling);
+            assert_eq!(
+                pane.cli_strategy(local, "codex").unwrap().strategy,
+                Strategy::NotifyOnly
+            );
+        })
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.strategies.settling && pane.strategies.revision == 8
+    });
+    harness.draw();
+
+    // Unknown 5xx outcome on CLI write shows unconfirmed notice and rereads.
+    let del_codex = format!("/api/runtime-accounts/strategies/{local}/codex?expected_revision=8");
+    harness
+        .core
+        .route("DELETE", &del_codex, FakeReply::raw(500, ""));
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.plan_cli(local, "codex", Plan::Clear, cx)
+        })
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none() && !pane.strategies.settling && pane.notice.is_some()
+    });
+    assert!(harness.read(|_, cx| {
+        accounts
+            .read(cx)
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("isn't known yet"))
+    }));
+
+    // Failed GET drops stale rows/notices, blocks edits, and Retry recovers.
+    harness.core.route("GET", ROUTE, FakeReply::raw(500, ""));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.unread);
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.strategies.list.is_empty());
+        assert!(pane.strategies.cli_list.is_empty());
+        assert!(!pane.plannable(GUIDE));
+        assert!(!pane.cli_plannable(local, "codex"));
+    });
+    harness.core.route("GET", ROUTE, FakeReply::ok(&rev8));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.strategies.unread && pane.strategies.revision == 8
+    });
+
+    // Outstanding read, event off-tab, reopen Agents BEFORE old read answers:
+    // old answer is discarded and both editors stay blocked until the second
+    // (post-event) read completes.
+    let mut rev9 = rev8.clone();
+    rev9["revision"] = json!(9);
+    rev9["cli_strategies"][1]["strategy"] = json!({"kind": "notify_only"});
+    harness.core.route("GET", ROUTE, FakeReply::ok(&rev9));
+    let old_read: Strategies = serde_json::from_value(rev7).unwrap();
+    harness.update(|pane, _, cx| {
+        accounts.update(cx, |accounts, _| accounts.strategies.reading = true);
+        pane.show_usage_tab(super::Tab::Accounts, cx);
+        accounts.update(cx, |accounts, cx| {
+            accounts.take_cli_strategy_changed(
+                CliStrategyChanged {
+                    machine_id: local.into(),
+                    source_runtime: "codex".into(),
+                    revision: 9,
+                },
+                cx,
+            );
+            assert!(accounts.strategies.settling);
+            assert!(accounts.strategies.stale);
+            assert!(!accounts.strategies.again);
+        });
+        pane.show_usage_tab(super::Tab::Agents, cx);
+        accounts.update(cx, |accounts, cx| {
+            assert!(accounts.strategies.again);
+            assert!(!accounts.plannable(GUIDE));
+            assert!(!accounts.cli_plannable(local, "codex"));
+            // Pre-event read answers after returning: discarded, second read queued.
+            accounts.take_strategies(Ok(old_read), cx);
+            assert_eq!(accounts.strategies.revision, 8);
+            assert!(accounts.strategies.settling);
+            assert!(!accounts.plannable(GUIDE));
+            assert!(!accounts.cli_plannable(local, "codex"));
+        });
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.strategies.settling && pane.strategies.revision == 9
+    });
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.plannable(GUIDE));
+        assert!(pane.cli_plannable(local, "codex"));
+        assert_eq!(
+            pane.cli_strategy(local, "codex").unwrap().strategy,
+            Strategy::NotifyOnly
+        );
+    });
+
+    // Off-tab agent strategy event while a list is held also invalidates
+    // without patching, and returning to Agents unlocks after a fresh read.
+    let mut rev10 = rev9.clone();
+    rev10["revision"] = json!(10);
+    harness.core.route("GET", ROUTE, FakeReply::ok(&rev10));
+    let agent_saved = agent_interface_roster::profiles::runtime_accounts::Saved {
+        revision: 10,
+        entry: serde_json::from_value(rev10["strategies"][1].clone()).unwrap(),
+    };
+    harness.update(|pane, _, cx| {
+        pane.show_usage_tab(super::Tab::Accounts, cx);
+        accounts.update(cx, |accounts, cx| {
+            accounts.take_strategy(agent_saved, cx);
+            assert!(accounts.strategies.settling);
+            assert!(!accounts.strategies.reading);
+            assert!(!accounts.plannable(GUIDE));
+            assert!(!accounts.cli_plannable(local, "codex"));
+        });
+        pane.show_usage_tab(super::Tab::Agents, cx);
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.strategies.settling && pane.strategies.revision == 10
+    });
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.plannable(GUIDE));
+        assert!(pane.cli_plannable(local, "codex"));
+    });
+
+    // Hidden pane (`visible = false`) with an in-flight read also invalidates
+    // on CLI event and discards the stale read after wake().
+    let mut rev11 = rev10.clone();
+    rev11["revision"] = json!(11);
+    harness.core.route("GET", ROUTE, FakeReply::ok(&rev11));
+    let old_hidden: Strategies = serde_json::from_value(rev9).unwrap();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |accounts, cx| {
+            accounts.visible.set(false);
+            accounts.strategies.reading = true;
+            accounts.take_cli_strategy_changed(
+                CliStrategyChanged {
+                    machine_id: local.into(),
+                    source_runtime: "codex".into(),
+                    revision: 11,
+                },
+                cx,
+            );
+            assert!(accounts.strategies.settling && accounts.strategies.stale);
+            accounts.visible.set(true);
+            accounts.wake(cx);
+            assert!(accounts.strategies.again);
+            accounts.take_strategies(Ok(old_hidden), cx);
+            assert_eq!(accounts.strategies.revision, 10);
+            assert!(accounts.strategies.settling);
+            assert!(!accounts.plannable(GUIDE));
+            assert!(!accounts.cli_plannable(local, "codex"));
+        })
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.strategies.settling && pane.strategies.revision == 11
+    });
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.plannable(GUIDE));
+        assert!(pane.cli_plannable(local, "codex"));
+    });
+    harness.finish();
 }

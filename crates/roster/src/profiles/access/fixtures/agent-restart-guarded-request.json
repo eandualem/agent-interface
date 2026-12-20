@@ -1,0 +1,23 @@
+{
+  "expected_restart_context": {
+    "registration_id": "019c0000000070008000000000000101",
+    "access_revision": 9,
+    "launch_id": "019c0000000070008000000000000201",
+    "runtime": "claude",
+    "mode": "unsandboxed",
+    "next_account_id": null,
+    "pending_changes": [
+      {
+        "kind": "mode"
+      },
+      {
+        "kind": "skip_prompts"
+      }
+    ],
+    "revocation_pending": false,
+    "launch_state": "running"
+  },
+  "reason": "Apply updated mode and skip-prompts settings",
+  "resume": false,
+  "start": true
+}

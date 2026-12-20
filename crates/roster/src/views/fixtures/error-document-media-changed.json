@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "The media object no longer matches the requested version.",
+    "reason": "changed"
+  }
+}

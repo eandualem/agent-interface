@@ -323,11 +323,21 @@ impl Client {
             .spawn()
             .map_err(|_| Error::Unavailable)?;
         let mut running = Running::new(child);
-        // Input is a few bytes, well within the pipe's buffer; closing stdin
-        // before reading tells the command it has all of it.
-        if let (Some(input), Some(mut stdin)) = (input, running.child.stdin.take()) {
-            let _ = stdin.write_all(input);
-        }
+        // Write stdin nonblocking alongside stdout draining so large input
+        // never deadlocks on OS pipe capacity or blocks timeout/cancel, and
+        // close stdin immediately once all bytes are written.
+        let mut remaining = input.unwrap_or_default();
+        let mut stdin = match (input, running.child.stdin.take()) {
+            (Some(input), Some(stdin)) if !input.is_empty() => {
+                let flags = rustix::fs::fcntl_getfl(&stdin).map_err(|_| Error::Unavailable)?;
+                rustix::fs::fcntl_setfl(&stdin, flags | rustix::fs::OFlags::NONBLOCK)
+                    .map_err(|_| Error::Unavailable)?;
+                Some(stdin)
+            }
+            (Some(_), Some(_)) => None,
+            (Some(_), None) => return Err(Error::Unavailable),
+            (None, _) => None,
+        };
         let mut output = running.child.stdout.take().ok_or(Error::Unavailable)?;
         let flags = rustix::fs::fcntl_getfl(&output).map_err(|_| Error::Unavailable)?;
         rustix::fs::fcntl_setfl(&output, flags | rustix::fs::OFlags::NONBLOCK)
@@ -344,6 +354,30 @@ impl Client {
             if Instant::now() >= deadline {
                 return Err(Error::TimedOut);
             }
+            let mut progressed = false;
+            if let Some(writer) = stdin.as_mut() {
+                match writer.write(&remaining[..remaining.len().min(4096)]) {
+                    Ok(0) => {
+                        stdin = None;
+                    }
+                    Ok(written) => {
+                        remaining = &remaining[written..];
+                        progressed = true;
+                        if remaining.is_empty() {
+                            stdin = None;
+                        }
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                        stdin = None;
+                    }
+                    Err(_) => return Err(Error::Unavailable),
+                }
+            }
             // Bounded nonblocking batches keep cancellation responsive even if
             // the writer never pauses. The kernel pipe supplies backpressure.
             for _ in 0..16 {
@@ -354,6 +388,7 @@ impl Client {
                 match output.read(&mut chunk) {
                     Ok(0) => {
                         eof = true;
+                        progressed = true;
                         break;
                     }
                     Ok(read) => {
@@ -361,6 +396,7 @@ impl Client {
                             return Err(Error::TooLarge);
                         }
                         bytes.extend_from_slice(&chunk[..read]);
+                        progressed = true;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -383,19 +419,25 @@ impl Client {
                         return Err(Error::CommandFailed);
                     }
                     exited = true;
+                    progressed = true;
+                    stdin = None;
                     // A completed wrapper may leave descendants holding stdout.
                     // They belong to this command, never to a provider service.
                     running.terminate_group();
                 }
             }
             if exited && eof {
-                return if live() {
-                    Ok((code, bytes))
-                } else {
-                    Err(Error::Cancelled)
-                };
+                if !live() {
+                    return Err(Error::Cancelled);
+                }
+                if code == Some(0) && !remaining.is_empty() {
+                    return Err(Error::CommandFailed);
+                }
+                return Ok((code, bytes));
             }
-            std::thread::sleep(Duration::from_millis(10));
+            if !progressed {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 }

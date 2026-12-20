@@ -64,6 +64,10 @@ impl Browser {
         if self.quick.keyed() {
             return self.close_quick(cx);
         }
+        // New profile's screens hide the panes: none closes unseen.
+        if self.profile_flow_here(cx) {
+            return;
+        }
         // A new tab or pane waiting for a choice goes before anything saved.
         if self.drop_draft(cx) {
             return;
@@ -97,6 +101,7 @@ impl Browser {
                 cx.notify();
                 return false;
             };
+            super::drafts::flush_in_background(cx);
             browser.save_edit(proposal, window, cx);
             true
         });
@@ -183,6 +188,7 @@ impl Browser {
             || self.settings.is_some()
             || self.onboarding.is_some()
             || self.draft.is_some()
+            || self.profile_flow_here(cx)
         {
             return;
         }
@@ -258,6 +264,9 @@ impl Browser {
             return;
         }
         self.quick_keys_for_command(window, cx);
+        if self.profile_flow_here(cx) {
+            return;
+        }
         if self.drop_draft(cx) {
             return;
         }
@@ -318,6 +327,7 @@ impl Browser {
                 cx.notify();
                 return false;
             };
+            super::drafts::flush_in_background(cx);
             browser.save_edit(proposal, window, cx);
             true
         });
@@ -386,14 +396,16 @@ impl Browser {
         }
     }
 
-    /// Save a layout edit that removes panes, leaving nothing half-edited
-    /// and focus on the navigation.
+    /// Save a layout edit that removes panes, leaving nothing half-edited.
+    /// The panel has the keys until the save lands, then the terminal left
+    /// selected.
     pub(super) fn save_edit(
         &mut self,
         proposal: (Document, Layout),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.terminal_to_focus = proposal.1.pane().map(|leaf| leaf.id.clone());
         self.pending_save = Some(proposal);
         self.editing = None;
         self.chooser = None;
@@ -1324,8 +1336,9 @@ impl Browser {
                         browser.save_feeds(cx);
                     }
                     Err(error) => {
-                        // A drop made during the failed save is not applied,
-                        // and a drag under way can no longer land.
+                        // Retain a drop made during the failed save until
+                        // Retry succeeds or Discard drops it; a drag under way
+                        // can no longer land.
                         browser.finish_queued_reorder(None);
                         // Retry saving sends the same feeds-only save.
                         browser.feeds_saving = feeds;
@@ -1397,6 +1410,7 @@ impl Browser {
         self.binding_report = None;
         let bind = self.bind_after_save.take();
         self.pending_save = None;
+        self.queued_reorder = None;
         if let Some(pane) = self.section_saving.take() {
             self.openings.remove(&pane);
         }
@@ -1636,7 +1650,7 @@ mod tests {
     }
 
     mod gpui_tests {
-        use agent_interface_model::Direction;
+        use agent_interface_model::{Direction, View, ViewKind};
         use agent_interface_roster::{AgentDetails, Snapshot, Swarm};
         use gpui::{TestAppContext, point, px};
 
@@ -1758,6 +1772,49 @@ mod tests {
             assert_eq!(
                 notice.as_deref(),
                 Some("Cleared the previous session record for coder.")
+            );
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn a_refused_stop_is_still_shown_after_a_workspace_switch(cx: &mut TestAppContext) {
+            let reg = "019a7b201f007a528b136c4d2e9f0a17";
+            let (harness, mut vcx) = BrowserHarness::start(
+                Some("lc-moved"),
+                true,
+                coder_snapshot("busy", Some(reg)),
+                cx,
+            );
+            let server = harness.server.as_ref().unwrap();
+            server.route(
+                "POST",
+                &format!("/api/agents/coder/stop?expected_registration_id={reg}"),
+                FakeReply::refused(409, "conflict", "A restart is under way."),
+            );
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                    browser.agent_action(&ticket, AgentAction::Stop, window, cx);
+                    // Before Core's answer is applied, another workspace is chosen.
+                    browser
+                        .layout
+                        .as_mut()
+                        .unwrap()
+                        .navigate_mut(|model| model.add_workspace("Elsewhere".into()));
+                })
+                .unwrap();
+
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            let notice = harness
+                .window
+                .read_with(&vcx, |b, _| b.save_notice.clone())
+                .unwrap();
+            assert_eq!(
+                notice.as_deref(),
+                Some("coder in lc-moved: A restart is under way.")
             );
             harness.close(&mut vcx);
         }
@@ -2155,6 +2212,59 @@ mod tests {
             harness.close(&mut vcx);
         }
 
+        /// Under New profile's screens, the workspace they hide keeps its
+        /// panes, and its pages are not drawn over them.
+        #[gpui::test]
+        fn new_profile_leaves_the_panes_it_hides_alone(cx: &mut TestAppContext) {
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-flow"), true, Snapshot::default(), cx);
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let pane = browser.layout.as_ref().unwrap().model().pane().unwrap();
+                    let (pane, view) = (pane.id.clone(), View::of(ViewKind::Connections));
+                    assert!(browser.open_view(&pane, view, window, cx));
+                })
+                .unwrap();
+            harness.wait_for_save(&mut vcx);
+            let shown = |browser: &Browser, cx: &gpui::App| {
+                let (view, _) = browser.views.values().next().unwrap();
+                view.read(cx).visibility().get()
+            };
+            harness.wait_until(&mut vcx, |browser| !browser.views.is_empty());
+            vcx.refresh().unwrap();
+            assert!(harness.window.read_with(&vcx, shown).unwrap());
+
+            let client = crate::profiles::Client::for_test(
+                "/usr/bin/false".into(),
+                harness.dir.path().to_owned(),
+                Vec::new(),
+            );
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.profile_client = Some(Ok(client));
+                    browser.open_profile_flow(String::new(), window, cx);
+                    assert!(browser.profile_flow_here(cx));
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            assert!(!harness.window.read_with(&vcx, shown).unwrap());
+            let before = harness.reload_model();
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.close_pane(window, cx);
+                    browser.close_tab(window, cx);
+                    browser.detach_focused(window, cx);
+                    assert!(!browser.saving && !browser.close_pending);
+                    assert_eq!(browser.layout.as_ref().unwrap().model(), &before);
+                })
+                .unwrap();
+            harness.close(&mut vcx);
+        }
+
         #[gpui::test]
         fn inline_workspace_rename_commits_new_name_to_store(cx: &mut TestAppContext) {
             let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
@@ -2234,6 +2344,36 @@ mod tests {
 
             // Settled, Enter saves the name.
             set_saving(false, &mut vcx);
+            vcx.simulate_keystrokes("enter");
+            harness.wait_for_save(&mut vcx);
+            assert_eq!(harness.reload_model().workspace().unwrap().name, "Backend");
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn inline_rename_outlives_a_change_made_elsewhere(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.begin_name(false, window, cx)
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.simulate_keystrokes(select_all_chord());
+            vcx.simulate_input("Back");
+            // What another window's change to the tab shown asks for.
+            harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    browser.reset_focus = true;
+                    cx.notify();
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.simulate_input("end");
             vcx.simulate_keystrokes("enter");
             harness.wait_for_save(&mut vcx);
             assert_eq!(harness.reload_model().workspace().unwrap().name, "Backend");

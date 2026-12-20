@@ -1,0 +1,9 @@
+{
+  "machine": "5f2c9e0d1b7a4e38",
+  "machine_name": "laptop",
+  "platform": "macos",
+  "client_version": "OpenSSH_10.6p1",
+  "client_supported": true,
+  "agent": "empty",
+  "identities": []
+}

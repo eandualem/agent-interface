@@ -61,8 +61,10 @@ pub enum Core {
 pub struct Probe {
     pub path_env: String,
     found: Vec<(&'static str, PathBuf)>,
-    /// tmux as terminals will find it.
+    /// tmux as terminals will find it, when its version is one they can use.
     pub tmux: Option<PathBuf>,
+    /// Why the tmux that terminals find can't be used.
+    pub tmux_refused: Option<String>,
     pub core: Core,
 }
 
@@ -90,10 +92,15 @@ impl Probe {
         if let Some(cli) = cli {
             found.push(("agent-interface", cli));
         }
+        let (tmux, tmux_refused) = match agent_interface_tmux::connection::tmux_binary() {
+            Ok(path) => usable_tmux(path),
+            Err(_) => (None, None),
+        };
         let mut probe = Self {
             found,
             path_env,
-            tmux: agent_interface_tmux::connection::tmux_binary().ok(),
+            tmux,
+            tmux_refused,
             core: Core::NotSetUp,
         };
         // The same executable and PATH a second login shell would find.
@@ -126,8 +133,17 @@ impl Probe {
             path_env: path_env.into(),
             found,
             tmux,
+            tmux_refused: None,
             core,
         }
+    }
+}
+
+/// The tmux at `path` if terminals can use its version, else why not.
+fn usable_tmux(path: PathBuf) -> (Option<PathBuf>, Option<String>) {
+    match agent_interface_tmux::preflight::check_executable(&path) {
+        Ok(_) => (Some(path), None),
+        Err(error) => (None, Some(error.to_string())),
     }
 }
 
@@ -508,6 +524,24 @@ pub(in crate::desktop) fn profile_client() -> Option<crate::profiles::Client> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_tmux_too_old_for_terminals_counts_as_missing_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        for (version, usable) in [("3.4", true), ("3.3a", false)] {
+            let tmux = crate::desktop::tests::write_test_script(
+                dir.path(),
+                "tmux",
+                &format!("#!/bin/sh\necho 'tmux {version}'\n"),
+            );
+            let (path, refused) = usable_tmux(tmux);
+            assert_eq!(path.is_some(), usable, "{version}");
+            assert_eq!(
+                refused.is_some_and(|why| why.contains("tmux 3.3a detected")),
+                !usable
+            );
+        }
+    }
 
     #[test]
     fn parse_keeps_only_marked_absolute_paths_for_known_commands() {

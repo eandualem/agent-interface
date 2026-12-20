@@ -86,6 +86,14 @@ impl Sheets {
                         }),
                     ),
                 ))
+                .child(
+                    ui::icon_button("sheet-refresh", "refresh-cw")
+                        .debug_selector(|| "sheet-refresh".into())
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            window.focus(&s.focus, cx);
+                            s.refresh(cx);
+                        })),
+                )
                 .children(super::super::share_menu::origin_line(
                     open.record.origin.as_ref(),
                 ))
@@ -837,7 +845,7 @@ impl Sheets {
         )
     }
 
-    fn load_history(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn load_history(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {
         if !self.clean(cx) {
             return;
         }
@@ -954,20 +962,94 @@ impl Sheets {
             });
             return;
         };
-        match prepare_feedback(
+        let (text, req_id_str, captured_draft_gen, preserved_rev) = {
+            let conv = conversation.read(cx);
+            (
+                conv.text(index).to_owned(),
+                conv.request_id(index).to_owned(),
+                conv.captured_draft_gen(index),
+                conv.preserved_revision(index)
+                    .map(|(id, label)| (id.to_owned(), label.map(ToOwned::to_owned))),
+            )
+        };
+        let current_rev = open.record.revision_id.to_string();
+        if let Some((orig_rev, orig_label)) = preserved_rev
+            && orig_rev != current_rev
+        {
+            let shown = orig_label.unwrap_or_else(|| short_revision_label(&orig_rev));
+            conversation.update(cx, |c, cx| {
+                c.complete(
+                    index,
+                    Outcome::Refused(format!(
+                        "This draft was written on {shown}. Open that revision from History, or click Edit to send it on the current revision."
+                    )),
+                    cx,
+                )
+            });
+            return;
+        }
+        let Some(request_id) = Id::parse(&req_id_str) else {
+            conversation.update(cx, |c, cx| {
+                c.complete(
+                    index,
+                    Outcome::Refused("Invalid feedback request ID.".into()),
+                    cx,
+                )
+            });
+            return;
+        };
+        let anchor_label = self.anchor(open);
+        match prepare_feedback_with_id(
             client,
             &open.record,
             &open.grid,
             self.selection,
-            conversation.read(cx).text(index),
+            &text,
+            request_id,
         ) {
-            Ok(request) => self.submit(request, conversation.clone(), index, cx),
+            Ok((request, anchor)) => {
+                let identity = self.source.identity().clone();
+                let sheet_id = open.record.sheet_id.to_string();
+                let observed_revision_id = open.record.revision_id.to_string();
+                let rev_label = short_revision_label(&observed_revision_id);
+                let key = DraftKey::Discussion(DiscussionKey::Artifact {
+                    kind: ConversationKind::Sheet,
+                    id: sheet_id.clone(),
+                });
+                self.pending_meta = Some(PendingMeta {
+                    profile_id: identity.profile_id.clone(),
+                    key,
+                    outgoing: Outgoing {
+                        request_id: req_id_str,
+                        origin: Origin::from_identity(&identity),
+                        was_uncertain: false,
+                        replay_conflicted: false,
+                        refused_reason: None,
+                        payload: OutgoingPayload::SheetFeedback {
+                            sheet_id,
+                            observed_revision_id: observed_revision_id.clone(),
+                            text: text.clone(),
+                            anchor: anchor.as_ref().map(PersistedSheetAnchor::from_anchor),
+                            anchor_label,
+                        },
+                    },
+                    restore_draft: DraftData::Discussion {
+                        text,
+                        revision_id: Some(observed_revision_id),
+                        revision_label: Some(rev_label),
+                        recipient: None,
+                        dropped_images: Vec::new(),
+                    },
+                    captured_draft_gen,
+                });
+                self.submit(request, conversation.clone(), index, cx)
+            }
             Err(e) => conversation.update(cx, |c, cx| {
                 c.complete(index, Outcome::Refused(e.message().into()), cx)
             }),
         }
     }
-    fn export(&mut self, format: Format, cx: &mut Context<Self>) {
+    pub(super) fn export(&mut self, format: Format, cx: &mut Context<Self>) {
         if !self.clean(cx) {
             return;
         }
@@ -1065,6 +1147,7 @@ fn tab_names(record: &Record) -> String {
         .join(" · ")
 }
 
+#[cfg(test)]
 pub(super) fn prepare_feedback(
     client: &Client,
     record: &Record,
@@ -1072,6 +1155,17 @@ pub(super) fn prepare_feedback(
     selection: Option<Selection>,
     text: &str,
 ) -> Result<Prepared, api::Error> {
+    prepare_feedback_with_id(client, record, grid, selection, text, new_id()).map(|(req, _)| req)
+}
+
+fn prepare_feedback_with_id(
+    client: &Client,
+    record: &Record,
+    grid: &Grid,
+    selection: Option<Selection>,
+    text: &str,
+    request_id: Id,
+) -> Result<(Prepared, Option<Anchor>), api::Error> {
     let anchor = selection.map(|selection| {
         let (rows, columns) = selection.bounds();
         Anchor {
@@ -1081,11 +1175,13 @@ pub(super) fn prepare_feedback(
         }
     });
     let feedback = api::Feedback::operator(
-        new_id(),
+        request_id,
         record.revision_id.clone(),
         FeedbackKind::Feedback,
         text.into(),
-        anchor,
+        anchor.clone(),
     );
-    client.prepare_feedback(&record.sheet_id, &feedback)
+    client
+        .prepare_feedback(&record.sheet_id, &feedback)
+        .map(|prepared| (prepared, anchor))
 }

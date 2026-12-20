@@ -335,15 +335,15 @@ impl Browser {
     }
 
     /// When a save finishes, the drop made during it: applied after a save
-    /// that was stored, discarded after one that failed (`None`) or
-    /// conflicted, so its notice that the edit was not saved stays shown.
+    /// that was stored, retained while a failed save (`None`) waits for Retry,
+    /// and discarded after one that conflicted so its notice that the edit was
+    /// not saved stays shown.
     pub(super) fn finish_queued_reorder(
         &mut self,
         saved: Option<&agent_interface_store::Reconciliation>,
     ) -> Option<Reorder> {
-        self.queued_reorder
-            .take()
-            .filter(|_| saved.is_some_and(|result| !result.conflict))
+        let saved = saved?;
+        self.queued_reorder.take().filter(|_| !saved.conflict)
     }
 
     /// Where a drag over `target` would land: before it, or after it when the
@@ -955,8 +955,8 @@ impl Browser {
                                 .is_some_and(|(id, active)| id == &tab_id && *active);
                         if edit {
                             browser.begin_name_from(true, origin.as_ref(), window, cx);
-                        } else if let Some(focus) = &browser.navigation {
-                            window.focus(focus, cx);
+                        } else {
+                            browser.focus_selected(window, cx);
                         }
                         cx.notify();
                     }),
@@ -1106,9 +1106,7 @@ impl Browser {
                         {
                             return;
                         }
-                        if let Some(focus) = &browser.navigation {
-                            window.focus(focus, cx);
-                        }
+                        browser.focus_selected(window, cx);
                         cx.notify();
                     })),
             );

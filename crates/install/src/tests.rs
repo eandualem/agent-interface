@@ -704,6 +704,43 @@ fn a_launcher_bundle_is_put_in_place_linked_and_reinstalls_service() {
     );
 }
 
+/// On Linux only a running service is restarted, through the program now in
+/// place; a restart that fails says what to run.
+#[test]
+fn an_update_restarts_only_a_running_service() {
+    let program = |version: &str, state: &str, status: u8| {
+        format!(
+            "#!/bin/sh\ncase \"$1 $2\" in\n'service status') echo 'service: {state}'; exit 0;;\n'service restart') echo restarted; echo {version} >> \"${{0%/*}}/../../restarts\"; exit {status};;\nesac\necho 'agent-interface {version}'\n"
+        )
+        .into_bytes()
+    };
+    let fixture = Fixture::new();
+    let restarts = || fs::read_to_string(fixture.places.home.join("restarts")).unwrap_or_default();
+    fixture.installed("0.2.0");
+    for state in ["not installed", "installed", "unknown"] {
+        let release = fixture.release("0.2.1", &good(&program("0.2.1", state, 0)));
+        assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
+        assert_eq!(restarts(), "", "{state}");
+    }
+    let release = fixture.release("0.2.2", &good(&program("0.2.2", "running", 0)));
+    assert_eq!(fixture.run(&release), Ok("0.2.2\n".into()));
+    assert_eq!(restarts(), "0.2.2\n");
+
+    let release = fixture.release("0.2.3", &good(&program("0.2.3", "running", 1)));
+    let failure = fixture.run(&release).unwrap_err();
+    assert_eq!(failure.status(), status::FAILED, "{failure}");
+    assert!(
+        failure
+            .to_string()
+            .contains("agent-interface service restart"),
+        "{failure}"
+    );
+    assert_eq!(
+        installed(&fixture.places, Layout::Program),
+        Ok(Some(Version::parse("0.2.3").unwrap()))
+    );
+}
+
 #[test]
 fn an_unsafe_bundle_is_refused_and_leaves_nothing_behind() {
     use EntryType::{Directory, Regular};

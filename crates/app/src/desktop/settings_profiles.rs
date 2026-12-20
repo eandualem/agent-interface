@@ -146,6 +146,34 @@ impl Profiles {
         self.join.as_ref().map(|(pane, _)| pane.clone())
     }
 
+    #[cfg(test)]
+    pub(super) fn with_detail_for_test(
+        settings: gpui::FocusHandle,
+        detail: Entity<Management>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            origin: Origin {
+                window: None,
+                directory: None,
+            },
+            settings,
+            client: None,
+            list: List::Ready(Vec::new()),
+            detail: Some((detail, Vec::new())),
+            join: None,
+            renew: None,
+            _released: Self::released(cx),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_detail_for_test(&self, detail: &Entity<Management>) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|(pane, _)| pane.entity_id() == detail.entity_id())
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.list = List::Loading;
         let client = self.client.clone();
@@ -269,6 +297,14 @@ impl Profiles {
         });
         self.detail = Some((pane, vec![back, open, connections, usage]));
         cx.notify();
+    }
+
+    /// Whether a change sent from an open profile's section has not been
+    /// answered yet.
+    pub fn saving(&self, cx: &App) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|(pane, _)| pane.read(cx).saving(cx))
     }
 
     /// Whether closing the page would give up a join or drop a form or

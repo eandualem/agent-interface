@@ -19,6 +19,20 @@ pub enum Outcome {
     Unknown(String),
 }
 
+/// Result of sending a message pinned to a specific agent registration.
+/// No outcome causes an automatic retry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistrationTell {
+    /// Core accepted (delivered or queued) the message; shown as asked, never done.
+    Asked(String),
+    /// Core refused with 409 `registration_changed`: nothing was delivered.
+    RegistrationChanged(String),
+    /// Core refused the request: nothing was delivered.
+    Refused(String),
+    /// Delivery could not be confirmed: the message may have arrived.
+    Unknown(String),
+}
+
 /// Reference included with the user's text. Never includes the authored HTML or prose.
 pub fn reference(item: &ReportItem) -> String {
     let (label, path) = match &item.content {
@@ -34,6 +48,19 @@ pub fn reference(item: &ReportItem) -> String {
 #[derive(Deserialize)]
 struct Author {
     id: u64,
+    author_id: String,
+    agent_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DocumentRevisions<'a> {
+    #[serde(borrow)]
+    items: Vec<&'a serde_json::value::RawValue>,
+}
+
+#[derive(Deserialize)]
+struct DocumentRevisionAuthor {
+    revision_id: String,
     author_id: String,
     agent_name: Option<String>,
 }
@@ -66,7 +93,40 @@ impl Client {
     /// Validate author and submit on the same captured binding. An unknown
     /// delivery must be checked before another send.
     pub fn send(&self, text: &str) -> Outcome {
-        send_using(&self.connection, &self.item, text)
+        send_using(
+            &self.connection,
+            &self.item,
+            text,
+            None,
+            None,
+            |_, _| Ok(()),
+        )
+    }
+
+    /// Validate author and submit with caller-supplied `request_id` (32
+    /// lowercase hex digits) through the same author checks as [`Self::send`].
+    /// When `expected_target` is set (retrying an uncertain send), refuses if
+    /// the verified author's registered agent name changed. `before_post` runs
+    /// after author verification and before `POST /api/messages`; returning
+    /// `Err` aborts dispatch without sending.
+    pub fn send_with_request_id(
+        &self,
+        text: &str,
+        request_id: &str,
+        expected_target: Option<&str>,
+        before_post: impl FnOnce(&str, &str) -> Result<(), String>,
+    ) -> Outcome {
+        if request_id.len() != 32 || !crate::is_uuid(request_id) {
+            return Outcome::Refused("Invalid feedback request ID.".into());
+        }
+        send_using(
+            &self.connection,
+            &self.item,
+            text,
+            Some(request_id),
+            expected_target,
+            before_post,
+        )
     }
 }
 
@@ -86,23 +146,20 @@ fn fetch(
 }
 
 /// Revalidate the author, then send once. Runs on an I/O worker.
-/// The largest body, and the longest wait, for reading `content`'s record
-/// to verify its author. Documents include their HTML in this endpoint; the
-/// existing document wire limit accounts for JSON escaping. None of that
-/// content is included in feedback. A large one can take as long to arrive
-/// as when it is read.
-fn bounds(content: &ReportContent) -> (usize, std::time::Duration) {
-    if matches!(content, ReportContent::Document(_)) {
-        (
-            6 * crate::views::DOCUMENT_HTML_LIMIT + 8192,
-            crate::views::DOCUMENT_WAIT,
-        )
-    } else {
-        (4 * 1024 * 1024, std::time::Duration::from_secs(15))
-    }
-}
-
-fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome {
+/// The existing 4 MiB and 15 s guards (inherited from the response path,
+/// unmeasured) bound reply buffering and stalled I/O for both responses and
+/// metadata-only document revisions (no HTML is downloaded).
+fn send_using(
+    connection: &Connection,
+    item: &ReportItem,
+    text: &str,
+    request_id: Option<&str>,
+    expected_target: Option<&str>,
+    before_post: impl FnOnce(&str, &str) -> Result<(), String>,
+) -> Outcome {
+    const UNAVAILABLE: &str =
+        "This record is no longer available. Your feedback has not been sent.";
+    const UNVERIFIED: &str = "Could not verify the author. Your feedback has not been sent.";
     let refused = |text: &str| Outcome::Refused(text.into());
     if text.trim().is_empty() {
         return refused("Enter feedback before sending.");
@@ -115,23 +172,70 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
     }
     let path = match &item.content {
         ReportContent::Response { .. } => format!("/api/responses/{}", item.id),
-        ReportContent::Document(_) => format!("/api/documents/{}", item.id),
-    };
-    let (limit, wait) = bounds(&item.content);
-    let body = match fetch(connection, &path, None, limit, wait) {
-        Ok(body) => body,
-        Err(Error::Refused(404)) => {
-            return refused("This record is no longer available. Your feedback has not been sent.");
+        ReportContent::Document(metadata) => {
+            if !crate::is_uuid(&metadata.document_id) {
+                return refused("This record has an invalid reference.");
+            }
+            if item.id == i64::MAX as u64 {
+                format!("/api/documents/{}/revisions?limit=1", metadata.document_id)
+            } else {
+                format!(
+                    "/api/documents/{}/revisions?before={}&limit=1",
+                    metadata.document_id,
+                    item.id + 1
+                )
+            }
         }
+    };
+    let body = match fetch(
+        connection,
+        &path,
+        None,
+        4 * 1024 * 1024,
+        std::time::Duration::from_secs(15),
+    ) {
+        Ok(body) => body,
+        Err(Error::Refused(404)) => return refused(UNAVAILABLE),
         Err(Error::BindingRequired | Error::BindingMismatch) => {
             return refused(
                 "The Agent Interface Core profile binding was refused. Your feedback has not been sent.",
             );
         }
-        _ => return refused("Could not verify the author. Your feedback has not been sent."),
+        _ => return refused(UNVERIFIED),
     };
-    let Ok(author) = serde_json::from_slice::<Author>(&body) else {
-        return refused("Could not verify the author. Your feedback has not been sent.");
+    let author = match &item.content {
+        ReportContent::Response { .. } => {
+            let Ok(author) = serde_json::from_slice::<Author>(&body) else {
+                return refused(UNVERIFIED);
+            };
+            author
+        }
+        ReportContent::Document(_) => {
+            if !crate::views::is_json_object(&body) {
+                return refused(UNVERIFIED);
+            }
+            let Ok(page) = serde_json::from_slice::<DocumentRevisions<'_>>(&body) else {
+                return refused(UNVERIFIED);
+            };
+            let mut items = page.items.into_iter();
+            let Some(raw) = items.next() else {
+                return refused(UNAVAILABLE);
+            };
+            if items.next().is_some() || !crate::views::is_json_object(raw.get().as_bytes()) {
+                return refused(UNVERIFIED);
+            }
+            let Ok(entry) = serde_json::from_str::<DocumentRevisionAuthor>(raw.get()) else {
+                return refused(UNVERIFIED);
+            };
+            if entry.revision_id != item.id.to_string() {
+                return refused(UNAVAILABLE);
+            }
+            Author {
+                id: item.id,
+                author_id: entry.author_id,
+                agent_name: entry.agent_name,
+            }
+        }
     };
     if author.id != item.id || author.author_id != author_id {
         return refused("The record's author changed. Reopen it before sending.");
@@ -139,8 +243,16 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
     let Some(target) = author.agent_name.filter(|name| valid_agent(name)) else {
         return refused("This author is no longer registered. Your feedback has not been sent.");
     };
+    if expected_target.is_some_and(|expected| expected != target) {
+        return refused(
+            "The record's author name changed since your earlier attempt. Check with the author before sending again.",
+        );
+    }
     let message = format!("{}\n\n{text}", reference(item));
-    deliver(connection, &target, &message, "feedback")
+    if let Err(reason) = before_post(&target, &message) {
+        return Outcome::Refused(reason);
+    }
+    deliver(connection, &target, &message, "feedback", request_id)
 }
 
 /// Send `text` to `agent` of `connection`'s profile, as this app: a note
@@ -152,11 +264,152 @@ pub fn tell(connection: &Connection, agent: &str, text: &str) -> Outcome {
     if !valid_agent(agent) {
         return Outcome::Refused(format!("{agent} is not an agent's name."));
     }
-    deliver(connection, agent, text, "note")
+    deliver(connection, agent, text, "note", None)
+}
+
+/// Send `text` to `agent` only while its durable registration is still
+/// `expected_registration_id` (`POST /api/messages`). Never retries on its own.
+/// Runs on an I/O worker.
+pub fn tell_registration(
+    connection: &Connection,
+    agent: &str,
+    expected_registration_id: &str,
+    text: &str,
+) -> RegistrationTell {
+    if text.trim().is_empty() {
+        return RegistrationTell::Refused("Enter a message before sending.".into());
+    }
+    if !valid_agent(agent) {
+        return RegistrationTell::Refused(format!("{agent} is not an agent's name."));
+    }
+    if expected_registration_id.len() != 32 || !crate::is_uuid(expected_registration_id) {
+        return RegistrationTell::Refused(
+            "This agent has no valid registration ID to guard the message.".into(),
+        );
+    }
+    let body = serde_json::to_vec(&serde_json::json!({
+        "target_session": agent,
+        "message": text,
+        "priority": false,
+        "expected_registration_id": expected_registration_id,
+    }))
+    .expect("message JSON");
+    let unknown = || {
+        RegistrationTell::Unknown(format!(
+            "Could not confirm whether the request reached {agent}. It may have arrived; check with {agent} before asking again."
+        ))
+    };
+    let response = match connection.response_within(
+        "/api/messages",
+        Some(body),
+        65536,
+        std::time::Duration::from_secs(15),
+    ) {
+        Ok(response) => response,
+        Err(Error::BindingRequired | Error::BindingMismatch) => {
+            return RegistrationTell::Refused(
+                "The Agent Interface Core profile binding was refused. Nothing was delivered."
+                    .into(),
+            );
+        }
+        Err(_) => return unknown(),
+    };
+    if (200..300).contains(&response.status) {
+        let Ok(delivery) = serde_json::from_slice::<Delivery>(&response.body) else {
+            return unknown();
+        };
+        let detail = sanitize_detail(&delivery.detail);
+        if delivery.outcome == "delivery_failed" {
+            return RegistrationTell::Unknown(if detail.is_empty() {
+                format!(
+                    "Delivery needs checking. The request may have arrived; check with {agent} before asking again."
+                )
+            } else {
+                format!(
+                    "Delivery needs checking. The request may have arrived; check with {agent} before asking again. {detail}"
+                )
+            });
+        }
+        if (delivery.ok && delivery.outcome == "delivered") || delivery.queued {
+            return RegistrationTell::Asked(detail);
+        }
+        return RegistrationTell::Unknown(if detail.is_empty() {
+            format!(
+                "Delivery could not be confirmed. The request may have arrived; check with {agent} before asking again."
+            )
+        } else {
+            format!(
+                "Delivery could not be confirmed. The request may have arrived; check with {agent} before asking again. {detail}"
+            )
+        });
+    }
+    #[derive(Deserialize)]
+    struct ErrorEnvelope {
+        detail: ErrorDetail,
+    }
+    #[derive(Deserialize)]
+    struct ErrorDetail {
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        message: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+    }
+    let detail = serde_json::from_slice::<ErrorEnvelope>(&response.body)
+        .ok()
+        .map(|envelope| envelope.detail);
+    if detail
+        .as_ref()
+        .and_then(|d| d.code.as_deref())
+        .is_some_and(|code| code == "outcome_unknown")
+    {
+        return unknown();
+    }
+    let detail_message = detail
+        .as_ref()
+        .and_then(|d| d.message.as_deref())
+        .map(sanitize_detail)
+        .filter(|msg| !msg.is_empty());
+    match response.status {
+        409 if detail.as_ref().is_some_and(|d| {
+            d.reason.as_deref() == Some("registration_changed")
+                || d.code.as_deref() == Some("registration_changed")
+        }) =>
+        {
+            RegistrationTell::RegistrationChanged(format!(
+                "{agent}'s registration changed before the message could be sent. Nothing was delivered. Refresh access before asking again."
+            ))
+        }
+        401 | 403 => RegistrationTell::Refused(
+            "Agent Interface Core refused access to message this agent. Nothing was delivered."
+                .into(),
+        ),
+        404 | 409 | 413 | 422 => RegistrationTell::Refused(match detail_message {
+            Some(msg) => format!("{msg} Nothing was delivered."),
+            None => format!(
+                "Agent Interface Core refused the request for {agent} (HTTP {}). Nothing was delivered.",
+                response.status
+            ),
+        }),
+        _ => unknown(),
+    }
+}
+
+/// Strip control characters from a Core delivery/refusal message. Length is
+/// already bounded by the 65,536-byte `/api/messages` transport reply limit.
+fn sanitize_detail(raw: &str) -> String {
+    raw.chars().filter(|ch| !ch.is_control()).collect()
 }
 
 /// Post `message` to `target` once; `what` names it in a refusal.
-fn deliver(connection: &Connection, target: &str, message: &str, what: &str) -> Outcome {
+fn deliver(
+    connection: &Connection,
+    target: &str,
+    message: &str,
+    what: &str,
+    request_id: Option<&str>,
+) -> Outcome {
     let refused = |text: String| Outcome::Refused(text);
     let body = serde_json::to_vec(&serde_json::json!({
         "target_session": target,
@@ -170,13 +423,25 @@ fn deliver(connection: &Connection, target: &str, message: &str, what: &str) -> 
             "Delivery could not be confirmed. Your text is kept here; check with {target} before sending it again."
         ))
     };
-    let body = match fetch(
-        connection,
-        "/api/messages",
-        Some(body),
-        65536,
-        std::time::Duration::from_secs(15),
-    ) {
+    let posted = match request_id {
+        Some(id) => connection
+            .post("/api/messages", body, id, 65536)
+            .and_then(|r| {
+                if (200..300).contains(&r.status) {
+                    Ok(r.body)
+                } else {
+                    Err(Error::Refused(r.status))
+                }
+            }),
+        None => fetch(
+            connection,
+            "/api/messages",
+            Some(body),
+            65536,
+            std::time::Duration::from_secs(15),
+        ),
+    };
+    let body = match posted {
         Ok(body) => body,
         Err(Error::Refused(401 | 403)) => {
             return refused(format!(
@@ -224,6 +489,7 @@ mod tests {
 
     const AUTHOR_UUID: &str = "0190c3a2-c110-7a3b-8c9d-0e1f2a3b4c5d";
     const OTHER_UUID: &str = "0190c3a2-c110-7a3b-8c9d-0e1f2a3b4c5e";
+    const DOCUMENT_UUID: &str = "0190c3a2-c110-7a3b-8c9d-0e1f2a3b4c5f";
 
     fn response_item(id: u64, author_id: Option<&str>) -> ReportItem {
         ReportItem {
@@ -255,7 +521,7 @@ mod tests {
             conversation_id: None,
             content: ReportContent::Document(DocumentMetadata {
                 id,
-                document_id: "doc-1".into(),
+                document_id: DOCUMENT_UUID.into(),
                 author_id: AUTHOR_UUID.into(),
                 author_name: "writer".into(),
                 agent_name: Some("writer".into()),
@@ -360,14 +626,159 @@ mod tests {
 
     #[test]
     fn author_revalidation_404_refuses_document_feedback() {
+        for (id, expected_path) in [
+            (
+                77,
+                format!("GET /api/documents/{DOCUMENT_UUID}/revisions?before=78&limit=1 HTTP/1.1"),
+            ),
+            (
+                i64::MAX as u64,
+                format!("GET /api/documents/{DOCUMENT_UUID}/revisions?limit=1 HTTP/1.1"),
+            ),
+        ] {
+            let (_dir, connection, listener) = served_connection();
+            let server = serve_requests(listener, vec![(404, "{}".into())]);
+            let origin = connection.identity().clone();
+            let client = Client::new(connection, &origin, document_item(id)).unwrap();
+            let outcome = client.send("Clarify section 2");
+            let requests = server.join().unwrap();
+            assert_eq!(requests[0].0, expected_path);
+            assert!(
+                matches!(outcome, Outcome::Refused(msg) if msg.contains("no longer available"))
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_document_uuid_is_refused_before_io() {
         let (_dir, connection, listener) = served_connection();
-        let server = serve_requests(listener, vec![(404, "{}".into())]);
+        let origin = connection.identity().clone();
+        let mut item = document_item(77);
+        if let ReportContent::Document(metadata) = &mut item.content {
+            metadata.document_id = "doc-1".into();
+        }
+        let client = Client::new(connection, &origin, item).unwrap();
+        assert_eq!(
+            client.send("Clarify section 2"),
+            Outcome::Refused("This record has an invalid reference.".into())
+        );
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn document_feedback_revalidates_historical_revision_without_html() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (
+                    200,
+                    serde_json::json!({
+                        "items": [{
+                            "revision_id": "77",
+                            "author_id": AUTHOR_UUID,
+                            "agent_name": "writer-renamed",
+                        }]
+                    })
+                    .to_string(),
+                ),
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": true,
+                        "queued": false,
+                        "outcome": "delivered",
+                        "detail": "Delivered to writer-renamed"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, document_item(77)).unwrap();
         let outcome = client.send("Clarify section 2");
         let requests = server.join().unwrap();
-        assert_eq!(requests[0].0, "GET /api/documents/77 HTTP/1.1");
-        assert!(matches!(outcome, Outcome::Refused(msg) if msg.contains("no longer available")));
+        assert_eq!(
+            outcome,
+            Outcome::Accepted("Delivered to writer-renamed".into())
+        );
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].0,
+            format!("GET /api/documents/{DOCUMENT_UUID}/revisions?before=78&limit=1 HTTP/1.1")
+        );
+        assert_eq!(requests[1].0, "POST /api/messages HTTP/1.1");
+        let posted: serde_json::Value = serde_json::from_slice(&requests[1].2).unwrap();
+        assert_eq!(posted["target_session"], "writer-renamed");
+        assert_eq!(
+            posted["message"],
+            "Feedback on document revision #77 (source=/api/documents/77).\n\nClarify section 2"
+        );
+    }
+
+    #[test]
+    fn document_feedback_refuses_missing_wrong_or_non_string_revision() {
+        let cases = [
+            (serde_json::json!({ "items": [] }), "no longer available"),
+            (
+                serde_json::json!({
+                    "items": [{"revision_id": "76", "author_id": AUTHOR_UUID, "agent_name": "writer"}]
+                }),
+                "no longer available",
+            ),
+            (
+                serde_json::json!({
+                    "items": [{"id": 77, "author_id": AUTHOR_UUID, "agent_name": "writer"}]
+                }),
+                "Could not verify the author",
+            ),
+            (
+                serde_json::json!({
+                    "items": [{"revision_id": 77, "author_id": AUTHOR_UUID, "agent_name": "writer"}]
+                }),
+                "Could not verify the author",
+            ),
+            (
+                serde_json::json!({
+                    "items": [["77", AUTHOR_UUID, "writer"]]
+                }),
+                "Could not verify the author",
+            ),
+            (
+                serde_json::json!([[{
+                    "revision_id": "77",
+                    "author_id": AUTHOR_UUID,
+                    "agent_name": "writer"
+                }]]),
+                "Could not verify the author",
+            ),
+            (
+                serde_json::json!({
+                    "items": [{"revision_id": "77", "author_id": OTHER_UUID, "agent_name": "writer"}]
+                }),
+                "author changed",
+            ),
+            (
+                serde_json::json!({
+                    "items": [{"revision_id": "77", "author_id": AUTHOR_UUID, "agent_name": null}]
+                }),
+                "no longer registered",
+            ),
+        ];
+
+        for (body, expected) in cases {
+            let (_dir, connection, listener) = served_connection();
+            let server = serve_requests(listener, vec![(200, body.to_string())]);
+            let origin = connection.identity().clone();
+            let client = Client::new(connection, &origin, document_item(77)).unwrap();
+            let outcome = client.send("Clarify section 2");
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(
+                matches!(outcome, Outcome::Refused(msg) if msg.contains(expected)),
+                "expected refusal containing {expected:?}"
+            );
+        }
     }
 
     #[test]
@@ -705,5 +1116,173 @@ mod tests {
             outcome,
             Outcome::Unknown("Delivery could not be confirmed. still routing".into())
         );
+    }
+
+    #[test]
+    fn send_with_request_id_posts_header_checks_target_and_aborts_on_before_post_err() {
+        let req_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
+        let delivered = serde_json::json!({
+            "ok": true,
+            "queued": false,
+            "outcome": "delivered",
+            "detail": "Delivered"
+        })
+        .to_string();
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (200, delivered.clone()),
+                (200, valid_author_body(42, Some("renamed-worker"))),
+                (200, valid_author_body(42, Some("worker"))),
+                (200, delivered),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client = Client::new(
+            connection.clone(),
+            &origin,
+            response_item(42, Some(AUTHOR_UUID)),
+        )
+        .unwrap();
+
+        let mut hooked = None;
+        let ok = client.send_with_request_id("Hello", req_id, None, |target, msg| {
+            hooked = Some((target.to_owned(), msg.to_owned()));
+            Ok(())
+        });
+        assert_eq!(ok, Outcome::Accepted("Delivered".into()));
+        assert_eq!(hooked.as_ref().map(|(t, _)| t.as_str()), Some("worker"));
+
+        // Target rename blocks replay before POST /api/messages.
+        let renamed = client.send_with_request_id("Hello", req_id, Some("worker"), |_, _| Ok(()));
+        assert!(matches!(renamed, Outcome::Refused(msg) if msg.contains("author name changed")));
+
+        // before_post Err aborts before POST /api/messages.
+        let aborted = client.send_with_request_id("Hello", req_id, Some("worker"), |_, _| {
+            Err("Could not persist request".into())
+        });
+        assert_eq!(
+            aborted,
+            Outcome::Refused("Could not persist request".into())
+        );
+
+        // tell() remains unchanged without X-Agent-Interface-Request-ID.
+        assert_eq!(
+            tell(&connection, "worker", "note"),
+            Outcome::Accepted("Delivered".into())
+        );
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 5);
+        assert_eq!(requests[1].0, "POST /api/messages HTTP/1.1");
+        assert!(
+            requests[1]
+                .1
+                .to_ascii_lowercase()
+                .contains(&format!("x-agent-interface-request-id: {req_id}"))
+        );
+        assert_eq!(requests[4].0, "POST /api/messages HTTP/1.1");
+        assert!(
+            !requests[4]
+                .1
+                .to_ascii_lowercase()
+                .contains("x-agent-interface-request-id:")
+        );
+    }
+
+    #[test]
+    fn tell_registration_matches_fixture_and_separates_asked_registration_changed_and_unknown() {
+        let fixture_req: serde_json::Value = serde_json::from_str(include_str!(
+            "profiles/access/fixtures/tell-expected-registration.json"
+        ))
+        .unwrap();
+        let reg_changed_body =
+            include_str!("profiles/access/fixtures/error-tell-registration-changed.json");
+        let reg = fixture_req["expected_registration_id"].as_str().unwrap();
+        let target = fixture_req["target_session"].as_str().unwrap();
+        let message = fixture_req["message"].as_str().unwrap();
+
+        let (_dir, connection, listener) = served_connection();
+        assert!(matches!(
+            tell_registration(&connection, target, "not-a-reg", message),
+            RegistrationTell::Refused(_)
+        ));
+        assert!(matches!(
+            tell_registration(&connection, "../ops", reg, message),
+            RegistrationTell::Refused(_)
+        ));
+        assert!(matches!(
+            tell_registration(&connection, target, reg, "  \n "),
+            RegistrationTell::Refused(_)
+        ));
+        assert_no_io(&listener);
+
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": false,
+                        "queued": true,
+                        "outcome": "agent_working",
+                        "detail": "Queued for ops"
+                    })
+                    .to_string(),
+                ),
+                (409, reg_changed_body.to_owned()),
+                (
+                    422,
+                    serde_json::json!({"detail": {"code": "invalid", "message": "Invalid target"}})
+                        .to_string(),
+                ),
+                (500, "{}".into()),
+                (200, "not-json".into()),
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": false,
+                        "queued": false,
+                        "outcome": "delivery_failed",
+                        "detail": "Timed out"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+
+        assert_eq!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::Asked("Queued for ops".into())
+        );
+        assert!(matches!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::RegistrationChanged(msg) if msg.contains("Nothing was delivered")
+        ));
+        assert!(matches!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::Refused(msg) if msg.contains("Invalid target") && msg.contains("Nothing was delivered")
+        ));
+        assert!(matches!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::Unknown(msg) if msg.contains("may have arrived")
+        ));
+        assert!(matches!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::Unknown(msg) if msg.contains("may have arrived")
+        ));
+        assert!(matches!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::Unknown(msg) if msg.contains("may have arrived") && msg.contains("Timed out")
+        ));
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[0].0, "POST /api/messages HTTP/1.1");
+        let posted: serde_json::Value = serde_json::from_slice(&requests[0].2).unwrap();
+        assert_eq!(posted, fixture_req);
     }
 }

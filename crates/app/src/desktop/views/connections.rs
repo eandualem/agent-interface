@@ -24,8 +24,8 @@ mod peers;
 mod rules;
 pub(in crate::desktop) use live::peer_mark;
 pub(in crate::desktop) use peers::{Badge, Entry, badge, badge_color, entries, name_color};
-pub(super) use rules::known_as;
 pub(in crate::desktop) use rules::{display_name, fingerprint, short_id};
+pub(super) use rules::{known_as, size};
 
 pub(super) struct Pane {
     live: live::Live,
@@ -177,7 +177,10 @@ impl Pane {
                         this.focus_after_connect(window, cx);
                     }
                 }
-                NameEvent::Changed(_) => cx.notify(),
+                NameEvent::Changed(value) => {
+                    this.persist_revise_draft(value, cx);
+                    cx.notify();
+                }
             },
         );
         let name_input = cx.new(|cx| {

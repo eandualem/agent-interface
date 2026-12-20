@@ -2,7 +2,9 @@
 //! sign-in with Done and Cancel, who may use each site, and the agents
 //! waiting to hold it.
 
-use super::render::{add_line, agent_chip, agent_name, card_frame, item, note_line, part};
+use super::render::{
+    add_line, agent_chip, agent_name, card_frame, item, note_line, part, removable_chip,
+};
 use super::*;
 use agent_interface_roster::profiles::browsers::{SignInState, Waiter};
 
@@ -70,12 +72,11 @@ impl Pane {
                     line.child(if self.browsing.new.is_some() {
                         button.opacity(c.pane_dim).cursor_default()
                     } else {
-                        self.busy("access-browser-sign-in", button).on_click(
+                        self.busy(button).on_click(
                             cx.listener(move |pane, _, _, cx| pane.sign_in_request(&sign, cx)),
                         )
                     })
                     .child(self.busy(
-                        &decline_key,
                         ui::text_action(decline_key.clone(), "Decline").on_click(
                             cx.listener(move |pane, _, _, cx| pane.decline(&decline, cx)),
                         ),
@@ -252,7 +253,6 @@ impl Pane {
                 .child(div().flex_1())
                 .child(
                     self.busy(
-                        "access-browser-cancel-sign-in",
                         small(ui::button(
                             format!("access-browser-cancel-sign-in-{}", sign_in.id),
                             "Cancel",
@@ -266,7 +266,6 @@ impl Pane {
                 .when(!unknown, |el| {
                     el.child(
                         self.busy(
-                            "access-browser-done",
                             small(ui::button(
                                 format!("access-browser-done-{}", sign_in.id),
                                 "Done",
@@ -305,7 +304,6 @@ impl Pane {
             let nobody = site.agents.is_empty() && !site.allow_all_agents;
             let remove = (!nobody && fresh).then(|| {
                 self.busy(
-                    "access-browser-site",
                     ui::text_action(
                         format!("access-site-remove-{}-{drawn}", site.host),
                         "Remove access",
@@ -367,7 +365,7 @@ impl Pane {
                             site.allow_all_agents,
                         );
                         let switch = if fresh {
-                            self.busy("access-browser-site", switch)
+                            self.busy(switch)
                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                     pane.set_site(&id, toggled.clone(), drawn, cx)
                                 }))
@@ -464,7 +462,6 @@ impl Pane {
                     )
                     .child(
                         self.busy(
-                            "access-browser-add-site",
                             small(ui::button(
                                 "access-browser-add-site-go",
                                 "Sign in",
@@ -520,18 +517,20 @@ impl Pane {
         }
         let key = pick.key();
         for agent in chosen.iter().filter(|a| !fixed.contains(&a.as_str())) {
-            let chip = agent_chip(
-                SharedString::from(format!("{key}-agent-{agent}")),
-                agent,
-                true,
-            );
+            let id = SharedString::from(format!("{key}-agent-{agent}"));
             row = row.child(if fresh {
+                let chip = removable_chip(id, agent);
+                // Choosing for a sign-in's Done sends nothing until Done.
+                let chip = match &pick {
+                    Pick::Site { .. } => self.busy(chip),
+                    Pick::Done { .. } => chip,
+                };
                 let (pick, agent) = (pick.clone(), agent.clone());
-                self.busy("access-browser-site", chip).on_click(
+                chip.on_click(
                     cx.listener(move |pane, _, _, cx| pane.pick(&pick, &agent, false, cx)),
                 )
             } else {
-                chip.cursor_default()
+                agent_chip(id, agent, true).cursor_default()
             });
         }
         let candidates: Vec<String> = model

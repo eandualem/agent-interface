@@ -12,10 +12,12 @@ fn health() -> String {
 
 // Two requests after the handshake: a sentinel roster, then either another
 // observation or a refusal from a replacement bound at the same socket path.
+// With `recovers`, the second is a refusal (401) and a third good one follows.
 fn provider(
     label: &'static str,
     delay: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     replace: bool,
+    recovers: bool,
 ) -> (tempfile::TempDir, Profile, JoinHandle<()>) {
     let directory = tempfile::tempdir().unwrap();
     let (path, mut listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
@@ -35,7 +37,7 @@ fn provider(
     .unwrap();
     let server = thread::spawn(move || {
         let mut attempt = 0;
-        while attempt < 3 {
+        while attempt < if recovers { 4 } else { 3 } {
             let mut stream =
                 unix_http::accept(&listener, Duration::from_secs(10), "request").unwrap();
             let request = unix_http::read_headers(&mut stream)
@@ -99,6 +101,8 @@ fn provider(
                         "machine": {"id": format!("machine-{label}")}
                     }),
                 )
+            } else if attempt == 2 && recovers {
+                (401, json!({}))
             } else if attempt == 2 && replace {
                 (
                     409,
@@ -127,8 +131,8 @@ fn provider(
 fn bound_workers_keep_delayed_responses_and_stale_caches_separate() {
     let (arrived, reading) = mpsc::channel();
     let (release, delayed) = mpsc::channel();
-    let (_directory_a, profile_a, server_a) = provider("a", Some((arrived, delayed)), true);
-    let (_directory_b, profile_b, server_b) = provider("b", None, false);
+    let (_directory_a, profile_a, server_a) = provider("a", Some((arrived, delayed)), true, false);
+    let (_directory_b, profile_b, server_b) = provider("b", None, false, false);
     let connection_a = profile_a.connect().unwrap();
     let connection_b = profile_b.connect().unwrap();
     let identity_a = connection_a.identity().clone();
@@ -221,33 +225,8 @@ fn bound_workers_keep_delayed_responses_and_stale_caches_separate() {
 
 #[test]
 fn a_read_after_a_refusal_clears_it_and_shows_the_new_roster() {
-    use crate::roster::content::tests::{Reply, provider};
-    let roster = |state: &str, reason: &str| {
-        Reply::ok(
-            "/api/agents",
-            json!({"items": [{"name": "worker", "state": state, "reason": reason}]}),
-        )
-    };
-    let swarms = || Reply::ok("/api/swarms", json!({"items": []}));
-    let services = || Reply::ok("/api/status/services", json!({"machines": []}));
-    let presence = || Reply::ok("/api/presence", json!({"state": "active", "set_at": null}));
-    let (_directory, connection, server) = provider(
-        "a",
-        vec![
-            roster("busy", "first"),
-            swarms(),
-            services(),
-            presence(),
-            Reply {
-                status: 401,
-                ..Reply::ok("/api/agents", json!({}))
-            },
-            roster("waiting_for_human", "second"),
-            swarms(),
-            services(),
-            presence(),
-        ],
-    );
+    let (_directory, profile, server) = provider("a", None, false, true);
+    let connection = profile.connect().unwrap();
     let (wake, woken) = mpsc::channel();
     let source = BoundRosterSource::start(connection, move || {
         let _ = wake.send(());
@@ -268,10 +247,9 @@ fn a_read_after_a_refusal_clears_it_and_shows_the_new_roster() {
     assert_eq!(refused.snapshot.observed_at, first.snapshot.observed_at);
     let recovered = next();
     assert!(recovered.error.is_none() && recovered.snapshot.error.is_none());
-    assert_eq!(recovered.snapshot.states["worker"], "waiting_for_human");
     assert_eq!(
         recovered.snapshot.details["worker"].reason.as_deref(),
-        Some("second")
+        Some("sentinel-a-3")
     );
     assert!(recovered.snapshot.observed_at > first.snapshot.observed_at);
     // Drop alone stops the worker, and its wake callback goes with it.

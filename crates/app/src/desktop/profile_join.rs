@@ -13,8 +13,9 @@ use crate::profiles::{Client, join::Join};
 use agent_interface_roster::{
     joining::Step,
     pro::Feature,
-    profiles::setup::join::{
-        Action, Announced, Event, Outcome, Pending, Request, RootRefusal, Start,
+    profiles::{
+        operations,
+        setup::join::{Action, Announced, Event, Outcome, Pending, Request, RootRefusal, Start},
     },
 };
 use futures::{StreamExt, channel::mpsc};
@@ -130,9 +131,11 @@ pub(super) struct Pane {
     /// The Pro card's code field and its word that Pro is on, made the
     /// first time the card shows.
     pro: Option<(Entity<NameField>, Subscription)>,
-    /// The field a folder for the profile's work is typed in, once Core
-    /// asked for one; the join started anew carries it.
+    /// The field a folder for the profile's work is typed in: before a join
+    /// starts, and again once Core asked for one. The join carries it.
     root: Option<(Entity<NameField>, Subscription)>,
+    /// Whether that field took the keys since Core asked for a folder.
+    root_focused: bool,
     pub focus: FocusHandle,
 }
 
@@ -185,6 +188,7 @@ impl Pane {
             started: None,
             pro: None,
             root: None,
+            root_focused: false,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
             // sign-in goes too.
@@ -252,14 +256,18 @@ impl Pane {
             home: profile.home.clone(),
             addresses: profile.addresses.clone(),
         };
-        let Ok(request) = Request::join(&id, &start) else {
+        if Request::join(&id, &start).is_err() {
             self.note = Some("This profile can't be joined from here.".into());
+            cx.notify();
+            return;
+        }
+        let root = self.folder(cx);
+        let Ok(request) = Request::join_in(&id, &start, root.as_deref()) else {
+            self.note = Some(root_error(root.as_deref()));
             cx.notify();
             return;
         };
         let name = SharedString::from(profile.profile_name.clone());
-        // A folder typed for another join is not this one's.
-        self.root = None;
         self.started = Some((start, name.clone()));
         self.begin(request, name, cx);
     }
@@ -273,11 +281,7 @@ impl Pane {
         let Some((start, name)) = self.started.clone() else {
             return;
         };
-        let root = self
-            .root
-            .as_ref()
-            .map(|(field, _)| field.read(cx).value().trim().to_owned())
-            .filter(|root| !root.is_empty());
+        let root = self.folder(cx);
         let asked = matches!(
             self.stage,
             Stage::Ended {
@@ -294,10 +298,17 @@ impl Pane {
         match Request::join_in(&id, &start, root.as_deref()) {
             Ok(request) => self.begin(request, name, cx),
             Err(_) => {
-                self.note = Some("That folder can\u{2019}t be a workspace root.".into());
+                self.note = Some(root_error(root.as_deref()));
                 cx.notify();
             }
         }
+    }
+
+    /// The folder typed for the profile's work on this machine, if any.
+    fn folder(&self, cx: &Context<Self>) -> Option<String> {
+        let (field, _) = self.root.as_ref()?;
+        let root = field.read(cx).value().trim().to_owned();
+        (!root.is_empty()).then_some(root)
     }
 
     /// This page's join, held in the app's Pro session.
@@ -414,7 +425,7 @@ impl Pane {
         if self.code.is_some() || self.join_live() {
             return;
         }
-        let field = cx.new(|cx| NameField::bare("", window, cx).with_limit(CODE_LIMIT));
+        let field = cx.new(|cx| NameField::bare("", window, cx));
         window.focus(&field.read(cx).focus.clone(), cx);
         let events = cx.subscribe(&field, |pane, _, event, cx| match event {
             NameEvent::Save => pane.start_code(cx),
@@ -448,13 +459,18 @@ impl Pane {
         }
         let id = uuid::Uuid::now_v7().simple().to_string();
         let start = Start::Code { code };
-        let Ok(request) = Request::join(&id, &start) else {
+        if Request::join(&id, &start).is_err() {
             self.note = Some("That isn\u{2019}t a join code.".into());
+            cx.notify();
+            return;
+        }
+        let root = self.folder(cx);
+        let Ok(request) = Request::join_in(&id, &start, root.as_deref()) else {
+            self.note = Some(root_error(root.as_deref()));
             cx.notify();
             return;
         };
         self.code = None;
-        self.root = None;
         self.started = Some((start, "the profile".into()));
         self.begin(request, "the profile".into(), cx);
     }
@@ -721,19 +737,10 @@ impl Render for Pane {
             } => self.pro_card(&name, window, cx),
             _ => None,
         };
-        // The folder field is made the first time Core asks for a folder.
-        if self.root.is_none()
-            && matches!(
-                self.stage,
-                Stage::Ended {
-                    root: Some(RootAsk::Here),
-                    ..
-                }
-            )
-        {
-            let field = cx.new(|cx| NameField::bare("", window, cx).with_limit(1024));
-            window.focus(&field.read(cx).focus.clone(), cx);
+        if self.root.is_none() {
+            let field = cx.new(|cx| NameField::bare("", window, cx));
             let events = cx.subscribe(&field, |pane, _, event, cx| match event {
+                NameEvent::Save if code_allowed(&pane.stage) => pane.start_code(cx),
                 NameEvent::Save => pane.again(cx),
                 NameEvent::Cancel => {}
                 NameEvent::Changed(_) => {
@@ -743,6 +750,19 @@ impl Render for Pane {
                 }
             });
             self.root = Some((field, events));
+        }
+        let asked = matches!(
+            self.stage,
+            Stage::Ended {
+                root: Some(RootAsk::Here),
+                ..
+            }
+        );
+        if asked != std::mem::replace(&mut self.root_focused, asked)
+            && asked
+            && let Some((field, _)) = &self.root
+        {
+            window.focus(&field.read(cx).focus.clone(), cx);
         }
         let mut page = div()
             .track_focus(&self.focus)
@@ -999,6 +1019,17 @@ impl Render for Pane {
                             ),
                     ),
             };
+            if let Some((field, _)) = &self.root {
+                page = page
+                    .child(ui::group_note(
+                        "Folder on this machine for the profile\u{2019}s work. Left empty, Agent Interface Core asks for one if it is needed.",
+                    ))
+                    .child(
+                        ui::setup_field(field.read(cx).focus.is_focused(window))
+                            .debug_selector(|| "join-folder".into())
+                            .child(field.clone()),
+                    );
+            }
         }
         if let Some(note) = &self.note {
             page = page.child(div().text_color(c.attention_text).child(note.clone()));
@@ -1007,10 +1038,18 @@ impl Render for Pane {
     }
 }
 
-/// The most the code field takes, well above the longest code `core
-/// setup` takes, 256 characters, so a longer paste shows and is refused as
-/// not a code rather than cut.
-pub(super) const CODE_LIMIT: usize = 1024;
+const NOT_A_ROOT: &str = "That folder can\u{2019}t be a workspace root.";
+
+pub(in crate::desktop) fn path_too_long_note(limit: usize) -> SharedString {
+    format!("That folder path is too long for this computer (at most {limit} UTF-8 bytes).").into()
+}
+
+fn root_error(root: Option<&str>) -> SharedString {
+    match root.and_then(|root| operations::check_local_path_length(root).err()) {
+        Some(limit) => path_too_long_note(limit),
+        None => NOT_A_ROOT.into(),
+    }
+}
 
 /// Whether a join code may be entered: before any join starts.
 fn code_allowed(stage: &Stage) -> bool {
@@ -1046,7 +1085,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
     match event.outcome {
         Some(Outcome::Root(RootRefusal::Required { profile: None, .. })) => rooting(
             format!(
-                "This machine serves another profile too, so {name} needs a folder of its own here for its work. Type a full folder path."
+                "Each machine needs a folder of its own for the work of {name}. Type a full folder path on this one."
             ),
             RootAsk::Here,
         ),
@@ -1440,6 +1479,7 @@ exit $(/bin/cat "$exit_file")
             assert!(view.note.is_some());
             view.root.as_ref().unwrap().0.clone()
         });
+        assert!(cx.update(|window, cx| field.read(cx).focus.is_focused(window)));
         field.update(cx, |field, cx| field.set_value(" /ws/team ", cx));
         pane.update_in(cx, |view, _, cx| view.again(cx));
         cx.refresh().unwrap();
@@ -1452,6 +1492,31 @@ exit $(/bin/cat "$exit_file")
         assert!(sent[1]["join"].get("root").is_none());
         assert_eq!(sent[2]["join"]["root"], "/ws/team");
         assert_ne!(sent[1]["request_id"], sent[2]["request_id"]);
+    }
+
+    /// A folder typed before joining goes with the first request, so Core
+    /// need not refuse the join to ask for one.
+    #[gpui::test]
+    fn a_folder_typed_before_joining_goes_with_the_join(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, capture) = fake_setup_cli(
+            dir.path(),
+            &[
+                discovered_reply(json!([team_announced()])),
+                approval_required_reply(),
+            ],
+        );
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("join-folder").is_some());
+        let field = pane.read_with(cx, |view, _| view.root.as_ref().unwrap().0.clone());
+        field.update(cx, |field, cx| field.set_value("/ws/team", cx));
+        choose_team(&pane, cx);
+        cx.run_until_parked();
+        let sent = read_captured(&capture);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["join"]["root"], "/ws/team");
     }
 
     #[gpui::test]
@@ -1684,20 +1749,20 @@ exit $(/bin/cat "$exit_file")
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        // A code longer than Core accepts is rejected locally before running setup.
-        pane.update_in(cx, |view, _, cx| {
-            view.code
-                .as_ref()
-                .unwrap()
-                .0
-                .update(cx, |field, cx| field.set_value(&"X".repeat(300), cx));
-        });
+        // A code longer than Core accepts is rejected locally before running setup,
+        // keeping even a >1024-char pasted draft intact and editable.
+        let long = "X".repeat(1200);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(long.clone()));
+        cx.simulate_keystrokes("secondary-v");
         cx.simulate_keystrokes("enter");
         cx.refresh().unwrap();
         cx.run_until_parked();
-        pane.read_with(cx, |view, _| {
+        pane.read_with(cx, |view, cx| {
             assert!(view.note.is_some());
-            assert!(view.code.is_some());
+            assert_eq!(
+                view.code.as_ref().unwrap().0.read(cx).value(),
+                long.as_str()
+            );
             assert!(!view.join_live());
         });
         assert_eq!(read_captured(&capture).len(), 1);

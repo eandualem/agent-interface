@@ -11,8 +11,9 @@ use agent_interface_roster::{
         Connection, Error,
         runtime_accounts::{
             Account, AccountEvent, AgentStrategy, Alert, AlertState, Binding, BindingKind, Choice,
-            Failure, Migration, QuotaState, Refusal, RestartStatus, Restarted, Saved, Selection,
-            Snapshot, Strategy, Trigger, Unavailable, ValidTarget, Written,
+            CliStrategy, CliStrategyChanged, CurrentStrategy, Failure, Migration, QuotaState,
+            Refusal, RestartStatus, Restarted, Saved, Selection, Snapshot, Strategy,
+            StrategyOrigin, Trigger, Unavailable, ValidTarget, Written,
         },
     },
 };
@@ -104,12 +105,22 @@ struct Renaming {
     at: u64,
 }
 
-/// The field naming a model for an agent's move to another CLI, open in
-/// place of its strategy line: Core takes any model the CLI's launch
+/// Which strategy row is being edited, saved, or having a model named.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum StrategyTarget {
+    Agent(String),
+    Cli {
+        machine_id: String,
+        source_runtime: String,
+    },
+}
+
+/// The field naming a model for a move to another CLI, open in place of an
+/// agent's or CLI's strategy line: Core takes any model the CLI's launch
 /// accepts, and the ones it lists are only suggestions.
 struct Modelling {
-    registration_id: String,
-    /// Where the agent would move: the CLI and the account there.
+    target: StrategyTarget,
+    /// Where the move goes: the CLI and the account there.
     runtime: String,
     account: String,
     /// The account's name, for the line over the field.
@@ -271,8 +282,8 @@ struct Alerts {
     dismissing: HashSet<String>,
 }
 
-/// What every agent does when its account gives out, as last read for the
-/// Agents tab.
+/// What every agent and CLI does when an account gives out, as last read for
+/// the Agents tab.
 #[derive(Default)]
 struct Strategies {
     /// Their revision, and the one last drawn, which a change names: a
@@ -280,6 +291,14 @@ struct Strategies {
     revision: u64,
     drawn: u64,
     list: Vec<AgentStrategy>,
+    /// Whether Core's last reply carried `cli_strategies` (even empty).
+    /// False indicates an older Core without per-CLI strategies, preserving
+    /// legacy DELETE and no-op behavior on agent rows.
+    cli_supported: bool,
+    /// Each CLI's strategy on its machine, exactly as Core returned it.
+    cli_list: Vec<CliStrategy>,
+    /// Top-level migration notices from Core's last strategies reply.
+    migration_notices: Vec<String>,
     /// The last read gave no answer: none is shown, and the tab says so.
     unread: bool,
     reading: bool,
@@ -288,15 +307,16 @@ struct Strategies {
     /// Changed by a save or the stream while reading: that read may be
     /// older than what is held, so it is not shown.
     stale: bool,
-    /// The revision of each row shown ahead of the list, as a save's
+    /// The revision of each agent row shown ahead of the list, as a save's
     /// answer or the stream sent it, by registration, until the list is
     /// read whole.
     ahead: HashMap<String, u64>,
-    /// The agent whose strategy is being saved, by registration: the
-    /// others wait, since each save names the revision before it.
-    saving: Option<String>,
-    /// A save was answered and the list not read whole since: what is
-    /// held may mix revisions, so nothing can be changed.
+    /// The strategy being saved (agent or CLI): all others wait, since each
+    /// save names the shared revision before it.
+    saving: Option<StrategyTarget>,
+    /// A save was answered or an invalidation arrived and the list has not
+    /// been read whole since: what is held may mix revisions, so nothing
+    /// can be changed.
     settling: bool,
 }
 
@@ -308,12 +328,16 @@ impl Strategies {
     }
 }
 
-/// One thing the owner changes of an agent's strategy; the rest is sent
-/// as it stands.
+/// One thing the owner changes of a strategy; the rest is sent as it stands.
 #[derive(Clone, Debug, PartialEq)]
 enum Plan {
-    /// What it does: `NotifyOnly` puts it back to only telling the owner.
+    /// What it does: when `cli_strategies` is absent (older Core) `NotifyOnly`
+    /// clears an agent's strategy; when present `NotifyOnly` explicitly saves
+    /// `notify_only`.
     Kind(Strategy),
+    /// Clear the saved override (`DELETE`): on an agent row, returns it to
+    /// its CLI's setting (or default); on a CLI row, clears the CLI setting.
+    Clear,
     Exhausted(bool),
     ExpiredLogin(bool),
     UsedPct(Option<u8>),
@@ -331,10 +355,10 @@ pub(in crate::desktop) struct Pane {
     migration: Migrations,
     alerts: Alerts,
     strategies: Strategies,
-    /// The agent whose strategy menu is open, by registration.
-    planning: Option<String>,
-    planning_dismissed: Option<(String, std::time::Instant)>,
-    /// The model being named for an agent's move to another CLI.
+    /// The agent or CLI whose strategy menu is open.
+    planning: Option<StrategyTarget>,
+    planning_dismissed: Option<(StrategyTarget, std::time::Instant)>,
+    /// The model being named for a move to another CLI.
     modelling: Option<Modelling>,
     /// Each machine's accounts, by machine ID.
     held: HashMap<String, Held>,
@@ -343,8 +367,10 @@ pub(in crate::desktop) struct Pane {
     pub(in crate::desktop) tab: Tab,
     /// The account shown on the right of the Accounts tab.
     selected: Option<String>,
-    /// An account just made, shown once a read has it.
-    showing: Option<String>,
+    /// An account just made or asked to show, shown once a read has it;
+    /// a sign-in binds it to its CLI so a matching ID on another CLI is not
+    /// selected on a stale refresh.
+    showing: Option<(Option<String>, String)>,
     /// The agent whose account menu is open: its machine, registration and
     /// CLI.
     menu: Option<(String, String, String)>,
@@ -506,10 +532,11 @@ impl Pane {
             .unwrap_or_else(|| ProfileMachine {
                 id: local.to_owned(),
                 name: String::new(),
-                home: false,
+                home: None,
                 state: MachineState::Online,
                 joined_at: None,
                 last_seen: None,
+                version: None,
             });
         list.insert(0, this);
         list
@@ -928,27 +955,74 @@ impl Pane {
             return;
         }
         let held = &mut self.strategies;
-        // Sent after the last save was answered: the list whole.
+        // Sent after the last save or invalidation: the list whole.
         held.ahead.clear();
         if std::mem::take(&mut held.settling) {
             cx.notify();
         }
         let unread = read.is_err();
         let read = read.unwrap_or_default();
-        if held.unread != unread || held.revision != read.revision || held.list != read.strategies {
+        let cli_supported = read.cli_strategies.is_some();
+        let cli_list = read.cli_strategies.unwrap_or_default();
+        let changed = held.unread != unread
+            || held.revision != read.revision
+            || held.list != read.strategies
+            || held.cli_supported != cli_supported
+            || held.cli_list != cli_list
+            || held.migration_notices != read.migration_notices;
+        if changed {
             held.unread = unread;
             held.revision = read.revision;
             held.list = read.strategies;
+            held.cli_supported = cli_supported;
+            held.cli_list = cli_list;
+            held.migration_notices = read.migration_notices;
             if unread {
                 self.planning = None;
-            }
-            // A model can't be named for an agent no longer read.
-            if let Some(modelling) = &self.modelling
-                && self.strategy(&modelling.registration_id).is_none()
-            {
                 self.modelling = None;
+            } else {
+                self.prune_strategy_editors();
             }
             cx.notify();
+        }
+    }
+
+    /// Quietly close an open strategy menu or model field whose row vanished,
+    /// went offline, left the profile, or can no longer switch.
+    fn prune_strategy_editors(&mut self) {
+        if let Some(target) = &self.planning {
+            let keep = match target {
+                StrategyTarget::Agent(reg) => self
+                    .strategy(reg)
+                    .is_some_and(|entry| !self.offline(&entry.machine_id)),
+                StrategyTarget::Cli {
+                    machine_id,
+                    source_runtime,
+                } => {
+                    self.cli_strategy(machine_id, source_runtime).is_some()
+                        && self.cli_machine_available(machine_id)
+                }
+            };
+            if !keep {
+                self.planning = None;
+            }
+        }
+        if let Some(modelling) = &self.modelling {
+            let keep = match &modelling.target {
+                StrategyTarget::Agent(reg) => self
+                    .strategy(reg)
+                    .is_some_and(|entry| !self.offline(&entry.machine_id)),
+                StrategyTarget::Cli {
+                    machine_id,
+                    source_runtime,
+                } => {
+                    self.cli_strategy(machine_id, source_runtime).is_some()
+                        && self.cli_switchable(machine_id, source_runtime)
+                }
+            };
+            if !keep {
+                self.modelling = None;
+            }
         }
     }
 
@@ -960,15 +1034,65 @@ impl Pane {
             .find(|entry| entry.registration_id == registration_id)
     }
 
+    /// A CLI's strategy as last read, by `(machine_id, source_runtime)`.
+    fn cli_strategy(&self, machine_id: &str, source_runtime: &str) -> Option<&CliStrategy> {
+        self.strategies
+            .cli_list
+            .iter()
+            .find(|entry| entry.machine_id == machine_id && entry.source_runtime == source_runtime)
+    }
+
     /// Whether the agent's strategy can be changed now: it is read, no
     /// save is under way or answered without the list read since, and
     /// its machine is not listed offline.
     fn plannable(&self, registration_id: &str) -> bool {
         self.strategies.saving.is_none()
             && !self.strategies.settling
+            && !self.strategies.unread
             && self
                 .strategy(registration_id)
                 .is_some_and(|entry| !self.offline(&entry.machine_id))
+    }
+
+    /// Whether `machine_id` is followed (local or currently listed by the
+    /// profile) and not listed offline: required for CLI strategy edits and
+    /// retaining CLI strategy editors.
+    fn cli_machine_available(&self, machine_id: &str) -> bool {
+        self.followed(machine_id) && !self.offline(machine_id)
+    }
+
+    /// Whether a CLI's strategy row can be changed now: it is read, no
+    /// strategy save is under way or awaiting a full list, and its machine
+    /// is followed and not listed offline.
+    fn cli_plannable(&self, machine_id: &str, source_runtime: &str) -> bool {
+        self.strategies.saving.is_none()
+            && !self.strategies.settling
+            && !self.strategies.unread
+            && self.cli_machine_available(machine_id)
+            && self.cli_strategy(machine_id, source_runtime).is_some()
+    }
+
+    /// Whether `(machine_id, source_runtime)` may switch accounts or CLIs:
+    /// requires a usable current snapshot for that followed online machine with
+    /// its own pool for `source_runtime` reporting `capabilities.managed &&
+    /// !managed_modes.is_empty()`, and never OpenCode.
+    fn cli_switchable(&self, machine_id: &str, source_runtime: &str) -> bool {
+        if source_runtime.eq_ignore_ascii_case("opencode")
+            || !self.cli_machine_available(machine_id)
+        {
+            return false;
+        }
+        let held = self.held_of(machine_id);
+        if !held.current() {
+            return false;
+        }
+        held.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.runtimes.iter().any(|pool| {
+                pool.runtime == source_runtime
+                    && pool.capabilities.managed
+                    && !pool.capabilities.managed_modes.is_empty()
+            })
+        })
     }
 
     /// Change one thing of the agent's strategy, sending the rest as it
@@ -996,37 +1120,55 @@ impl Pane {
         let Some(entry) = self.strategy(registration_id) else {
             return;
         };
-        let mut choice = Choice {
-            strategy: entry.strategy.clone(),
-            trigger: entry.trigger,
-            grace_seconds: Some(entry.grace_seconds),
-        };
-        match edit {
-            Plan::Kind(strategy) => {
-                if choice.trigger == Trigger::default() {
-                    (choice.trigger.exhausted, choice.trigger.expired_login) = (true, true);
+        let cli_supported = self.strategies.cli_supported;
+        let is_agent_override = entry.origin == Some(StrategyOrigin::Agent);
+
+        let (clear, choice) = match edit {
+            Plan::Clear => {
+                // Separate "Use the CLI's setting" DELETE only for an agent
+                // override when `cli_strategies` is present.
+                if !cli_supported || !is_agent_override {
+                    return;
                 }
-                choice.strategy = strategy;
+                (true, notify_only_choice())
             }
-            Plan::Exhausted(on) => choice.trigger.exhausted = on,
-            Plan::ExpiredLogin(on) => choice.trigger.expired_login = on,
-            Plan::UsedPct(pct) => choice.trigger.used_pct = pct,
-            Plan::Grace(seconds) => choice.grace_seconds = Some(seconds),
-        }
-        let clear = choice.strategy == Strategy::NotifyOnly;
-        // Choosing what it already has changes nothing.
-        let same = if clear {
-            entry.strategy == Strategy::NotifyOnly
-        } else {
-            (&choice.strategy, choice.trigger, choice.grace_seconds)
-                == (&entry.strategy, entry.trigger, Some(entry.grace_seconds))
+            Plan::Kind(Strategy::NotifyOnly) => {
+                if cli_supported {
+                    // When `cli_strategies` is present, "Only tell me" PUTs an
+                    // explicit agent `notify_only` override (no triggers or
+                    // grace), and is a no-op only when origin is `agent`.
+                    if is_agent_override && entry.strategy == Strategy::NotifyOnly {
+                        return;
+                    }
+                    (false, notify_only_choice())
+                } else {
+                    // Older Core (`cli_strategies` absent): preserve legacy
+                    // DELETE and no-op rules exactly.
+                    if entry.strategy == Strategy::NotifyOnly {
+                        return;
+                    }
+                    (true, notify_only_choice())
+                }
+            }
+            other => {
+                let Some(choice) =
+                    apply_plan_edit(&entry.strategy, entry.trigger, entry.grace_seconds, other)
+                else {
+                    return;
+                };
+                let same_fields = (&choice.strategy, choice.trigger, choice.grace_seconds)
+                    == (&entry.strategy, entry.trigger, Some(entry.grace_seconds));
+                // When `cli_strategies` is present, choosing the same strategy
+                // is a no-op only when it is already an agent override.
+                if same_fields && (!cli_supported || is_agent_override) {
+                    return;
+                }
+                (false, choice)
+            }
         };
-        if same {
-            return;
-        }
         let agent = entry.agent.clone();
         let registration_id = registration_id.to_owned();
-        self.strategies.saving = Some(registration_id.clone());
+        self.strategies.saving = Some(StrategyTarget::Agent(registration_id.clone()));
         self.notice = None;
         self.failures.clear();
         let connection = self.connection.clone();
@@ -1042,6 +1184,92 @@ impl Pane {
             let sent = sent.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.planned(&registration_id, &agent, &asked, sent, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Change one thing of a CLI's strategy on `machine_id`, sending the rest
+    /// as it stands, against the shared revision drawn.
+    fn plan_cli(
+        &mut self,
+        machine_id: &str,
+        source_runtime: &str,
+        edit: Plan,
+        cx: &mut Context<Self>,
+    ) {
+        self.plan_cli_against(machine_id, source_runtime, edit, self.strategies.drawn, cx)
+    }
+
+    /// The same against the revision `expected`, guarding switch eligibility
+    /// and valid targets as well as display.
+    fn plan_cli_against(
+        &mut self,
+        machine_id: &str,
+        source_runtime: &str,
+        edit: Plan,
+        expected: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.planning = None;
+        cx.notify();
+        if !self.cli_plannable(machine_id, source_runtime) {
+            return;
+        }
+        let Some(entry) = self.cli_strategy(machine_id, source_runtime) else {
+            return;
+        };
+        let switchable = self.cli_switchable(machine_id, source_runtime);
+        let (clear, choice) = match edit {
+            Plan::Clear => (true, notify_only_choice()),
+            Plan::Kind(Strategy::NotifyOnly) => (false, notify_only_choice()),
+            // Stop and wait is never offered or accepted on a CLI row.
+            Plan::Kind(Strategy::StopAndWait) => return,
+            other => {
+                if !switchable {
+                    return;
+                }
+                let Some(choice) =
+                    apply_plan_edit(&entry.strategy, entry.trigger, entry.grace_seconds, other)
+                else {
+                    return;
+                };
+                if !valid_cli_target(entry, &choice.strategy) {
+                    return;
+                }
+                if (&choice.strategy, choice.trigger, choice.grace_seconds)
+                    == (&entry.strategy, entry.trigger, Some(entry.grace_seconds))
+                {
+                    return;
+                }
+                (false, choice)
+            }
+        };
+        let machine_id = machine_id.to_owned();
+        let source_runtime = source_runtime.to_owned();
+        self.strategies.saving = Some(StrategyTarget::Cli {
+            machine_id: machine_id.clone(),
+            source_runtime: source_runtime.clone(),
+        });
+        self.notice = None;
+        self.failures.clear();
+        let connection = self.connection.clone();
+        let (machine, runtime, asked) = (
+            machine_id.clone(),
+            source_runtime.clone(),
+            choice.strategy.clone(),
+        );
+        let sent = cx.background_executor().spawn(async move {
+            if clear {
+                connection.clear_cli_strategy(&machine, &runtime, expected)
+            } else {
+                connection.save_cli_strategy(&machine, &runtime, &choice, expected)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.planned_cli(&machine_id, &source_runtime, &asked, sent, cx)
             });
         })
         .detach();
@@ -1111,10 +1339,11 @@ impl Pane {
                 // Core's refusal says how the strategy stands, or where
                 // the agent can move: shown at once.
                 if let (Failure::Refused(refused), Some(row)) = (&failure, row) {
-                    if let (Some(current), Some(at)) = (&refused.current, refused.current_revision)
+                    if let (Some(CurrentStrategy::Agent(current)), Some(at)) =
+                        (&refused.current, refused.current_revision)
                         && newer(current, at)
                     {
-                        *row = current.clone();
+                        *row = (**current).clone();
                         held.ahead.insert(registration_id.to_owned(), at);
                     }
                     if refused.reason.as_deref() == Some("target_not_valid") {
@@ -1131,20 +1360,87 @@ impl Pane {
         cx.notify();
     }
 
+    /// Take Core's answer to a save or clear of a CLI's strategy. Updates the
+    /// CLI's row when newer, blocks all strategy edits until the full list is
+    /// read whole again, and leaves the revision to that list.
+    fn planned_cli(
+        &mut self,
+        machine_id: &str,
+        source_runtime: &str,
+        asked: &Strategy,
+        sent: Result<Saved<CliStrategy>, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        let held = &mut self.strategies;
+        held.saving = None;
+        held.settling = true;
+        held.stale |= held.reading;
+        let revision = held.revision;
+        let row = held
+            .cli_list
+            .iter_mut()
+            .find(|entry| entry.machine_id == machine_id && entry.source_runtime == source_runtime);
+        let newer = |entry: &CliStrategy, at: u64| {
+            entry.machine_id == machine_id
+                && entry.source_runtime == source_runtime
+                && at > revision
+        };
+        match sent {
+            Ok(saved) => {
+                if let Some(row) = row
+                    && newer(&saved.entry, saved.revision)
+                {
+                    *row = saved.entry;
+                }
+            }
+            Err(failure) => {
+                if let (Failure::Refused(refused), Some(row)) = (&failure, row) {
+                    if let (Some(CurrentStrategy::Cli(current)), Some(at)) =
+                        (&refused.current, refused.current_revision)
+                        && newer(current, at)
+                    {
+                        *row = (**current).clone();
+                    }
+                    if refused.reason.as_deref() == Some("target_not_valid") {
+                        row.valid_targets = refused.valid_targets.clone();
+                    }
+                }
+                self.notice = Some(words::cli_strategy_refusal(failure, source_runtime, asked));
+                self.unseen = true;
+            }
+        }
+        // After success, a refusal or an unknown outcome alike, Core's full
+        // list says what holds now (including dropping cleared unmanaged rows
+        // and updating inherited agent rows).
+        self.read_strategies(cx);
+        cx.notify();
+    }
+
+    /// Mark any held strategy list or in-flight read as needing a fresh full
+    /// read before edits can proceed, without patching local rows.
+    fn invalidate_strategies(&mut self) {
+        let held = &mut self.strategies;
+        if held.reading || !held.list.is_empty() || !held.cli_list.is_empty() {
+            held.settling = true;
+            held.stale |= held.reading;
+        }
+    }
+
     /// Take an agent's strategy as the stream sent it: saved or cleared,
     /// here or elsewhere, or its move come further. As with the answer to
     /// a save, its row is shown unless a newer one is, the revision
     /// is left to the list, and no strategy can be changed until that is
     /// read whole again. A move's progress comes at the revision held, so
     /// a read under way can't be told from one sent before it, and is not
-    /// shown. A tab not shown reads the list as it is.
+    /// shown. While hidden or off the Agents tab, an event invalidates any
+    /// held list or in-flight read without patching so returning waits for a
+    /// fresh full list.
     fn take_strategy(&mut self, saved: Saved, cx: &mut Context<Self>) {
-        if self.tab != Tab::Agents {
+        self.invalidate_strategies();
+        if self.tab != Tab::Agents || !self.visible.get() {
             return;
         }
         let held = &mut self.strategies;
-        held.settling = true;
-        held.stale |= held.reading;
         let registration_id = saved.entry.registration_id.clone();
         let shown_at = held.shown_at(&registration_id);
         let row = held
@@ -1156,6 +1452,17 @@ impl Pane {
         {
             *row = saved.entry;
             held.ahead.insert(registration_id, saved.revision);
+        }
+        self.read_strategies(cx);
+        cx.notify();
+    }
+
+    /// Invalidate on `account.cli_strategy` without patching local rows:
+    /// both agent and CLI editors wait until a fresh full list is read.
+    fn take_cli_strategy_changed(&mut self, _changed: CliStrategyChanged, cx: &mut Context<Self>) {
+        self.invalidate_strategies();
+        if self.tab != Tab::Agents || !self.visible.get() {
+            return;
         }
         self.read_strategies(cx);
         cx.notify();
@@ -1176,6 +1483,63 @@ impl Pane {
         if !self.plannable(registration_id) {
             return;
         }
+        self.open_model_field(
+            StrategyTarget::Agent(registration_id.to_owned()),
+            target,
+            model,
+            window,
+            cx,
+        );
+    }
+
+    /// Give a CLI's strategy row a field naming the model its agents run on
+    /// `target`, another CLI's account, starting from `model`.
+    fn name_cli_model(
+        &mut self,
+        machine_id: &str,
+        source_runtime: &str,
+        target: &ValidTarget,
+        model: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.planning = None;
+        cx.notify();
+        if !self.cli_plannable(machine_id, source_runtime)
+            || !self.cli_switchable(machine_id, source_runtime)
+        {
+            return;
+        }
+        let Some(entry) = self.cli_strategy(machine_id, source_runtime) else {
+            return;
+        };
+        if target.runtime == entry.source_runtime
+            || !entry.valid_targets.iter().any(|valid| {
+                valid.runtime == target.runtime && valid.account_id == target.account_id
+            })
+        {
+            return;
+        }
+        self.open_model_field(
+            StrategyTarget::Cli {
+                machine_id: machine_id.to_owned(),
+                source_runtime: source_runtime.to_owned(),
+            },
+            target,
+            model,
+            window,
+            cx,
+        );
+    }
+
+    fn open_model_field(
+        &mut self,
+        row_target: StrategyTarget,
+        target: &ValidTarget,
+        model: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         let field = cx.new(|cx| NameField::new(model, window, cx));
         let events = cx.subscribe(&field, |pane, field, event, cx| match event {
             NameEvent::Save => {
@@ -1190,7 +1554,7 @@ impl Pane {
             NameEvent::Changed(_) => cx.notify(),
         });
         self.modelling = Some(Modelling {
-            registration_id: registration_id.to_owned(),
+            target: row_target,
             runtime: target.runtime.clone(),
             account: target.account_id.clone(),
             label: target.label.clone(),
@@ -1201,19 +1565,49 @@ impl Pane {
     }
 
     /// Save the move with the model typed; an empty one changes nothing.
-    /// While a strategy can't be saved, the field stays open with the
+    /// While a strategy can't be saved yet, the field stays open with the
     /// model typed.
     fn finish_model(&mut self, model: String, cx: &mut Context<Self>) {
         let Some(modelling) = &self.modelling else {
             return;
         };
-        if !model.is_empty() && !self.plannable(&modelling.registration_id) {
-            self.notice = Some(words::MODEL_WAITS.into());
+        if model.chars().count() > words::MODEL_LIMIT {
+            self.notice = Some(words::MODEL_LONG.into());
             cx.notify();
             return;
         }
+        if !model.is_empty() {
+            match &modelling.target {
+                StrategyTarget::Agent(registration_id) => {
+                    if !self.plannable(registration_id) {
+                        self.notice = Some(words::MODEL_WAITS.into());
+                        cx.notify();
+                        return;
+                    }
+                }
+                StrategyTarget::Cli {
+                    machine_id,
+                    source_runtime,
+                } => {
+                    if self.cli_strategy(machine_id, source_runtime).is_none()
+                        || !self.cli_machine_available(machine_id)
+                        || !self.cli_switchable(machine_id, source_runtime)
+                    {
+                        self.modelling = None;
+                        cx.emit(super::KeysBack);
+                        cx.notify();
+                        return;
+                    }
+                    if !self.cli_plannable(machine_id, source_runtime) {
+                        self.notice = Some(words::MODEL_WAITS.into());
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
         let Some(Modelling {
-            registration_id,
+            target,
             runtime,
             account,
             at,
@@ -1230,7 +1624,23 @@ impl Pane {
                 model,
                 target_account_id: account,
             };
-            self.plan_against(&registration_id, Plan::Kind(strategy), at, cx);
+            match target {
+                StrategyTarget::Agent(registration_id) => {
+                    self.plan_against(&registration_id, Plan::Kind(strategy), at, cx);
+                }
+                StrategyTarget::Cli {
+                    machine_id,
+                    source_runtime,
+                } => {
+                    self.plan_cli_against(
+                        &machine_id,
+                        &source_runtime,
+                        Plan::Kind(strategy),
+                        at,
+                        cx,
+                    );
+                }
+            }
         }
     }
 
@@ -1281,6 +1691,7 @@ impl Pane {
                             .map(|machine| machine.id.clone())
                             .collect();
                         pane.machines.list = list;
+                        pane.prune_strategy_editors();
                         for machine in new {
                             if !pane.offline(&machine) {
                                 pane.read(machine.clone(), cx);
@@ -1569,6 +1980,7 @@ impl Pane {
                 {
                     self.menu = None;
                 }
+                self.prune_strategy_editors();
                 behind && tries <= BEHIND_TRIES
             }
             Err(failure) => {
@@ -1577,6 +1989,7 @@ impl Pane {
                 if self.menu.as_ref().is_some_and(|(on, ..)| on == machine) {
                     self.menu = None;
                 }
+                self.prune_strategy_editors();
                 false
             }
         }
@@ -1672,13 +2085,13 @@ impl Pane {
                 })
     }
 
+    /// Whether another machine was online when the machines were last read:
+    /// a read that failed says nothing of it.
     fn remote_available(&self, machine: &str) -> bool {
-        self.machines.error.is_none()
-            && self
-                .machines
-                .list
-                .iter()
-                .any(|m| m.id == machine && m.state == MachineState::Online)
+        self.machines
+            .list
+            .iter()
+            .any(|m| m.id == machine && m.state == MachineState::Online)
     }
 
     /// The machines the sign-in dialog lists.
@@ -1894,14 +2307,14 @@ impl Pane {
             // Its own machine, whichever is shown now.
             let machine = dialog.read(cx).machine().to_owned();
             match ended {
-                sign_in::Ended::SignedIn { account, stays } => {
-                    if !stays {
-                        pane.sign_in = None;
-                    }
+                sign_in::Ended::SignedIn { account } => {
                     if machine == pane.chosen {
-                        pane.showing = account.clone();
+                        let runtime = dialog.read(cx).runtime.clone();
+                        pane.showing = account.clone().map(|id| (runtime, id));
                     }
-                    pane.read(machine, cx);
+                    pane.read(machine.clone(), cx);
+                    // What is left on it was last read with the login before.
+                    pane.ask(machine, cx);
                     pane.read_migration(cx);
                 }
                 sign_in::Ended::Closed => pane.sign_in = None,
@@ -1977,7 +2390,20 @@ impl Pane {
         else {
             return;
         };
-        if let Some(id) = self.showing.take_if(|id| snapshot.account(id).is_some()) {
+        if let Some((_, id)) =
+            self.showing.take_if(|(runtime, id)| match runtime {
+                Some(runtime) => {
+                    let in_target = snapshot.runtimes.iter().any(|pool| {
+                        pool.runtime == *runtime && pool.items.iter().any(|a| a.id == *id)
+                    });
+                    let in_other = snapshot.runtimes.iter().any(|pool| {
+                        pool.runtime != *runtime && pool.items.iter().any(|a| a.id == *id)
+                    });
+                    in_target && !in_other
+                }
+                None => snapshot.account(id).is_some(),
+            })
+        {
             self.selected = Some(id);
             // Kept through a profile switch until it is seen.
             self.unseen |= !self.visible.get();
@@ -2027,6 +2453,25 @@ impl Pane {
             self.removing = None;
             self.renaming = None;
         }
+        cx.notify();
+    }
+
+    /// Show the account `id` of `machine` on the Accounts tab: at once, or
+    /// when a read has it.
+    pub(in crate::desktop) fn show_account(
+        &mut self,
+        machine: String,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_machine(machine, cx);
+        if self.snapshot().is_some_and(|s| s.account(&id).is_some()) {
+            self.select(id, cx);
+        } else {
+            self.opened = true;
+            self.showing = Some((None, id));
+        }
+        cx.emit(ShowTab(Tab::Accounts));
         cx.notify();
     }
 
@@ -2272,6 +2717,9 @@ pub(in crate::desktop) struct PaneAccount {
     /// The machine to sign the agent in on, by ID, when its pane offers
     /// that: its account is signed out, or its CLI has none there yet.
     pub sign_in: Option<String>,
+    /// The account's machine and ID, to show in Usage: it is signed out and
+    /// its pane can't offer the sign-in.
+    pub show: Option<(String, String)>,
 }
 
 /// The account the agent registered as `registration_id` runs `runtime` on,
@@ -2305,6 +2753,7 @@ pub(in crate::desktop) fn pane_account(
             ),
             low: true,
             sign_in: Some(snapshot.machine.clone()),
+            show: None,
         });
     };
     if binding.binding != BindingKind::Managed {
@@ -2318,18 +2767,88 @@ pub(in crate::desktop) fn pane_account(
         .group
         .map(|group| format!("{group}: "))
         .unwrap_or_default();
-    let tip = match left.fraction {
+    let mut tip = match left.fraction {
         Some(_) => format!("Runs on {} · {group}{} {window}", account.label, left.text),
         None => format!("Runs on {} · {}", account.label, left.text),
     };
+    for line in words::scoped(&account.quota, chrono::Utc::now()) {
+        tip.push_str(&format!(" · {line}"));
+    }
+    let signed_out = account.quota.state == QuotaState::SignedOut;
+    let renewable = snapshot.renewable(runtime, local);
     Some(PaneAccount {
         label: account.label.clone(),
         tip,
         low: words::needs_attention(&account.quota),
-        sign_in: (account.quota.state == QuotaState::SignedOut
-            && snapshot.renewable(runtime, local))
-        .then(|| snapshot.machine.clone()),
+        sign_in: (signed_out && renewable).then(|| snapshot.machine.clone()),
+        show: (signed_out && !renewable).then(|| (snapshot.machine.clone(), account.id.clone())),
     })
+}
+
+fn notify_only_choice() -> Choice {
+    Choice {
+        strategy: Strategy::NotifyOnly,
+        trigger: Trigger::default(),
+        grace_seconds: None,
+    }
+}
+
+/// Apply a non-clear, non-notify `Plan` edit to the current strategy state.
+/// Returns `None` if a trigger or grace edit targets `NotifyOnly`.
+fn apply_plan_edit(
+    current_strategy: &Strategy,
+    current_trigger: Trigger,
+    current_grace: u32,
+    edit: Plan,
+) -> Option<Choice> {
+    let mut choice = Choice {
+        strategy: current_strategy.clone(),
+        trigger: current_trigger,
+        grace_seconds: Some(current_grace),
+    };
+    if let Plan::Kind(strategy) = edit {
+        if choice.trigger == Trigger::default() {
+            (choice.trigger.exhausted, choice.trigger.expired_login) = (true, true);
+        }
+        choice.strategy = strategy;
+        return Some(choice);
+    }
+    if *current_strategy == Strategy::NotifyOnly {
+        return None;
+    }
+    match edit {
+        Plan::Exhausted(on) => choice.trigger.exhausted = on,
+        Plan::ExpiredLogin(on) => choice.trigger.expired_login = on,
+        Plan::UsedPct(pct) => choice.trigger.used_pct = pct,
+        Plan::Grace(seconds) => choice.grace_seconds = Some(seconds),
+        Plan::Kind(_) | Plan::Clear => return None,
+    }
+    Some(choice)
+}
+
+/// Whether `strategy` targets an account Core listed in `entry.valid_targets`
+/// for the matching scope (same source CLI for `SwitchAccount`, a different CLI
+/// with a non-empty model for `SwitchCli`).
+fn valid_cli_target(entry: &CliStrategy, strategy: &Strategy) -> bool {
+    match strategy {
+        Strategy::SwitchAccount { target_account_id } => entry
+            .valid_targets
+            .iter()
+            .any(|t| t.runtime == entry.source_runtime && t.account_id == *target_account_id),
+        Strategy::SwitchCli {
+            runtime,
+            model,
+            target_account_id,
+        } => {
+            !model.trim().is_empty()
+                && *runtime != entry.source_runtime
+                && entry
+                    .valid_targets
+                    .iter()
+                    .any(|t| t.runtime == *runtime && t.account_id == *target_account_id)
+        }
+        Strategy::NotifyOnly | Strategy::StopAndWait => false,
+    }
 }
 
 /// Whether **Restart now** can be sent: Core refuses it while a change of
@@ -2399,12 +2918,21 @@ impl Stream {
             while let Some(change) = changes.next().await {
                 let kept = this.update(cx, |pane, cx| {
                     if !pane.visible.get() {
+                        if matches!(
+                            change,
+                            Some(AccountEvent::Strategy(_) | AccountEvent::CliStrategy(_)) | None
+                        ) {
+                            pane.invalidate_strategies();
+                        }
                         // Read again in full once shown.
                         return;
                     }
                     match change {
                         Some(AccountEvent::Alert(alert)) => pane.take_alert(alert, cx),
                         Some(AccountEvent::Strategy(saved)) => pane.take_strategy(saved, cx),
+                        Some(AccountEvent::CliStrategy(changed)) => {
+                            pane.take_cli_strategy_changed(changed, cx)
+                        }
                         Some(AccountEvent::Changed(change)) => {
                             // Where an agent can move follows the accounts
                             // of every machine, and no event says so.

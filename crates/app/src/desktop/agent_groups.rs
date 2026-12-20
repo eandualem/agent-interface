@@ -726,18 +726,20 @@ mod tests {
             ProfileMachine {
                 id: "m-online".into(),
                 name: "Build Host".into(),
-                home: false,
+                home: Some(false),
                 state: MachineState::Online,
                 joined_at: None,
                 last_seen: None,
+                version: None,
             },
             ProfileMachine {
                 id: "m-off".into(),
                 name: "   ".into(),
-                home: false,
+                home: Some(false),
                 state: MachineState::Offline,
                 joined_at: None,
                 last_seen: Some("2026-01-01T00:00:00Z".into()),
+                version: None,
             },
         ];
         let index = MachineIndex::new(&machines);

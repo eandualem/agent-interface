@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "possible overlap with an unconfirmed old session must be explicitly acknowledged before replacing",
+    "reason": "overlap_acknowledgement_required"
+  }
+}

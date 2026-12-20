@@ -1,0 +1,51 @@
+{
+  "items": [
+    {
+      "id": "019c0000000070008000000000000001",
+      "agent": "deployer",
+      "registration_id": "019c0000000070008000000000000101",
+      "machine": "5f2c9e0d1b7a4e38",
+      "machine_name": "laptop",
+      "task": "Deploy the release branch and check the release",
+      "intended_sign_in": "Heroku CLI and Git sign-ins on this machine",
+      "stated_target": "Heroku app example-web",
+      "working_directory": "/home/user/project",
+      "commands": [
+        {
+          "executable": "git",
+          "executable_realpath": "/usr/bin/git",
+          "argv": [
+            "push",
+            "https://git.example.com/example-web.git",
+            "HEAD:main"
+          ],
+          "subcommand": [
+            "push"
+          ],
+          "tool_family_allowed": false,
+          "runs_workspace_code_notice": false
+        },
+        {
+          "executable": "heroku",
+          "executable_realpath": "/opt/heroku/9.1.0/bin/heroku",
+          "argv": [
+            "releases",
+            "-n",
+            "3",
+            "--app",
+            "example-web"
+          ],
+          "subcommand": [
+            "releases"
+          ],
+          "tool_family_allowed": true,
+          "runs_workspace_code_notice": true
+        }
+      ],
+      "state": "pending",
+      "created_at": "2026-12-20T09:00:00Z",
+      "decided_at": null,
+      "run_ids": []
+    }
+  ]
+}

@@ -20,6 +20,7 @@ impl Render for Browser {
         self.refresh_profiles(cx);
         self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
+        self.settle_peek(cx);
         let band = pro::band(&mut self.pro_code, window, cx);
         if self.resize_activation.is_none() {
             self.resize_activation =
@@ -394,10 +395,12 @@ impl Render for Browser {
                     },
                 )
                 .detach();
+                // What had the keys when it connected with no screen yet.
+                let mut waited_from = None;
                 cx.subscribe_in(
                     &terminal,
                     window,
-                    |browser, terminal, _: &terminal::Connected, window, cx| {
+                    move |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
                         // Under Settings, a quick view with the keys, or active
                         // onboarding it waits: closing them focuses it.
@@ -410,11 +413,33 @@ impl Render for Browser {
                             && !browser.quick.keyed()
                             && !onboarding_active
                         {
-                            browser.terminal_to_focus = None;
-                            let shown = browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
-                            if shown && browser.profile_picker.is_none() {
-                                terminal
+                            let shown = !browser.profile_flow_here(cx)
+                                && browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
+                            let focused = window.focused(cx);
+                            // Jump or an inline rename already holding the keys
+                            // keeps them across both Connected events.
+                            let typing =
+                                browser.jump.as_ref().is_some_and(|jump| {
+                                    jump.field.read(cx).focus.is_focused(window)
+                                }) || browser.editing.as_ref().is_some_and(|edit| {
+                                    edit.field.read(cx).focus.is_focused(window)
+                                });
+                            // Keys put elsewhere since, as in a field, stay there.
+                            let moved = waited_from.take().is_some_and(|before| {
+                                focused.is_some()
+                                    && focused != before
+                                    && focused != browser.navigation
+                            });
+                            let waits = shown
+                                && browser.profile_picker.is_none()
+                                && !typing
+                                && !moved
+                                && !terminal
                                     .update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
+                            if waits {
+                                waited_from = Some(focused);
+                            } else {
+                                browser.terminal_to_focus = None;
                             }
                         }
                     },
@@ -802,13 +827,11 @@ impl Render for Browser {
                     .then(|| model.tab().map(|tab| tab.focus.clone()))
                     .flatten()
             });
-        // A workspace whose profile is unavailable shows no pane: its
-        // browsers stop being watched.
-        let shown_panes = if self.profile_content_unavailable() {
-            &[][..]
-        } else {
-            &drawn[..]
-        };
+        // A workspace whose profile is unavailable, or under New profile's
+        // screens, shows no pane: its browsers stop being watched, and no
+        // page is left drawn over what stands in their place.
+        let no_panes = self.profile_content_unavailable() || self.profile_flow_here(cx);
+        let shown_panes = if no_panes { &[][..] } else { &drawn[..] };
         self.follow_remote_accounts(shown_panes, focused.as_deref(), cx);
         self.sync_browser_views(shown_panes, focused.as_deref(), window, cx);
         let expanded = focused.as_deref();
@@ -830,7 +853,7 @@ impl Render for Browser {
         for (id, (view, _)) in &self.views {
             // A pane the layout hides hides its document page; one hidden
             // only with the window pauses.
-            let in_layout = !self.profile_content_unavailable()
+            let in_layout = !no_panes
                 && shown_ids.contains(id.as_str())
                 && expanded.is_none_or(|focused| focused == id);
             let (appeared, left) =
@@ -855,7 +878,7 @@ impl Render for Browser {
         // once each pane knows whether it shows in this frame.
         // A view in the quick view covers the window as one in a pane does.
         let covered = !self.window_hidden
-            && !self.profile_content_unavailable()
+            && !no_panes
             && (self.views.iter().any(|(id, (view, _))| {
                 shown_ids.contains(id.as_str())
                     && expanded.is_none_or(|focused| focused == id)
@@ -895,7 +918,7 @@ impl Render for Browser {
             .settings
             .as_ref()
             .and_then(|(settings, _)| settings.read(cx).drawn());
-        let lifted = [self.quick_panel_bounds(), settings]
+        let lifted = [self.quick_panel_bounds(), settings, self.peek.bounds()]
             .into_iter()
             .flatten()
             .reduce(|lifted, over| lifted.union(&over));
@@ -1097,6 +1120,7 @@ impl Render for Browser {
         let status = self.status_bar(window, cx);
         let quick = self.quick_layer(window, cx);
         let overlay = self.popover(window, cx);
+        let peek = self.peek_layer(cx);
         let t = design::tokens();
         let body = div()
             .relative()
@@ -1144,6 +1168,7 @@ impl Render for Browser {
             .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
                 // A new press is a click until it starts a drag.
                 browser.dragged_since_press = false;
+                browser.close_peek(cx);
                 browser.peer_click = None;
                 // A GPUI focus handle alone does not change AppKit's first
                 // responder. Native clicks must leave an embedded HTML field.
@@ -1479,28 +1504,10 @@ impl Render for Browser {
                         for (view, _) in browser.views.values() {
                             view.read(cx).focus_native();
                         }
-                        if let Some(focus) = &browser.navigation {
+                        if navigated {
+                            browser.focus_selected(window, cx);
+                        } else if let Some(focus) = &browser.navigation {
                             window.focus(focus, cx);
-                        }
-                        if navigated
-                            && let Some(leaf) = browser
-                                .layout
-                                .as_ref()
-                                .and_then(|layout| layout.model().pane())
-                        {
-                            if let Some(chooser) = browser
-                                .chooser
-                                .as_ref()
-                                .filter(|chooser| chooser.destination.pane == leaf.id)
-                            {
-                                let focus = chooser.view.read(cx).focus_handle(cx);
-                                window.focus(&focus, cx);
-                            } else if let Some(terminal) = browser.terminals.get(&leaf.id)
-                                && terminal.read(cx).target.matches_leaf(leaf)
-                            {
-                                terminal
-                                    .update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
-                            }
                         }
                         browser.close_menus();
                         cx.stop_propagation();
@@ -1528,6 +1535,7 @@ impl Render for Browser {
                             .children(quick),
                     ),
             )
+            .children(peek)
             .children(overlay)
             .children(
                 self.onboarding
@@ -1694,6 +1702,37 @@ impl Browser {
             new_pane::NewPaneEvent::Dismiss => {}
         }
     }
+    /// Give the keys to the selected pane: its chooser or connected
+    /// terminal, whose taking them it returns; else to the panel, which
+    /// passes them to a view.
+    pub(super) fn focus_selected(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        if self.profile_flow_here(cx) {
+            return false;
+        }
+        let Some(leaf) = self.keyboard_pane() else {
+            return false;
+        };
+        if let Some(chooser) = self
+            .chooser
+            .as_ref()
+            .filter(|chooser| chooser.destination.pane == leaf.id)
+        {
+            let focus = chooser.view.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            return false;
+        }
+        self.terminals
+            .get(&leaf.id)
+            .filter(|terminal| terminal.read(cx).target.matches_leaf(leaf))
+            .cloned()
+            .is_some_and(|terminal| {
+                terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
+            })
+    }
+
     /// Put the keyboard where it belongs once something moved it: in an
     /// open overlay; after Settings or a quick view closed, back with what
     /// had it before (or a terminal that connected under it) while that
@@ -1705,6 +1744,7 @@ impl Browser {
             .flatten();
         let waiting = closed
             .as_ref()
+            .filter(|_| !self.profile_flow_here(cx))
             .and(self.terminal_to_focus.as_ref())
             .filter(|id| selected.as_ref() == Some(*id))
             .and_then(|id| self.terminals.get(id))
@@ -1731,6 +1771,12 @@ impl Browser {
         {
             // First run covers the window and keeps the focus it placed,
             // until it starts to fade.
+        } else if self
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.field.read(cx).focus.is_focused(window))
+        {
+            // A name being typed keeps the keys: losing them cancels it.
         } else if let Some(terminal) = waiting {
             // The panel holds the keyboard until the terminal can.
             if let Some(focus) = &self.navigation {
@@ -1753,8 +1799,16 @@ impl Browser {
                     .as_ref()
                     .is_some_and(|navigation| navigation.contains_focused(window, cx))
             });
-            if !restored && let Some(focus) = &self.navigation {
-                window.focus(focus, cx);
+            if !restored {
+                if self.terminal_to_focus.is_some() && self.terminal_to_focus == selected {
+                    // Left selected by a pane that closed: it has the keys
+                    // at once when connected, else as it connects.
+                    if self.focus_selected(window, cx) {
+                        self.terminal_to_focus = None;
+                    }
+                } else if let Some(focus) = &self.navigation {
+                    window.focus(focus, cx);
+                }
             }
         }
     }

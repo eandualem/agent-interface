@@ -2,6 +2,9 @@
 use super::card::{self, LOCAL_AGENT};
 use super::rules;
 use super::*;
+use crate::desktop::drafts::{
+    self, DraftData, DraftKey, Origin, Outgoing, OutgoingPayload, ReplayCheck,
+};
 use crate::desktop::peer_inbox::{Inbox, Selection, Summary, Updated, failure};
 use crate::desktop::views::clock::{Local, epoch};
 use agent_interface_roster::profiles::{AddError, Connection, Error, peers as api};
@@ -154,11 +157,7 @@ impl Change {
                 true
             }
             Self::Share(share, action) => {
-                let shown = (snapshot.selection.as_ref()
-                    == Some(&Selection::Peer(share.connection.clone())))
-                .then_some(snapshot.shares.as_ref())
-                .flatten()
-                .map(|page| page.items.iter().find(|s| s.share_id == share.share_id));
+                let shown = Self::listed(snapshot, share);
                 match action {
                     // A decision is the owner's while the share waits and
                     // its connection is up: the service reviews none after.
@@ -181,15 +180,20 @@ impl Change {
             }
             // A keep is done once the share names what it became; it needs
             // no connection, since the content is already here.
-            Self::KeepAs(share, _) => {
-                let shown = (snapshot.selection.as_ref()
-                    == Some(&Selection::Peer(share.connection.clone())))
-                .then_some(snapshot.shares.as_ref())
-                .flatten()
-                .map(|page| page.items.iter().find(|s| s.share_id == share.share_id));
-                shown.is_none_or(|item| item.is_some_and(|s| s.kept_as.is_none()))
-            }
+            Self::KeepAs(share, _) => Self::listed(snapshot, share)
+                .is_none_or(|item| item.is_some_and(|s| s.kept_as.is_none())),
         }
+    }
+
+    /// What `snapshot` shows of `share`: `None` when it can't tell, because
+    /// another connection is shown or older shares it did not read remain.
+    fn listed<'a>(snapshot: &'a Snapshot, share: &api::Share) -> Option<Option<&'a api::Share>> {
+        if snapshot.selection.as_ref() != Some(&Selection::Peer(share.connection.clone())) {
+            return None;
+        }
+        let page = snapshot.shares.as_ref()?;
+        let item = page.items.iter().find(|s| s.share_id == share.share_id);
+        (item.is_some() || page.older.is_none()).then_some(item)
     }
 
     /// What this change was, by the connection's name, for a notice.
@@ -615,6 +619,29 @@ struct PendingRetry {
     action: Change,
     key: String,
     error: Option<String>,
+    origin: Option<Origin>,
+    was_uncertain: bool,
+    replay_conflicted: bool,
+    captured_edit_gen: Option<u64>,
+}
+
+impl PendingRetry {
+    fn new(
+        action: Change,
+        key: String,
+        origin: Option<Origin>,
+        captured_edit_gen: Option<u64>,
+    ) -> Self {
+        Self {
+            action,
+            key,
+            error: None,
+            origin,
+            was_uncertain: false,
+            replay_conflicted: false,
+            captured_edit_gen,
+        }
+    }
 }
 
 /// Reads asked for while the pane is hidden: none is made then, and the
@@ -655,6 +682,14 @@ pub(super) struct Live {
     older_loading: bool,
     oldest: Option<String>,
     pub(super) form: Option<Form>,
+    /// Latest persisted `edit_gen` for the open live `Form::Revise` draft.
+    pub(super) revise_edit_gen: u64,
+    /// Exact text pushed via `set_value` when opening `Form::Revise` so the
+    /// deferred `NameEvent::Changed` does not count as a user edit.
+    pub(super) restored_revise_text: Option<String>,
+    /// True when the open `Form::Revise` draft had a prior uncertain submission
+    /// dismissed while keeping the note text.
+    pub(super) revise_prior_may_have_arrived: bool,
     inbox: Entity<Inbox>,
     _events: Subscription,
 }
@@ -694,6 +729,9 @@ impl Live {
             older_loading: false,
             oldest: None,
             form: None,
+            revise_edit_gen: 0,
+            restored_revise_text: None,
+            revise_prior_may_have_arrived: false,
             inbox,
             _events: subscription,
         }
@@ -945,12 +983,57 @@ impl Pane {
                             {
                                 live.form = None;
                             }
-                            if live
-                                .retry
-                                .as_ref()
-                                .is_some_and(|pending| !pending.action.still_pending(&snapshot))
-                            {
+                            if live.retry.as_ref().is_some_and(|pending| {
+                                !matches!(pending.action, Change::Review(_, DecisionKind::Revise(_)))
+                                    && !pending.action.still_pending(&snapshot)
+                            }) {
                                 live.retry = None;
+                            }
+                            // Restore any uncertain persisted Revise for a message in the shown thread.
+                            if live.retry.is_none()
+                                && let Some(Selection::Peer(peer_gen)) = &snapshot.selection
+                                && let Some(history) = &snapshot.history
+                            {
+                                let profile_id = &live.connection.identity().profile_id;
+                                for item in &history.items {
+                                    if &item.connection != peer_gen {
+                                        continue;
+                                    }
+                                    let key = DraftKey::ConnectionRevise {
+                                        generation: peer_gen.generation.clone(),
+                                        message_id: item.message_id.clone(),
+                                    };
+                                    if let Some(record) = drafts::get(profile_id, &key)
+                                        && let Some(outgoing) = record.outgoing
+                                        && outgoing.was_uncertain
+                                        && let OutgoingPayload::ConnectionRevise {
+                                            peer_id,
+                                            generation,
+                                            message_id,
+                                            note,
+                                            note_edit_gen,
+                                        } = outgoing.payload
+                                        && peer_id == peer_gen.peer_id
+                                        && generation == peer_gen.generation
+                                        && message_id == item.message_id
+                                    {
+                                        live.retry = Some(PendingRetry {
+                                            action: Change::Review(
+                                                Box::new(item.clone()),
+                                                DecisionKind::Revise(note),
+                                            ),
+                                            key: outgoing.request_id,
+                                            error: Some(
+                                                "May have been sent before the app closed.".into(),
+                                            ),
+                                            origin: Some(outgoing.origin),
+                                            was_uncertain: true,
+                                            replay_conflicted: outgoing.replay_conflicted,
+                                            captured_edit_gen: note_edit_gen,
+                                        });
+                                        break;
+                                    }
+                                }
                             }
                             // A request shown that is no longer listed.
                             if matches!(live.selected, Some(Selection::Request(_)))
@@ -1097,12 +1180,110 @@ impl Pane {
         }
         self.live.notice = None;
         self.connect_failure = None;
-        self.live.retry = Some(PendingRetry {
+        let (origin, captured_edit_gen) = match &action {
+            Change::Review(_, DecisionKind::Revise(_)) => (
+                Some(Origin::from_identity(self.live.connection.identity())),
+                Some(self.live.revise_edit_gen),
+            ),
+            _ => (None, None),
+        };
+        self.live.retry = Some(PendingRetry::new(
             action,
-            key: request_key(),
-            error: None,
-        });
+            request_key(),
+            origin,
+            captured_edit_gen,
+        ));
         self.send_live(cx);
+    }
+
+    /// Persist edits ONLY while live `Form::Revise` is open; never persists
+    /// `Form::Connect`, preview, `name_input`, or any other input.
+    pub(super) fn persist_revise_draft(&mut self, value: &str, cx: &mut Context<Self>) {
+        if self.preview.is_some() {
+            return;
+        }
+        let Some(Form::Revise(message)) = &self.live.form else {
+            return;
+        };
+        if self.live.restored_revise_text.as_deref() == Some(value) {
+            self.live.restored_revise_text = None;
+            return;
+        }
+        self.live.restored_revise_text = None;
+        let profile_id = self.live.connection.identity().profile_id.clone();
+        let key = DraftKey::ConnectionRevise {
+            generation: message.connection.generation.clone(),
+            message_id: message.message_id.clone(),
+        };
+        if value.trim().is_empty() {
+            if let Some(new_gen) =
+                drafts::clear_draft_if_gen(&profile_id, &key, self.live.revise_edit_gen, cx)
+            {
+                self.live.revise_edit_gen = new_gen;
+                self.live.revise_prior_may_have_arrived = false;
+            }
+            return;
+        }
+        let draft = DraftData::ConnectionRevise {
+            peer_id: message.connection.peer_id.clone(),
+            generation: message.connection.generation.clone(),
+            message_id: message.message_id.clone(),
+            note: value.to_owned(),
+        };
+        self.live.revise_edit_gen = drafts::save_draft(&profile_id, &key, Some(draft), cx);
+    }
+
+    /// Why an uncertain `Form::Revise` retry cannot be replayed verbatim.
+    fn revise_replay_block(&self, pending: &PendingRetry) -> Option<String> {
+        let Change::Review(message, DecisionKind::Revise(_)) = &pending.action else {
+            return None;
+        };
+        if pending.replay_conflicted {
+            return Some(
+                "May have been sent; Agent Interface Core reported a conflict on this request ID. Check this connection's history and keep or edit your draft."
+                    .into(),
+            );
+        }
+        match drafts::check_replay_parts(
+            &pending.key,
+            pending.origin.as_ref(),
+            Some(self.live.connection.identity()),
+            drafts::now_ms(),
+        ) {
+            ReplayCheck::Allowed => {
+                // Check latest snapshot connection & message state rather than
+                // the stale cloned message captured before refresh/restart.
+                let latest_eligible = self.live.snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.connected(&message.connection)
+                        && snapshot.history.as_ref().is_some_and(|history| {
+                            history.items.iter().any(|item| {
+                                item.connection == message.connection
+                                    && item.message_id == message.message_id
+                                    && item.direction == Direction::Outgoing
+                                    && item.state == "pending_review"
+                            })
+                        })
+                });
+                if !latest_eligible {
+                    Some(
+                        "May have been sent. Check this connection's history; your draft is kept."
+                            .into(),
+                    )
+                } else {
+                    None
+                }
+            }
+            ReplayCheck::Expired { sent_at } => {
+                let around = sent_at.map(|at| format!(" around {at}")).unwrap_or_default();
+                Some(format!(
+                    "May have been sent{around}. More than 7 days have passed — check this connection's history; your draft is kept."
+                ))
+            }
+            ReplayCheck::OriginMismatch => Some(
+                "May have been sent on a different installation or profile lifecycle. Check this connection's history; your draft is kept."
+                    .into(),
+            ),
+        }
     }
 
     /// Apply `action` to the preview's records, as the service would.
@@ -1166,9 +1347,46 @@ impl Pane {
     }
 
     /// Give up on a change whose reply was lost, freeing the pane's actions.
+    /// For a `Revise` note, clears the unresolved send while marking the
+    /// retained draft with `prior_may_have_arrived` across restart and edits.
     pub(super) fn dismiss_retry(&mut self, cx: &mut Context<Self>) {
-        self.live.retry = None;
+        if let Some(pending) = self.live.retry.take()
+            && let Change::Review(message, DecisionKind::Revise(_)) = &pending.action
+        {
+            let profile_id = self.live.connection.identity().profile_id.clone();
+            let key = DraftKey::ConnectionRevise {
+                generation: message.connection.generation.clone(),
+                message_id: message.message_id.clone(),
+            };
+            drafts::clear_outgoing_keeping_warning(
+                &profile_id,
+                &key,
+                Some(&pending.key),
+                std::slice::from_ref(&key),
+                cx,
+            );
+            if matches!(&self.live.form, Some(Form::Revise(open)) if open.message_id == message.message_id)
+            {
+                self.live.revise_prior_may_have_arrived = true;
+            }
+        }
         cx.notify();
+    }
+
+    /// Whether `message` has an uncertain `Revise` whose exact replay is
+    /// blocked (expired >7d, origin mismatch, or conflicted) so `lost_bar`
+    /// points the person to connection history while keeping the draft.
+    pub(super) fn lost_revise_needs_history(&self, message: &str) -> bool {
+        self.live.retry.as_ref().is_some_and(|pending| {
+            matches!(&pending.action, Change::Review(m, DecisionKind::Revise(_)) if m.message_id == message)
+                && self.revise_replay_block(pending).is_some()
+        })
+    }
+
+    /// Refresh the selected connection's history so the person can check
+    /// whether an expired or blocked `Revise` arrived.
+    pub(super) fn check_revise_history(&mut self, cx: &mut Context<Self>) {
+        self.refresh_live(cx);
     }
 
     /// A decision on `message` whose reply was lost: why, and whether it can
@@ -1181,19 +1399,42 @@ impl Pane {
             Change::Share(share, _) | Change::KeepAs(share, _) => &share.share_id,
             _ => return None,
         };
+        if id != message {
+            return None;
+        }
+        if let Some(blocked) = self.revise_replay_block(pending) {
+            return Some((blocked, false));
+        }
         let error = pending.error.clone()?;
-        (id == message).then_some((error, self.live.stream_ok && !self.live.sending))
+        Some((error, self.live.stream_ok && !self.live.sending))
     }
 
     pub(super) fn send_live(&mut self, cx: &mut Context<Self>) {
         if self.live.sending || !self.live.stream_ok {
             return;
         }
-        let Some((change, key)) = self
+        if let Some(blocked) = self
             .live
             .retry
             .as_ref()
-            .map(|pending| (pending.action.clone(), pending.key.clone()))
+            .and_then(|pending| self.revise_replay_block(pending))
+        {
+            if let Some(pending) = &mut self.live.retry {
+                pending.error = Some(blocked);
+            }
+            cx.notify();
+            return;
+        }
+        let Some((change, key, origin, was_uncertain, captured_edit_gen)) =
+            self.live.retry.as_ref().map(|pending| {
+                (
+                    pending.action.clone(),
+                    pending.key.clone(),
+                    pending.origin.clone(),
+                    pending.was_uncertain,
+                    pending.captured_edit_gen,
+                )
+            })
         else {
             return;
         };
@@ -1224,15 +1465,111 @@ impl Pane {
                 .map(|o| (selection.clone(), removed(o, selection))),
             _ => None,
         };
+        let revise_ctx = match &change {
+            Change::Review(message, DecisionKind::Revise(note)) => {
+                let identity = self.live.connection.identity();
+                let profile_id = identity.profile_id.clone();
+                let draft_key = DraftKey::ConnectionRevise {
+                    generation: message.connection.generation.clone(),
+                    message_id: message.message_id.clone(),
+                };
+                let outgoing_payload = OutgoingPayload::ConnectionRevise {
+                    peer_id: message.connection.peer_id.clone(),
+                    generation: message.connection.generation.clone(),
+                    message_id: message.message_id.clone(),
+                    note: note.clone(),
+                    note_edit_gen: captured_edit_gen,
+                };
+                let outgoing = Outgoing {
+                    request_id: key.clone(),
+                    origin: origin.unwrap_or_else(|| Origin::from_identity(identity)),
+                    was_uncertain,
+                    replay_conflicted: false,
+                    refused_reason: None,
+                    payload: outgoing_payload.clone(),
+                };
+                let restore_draft = DraftData::ConnectionRevise {
+                    peer_id: message.connection.peer_id.clone(),
+                    generation: message.connection.generation.clone(),
+                    message_id: message.message_id.clone(),
+                    note: note.clone(),
+                };
+                if let Err(why) = drafts::mark_outgoing(&profile_id, &draft_key, outgoing, None) {
+                    if was_uncertain {
+                        if let Some(pending) = &mut self.live.retry {
+                            pending.error = Some(why.into());
+                        }
+                    } else {
+                        self.live.retry = None;
+                    }
+                    self.live.notice = Some(Notice::refused(why.into()));
+                    cx.notify();
+                    return;
+                }
+                Some((
+                    profile_id,
+                    draft_key,
+                    outgoing_payload,
+                    restore_draft,
+                    captured_edit_gen,
+                ))
+            }
+            _ => None,
+        };
+        let is_revise = revise_ctx.is_some();
         self.live.sending = true;
         // The connect popover stays open to show the request going.
         if invite.is_none() {
             self.live.form = None;
         }
         let service = self.live.connection.clone();
-        let operation = cx
-            .background_executor()
-            .spawn(async move { change.send(&service, &key) });
+        let operation = cx.background_executor().spawn(async move {
+            if let Some((profile_id, draft_key, outgoing_payload, restore_draft, _)) = &revise_ctx
+                && drafts::persist_before_send(profile_id, draft_key, &key, outgoing_payload)
+                    .is_err()
+            {
+                let _ = drafts::settle_refused_on_worker(
+                    profile_id,
+                    draft_key,
+                    &key,
+                    Some(restore_draft.clone()),
+                    None,
+                );
+                return Err(AddError::Refused(
+                    "Could not save recovery state before sending. Nothing was sent.".into(),
+                ));
+            }
+            let result = change.send(&service, &key);
+            if let Some((profile_id, draft_key, _, restore_draft, edit_gen)) = &revise_ctx {
+                match &result {
+                    Ok(()) => {
+                        let clear_gens: Vec<(DraftKey, u64)> = edit_gen
+                            .map(|g| (draft_key.clone(), g))
+                            .into_iter()
+                            .collect();
+                        drafts::settle_accepted_on_worker(profile_id, draft_key, &key, &clear_gens);
+                    }
+                    Err(AddError::Connection(
+                        Error::Invalid | Error::Unavailable | Error::Refused(500..=599),
+                    )) => {
+                        drafts::settle_uncertain_on_worker(profile_id, draft_key, &key);
+                    }
+                    Err(_) if was_uncertain => {
+                        drafts::settle_uncertain_on_worker(profile_id, draft_key, &key);
+                    }
+                    Err(_) => {
+                        let _ = drafts::settle_refused_on_worker(
+                            profile_id,
+                            draft_key,
+                            &key,
+                            Some(restore_draft.clone()),
+                            None,
+                        );
+                    }
+                }
+            }
+            result
+        });
         cx.spawn(async move |this, cx| {
             let result = operation.await;
             let _ = this.update(cx, |pane, cx| {
@@ -1261,7 +1598,17 @@ impl Pane {
                         pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
                     // The service said why it refused; nothing was changed.
-                    // A request says so in its popover.
+                    // A request says so in its popover. A refused retry after
+                    // prior uncertainty never clears the uncertain Revise record.
+                    Err(AddError::Refused(reason)) if is_revise && was_uncertain => {
+                        if let Some(pending) = &mut pane.live.retry {
+                            pending.was_uncertain = true;
+                            pending.error = Some(format!(
+                                "May have been sent ({description}: {reason})"
+                            ));
+                        }
+                        pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
+                    }
                     Err(AddError::Refused(reason)) => {
                         pane.live.retry = None;
                         if let Some(id) = &invite {
@@ -1300,10 +1647,14 @@ impl Pane {
                         if matches!(
                             error,
                             Error::Invalid | Error::Unavailable | Error::Refused(500..=599)
-                        ) {
+                        ) || (is_revise && was_uncertain)
+                        {
                             if let Some(pending) = &mut pane.live.retry {
+                                pending.was_uncertain = true;
                                 pending.error = Some(if invite.is_some() {
                                     failure(error)
+                                } else if is_revise {
+                                    format!("May have been sent ({description}: {})", failure(error))
                                 } else {
                                     format!("{description}: {}", failure(error))
                                 });
@@ -1598,6 +1949,41 @@ mod tests {
         };
         assert!(!Change::Answer("req_1".into(), true, None).still_pending(&accepted));
         assert!(!Change::Disconnect("gen_1".into()).still_pending(&accepted));
+    }
+
+    /// A share pushed off the newest page may still be there, so a change to
+    /// it whose reply was lost keeps its retry.
+    #[test]
+    fn a_share_off_the_newest_page_keeps_its_retry() {
+        let mut page: api::SharePage = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/peers/fixtures/peer-shares.json"
+        ))
+        .unwrap();
+        let mut share = page.items.pop().unwrap();
+        share.kept_as = None;
+        let mut snapshot = Snapshot {
+            summary: Arc::new(Summary::from_overview(api::Overview {
+                local_id: "peer_local".into(),
+                pending_reviews: 0,
+                pending_share_reviews: 0,
+                invitations: Vec::new(),
+                connections: Vec::new(),
+                relay: None,
+            })),
+            selection: Some(Selection::Peer(share.connection.clone())),
+            history: None,
+            shares: Some(page),
+        };
+        let changes = [
+            Change::Share(Box::new(share.clone()), ShareAction::Delete),
+            Change::KeepAs(Box::new(share), None),
+        ];
+        for (older, pending) in [(Some("cursor".to_owned()), true), (None, false)] {
+            snapshot.shares.as_mut().unwrap().older = older;
+            for change in &changes {
+                assert_eq!(change.still_pending(&snapshot), pending);
+            }
+        }
     }
 
     mod view_tests {
@@ -2806,6 +3192,178 @@ mod tests {
                 let p = pane.connections.as_ref().unwrap().read(cx);
                 p.preview.is_none() && p.live.selected.is_none()
             }));
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn connect_form_and_name_input_never_reach_draft_disk_while_revise_persists_and_recovers(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let mut harness = open_connections("conn-revise-drafts", |_| {}, cx);
+            let profile_id = harness.core.profile_id().to_owned();
+            let secret_connect_id =
+                "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+            // Form::Connect shares self.input and name_input: neither may reach disk.
+            harness.update(|pane, window, cx| {
+                pane.open_connect(window, cx);
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.input
+                        .update(cx, |f, cx| f.set_value(secret_connect_id, cx));
+                    p.name_input
+                        .update(cx, |f, cx| f.set_value("Secret Peer Name", cx));
+                });
+            });
+            harness.draw();
+            crate::desktop::drafts::flush_all();
+            let draft_path = crate::desktop::drafts::profile_file_path_for_test(&profile_id)
+                .expect("profile draft path");
+            assert!(
+                !draft_path.exists(),
+                "excluded Form::Connect and name_input must never write a draft file"
+            );
+
+            // Live Form::Revise persists note text and restores across reload.
+            select_example_peer(&mut harness);
+            let pending_msg = harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .live
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .history
+                    .as_ref()
+                    .unwrap()
+                    .items[0]
+                    .clone()
+            });
+            let note = "Please clarify the version range.";
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(Form::Revise(pending_msg.clone()), window, cx);
+                    p.input.update(cx, |f, cx| f.set_value(note, cx));
+                });
+            });
+            harness.draw();
+
+            // Persist an expired (>7d) outgoing Revise on disk, reload, and hydrate via poll.
+            let old_ts_ms = crate::desktop::drafts::now_ms()
+                .saturating_sub(crate::desktop::drafts::IDEMPOTENCY_WINDOW_MS + 60_000);
+            let expired_id = format!("{old_ts_ms:012x}70008000000000000000");
+            let revise_key = DraftKey::ConnectionRevise {
+                generation: pending_msg.connection.generation.clone(),
+                message_id: pending_msg.message_id.clone(),
+            };
+            let identity = harness.core.connection().identity().clone();
+            crate::desktop::drafts::mark_outgoing(
+                &profile_id,
+                &revise_key,
+                Outgoing {
+                    request_id: expired_id,
+                    origin: Origin::from_identity(&identity),
+                    was_uncertain: true,
+                    replay_conflicted: false,
+                    refused_reason: None,
+                    payload: OutgoingPayload::ConnectionRevise {
+                        peer_id: pending_msg.connection.peer_id.clone(),
+                        generation: pending_msg.connection.generation.clone(),
+                        message_id: pending_msg.message_id.clone(),
+                        note: note.into(),
+                        note_edit_gen: None,
+                    },
+                },
+                None,
+            )
+            .unwrap();
+            crate::desktop::drafts::reload_profile_for_test(&profile_id);
+            let raw = std::fs::read_to_string(&draft_path).expect("revise draft persisted");
+            assert!(raw.contains(note));
+            assert!(!raw.contains(secret_connect_id));
+            assert!(!raw.contains("Secret Peer Name"));
+
+            // Poll hydrates the expired outgoing from disk; reopening Form::Revise restores note.
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.cancel_form(window, cx);
+                    p.show_form(Form::Revise(pending_msg.clone()), window, cx);
+                    p.refresh_live(cx);
+                });
+            });
+            harness.wait_until(|pane, cx| {
+                let p = pane.connections.as_ref().unwrap().read(cx);
+                !p.live.reading && p.live.retry.is_some()
+            });
+            harness.draw();
+            let (restored, lost, needs_history) = harness.read(|pane, cx| {
+                let p = pane.connections.as_ref().unwrap().read(cx);
+                (
+                    p.input.read(cx).value().to_owned(),
+                    p.lost_decision(&pending_msg.message_id),
+                    p.lost_revise_needs_history(&pending_msg.message_id),
+                )
+            });
+            assert_eq!(restored, note);
+            assert!(needs_history);
+            let (msg, can_retry) = lost.expect("expired Revise notice shown");
+            assert!(!can_retry);
+            assert!(msg.contains("May have been sent"));
+
+            // Move the message off-card in snapshot.history: verify !on_card and no Retry
+            // independently, then Dismiss drops the unresolved send while keeping the draft,
+            // and the next poll does not bring the dismissed record back.
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    if let Some(history) = p.live.snapshot.as_mut().and_then(|s| s.history.as_mut())
+                        && let Some(item) = history
+                            .items
+                            .iter_mut()
+                            .find(|m| m.message_id == pending_msg.message_id)
+                    {
+                        item.state = "revision_requested".into();
+                    }
+                    let pending = p.live.retry.as_ref().unwrap();
+                    assert!(!on_card(
+                        &pending.action,
+                        p.live.snapshot.as_ref().unwrap(),
+                        p.live.selected.as_ref()
+                    ));
+                    assert!(p.revise_replay_block(pending).is_some());
+                    p.dismiss_retry(cx);
+                });
+            });
+            harness.draw();
+            crate::desktop::drafts::reload_profile_for_test(&profile_id);
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.refresh_live(cx));
+            });
+            harness
+                .wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.reading);
+            harness.draw();
+            assert!(harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .live
+                    .retry
+                    .is_none()
+            }));
+            let after_dismiss =
+                crate::desktop::drafts::get(&profile_id, &revise_key).expect("draft kept");
+            assert!(after_dismiss.outgoing.is_none());
+            assert!(after_dismiss.prior_may_have_arrived);
+            assert!(matches!(
+                after_dismiss.draft,
+                Some(DraftData::ConnectionRevise { note: ref saved, .. }) if saved == note
+            ));
             harness.finish();
         }
     }

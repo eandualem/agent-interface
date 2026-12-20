@@ -790,7 +790,7 @@ impl AgentPane {
 }
 
 const ACCOUNTS_STREAM: &str =
-    "/api/stream?kinds=account.changed,account.alert,account.strategy,resync";
+    agent_interface_roster::profiles::runtime_accounts::ACCOUNTS_STREAM_PATH;
 
 const ATTENTION: &str = "/api/runtime-accounts/attention";
 
@@ -857,10 +857,11 @@ fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
     snapshot.machines = vec![agent_interface_roster::ProfileMachine {
         id: "member".into(),
         name: "Member".into(),
-        home: false,
+        home: Some(false),
         state: agent_interface_roster::MachineState::Online,
         joined_at: None,
         last_seen: None,
+        version: None,
     }];
     snapshot.machines_read = true;
     agent
@@ -1114,10 +1115,11 @@ fn a_pane_keeps_its_account_while_its_host_is_listed_offline(cx: &mut TestAppCon
         snapshot.machines = vec![agent_interface_roster::ProfileMachine {
             id: "member".into(),
             name: "Member".into(),
-            home: false,
+            home: Some(false),
             state,
             joined_at: None,
             last_seen: None,
+            version: None,
         }];
         snapshot.machines_read = true;
         agent

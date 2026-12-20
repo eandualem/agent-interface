@@ -1,0 +1,31 @@
+{
+  "record": {
+    "id": 44,
+    "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+    "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+    "author_name": "builder",
+    "agent_name": "builder",
+    "title": "Walkthrough with recording",
+    "summary": "Streamed HTML report with named chart asset and linked 10 GiB recording.",
+    "created_at": "2026-11-09T16:15:00Z",
+    "content_bytes": 124800,
+    "content_sha256": "02ef6d3db33990c57aee057ddea19eac318cf314a8f1ea9ab08590b0e9f3b742",
+    "assets_count": 1,
+    "assets_bytes": 48210,
+    "supersedes_id": 41,
+    "superseded_by": null,
+    "origin": null
+  },
+  "media": [
+    {
+      "media_id": "019a7b2d0a107c3e9a412f6b8c0d1f01",
+      "name": "demo.mp4",
+      "mime": "video/mp4",
+      "size_bytes": 10737418240,
+      "version": "6b2e9f4a1c3d8e7b5a0f2c4d6e8a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e1f20",
+      "availability": "available"
+    }
+  ],
+  "assets": [],
+  "next_after": "m:019a7b2d0a107c3e9a412f6b8c0d1f01"
+}

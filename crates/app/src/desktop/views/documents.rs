@@ -1,21 +1,28 @@
 //! Native navigation around an isolated, explicitly loaded document revision.
 
+mod media;
+
 use std::{
     cell::RefCell,
+    collections::VecDeque,
+    path::PathBuf,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use agent_interface_roster::views::{
-    DocumentHead, DocumentMetadata, DocumentRevision, ReportContent, ReportItem, ReportQuery,
-    content,
+    DocumentBody, DocumentHead, DocumentMetadata, DocumentRevision, ReportContent, ReportItem,
+    ReportQuery, content,
 };
 use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 
 use super::{
     ViewEvent, ViewPane,
-    artifact_web::{Notice, Surface},
+    artifact_web::{Notice, Page, PageSource, Patch, Surface},
 };
 use crate::desktop::{
     components as ui,
@@ -29,15 +36,23 @@ fn revision(metadata: &DocumentMetadata) -> Revision {
     (metadata.id, metadata.content_sha256.clone())
 }
 
+fn streamed(pane: &ViewPane) -> bool {
+    pane.connection
+        .as_ref()
+        .is_some_and(agent_interface_roster::profiles::Connection::document_streams_listed)
+}
+
 #[derive(Default)]
 pub(super) struct State {
     /// Metadata of the currently loaded revision; the raw HTML body is owned
     /// only by the in-flight transform worker or `served`, never duplicated here.
     pub loaded: Option<DocumentMetadata>,
-    /// The page served for a revision: with views of Git diffs and code in
-    /// place of its pointers, once Git has been read.
-    served: Option<(Revision, Arc<String>)>,
-    /// The work making a revision's page.
+    /// The page served for a revision: verified body (memory or staged file)
+    /// plus sorted patches and pre-built reply bytes for initial load.
+    served: Option<(Revision, Page)>,
+    /// Lazy per-figure table, serial worker, and visibility polling for `served`.
+    figures: Option<Figures>,
+    /// The work scanning a revision's page.
     serving: Option<Serving>,
     pub surface: Rc<RefCell<Surface>>,
     pub error: Option<String>,
@@ -69,8 +84,8 @@ pub(super) struct State {
     picturing: Option<Task<()>>,
 }
 
-/// The work making a revision's page. Dropping it stops the work, Git
-/// included, at its next check.
+/// The work scanning a revision's page. Dropping it stops the scan at its
+/// next check.
 struct Serving {
     revision: Revision,
     until: crate::code_figures::Until,
@@ -83,8 +98,259 @@ impl Drop for Serving {
     }
 }
 
+/// One serial request sent to the off-thread figure worker.
+type FigureJob = (
+    usize,
+    futures::channel::oneshot::Sender<crate::code_figures::Rendered>,
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GenerationGate {
+    /// Callback belongs to an older/replaced generation: ignore without touching state.
+    Stale,
+    /// Same generation, all figures retired or no observable nodes remain.
+    Done,
+    /// Same generation, but pane is hidden, parked, or occluded.
+    Hidden,
+    /// Same generation, visible, live view, unresolved work remains.
+    Active,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PollAction {
+    Done,
+    Work,
+    Sleep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApplyOutcome {
+    /// Normal callback received and unresolved figures remain.
+    Continue,
+    /// Callback timed out or dropped: retire dispatched ID, clear unattempted
+    /// batch, and require a fresh lightweight poll before resolving more work.
+    Repoll,
+    /// Done, paused on hide, or stale generation.
+    Stop,
+}
+
+/// Per-revision lazy figure state owned by `documents::State`.
+struct Figures {
+    prepared: Arc<crate::code_figures::Prepared>,
+    /// Candidate local folders for Git pointers (empty for peer shares).
+    folders: Vec<PathBuf>,
+    /// Active WebView page generation this lazy state is bound to.
+    generation: Option<u64>,
+    /// Per-figure attempt flags for `generation` (at most one attempt each).
+    attempted: Vec<bool>,
+    /// Count of retired figures (applied, failed apply, or marked unchanged).
+    retired: usize,
+    /// True once the renderer reports `PollReply::Done` (zero observable nodes
+    /// remaining in the DOM, e.g. template-only markers or all detached).
+    terminal: bool,
+    /// Remaining figures from the first visible batch (`None` before first
+    /// batch or `Done`) for top-card picture gating.
+    initial_pending: Option<usize>,
+    /// Unprocessed IDs from the most recent poll batch (still unattempted so
+    /// they remain eligible across hide/reveal or timeout repoll).
+    queued: VecDeque<usize>,
+    /// Single already-resolved result retained across hide/reveal for `generation`.
+    pending: Option<(usize, crate::code_figures::Rendered)>,
+    /// Shared cancellation flag for the single serial off-thread worker.
+    cancel: Arc<AtomicBool>,
+    /// Lazily spawned serial worker for `generation` (reused across hide/reveal;
+    /// cancelled and dropped on clear, close, revision replace, completion, or rebuild).
+    worker: Option<std::sync::mpsc::Sender<FigureJob>>,
+    /// Active GPUI serial poll/resolve/apply task (only while shown and unresolved).
+    polling: Option<Task<()>>,
+}
+
+impl Figures {
+    fn new(prepared: Arc<crate::code_figures::Prepared>, folders: Vec<PathBuf>) -> Self {
+        let len = prepared.count();
+        Self {
+            prepared,
+            folders,
+            generation: None,
+            attempted: vec![false; len],
+            retired: 0,
+            terminal: false,
+            initial_pending: None,
+            queued: VecDeque::new(),
+            pending: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            worker: None,
+            polling: None,
+        }
+    }
+
+    /// Bind this page's lazy state to a freshly loaded WebView generation
+    /// (including a same-revision rebuild after a renderer crash).
+    fn bind_generation(&mut self, generation: u64) {
+        self.stop_all();
+        self.generation = Some(generation);
+        self.attempted.fill(false);
+        self.retired = 0;
+        self.terminal = false;
+        self.initial_pending = None;
+    }
+
+    /// Pause polling on hide/park/occlusion while preserving the single serial
+    /// worker, any single `pending` resolved result, and unattempted `queued`
+    /// IDs so reveal resumes cleanly with no repeated Git or overlapping workers.
+    fn pause_polling(&mut self) {
+        self.polling = None;
+    }
+
+    /// Stop polling, drop any pending result, and cancel the serial worker
+    /// (used on clear, close, revision replace, crash rebuild, or completion).
+    fn stop_all(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.worker = None;
+        self.polling = None;
+        self.pending = None;
+        self.queued.clear();
+    }
+
+    fn has_unresolved(&self) -> bool {
+        !self.terminal && self.retired < self.prepared.count()
+    }
+
+    /// True only when an external wake/reveal should start a new driver task.
+    /// Already-driving or hidden/occluded states are pure no-ops so external
+    /// wakes never drop an in-flight worker read or spawn overlapping drivers.
+    fn can_arm(&self, visible: bool, live: bool, surface_generation: u64) -> bool {
+        self.polling.is_none()
+            && self.generation == Some(surface_generation)
+            && visible
+            && live
+            && self.has_unresolved()
+    }
+
+    fn initial_wait_pending(&self, generation: u64) -> bool {
+        self.generation == Some(generation)
+            && self.has_unresolved()
+            && self.initial_pending != Some(0)
+    }
+
+    /// Lazily spawn the single serial off-thread worker for the active
+    /// generation when first needed, reusing it across hide/reveal.
+    fn ensure_worker(&mut self) -> Option<std::sync::mpsc::Sender<FigureJob>> {
+        if let Some(worker) = &self.worker {
+            return Some(worker.clone());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (work_tx, work_rx) = std::sync::mpsc::channel::<FigureJob>();
+        let prepared = Arc::clone(&self.prepared);
+        let folders = self.folders.clone();
+        let worker_cancel = Arc::clone(&cancel);
+        std::thread::Builder::new()
+            .name("document figures".into())
+            .spawn(move || {
+                let mut resolver = crate::code_figures::Resolver::new(prepared, folders);
+                while let Ok((id, reply_tx)) = work_rx.recv() {
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let until = crate::code_figures::Until::with_cancel(
+                        Instant::now() + FIGURE_WAIT,
+                        Arc::clone(&worker_cancel),
+                    );
+                    let rendered = resolver.resolve(id, &until);
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let _ = reply_tx.send(rendered);
+                }
+            })
+            .ok()?;
+        self.cancel = cancel;
+        self.worker = Some(work_tx.clone());
+        Some(work_tx)
+    }
+
+    /// Pop the next unattempted ID from the bounded poll batch and mark it
+    /// attempted so at most one worker request runs at a time.
+    fn pop_next_id(&mut self) -> Option<usize> {
+        while let Some(id) = self.queued.pop_front() {
+            if id < self.attempted.len() && !self.attempted[id] {
+                self.attempted[id] = true;
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Retire `id` once after an apply round-trip. A normal callback continues
+    /// draining the batch; a timeout or dropped callback clears the remaining
+    /// unattempted batch so a fresh lightweight poll must succeed before
+    /// resolving another payload.
+    fn finish_apply(&mut self, id: usize, stalled: bool) -> ApplyOutcome {
+        if id < self.attempted.len() {
+            self.attempted[id] = true;
+        }
+        if let Some(left) = &mut self.initial_pending {
+            *left = left.saturating_sub(1);
+        }
+        self.retired = self.retired.saturating_add(1).min(self.prepared.count());
+        if !self.has_unresolved() {
+            return ApplyOutcome::Stop;
+        }
+        if stalled {
+            self.queued.clear();
+            return ApplyOutcome::Repoll;
+        }
+        ApplyOutcome::Continue
+    }
+
+    /// Process a parsed renderer poll reply.
+    fn handle_poll_reply(&mut self, reply: crate::code_figures::PollReply) -> PollAction {
+        match reply {
+            crate::code_figures::PollReply::Done => {
+                self.terminal = true;
+                self.initial_pending = Some(0);
+                self.queued.clear();
+                PollAction::Done
+            }
+            crate::code_figures::PollReply::Ids(ids) => {
+                let mut added = 0usize;
+                for id in ids {
+                    if self.queued.len() >= crate::code_figures::POLL_BATCH_LIMIT {
+                        break;
+                    }
+                    if id < self.attempted.len()
+                        && !self.attempted[id]
+                        && !self.queued.contains(&id)
+                    {
+                        self.queued.push_back(id);
+                        added += 1;
+                    }
+                }
+                if self.initial_pending.is_none() {
+                    self.initial_pending = Some(added);
+                }
+                if added > 0 {
+                    PollAction::Work
+                } else {
+                    PollAction::Sleep
+                }
+            }
+            crate::code_figures::PollReply::Empty | crate::code_figures::PollReply::Invalid => {
+                PollAction::Sleep
+            }
+        }
+    }
+}
+
+impl Drop for Figures {
+    fn drop(&mut self) {
+        self.stop_all();
+    }
+}
+
 impl State {
     pub fn clear(&mut self) {
+        self.figures = None;
         self.surface.borrow_mut().clear();
         self.loaded = None;
         self.served = None;
@@ -99,6 +365,17 @@ impl State {
         self.picturing = None;
     }
 
+    /// Clear a prior render error and drop any consumed served page so the
+    /// next `load()` + `serve()` rebuilds reply bytes off the UI thread.
+    pub(super) fn take_error(&mut self) -> bool {
+        if self.error.take().is_some() {
+            self.served = None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Load `metadata`, and say whether its page has yet to be made. A
     /// changed revision drops the last one's page and its work at once; the
     /// same revision read again keeps them.
@@ -111,6 +388,7 @@ impl State {
         {
             return false;
         }
+        self.figures = None;
         if self.served.take().is_some() {
             self.surface.borrow_mut().clear();
         }
@@ -119,24 +397,33 @@ impl State {
     }
 
     /// Serve `page` for `key`, if that revision is still the one loaded.
-    fn finish(&mut self, key: Revision, page: Arc<String>) -> bool {
+    fn finish(&mut self, key: Revision, page: Page, figures: Option<Figures>) -> bool {
         if self.loaded.as_ref().map(revision) != Some(key.clone()) {
             return false;
         }
+        self.serving = None;
+        self.figures = None;
         self.surface.borrow_mut().clear();
         self.served = Some((key, page));
+        self.figures = figures;
         true
     }
 
     /// The page to show: the one served for the revision loaded.
-    fn page(&self) -> Option<&Arc<String>> {
+    fn page(&self) -> Option<&Page> {
         let (key, page) = self.served.as_ref()?;
         (self.loaded.as_ref().map(revision).as_ref() == Some(key)).then_some(page)
     }
 
+    fn figure_script(&self) -> Option<Arc<str>> {
+        self.figures
+            .as_ref()
+            .map(|figures| figures.prepared.init_script())
+    }
+
     #[cfg(test)]
-    pub(super) fn served_html(&self) -> Option<&str> {
-        self.page().map(|html| html.as_str())
+    pub(super) fn served_html(&self) -> Option<String> {
+        self.page().map(Page::render_for_test)
     }
 }
 
@@ -144,12 +431,20 @@ impl State {
 /// taken, and how long until another try when it was hidden or covered.
 const PICTURE_AFTER: Duration = Duration::from_millis(700);
 
+/// Maximum extra wait for initial visible lazy figures to finish before taking
+/// the top-card picture (unmeasured bound; avoids indefinite picture delay when
+/// a Git figure is slow while letting fast initial figures appear in cards).
+const PICTURE_FIGURE_WAIT: Duration = Duration::from_secs(2);
+
+/// Polling step while waiting for initial visible figures before a card picture.
+const PICTURE_FIGURE_STEP: Duration = Duration::from_millis(100);
+
 /// How many times a page's picture is tried.
 const PICTURE_TRIES: usize = 3;
 
-/// Take a picture of revision `id`'s page, now loaded, for its document's
-/// card. A page loaded again starts over.
-fn picture(pane: &mut ViewPane, id: u64, cx: &mut Context<ViewPane>) {
+/// Take a picture of revision `id`'s page at WebView `generation`, now loaded,
+/// for its document's card. A page loaded or rebuilt again starts over.
+fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewPane>) {
     // The revision as read, never the list entry it was opened from: a
     // revision stepped to carries its neighbour's digest until read.
     let Some(metadata) = pane
@@ -169,11 +464,45 @@ fn picture(pane: &mut ViewPane, id: u64, cx: &mut Context<ViewPane>) {
         return;
     };
     pane.documents.picturing = Some(cx.spawn(async move |pane, cx| {
-        for _ in 0..PICTURE_TRIES {
+        for attempt in 0..PICTURE_TRIES {
             cx.background_executor().timer(PICTURE_AFTER).await;
+            if attempt == 0 {
+                let figure_deadline = Instant::now() + PICTURE_FIGURE_WAIT;
+                while Instant::now() < figure_deadline {
+                    let Ok(keep_waiting) = pane.update(cx, |pane, _| {
+                        let surface = pane.documents.surface.borrow();
+                        if surface.page_generation() != generation {
+                            return None;
+                        }
+                        let pending = pane
+                            .documents
+                            .figures
+                            .as_ref()
+                            .is_some_and(|f| f.initial_wait_pending(generation));
+                        Some(pending)
+                    }) else {
+                        return;
+                    };
+                    match keep_waiting {
+                        Some(true) => {
+                            cx.background_executor().timer(PICTURE_FIGURE_STEP).await;
+                        }
+                        Some(false) => break,
+                        None => return,
+                    }
+                }
+            }
             // Scrolled already: the card keeps the picture of the top it has.
-            let Ok(asked) = pane.update(cx, |pane, _| pane.documents.surface.borrow().scrolled())
-            else {
+            let Ok(asked) = pane.update(cx, |pane, _| {
+                let surface = pane.documents.surface.borrow();
+                if surface.page_generation() != generation {
+                    return None;
+                }
+                Some(surface.scrolled())
+            }) else {
+                return;
+            };
+            let Some(asked) = asked else {
                 return;
             };
             let Some(asked) = asked else {
@@ -183,17 +512,19 @@ fn picture(pane: &mut ViewPane, id: u64, cx: &mut Context<ViewPane>) {
                 return;
             }
             let Ok(shot) = pane.update(cx, |pane, _| {
-                let open = pane.documents.page().is_some()
+                let surface = pane.documents.surface.borrow();
+                let open = surface.page_generation() == generation
+                    && pane.documents.page().is_some()
                     && pane
                         .documents
                         .loaded
                         .as_ref()
                         .is_some_and(|open| revision(open) == revision(&metadata));
-                open.then(|| pane.documents.surface.borrow().picture())
+                open.then(|| surface.picture())
             }) else {
                 return;
             };
-            // Another revision is open now: its own load pictures it.
+            // Another revision or generation is open now: its own load pictures it.
             let Some(shot) = shot else {
                 return;
             };
@@ -208,6 +539,20 @@ fn picture(pane: &mut ViewPane, id: u64, cx: &mut Context<ViewPane>) {
                 );
                 return;
             };
+            // Verify generation did not change while snapshotting.
+            let Ok(still_current) = pane.update(cx, |pane, _| {
+                pane.documents.surface.borrow().page_generation() == generation
+                    && pane
+                        .documents
+                        .loaded
+                        .as_ref()
+                        .is_some_and(|open| revision(open) == revision(&metadata))
+            }) else {
+                return;
+            };
+            if !still_current {
+                return;
+            }
             // Kept apart from the reader: leaving the page now must not
             // stop the lists hearing of the picture, or the replaced ones
             // being let go.
@@ -225,8 +570,328 @@ fn picture(pane: &mut ViewPane, id: u64, cx: &mut Context<ViewPane>) {
     }));
 }
 
-/// How long a Document waits for Git before it is served as stored.
-const GIT_WAIT: Duration = Duration::from_secs(8);
+/// How long each initial off-thread scan (figures, then media lines) waits
+/// before leaving that pass's markup as stored.
+const SCAN_WAIT: Duration = Duration::from_secs(8);
+
+/// Per-figure resolution deadline on the serial off-thread worker (unmeasured
+/// per-figure guard so one stalled figure never starves subsequent figures).
+const FIGURE_WAIT: Duration = Duration::from_secs(8);
+
+/// Polling interval for near-visible unresolved figures while a page is shown
+/// (unmeasured cadence: ~8 checks/s keeps scroll reveals responsive within the
+/// 600 px IntersectionObserver margin without polling every frame, and stops
+/// completely on hide, park, occlusion, close, replace, or completion).
+const FIGURE_POLL_INTERVAL: Duration = Duration::from_millis(120);
+
+/// Safety timeout for a single `evaluate_script_with_callback` poll or apply
+/// round-trip in case a torn-down WebView drops its callback (unmeasured guard).
+const FIGURE_EVAL_TIMEOUT: Duration = Duration::from_secs(2);
+
+enum NextStep {
+    Stop,
+    Ready {
+        id: usize,
+        rendered: crate::code_figures::Rendered,
+    },
+    Resolve {
+        id: usize,
+        worker: std::sync::mpsc::Sender<FigureJob>,
+    },
+    Poll(futures::channel::oneshot::Receiver<String>),
+}
+
+/// Evaluate whether a callback for `expected_generation` may proceed.
+/// Always rejects stale generations FIRST without mutating replacement work.
+fn gate_figures(pane: &ViewPane, expected_generation: u64) -> GenerationGate {
+    let surface_gen = pane.documents.surface.borrow().page_generation();
+    let Some(figures) = &pane.documents.figures else {
+        return GenerationGate::Stale;
+    };
+    if figures.generation != Some(expected_generation) || surface_gen != expected_generation {
+        return GenerationGate::Stale;
+    }
+    if !figures.has_unresolved() {
+        return GenerationGate::Done;
+    }
+    let live = pane.documents.surface.borrow().has_live_view();
+    if !pane.visible.get() || !live {
+        return GenerationGate::Hidden;
+    }
+    GenerationGate::Active
+}
+
+/// Evaluate whether the active driver for `expected_generation` may proceed
+/// and apply its lifecycle cleanup (never touching a newer generation).
+fn driver_gate(pane: &mut ViewPane, expected_generation: u64) -> GenerationGate {
+    let gate = gate_figures(pane, expected_generation);
+    match gate {
+        GenerationGate::Done => {
+            if let Some(figures) = &mut pane.documents.figures {
+                figures.stop_all();
+            }
+        }
+        GenerationGate::Hidden => {
+            if let Some(figures) = &mut pane.documents.figures {
+                figures.pause_polling();
+            }
+        }
+        GenerationGate::Stale | GenerationGate::Active => {}
+    }
+    gate
+}
+
+fn on_page_loaded(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewPane>) {
+    if pane.documents.surface.borrow().page_generation() != generation {
+        return;
+    }
+    if !pane
+        .documents
+        .loaded
+        .as_ref()
+        .is_some_and(|metadata| metadata.id == id)
+    {
+        return;
+    }
+    if let Some(figures) = &mut pane.documents.figures {
+        figures.bind_generation(generation);
+    }
+    arm_figures(pane, cx);
+    picture(pane, id, generation, cx);
+}
+
+fn on_page_revealed(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewPane>) {
+    if pane.documents.surface.borrow().page_generation() == generation {
+        arm_figures(pane, cx);
+    }
+}
+
+fn arm_figures(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let (surface_gen, live) = {
+        let surface = pane.documents.surface.borrow();
+        (surface.page_generation(), surface.has_live_view())
+    };
+    let visible = pane.visible.get();
+    let Some((generation, poll_script, count)) = pane.documents.figures.as_ref().and_then(|f| {
+        f.can_arm(visible, live, surface_gen).then(|| {
+            (
+                surface_gen,
+                f.prepared.poll_script().to_owned(),
+                f.prepared.count(),
+            )
+        })
+    }) else {
+        return;
+    };
+
+    let task = cx.spawn(async move |pane, cx| {
+        loop {
+            // 1. Pick the next serial unit of work: a single preserved ready
+            // result, the next queued ID to resolve off-thread, or a poll.
+            let step = match pane.update(cx, |pane, _| match driver_gate(pane, generation) {
+                GenerationGate::Stale | GenerationGate::Done | GenerationGate::Hidden => {
+                    NextStep::Stop
+                }
+                GenerationGate::Active => {
+                    if let Some(figures) = &mut pane.documents.figures {
+                        if let Some((id, rendered)) = figures.pending.take() {
+                            return NextStep::Ready { id, rendered };
+                        }
+                        if let Some(id) = figures.pop_next_id() {
+                            if let Some(worker) = figures.ensure_worker() {
+                                return NextStep::Resolve { id, worker };
+                            }
+                            if let Some(flag) = figures.attempted.get_mut(id) {
+                                *flag = false;
+                            }
+                            figures.pause_polling();
+                            return NextStep::Stop;
+                        }
+                    }
+                    // Release `surface.borrow()` before any mutable `pane` access.
+                    let poll_rx = pane
+                        .documents
+                        .surface
+                        .borrow()
+                        .eval_figure_with_callback(generation, &poll_script);
+                    match poll_rx {
+                        Some(rx) => NextStep::Poll(rx),
+                        None => {
+                            if let Some(figures) = &mut pane.documents.figures {
+                                figures.pause_polling();
+                            }
+                            NextStep::Stop
+                        }
+                    }
+                }
+            }) {
+                Ok(step) => step,
+                Err(_) => return,
+            };
+
+            let (id, rendered) = match step {
+                NextStep::Stop => return,
+                NextStep::Ready { id, rendered } => (id, rendered),
+                NextStep::Resolve { id, worker } => {
+                    let (reply_tx, reply_rx) = futures::channel::oneshot::channel();
+                    let rendered = if worker.send((id, reply_tx)).is_ok() {
+                        reply_rx.await.ok()
+                    } else {
+                        None
+                    };
+                    let Some(rendered) = rendered else {
+                        let _ = pane.update(cx, |pane, _| {
+                            if matches!(
+                                gate_figures(pane, generation),
+                                GenerationGate::Active | GenerationGate::Hidden
+                            ) && let Some(figures) = &mut pane.documents.figures
+                            {
+                                if let Some(flag) = figures.attempted.get_mut(id) {
+                                    *flag = false;
+                                }
+                                figures.stop_all();
+                            }
+                        });
+                        return;
+                    };
+                    (id, rendered)
+                }
+                NextStep::Poll(poll_rx) => {
+                    let wait = std::pin::pin!(cx.background_executor().timer(FIGURE_EVAL_TIMEOUT));
+                    let raw = match futures::future::select(poll_rx, wait).await {
+                        futures::future::Either::Left((Ok(raw), _)) => Some(raw),
+                        _ => None,
+                    };
+                    let action =
+                        match pane.update(cx, |pane, _| match driver_gate(pane, generation) {
+                            GenerationGate::Stale
+                            | GenerationGate::Done
+                            | GenerationGate::Hidden => PollAction::Done,
+                            GenerationGate::Active => {
+                                let Some(raw) = raw else {
+                                    return PollAction::Sleep;
+                                };
+                                let reply = crate::code_figures::parse_poll_reply(&raw, count);
+                                let Some(figures) = &mut pane.documents.figures else {
+                                    return PollAction::Done;
+                                };
+                                let action = figures.handle_poll_reply(reply);
+                                if action == PollAction::Done {
+                                    figures.stop_all();
+                                }
+                                action
+                            }
+                        }) {
+                            Ok(action) => action,
+                            Err(_) => return,
+                        };
+                    match action {
+                        PollAction::Done => return,
+                        PollAction::Work => continue,
+                        PollAction::Sleep => {
+                            cx.background_executor().timer(FIGURE_POLL_INTERVAL).await;
+                            continue;
+                        }
+                    }
+                }
+            };
+
+            match apply_one_figure(&pane, generation, id, rendered, cx).await {
+                ApplyOutcome::Continue => {}
+                ApplyOutcome::Repoll => {
+                    cx.background_executor().timer(FIGURE_POLL_INTERVAL).await;
+                }
+                ApplyOutcome::Stop => return,
+            }
+        }
+    });
+    if let Some(figures) = &mut pane.documents.figures
+        && figures.generation == Some(generation)
+    {
+        figures.polling = Some(task);
+    }
+}
+
+/// Apply one resolved figure to `generation` via `evaluate_script_with_callback`,
+/// awaiting its callback or timeout before returning so at most one payload is
+/// dispatched at a time. Never mutates a newer generation; parks the single
+/// result on hide for reveal.
+async fn apply_one_figure(
+    pane: &gpui::WeakEntity<ViewPane>,
+    generation: u64,
+    id: usize,
+    rendered: crate::code_figures::Rendered,
+    cx: &mut gpui::AsyncApp,
+) -> ApplyOutcome {
+    enum ApplyStart {
+        Stop,
+        Wait(futures::channel::oneshot::Receiver<String>),
+    }
+
+    let start = match pane.update(cx, |pane, _| match driver_gate(pane, generation) {
+        GenerationGate::Stale | GenerationGate::Done => ApplyStart::Stop,
+        GenerationGate::Hidden => {
+            if let Some(figures) = &mut pane.documents.figures {
+                figures.pending = Some((id, rendered));
+            }
+            ApplyStart::Stop
+        }
+        GenerationGate::Active => {
+            let script = match &pane.documents.figures {
+                Some(figures) => figures.prepared.apply_script(id, &rendered),
+                None => return ApplyStart::Stop,
+            };
+            // Drop `surface.borrow()` before any mutable `pane` access.
+            let eval_rx = pane
+                .documents
+                .surface
+                .borrow()
+                .eval_figure_with_callback(generation, &script);
+            match eval_rx {
+                Some(rx) => ApplyStart::Wait(rx),
+                None => {
+                    if let Some(figures) = &mut pane.documents.figures {
+                        figures.pending = Some((id, rendered));
+                        figures.pause_polling();
+                    }
+                    ApplyStart::Stop
+                }
+            }
+        }
+    }) {
+        Ok(start) => start,
+        Err(_) => return ApplyOutcome::Stop,
+    };
+
+    let ApplyStart::Wait(eval_rx) = start else {
+        return ApplyOutcome::Stop;
+    };
+
+    let wait = std::pin::pin!(cx.background_executor().timer(FIGURE_EVAL_TIMEOUT));
+    let stalled = !matches!(
+        futures::future::select(eval_rx, wait).await,
+        futures::future::Either::Left((Ok(_), _))
+    );
+
+    pane.update(cx, |pane, _| match driver_gate(pane, generation) {
+        GenerationGate::Stale | GenerationGate::Done => ApplyOutcome::Stop,
+        gate @ (GenerationGate::Hidden | GenerationGate::Active) => {
+            let Some(figures) = &mut pane.documents.figures else {
+                return ApplyOutcome::Stop;
+            };
+            let outcome = figures.finish_apply(id, stalled);
+            if outcome == ApplyOutcome::Stop {
+                figures.stop_all();
+            }
+            if gate == GenerationGate::Hidden {
+                ApplyOutcome::Stop
+            } else {
+                outcome
+            }
+        }
+    })
+    .unwrap_or(ApplyOutcome::Stop)
+}
 
 /// How often an open Document checks for a newer revision while it can be seen.
 const NEWER_EVERY: Duration = Duration::from_secs(3);
@@ -266,12 +931,13 @@ fn reconcile_history(
     shown: &DocumentMetadata,
     read: Result<Option<DocumentHead>, content::Error>,
     validating_reveal: bool,
+    streamed: bool,
 ) -> HistoryOutcome {
     use agent_interface_roster::profiles::Error as ProfileError;
     match read {
         Ok(Some(head)) => {
             let newer = (head.id > shown.id).then_some(head.id);
-            if validating_reveal && shown.openable() && head.id != shown.id {
+            if validating_reveal && shown.openable(streamed) && head.id != shown.id {
                 HistoryOutcome::NeedsExactValidation { newest: newer }
             } else {
                 let exact = head.id == shown.id;
@@ -443,7 +1109,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                     return;
                 }
                 let validating_reveal = pane.documents.pending_reveal_validation;
-                let outcome = reconcile_history(&shown, read, validating_reveal);
+                let outcome = reconcile_history(&shown, read, validating_reveal, streamed(pane));
                 let (changed, needs_refetch) = apply_history_outcome(
                     &mut pane.documents,
                     &mut pane.reports.open,
@@ -500,17 +1166,76 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     if pane.shown == super::Shown::Records && pane.reports.open.is_none() {
         check_pins(pane, cx);
     }
+    arm_figures(pane, cx);
 }
 
-/// Load `document` and, when it is a revision not yet served, make its page
-/// on a thread of its own once Git has been read for its pointers, or serve
-/// it as stored after [`GIT_WAIT`].
+/// Off-thread page builder:
+/// 1. Figure scan bounded by `figure_until` (`SCAN_WAIT`, or cancel).
+/// 2. Media-reference tokenization bounded by a fresh `SCAN_WAIT` sharing the
+///    same cancel flag; timeout leaves every media reference as written without
+///    affecting assets or figures.
+/// 3. Page assembly applying every validated staged asset replacement plus any
+///    figure markers and media patches, bounded only by `figure_until.is_cancelled()`
+///    (never by either scan deadline).
+fn build_page(
+    body: DocumentBody,
+    allow_git: bool,
+    figure_until: &crate::code_figures::Until,
+) -> Option<Result<(Page, Option<crate::code_figures::Prepared>), String>> {
+    let mut prepared = crate::code_figures::prepare_body(&body, allow_git, figure_until);
+    if figure_until.is_cancelled() {
+        return None;
+    }
+    let mut patches = Vec::new();
+    if let DocumentBody::Staged(staged) = &body {
+        for reference in staged.asset_refs() {
+            patches.push(Patch::Asset {
+                range: reference.range.clone(),
+                asset_index: reference.asset_index,
+                media_type: reference.media_type,
+            });
+        }
+        patches.extend(media::patches(staged, &figure_until.renewed(SCAN_WAIT)));
+    }
+    if let Some(prepared) = &prepared {
+        for (at, text) in prepared.markers() {
+            let pos = *at as u64;
+            patches.push(Patch::Text {
+                range: pos..pos,
+                text: text.clone(),
+            });
+        }
+    }
+    let source = Arc::new(PageSource::new(body, patches));
+    let bytes = match source.render_bytes_checked(&|| !figure_until.is_cancelled()) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return None,
+        Err(_) => {
+            return Some(Err(
+                agent_interface_roster::views::DOCUMENT_TEMP_FAILED.into()
+            ));
+        }
+    };
+    if let Some(prepared) = &mut prepared {
+        prepared.render_captions(|range| {
+            let range = range.start as u64..range.end as u64;
+            let caption = source.render_range(range, &|| !figure_until.is_cancelled());
+            String::from_utf8(caption.ok()??).ok()
+        });
+    }
+    Some(Ok((Page::new(source, bytes), prepared)))
+}
+
+/// Load `document` and, when it is a revision not yet served, scan its HTML
+/// for eligible Git pointers and tagged JSON blocks off the UI thread (bounded
+/// by [`SCAN_WAIT`]) and assemble the page's reply bytes (including every
+/// staged asset, with no time limit) off the UI thread before painting.
 pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut Context<ViewPane>) {
     watch(pane, &document.metadata.document_id, false, cx);
     if let Some(connection) = &pane.connection {
         super::pins::keep_document(connection.identity(), &document.metadata, true);
     }
-    if !document.metadata.openable() {
+    if !document.metadata.openable(streamed(pane)) {
         keep_too_large(&mut pane.documents, &mut pane.reports, document);
         pane.refetch(false, cx);
         return;
@@ -519,36 +1244,50 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
         return;
     }
     let key = revision(&document.metadata);
-    let html = document.html.clone();
+    let body = document.html.clone();
     // Workspace folders first, so many agents cannot use up the folders read.
     // A copy kept from a peer's share is shown with no code read here.
+    let allow_git = document.metadata.origin.is_none();
     let mut folders = Vec::new();
-    if document.metadata.origin.is_none() {
+    if allow_git {
         folders = (pane.folders)(cx);
         folders.extend(pane.agents.folders());
     }
-    let (done, served) = futures::channel::oneshot::channel();
-    let stored = html.clone();
-    let until = crate::code_figures::Until::new(Instant::now() + GIT_WAIT);
+    let (done, scanned) = futures::channel::oneshot::channel();
+    let until = crate::code_figures::Until::new(Instant::now() + SCAN_WAIT);
     let worker = until.clone();
-    // Without the thread the sender is dropped, and the page is served as stored.
-    let _ = std::thread::Builder::new()
-        .name("document code".into())
+    let spawned = std::thread::Builder::new()
+        .name("document scan".into())
         .spawn(move || {
-            let _ = done.send(crate::code_figures::transform(&stored, &folders, &worker));
+            let _ = done.send(build_page(body, allow_git, &worker));
         });
+    if spawned.is_err() {
+        pane.documents.error = Some(agent_interface_roster::views::DOCUMENT_TEMP_FAILED.into());
+        return;
+    }
     let made = key.clone();
     let task = cx.spawn(async move |pane, cx| {
-        let wait = std::pin::pin!(cx.background_executor().timer(GIT_WAIT));
-        // A late answer is dropped; what it read stays cached for next time.
-        let served: Arc<String> = match futures::future::select(served, wait).await {
-            futures::future::Either::Left((Ok(Some(page)), _)) => Arc::new(page),
-            _ => html,
+        let result = match scanned.await {
+            Ok(Some(result)) => result,
+            Ok(None) => return,
+            Err(_) => Err(agent_interface_roster::views::DOCUMENT_TEMP_FAILED.into()),
         };
-        let _ = pane.update(cx, |pane, cx| {
-            // Hidden, the page is kept and drawn on show.
-            if pane.documents.finish(made, served) && pane.visible.get() {
-                cx.notify();
+        let _ = pane.update(cx, |pane, cx| match result {
+            Ok((page, prepared)) => {
+                let figures = prepared.map(|prepared| Figures::new(Arc::new(prepared), folders));
+                // Hidden, the page is kept and drawn on show.
+                if pane.documents.finish(made, page, figures) && pane.visible.get() {
+                    cx.notify();
+                }
+            }
+            Err(error) => {
+                if pane.documents.loaded.as_ref().map(revision) == Some(made) {
+                    pane.documents.serving = None;
+                    pane.documents.error = Some(error);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                }
             }
         });
     });
@@ -587,10 +1326,11 @@ pub(super) fn select(
     documents: &mut State,
     reports: &mut super::reports::State,
     mut open: ReportItem,
+    streamed: bool,
 ) {
     documents.clear();
     if let ReportContent::Document(metadata) = &open.content {
-        if !metadata.openable() {
+        if !metadata.openable(streamed) {
             documents.too_large.insert(metadata.id, metadata.clone());
         } else if let Some(known) = documents.too_large.get(&metadata.id) {
             // Its author and date too, not those of the revision stepped from.
@@ -603,8 +1343,9 @@ pub(super) fn select(
 /// Watch the open Document for a newer revision when no read of its HTML
 /// will: one known too large to open.
 pub(super) fn watch_unread(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let is_streamed = streamed(pane);
     if let Some(document_id) = selected(pane)
-        .filter(|metadata| !metadata.openable())
+        .filter(|metadata| !metadata.openable(is_streamed))
         .map(|metadata| metadata.document_id.clone())
     {
         watch(pane, &document_id, true, cx);
@@ -861,7 +1602,8 @@ pub(super) fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Con
     if let Some(connection) = &pane.connection {
         super::seen::mark(&item, connection.identity(), cx);
     }
-    select(&mut pane.documents, &mut pane.reports, item);
+    let is_streamed = streamed(pane);
+    select(&mut pane.documents, &mut pane.reports, item, is_streamed);
     pane.refetch(false, cx);
     watch_unread(pane, cx);
 }
@@ -1028,24 +1770,36 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             )
             .into_any_element()
     };
-    let body = if !metadata.openable() {
+    let is_streamed = streamed(pane);
+    let body = if !metadata.openable(is_streamed) {
         fallback(too_large(metadata.content_bytes).into(), c.attention_text)
     } else if let Some(error) = &pane.documents.error {
         fallback(error.clone().into(), c.attention_text)
-    } else if let Some(html) = pane.documents.page() {
+    } else if let Some(page) = pane.documents.page() {
         super::artifact_web::canvas(
             pane.documents.surface.clone(),
-            html.clone(),
+            page.clone(),
             content_policy(metadata),
+            pane.documents.figure_script(),
             cx,
             move |notice, entity, cx| {
                 let _ = entity.update(cx, |pane, cx| match notice {
                     Notice::Focus => cx.emit(ViewEvent::Focus),
-                    Notice::Loaded => picture(pane, id, cx),
+                    Notice::Loaded(generation) => on_page_loaded(pane, id, generation, cx),
                 });
             },
-            move |pane, error, cx| {
-                if selected(pane).is_some_and(|metadata| metadata.id == id) {
+            move |pane, generation, cx| {
+                on_page_revealed(pane, generation, cx);
+            },
+            move |pane, failed_generation, error, cx| {
+                if selected(pane).is_some_and(|metadata| metadata.id == id)
+                    && pane.documents.surface.borrow().page_generation() == failed_generation
+                {
+                    if let Some(figures) = &mut pane.documents.figures
+                        && figures.generation == Some(failed_generation)
+                    {
+                        figures.stop_all();
+                    }
                     pane.documents.surface.borrow_mut().clear();
                     pane.documents.error = Some(error);
                     cx.notify();
@@ -1107,8 +1861,156 @@ mod tests {
                 summary: None,
                 origin: None,
             },
-            html: Arc::new(html.to_owned()),
+            html: DocumentBody::Memory(Arc::new(html.to_owned())),
         }
+    }
+
+    #[test]
+    fn expired_figure_scan_still_shows_every_asset_and_staged_figures_match_memory() {
+        use agent_interface_roster::views::{StagedAsset, StagedDocument};
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let html = br#"<img src="{{asset:plot.png}}"><pre data-agent-interface-json="1">[1,2]</pre><img src="{{asset:plot.png}}">"#;
+        let png = b"\x89PNGchart";
+        let mut file = tempfile::tempfile_in(dir.path()).unwrap();
+        file.write_all(html).unwrap();
+        file.write_all(png).unwrap();
+        let staged = Arc::new(
+            StagedDocument::from_file(
+                file,
+                html.len() as u64,
+                vec![StagedAsset {
+                    name: "plot.png".into(),
+                    offset: html.len() as u64,
+                    len: png.len() as u64,
+                }],
+                Vec::new(),
+                &|| true,
+            )
+            .unwrap(),
+        );
+        use base64::Engine as _;
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+
+        // 1. An already-expired figure scan deadline returns no figures, yet
+        // every asset is still embedded because assets have no time limit.
+        let expired = crate::code_figures::Until::new(Instant::now());
+        let (page_expired, figures_expired) =
+            build_page(DocumentBody::Staged(Arc::clone(&staged)), false, &expired)
+                .expect("not cancelled")
+                .expect("staged file readable");
+        assert!(figures_expired.is_none());
+        let rendered_expired = page_expired.render_for_test();
+        assert_eq!(rendered_expired.matches(&data_url).count(), 2);
+        assert!(!rendered_expired.contains("{{asset:plot.png}}"));
+
+        // 2. A live deadline produces both figure markers and every asset in order.
+        let live = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+        let (page_live, figures_live) =
+            build_page(DocumentBody::Staged(Arc::clone(&staged)), false, &live)
+                .expect("not cancelled")
+                .expect("staged file readable");
+        let prepared = figures_live.expect("json figure prepared");
+        assert_eq!(prepared.count(), 1);
+        let rendered_live = page_live.render_for_test();
+        assert_eq!(rendered_live.matches(&data_url).count(), 2);
+        assert!(rendered_live.contains(prepared.marker_attr()));
+
+        // 3. Cancellation stops page building without producing a page.
+        let cancelled = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+        cancelled.cancel();
+        assert!(build_page(DocumentBody::Staged(staged), false, &cancelled).is_none());
+    }
+
+    #[test]
+    fn build_page_combines_assets_figures_and_media_without_overlapping_patches() {
+        use agent_interface_roster::{
+            media::Descriptor,
+            views::{StagedAsset, StagedDocument},
+        };
+        use std::io::Write;
+
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let html = format!(
+            r#"<figure data-agent-interface-code="1" data-repo="owner/name" data-commit="{commit}" data-path="src/a.rs"><figcaption>Clip: {{{{media:demo.webm}}}}</figcaption></figure><pre data-agent-interface-json="1">[1,2]</pre><video poster="{{{{asset:poster.png}}}}" src="{{{{media:demo.webm}}}}"><source src="{{{{asset:poster.png}}}}"></video>"#,
+        );
+        let png = b"\x89PNGposter";
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tempfile::tempfile_in(dir.path()).unwrap();
+        file.write_all(html.as_bytes()).unwrap();
+        file.write_all(png).unwrap();
+        let staged = Arc::new(
+            StagedDocument::from_file(
+                file,
+                html.len() as u64,
+                vec![StagedAsset {
+                    name: "poster.png".into(),
+                    offset: html.len() as u64,
+                    len: png.len() as u64,
+                }],
+                vec![Descriptor {
+                    media_id: "019a7b20-1f00-7a52-8b13-6c4d2e9f0a17".into(),
+                    name: "demo.webm".into(),
+                    mime: "video/webm".into(),
+                    size_bytes: 2 * 1024 * 1024,
+                    version: "b".repeat(64),
+                    availability: "offline".into(),
+                }],
+                &|| true,
+            )
+            .unwrap(),
+        );
+
+        let live = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+        let (page, prepared) = build_page(DocumentBody::Staged(staged), true, &live)
+            .expect("not cancelled")
+            .expect("no overlapping patches");
+        let prepared = prepared.expect("code and json figures prepared");
+        assert_eq!(prepared.count(), 2);
+        // The view a figure resolves to keeps the caption the page shows.
+        let caption = prepared.caption(0).unwrap();
+        assert!(caption.starts_with("Clip: <span ") && caption.contains("demo.webm · 2.0 MB"));
+        let rendered = page.render_for_test();
+        assert_eq!(rendered.matches(prepared.marker_attr()).count(), 2);
+        assert_eq!(rendered.matches("data:image/png;base64,").count(), 2);
+        assert_eq!(
+            rendered
+                .matches("demo.webm · 2.0 MB · the machine holding it is offline")
+                .count(),
+            2
+        );
+        assert!(rendered.contains(
+            r#"<video hidden style="display:none!important" poster="data:image/png;base64,"#
+        ));
+    }
+
+    #[test]
+    fn render_error_keeps_page_until_taken_then_rebuilds_same_revision() {
+        let doc = document(7, "<p>ok</p>");
+        let mut state = State::default();
+        assert!(state.load(&doc.metadata));
+        assert!(state.finish(
+            revision(&doc.metadata),
+            Page::from_memory(Arc::new("<p>ok</p>".into())),
+            None,
+        ));
+        assert!(!state.load(&doc.metadata));
+        assert!(!state.take_error());
+        assert!(state.page().is_some());
+
+        // While a render error stands, the served page stays retained; once a
+        // fresh read clears the error via `take_error`, `load` asks to rebuild
+        // the same revision off the UI thread.
+        state.error = Some("renderer stopped".into());
+        assert!(state.page().is_some());
+        assert!(state.take_error());
+        assert!(state.error.is_none());
+        assert!(state.page().is_none());
+        assert!(state.load(&doc.metadata));
     }
 
     fn head(id: u64, author_name: &str, agent_name: Option<&str>) -> DocumentHead {
@@ -1127,7 +2029,7 @@ mod tests {
         let shown = document(7, "<p>ok</p>").metadata;
         // 1. Healthy reveal of the current revision confirms without detail refetch.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(7, "worker", None))), true),
+            reconcile_history(&shown, Ok(Some(head(7, "worker", None))), true, false),
             HistoryOutcome::Confirmed {
                 newest: None,
                 exact: true,
@@ -1142,6 +2044,7 @@ mod tests {
                     &shown,
                     Err(content::Error::Connection(ProfileError::BindingMismatch)),
                     validating_reveal,
+                    false,
                 ),
                 HistoryOutcome::Failed(
                     "The original profile binding was refused. Reconnect to that profile."
@@ -1152,6 +2055,7 @@ mod tests {
                     &shown,
                     Err(content::Error::Connection(ProfileError::BindingRequired)),
                     validating_reveal,
+                    false,
                 ),
                 HistoryOutcome::Failed(
                     "The original profile binding was refused. Reconnect to that profile."
@@ -1161,11 +2065,21 @@ mod tests {
         // 3. Forbidden / transient unreadable response surfaces on reveal, but
         // routine 3-second periodic polls ignore single transient failures.
         assert_eq!(
-            reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), true),
+            reconcile_history(
+                &shown,
+                Err(content::Error::Content(UNAVAILABLE)),
+                true,
+                false
+            ),
             HistoryOutcome::Failed(UNAVAILABLE)
         );
         assert_eq!(
-            reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), false),
+            reconcile_history(
+                &shown,
+                Err(content::Error::Content(UNAVAILABLE)),
+                false,
+                false
+            ),
             HistoryOutcome::Ignored
         );
         assert_eq!(
@@ -1173,33 +2087,48 @@ mod tests {
                 &shown,
                 Err(content::Error::Connection(ProfileError::Unavailable)),
                 false,
+                false,
             ),
             HistoryOutcome::Ignored
         );
         // 4. Missing/deleted document (404 / empty history) surfaces DOCUMENT_NOT_FOUND.
         assert_eq!(
-            reconcile_history(&shown, Ok(None), true),
+            reconcile_history(&shown, Ok(None), true, false),
             HistoryOutcome::Failed(DOCUMENT_NOT_FOUND)
         );
         // 5. Older revision on reveal triggers exact-revision validation while recording newer sibling.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), true),
+            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), true, false),
             HistoryOutcome::NeedsExactValidation { newest: Some(9) }
         );
         // Periodic 3s poll while already visible only updates the newer-revision notice.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false),
+            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false, false),
             HistoryOutcome::Confirmed {
                 newest: Some(9),
                 exact: false,
                 author: None,
             }
         );
-        // A too-large revision never triggers an HTML refetch even on reveal.
+        // A too-large revision never triggers an HTML refetch on the legacy route,
+        // does trigger exact validation on the streamed route, and stays unread when shared.
         let mut too_large = document(7, "").metadata;
         too_large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         assert_eq!(
-            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true),
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, false),
+            HistoryOutcome::Confirmed {
+                newest: Some(9),
+                exact: false,
+                author: None,
+            }
+        );
+        assert_eq!(
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, true),
+            HistoryOutcome::NeedsExactValidation { newest: Some(9) }
+        );
+        too_large.origin = Some(agent_interface_roster::origin::Origin::Unknown);
+        assert_eq!(
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, true),
             HistoryOutcome::Confirmed {
                 newest: Some(9),
                 exact: false,
@@ -1231,6 +2160,7 @@ mod tests {
             &shown,
             Err(content::Error::Connection(ProfileError::BindingMismatch)),
             false,
+            false,
         );
         let (changed, needs_refetch) = apply_history_outcome(
             &mut state,
@@ -1247,7 +2177,7 @@ mod tests {
         );
         assert_eq!(state.exact_error, Some(DOCUMENT_NOT_FOUND));
 
-        let recovery = reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false);
+        let recovery = reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false, false);
         let (changed, needs_refetch) = apply_history_outcome(
             &mut state,
             &mut open_record,
@@ -1277,6 +2207,7 @@ mod tests {
             &shown,
             Err(content::Error::Content(UNAVAILABLE)),
             reveal_state.pending_reveal_validation,
+            false,
         );
         let (changed, needs_refetch) = apply_history_outcome(
             &mut reveal_state,
@@ -1294,6 +2225,7 @@ mod tests {
             &shown,
             Ok(Some(head(9, "worker", None))),
             reveal_state.pending_reveal_validation,
+            false,
         );
         assert_eq!(
             next_ok,
@@ -1322,7 +2254,7 @@ mod tests {
         let mut head_open = None;
         let mut head_error = Some(UNAVAILABLE);
         let mut head_read_at = None;
-        let ok = reconcile_history(&shown, Ok(Some(head(7, "worker", None))), false);
+        let ok = reconcile_history(&shown, Ok(Some(head(7, "worker", None))), false, false);
         let (changed, needs_refetch) = apply_history_outcome(
             &mut head_state,
             &mut head_open,
@@ -1334,6 +2266,74 @@ mod tests {
         assert!(!needs_refetch);
         assert_eq!(head_error, Some(UNAVAILABLE));
         assert!(head_read_at.is_none());
+    }
+
+    #[test]
+    fn lazy_figures_driver_decisions_and_timeout_repoll() {
+        let html: String = (0..20)
+            .map(|i| format!(r#"<pre data-agent-interface-json="1">{i}</pre>"#))
+            .collect();
+        let until = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+        let prepared = Arc::new(crate::code_figures::prepare(&html, false, &until).unwrap());
+        let mut figures = Figures::new(prepared, Vec::new());
+
+        assert!(!figures.can_arm(true, true, 1));
+        figures.bind_generation(1);
+        assert!(figures.worker.is_none());
+        assert!(!figures.can_arm(false, true, 1));
+        assert!(!figures.can_arm(true, false, 1));
+        assert!(!figures.can_arm(true, true, 2));
+        assert!(figures.can_arm(true, true, 1));
+        assert!(figures.initial_wait_pending(1));
+
+        assert_eq!(
+            figures.handle_poll_reply(crate::code_figures::PollReply::Empty),
+            PollAction::Sleep
+        );
+        assert_eq!(
+            figures.handle_poll_reply(crate::code_figures::PollReply::Invalid),
+            PollAction::Sleep
+        );
+        assert_eq!(
+            figures.handle_poll_reply(crate::code_figures::PollReply::Ids((0..20).collect())),
+            PollAction::Work
+        );
+        assert_eq!(figures.queued.len(), crate::code_figures::POLL_BATCH_LIMIT);
+        assert!(figures.attempted.iter().all(|&a| !a));
+
+        // Normal completion retires ID 0 once and keeps the remaining batch.
+        assert_eq!(figures.pop_next_id(), Some(0));
+        assert!(figures.attempted[0] && !figures.attempted[1]);
+        assert_eq!(figures.finish_apply(0, false), ApplyOutcome::Continue);
+        assert_eq!(figures.retired, 1);
+
+        // Apply timeout/drop retires ID 1 once, clears the unattempted batch,
+        // and blocks further dispatches until a fresh lightweight poll succeeds.
+        assert_eq!(figures.pop_next_id(), Some(1));
+        assert_eq!(figures.finish_apply(1, true), ApplyOutcome::Repoll);
+        assert_eq!(figures.retired, 2);
+        assert!(figures.attempted[1] && !figures.attempted[2]);
+        assert_eq!(figures.pop_next_id(), None);
+
+        // Fresh poll skips already-attempted IDs and resumes at ID 2.
+        assert_eq!(
+            figures.handle_poll_reply(crate::code_figures::PollReply::Ids((1..20).collect())),
+            PollAction::Work
+        );
+        assert_eq!(figures.pop_next_id(), Some(2));
+
+        // Rebind to generation 2 cancels prior generation and resets state.
+        let gen1_cancel = Arc::clone(&figures.cancel);
+        figures.bind_generation(2);
+        assert!(gen1_cancel.load(Ordering::Relaxed));
+        assert_eq!(figures.retired, 0);
+        assert!(figures.attempted.iter().all(|&a| !a));
+        assert_eq!(
+            figures.handle_poll_reply(crate::code_figures::PollReply::Done),
+            PollAction::Done
+        );
+        assert!(!figures.can_arm(true, true, 2));
+        assert!(!figures.initial_wait_pending(2));
     }
 
     mod view_tests {
@@ -1388,8 +2388,9 @@ mod tests {
         }
 
         /// A copy kept from a peer's share is served with no scripts of its
-        /// own and with its code pointers as they came, where the profile's
-        /// own Document runs its scripts and shows the code they point to.
+        /// own and with its code pointers as they came (never touching Git),
+        /// while still preparing tagged JSON blocks; the profile's own Document
+        /// runs its scripts and prepares both Git and JSON figures lazily.
         #[gpui::test]
         fn a_kept_peer_copy_runs_no_scripts_and_reads_no_code_here(cx: &mut gpui::TestAppContext) {
             use agent_interface_roster::{origin::Origin, profiles::peers::Generation};
@@ -1399,31 +2400,40 @@ mod tests {
                 checkout.path(),
                 "https://github.com/Owner/Name.git",
             );
-            let html = format!(
+            let git_only = format!(
                 r#"<figure data-agent-interface-code="1" data-repo="owner/name" data-commit="{commit}" data-path="a.txt" data-lines="2"></figure>"#
             );
-            let own = document(1, &html);
-            let mut peer = document(2, &html);
-            peer.metadata.origin = Some(Origin::Share {
-                connection: Generation {
-                    peer_id: "peer".into(),
-                    generation: "1".into(),
-                },
-                share_id: "share".into(),
-                peer_name: None,
-            });
+            let mixed = format!(r#"{git_only}<pre data-agent-interface-json="1">[1,2]</pre>"#);
+            let share_origin = || {
+                Some(Origin::Share {
+                    connection: Generation {
+                        peer_id: "peer".into(),
+                        generation: "1".into(),
+                    },
+                    share_id: "share".into(),
+                    peer_name: None,
+                })
+            };
+            let own = document(1, &mixed);
+            let mut peer_git_only = document(2, &git_only);
+            peer_git_only.metadata.origin = share_origin();
+            let mut peer_mixed = document(3, &mixed);
+            peer_mixed.metadata.origin = share_origin();
+
             let mut harness =
                 BoundViewHarness::open_section("doc-peer-copy", Section::Documents, |_| {}, cx);
             let mut served = Vec::new();
-            for document in [&own, &peer] {
+            for document in [&own, &peer_git_only, &peer_mixed] {
                 let folder = checkout.path().to_owned();
                 harness.update(|pane, _, cx| {
                     pane.folders = std::rc::Rc::new(move |_| vec![folder.clone()]);
                     pane.occlude_web(true, cx);
+                    let is_streamed = streamed(pane);
                     select(
                         &mut pane.documents,
                         &mut pane.reports,
                         item(document.metadata.clone()),
+                        is_streamed,
                     );
                     serve(pane, document, cx);
                 });
@@ -1431,31 +2441,78 @@ mod tests {
                 // The reader paints the page: what its surface serves it with.
                 harness.draw();
                 served.push(harness.read(|pane, _| {
+                    let figure_info = pane
+                        .documents
+                        .figures
+                        .as_ref()
+                        .map(|f| (Arc::clone(&f.prepared), f.folders.clone()));
                     (
-                        pane.documents.page().unwrap().to_string(),
+                        pane.documents.page().unwrap().render_for_test(),
                         pane.documents.surface.borrow().policy().unwrap(),
+                        figure_info,
                     )
                 }));
             }
 
-            let [(own_page, own_policy), (peer_page, peer_policy)] = &served[..] else {
+            let [
+                (own_page, own_policy, own_figures),
+                (peer_git_page, peer_git_policy, peer_git_figures),
+                (peer_mixed_page, peer_mixed_policy, peer_mixed_figures),
+            ] = &served[..]
+            else {
                 unreachable!();
             };
-            assert!(own_page.contains("<summary>a.txt · lines 2–2</summary>"));
-            assert_eq!(peer_page, &html);
+            // Own document prepares both Git and JSON lazily with checkout folders.
+            let (own_prepared, own_folders) = own_figures.as_ref().expect("own figures prepared");
+            assert_eq!(own_prepared.count(), 2);
+            assert!(!own_folders.is_empty());
+            assert!(own_page.contains(own_prepared.marker_attr()));
+            let until = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+            let mut own_resolver =
+                crate::code_figures::Resolver::new(Arc::clone(own_prepared), own_folders.clone());
+            assert!(matches!(
+                own_resolver.resolve(0, &until),
+                crate::code_figures::Rendered::Html(ref html)
+                    if html.contains("<summary>a.txt · lines 2–2</summary>")
+            ));
+            assert!(matches!(
+                own_resolver.resolve(1, &until),
+                crate::code_figures::Rendered::Html(ref html) if html.contains("ai-json")
+            ));
+
+            // Peer share with Git pointers only prepares no lazy table at all.
+            assert!(peer_git_figures.is_none());
+            assert_eq!(peer_git_page, &git_only);
+
+            // Peer share with Git + JSON prepares only JSON with empty folders and
+            // leaves the Git pointer untouched while peer authored scripts stay off.
+            let (peer_prepared, peer_folders) =
+                peer_mixed_figures.as_ref().expect("peer json prepared");
+            assert_eq!(peer_prepared.count(), 1);
+            assert!(peer_folders.is_empty());
+            assert!(peer_mixed_page.contains(&git_only));
+            let mut peer_resolver =
+                crate::code_figures::Resolver::new(Arc::clone(peer_prepared), peer_folders.clone());
+            assert!(matches!(
+                peer_resolver.resolve(0, &until),
+                crate::code_figures::Rendered::Html(ref html) if html.contains("ai-json")
+            ));
+
             let scripted = "script-src 'unsafe-inline' 'unsafe-eval' data: blob:;";
             assert!(own_policy.contains(scripted) && own_policy.contains("worker-src blob:;"));
-            assert!(
-                peer_policy.contains("script-src 'none';")
-                    && peer_policy.contains("worker-src 'none';")
-            );
-            // Nothing else differs.
-            assert_eq!(
-                peer_policy
-                    .replace("script-src 'none';", scripted)
-                    .replace("worker-src 'none';", "worker-src blob:;"),
-                *own_policy
-            );
+            for peer_policy in [peer_git_policy, peer_mixed_policy] {
+                assert!(
+                    peer_policy.contains("script-src 'none';")
+                        && peer_policy.contains("worker-src 'none';")
+                );
+                // Nothing else differs.
+                assert_eq!(
+                    peer_policy
+                        .replace("script-src 'none';", scripted)
+                        .replace("worker-src 'none';", "worker-src blob:;"),
+                    *own_policy
+                );
+            }
             harness.finish();
         }
 
@@ -1529,7 +2586,7 @@ mod tests {
             assert!(harness.read(|pane, _| {
                 pane.documents
                     .page()
-                    .is_some_and(|h| h.contains("How the queue works"))
+                    .is_some_and(|p| p.render_for_test().contains("How the queue works"))
             }));
 
             harness.finish();
@@ -1617,6 +2674,99 @@ mod tests {
                 }),
                 Some(42)
             );
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn lazy_figures_wake_while_driving_hidden_and_stale_generation(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let mut harness = BoundViewHarness::open_section(
+                "doc-lazy-figures-gate",
+                Section::Documents,
+                |_| {},
+                cx,
+            );
+            let html = r#"<pre data-agent-interface-json="1">[1]</pre><pre data-agent-interface-json="1">[2]</pre>"#;
+            let until = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+            let prepared = Arc::new(crate::code_figures::prepare(html, false, &until).unwrap());
+
+            let done = Arc::new(AtomicBool::new(false));
+            let stale_stopped = Arc::new(AtomicBool::new(false));
+            let hidden_stopped = Arc::new(AtomicBool::new(false));
+            let done_task = Arc::clone(&done);
+            let stale_task = Arc::clone(&stale_stopped);
+            let hidden_task = Arc::clone(&hidden_stopped);
+
+            let (current_gen, cancel_before) = harness.update(|pane, _, cx| {
+                pane.occlude_web(true, cx);
+                pane.documents.surface.borrow_mut().clear();
+                let current_gen = pane.documents.surface.borrow().page_generation();
+                let mut figures = Figures::new(Arc::clone(&prepared), Vec::new());
+                figures.bind_generation(current_gen);
+
+                // External wake while occluded and driving must be a pure no-op:
+                // it must not drop the active polling task or spawn a worker.
+                let (keep_tx, keep_rx) = futures::channel::oneshot::channel::<()>();
+                figures.polling = Some(cx.spawn(async move |_, _| {
+                    let _ = keep_rx.await;
+                }));
+                pane.documents.figures = Some(figures);
+                arm_figures(pane, cx);
+                let figures = pane.documents.figures.as_mut().expect("figures intact");
+                assert!(figures.polling.is_some());
+                assert!(figures.worker.is_none());
+                assert!(keep_tx.send(()).is_ok());
+                figures.polling = None;
+
+                // Spawn worker for current_gen and test stale + hidden apply paths.
+                assert!(figures.ensure_worker().is_some());
+                let cancel = Arc::clone(&figures.cancel);
+                let stale_gen = current_gen.wrapping_sub(1);
+                cx.spawn(async move |pane, cx| {
+                    let stale = apply_one_figure(
+                        &pane,
+                        stale_gen,
+                        0,
+                        crate::code_figures::Rendered::Html("<div>stale</div>".into()),
+                        cx,
+                    )
+                    .await;
+                    stale_task.store(stale == ApplyOutcome::Stop, Ordering::Relaxed);
+                    let hidden = apply_one_figure(
+                        &pane,
+                        current_gen,
+                        0,
+                        crate::code_figures::Rendered::Html("<div>ready</div>".into()),
+                        cx,
+                    )
+                    .await;
+                    hidden_task.store(hidden == ApplyOutcome::Stop, Ordering::Relaxed);
+                    done_task.store(true, Ordering::Relaxed);
+                })
+                .detach();
+                (current_gen, cancel)
+            });
+
+            harness.wait_until(|_, _| done.load(Ordering::Relaxed));
+            assert!(stale_stopped.load(Ordering::Relaxed));
+            assert!(hidden_stopped.load(Ordering::Relaxed));
+
+            // Newer generation's worker stayed intact; hidden apply preserved
+            // the single ready result without retiring it prematurely.
+            harness.read(|pane, _| {
+                let figures = pane.documents.figures.as_ref().expect("figures intact");
+                assert_eq!(figures.generation, Some(current_gen));
+                assert!(figures.worker.is_some());
+                assert!(!cancel_before.load(Ordering::Relaxed));
+                assert!(matches!(
+                    figures.pending,
+                    Some((0, crate::code_figures::Rendered::Html(_)))
+                ));
+                assert_eq!(figures.retired, 0);
+                assert!(figures.attempted.iter().all(|&a| !a));
+            });
 
             harness.finish();
         }

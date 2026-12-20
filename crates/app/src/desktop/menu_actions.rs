@@ -160,6 +160,7 @@ impl Browser {
         let connection = menu.connection;
         let name = menu.name;
         let registration = menu.registration_id;
+        let elsewhere = format!("{name} in {}", connection.profile_name());
         self.save_notice = Some(match action {
             AgentAction::Start { resume: true } => format!("Resuming {name}…"),
             AgentAction::Start { resume: false } => format!("Starting {name}…"),
@@ -185,9 +186,13 @@ impl Browser {
             let message = work.await;
             let _ = this.update(cx, |browser, cx| {
                 browser.agent_actions_in_flight.remove(&key);
-                if browser.selected_origin_is_current(Some(&origin)) {
-                    browser.save_notice = Some(message);
-                }
+                // The person may have moved on: the result still replaces the
+                // notice of what was asked, naming the agent it is about.
+                browser.save_notice = Some(if browser.selected_origin_is_current(Some(&origin)) {
+                    message
+                } else {
+                    format!("{elsewhere}: {message}")
+                });
                 cx.notify();
             });
         })

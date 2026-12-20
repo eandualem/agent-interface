@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "The agent's restart context changed, is not running an identifiable launch, or has a pending revocation. Refresh access before restarting.",
+    "reason": "stale_restart_context"
+  }
+}

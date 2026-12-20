@@ -6,8 +6,9 @@ use agent_interface_roster::{
     Machine,
     profiles::{
         access::{
-            Access, Agent, AgentAccess, BulkResult, Capability, Grant, GrantEntry, GrantStatus,
-            Mode, Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
+            Agent, AgentAccess, BulkResult, Capability, Entry, Grant, GrantEntry, GrantStatus,
+            Mode, Overview, PendingRevocation, Placed, Reach, Refusal, RepositoryAccess, Role,
+            ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Request, Session, Site},
         github_identity::AgentGitHub,
@@ -36,6 +37,20 @@ pub(super) struct Model {
     /// read, with the sites revision they were read at; a browser whose
     /// sites were never read has none.
     pub sites: std::collections::HashMap<String, ReadSites>,
+    /// Per-agent request start sequence of the newest read or mutation applied,
+    /// keeping same-revision overview and detail replies strictly ordered per
+    /// agent regardless of selection.
+    applied_seq: std::collections::HashMap<String, u64>,
+    /// Agents where a detail read reported `restart_context.revocation_pending`,
+    /// pinned to their registration ID. Held across overviews that omit
+    /// `restart_context` and failed detail reads until a fresh detail read
+    /// confirms clearance. Retain whether SSH alone explained the flag at
+    /// that read so a transient overview cannot release a blocking hold.
+    pending_revocations: std::collections::HashMap<String, (Option<String>, bool)>,
+    /// Agents whose detail read returned a newer registration while overview
+    /// still held an obsolete one; keeps that obsolete registration read-only
+    /// until overview delivers a different registration.
+    mismatched_registrations: std::collections::HashMap<String, String>,
 }
 
 /// A browser's sites as read, with the sites revision they were read at.
@@ -92,7 +107,11 @@ impl Filter {
             Self::All => true,
             Self::AboveOthers => matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator)),
             Self::Browser => browsers(model, agent) > 0,
-            Self::Unsandboxed => agent.access.mode == Mode::Unsandboxed,
+            // Set so, or running so until it restarts.
+            Self::Unsandboxed => {
+                agent.access.mode == Mode::Unsandboxed
+                    || agent.access.live_mode == Some(Mode::Unsandboxed)
+            }
         }
     }
 
@@ -177,23 +196,136 @@ pub(super) fn matching<'a>(model: &'a Model, filter: Filter, query: &str) -> Gro
     groups
 }
 
-/// Put `record` in place of `shown` unless `shown` has a newer revision. The
-/// list leaves out the sentences only an agent's own read carries, so a
-/// record of the same revision without them keeps those shown.
-fn merge(shown: &mut AgentAccess, mut record: AgentAccess) {
-    // An incomplete record's revision may not be read, so it always shows,
-    // read-only, until a good read replaces it; it keeps the revision seen,
-    // so an older reply arriving late is still older.
+/// Keep safer prior grant statuses (`Unknown` or `RevocationPending`) from
+/// being replaced by `ActiveInLaunch` when merging an incomplete or overview
+/// record. Returns `true` if any grant conflicted.
+fn preserve_safer_statuses(
+    shown: &AgentAccess,
+    record: &mut AgentAccess,
+    check_revoke: bool,
+) -> bool {
+    let mut conflicted = false;
+    for grant in &mut record.execution_access.grants {
+        if grant.id.is_empty()
+            || !matches!(
+                grant.status,
+                GrantStatus::Active | GrantStatus::ActiveInLaunch
+            )
+        {
+            continue;
+        }
+        if let Some(prev) = shown
+            .execution_access
+            .grants
+            .iter()
+            .find(|g| g.id == grant.id)
+            && (matches!(
+                prev.status,
+                GrantStatus::Unknown | GrantStatus::ExecutableChanged
+            ) || (check_revoke && prev.status == GrantStatus::RevocationPending))
+        {
+            grant.status = prev.status;
+            if grant.status_detail.is_none() {
+                grant.status_detail = prev.status_detail.clone();
+            }
+            conflicted = true;
+        }
+    }
+    conflicted
+}
+
+/// Put an authoritative detail or mutation `record` in place of `shown` unless
+/// `shown` has a newer revision or a newer per-agent request sequence at the
+/// same revision. Incomplete records still fail closed (read-only) without
+/// letting an older reply replace newer `Unknown` or `RevocationPending`
+/// statuses with `ActiveInLaunch`. Returns whether `record` was accepted.
+fn merge(shown: &mut AgentAccess, mut record: AgentAccess, newer_or_equal: bool) -> bool {
+    let stale =
+        record.revision < shown.revision || (record.revision == shown.revision && !newer_or_equal);
     if !record.complete() {
+        if stale {
+            shown.mark_incomplete();
+            return false;
+        }
         record.revision = record.revision.max(shown.revision);
-    } else if record.revision < shown.revision {
-        return;
+        preserve_safer_statuses(shown, &mut record, true);
+        if record.consequences.is_empty() {
+            record.consequences = std::mem::take(&mut shown.consequences);
+            record.warning = record.warning.or_else(|| shown.warning.take());
+        }
+        *shown = record;
+        return true;
+    }
+    if stale {
+        return false;
     }
     if record.revision == shown.revision && record.consequences.is_empty() {
         record.consequences = std::mem::take(&mut shown.consequences);
         record.warning = record.warning.or_else(|| shown.warning.take());
     }
     *shown = record;
+    true
+}
+
+/// Put an overview (`GET /api/agents`) `record` in place of `shown`.
+/// Same-revision overviews older than the last applied request for this agent
+/// are ignored. When a fresh same-revision overview reports `ActiveInLaunch`
+/// for a grant currently `Unknown` or `RevocationPending`, keeps the safer
+/// status and returns `true` so the caller verifies via a fresh detail read
+/// rather than blindly overwriting or permanently locking `Unknown`.
+fn merge_overview(
+    shown: &mut AgentAccess,
+    mut record: AgentAccess,
+    newer_or_equal: bool,
+) -> (bool, bool) {
+    let stale =
+        record.revision < shown.revision || (record.revision == shown.revision && !newer_or_equal);
+    // Refusals can change without a revision bump. Only a detail or change
+    // reply can clear one for this registration.
+    if !stale && record.ssh_last_refusal.is_none() {
+        record.ssh_last_refusal = shown.ssh_last_refusal.take();
+    }
+    // Nor does the list carry SSH grants, which only a detail or change reply
+    // names. Either raises the revision, so the record is read again.
+    let ssh = |entry: &GrantEntry| matches!(entry.grant, Grant::SshDestination(_));
+    if !stale && !record.execution_access.grants.iter().any(ssh) {
+        let known = shown.execution_access.grants.iter().filter(|e| ssh(e));
+        record.execution_access.grants.extend(known.cloned());
+    }
+    if !record.complete() {
+        if stale {
+            shown.mark_incomplete();
+            return (false, false);
+        }
+        record.revision = record.revision.max(shown.revision);
+        let conflicted = preserve_safer_statuses(shown, &mut record, true);
+        *shown = record;
+        return (true, conflicted);
+    }
+    if stale {
+        return (false, false);
+    }
+    let mut needs_verify = false;
+    if record.revision == shown.revision {
+        let omitted_context = record.restart_context.is_none();
+        needs_verify = preserve_safer_statuses(shown, &mut record, omitted_context);
+        if record.consequences.is_empty() {
+            record.consequences = std::mem::take(&mut shown.consequences);
+            record.warning = record.warning.or_else(|| shown.warning.take());
+        }
+        if omitted_context {
+            record.restart_context = shown.restart_context.take();
+            if record.live_unsandboxed_skip_prompts.is_none() {
+                record.live_unsandboxed_skip_prompts = shown.live_unsandboxed_skip_prompts;
+            }
+            if record.skip_prompts_pending_until_restart.is_none() {
+                record.skip_prompts_pending_until_restart =
+                    shown.skip_prompts_pending_until_restart;
+            }
+        }
+    }
+    *shown = record;
+    (true, needs_verify)
 }
 
 /// Whether a refusal leaves unknown whether the change was made: Core
@@ -265,89 +397,6 @@ pub(super) fn site_hosts<'a>(
     )
 }
 
-/// How many secrets, variables and files, the agent holds.
-pub(super) fn secrets(agent: &Agent) -> usize {
-    grants(agent)
-        .iter()
-        .filter(|entry| {
-            matches!(
-                entry.grant,
-                Grant::SecretVariable { .. } | Grant::SecretFile { .. }
-            )
-        })
-        .count()
-}
-
-/// The secrets, variables and files, that other agents hold on a known
-/// machine and `agent` does not, each once and by name: each a grant that
-/// gives `agent` the same secret.
-pub(super) fn existing_secrets(agents: &[Agent], agent: &Agent) -> Vec<Grant> {
-    let held = |grant: &Grant| {
-        grants(agent)
-            .iter()
-            .any(|entry| same_secret(&entry.grant, grant))
-    };
-    let mut found: Vec<Grant> = Vec::new();
-    for entry in agents
-        .iter()
-        .filter(|other| other.name != agent.name)
-        .flat_map(grants)
-    {
-        let known = match &entry.grant {
-            Grant::SecretVariable { machine, .. } | Grant::SecretFile { machine, .. } => {
-                non_empty(machine.as_deref()).is_some()
-            }
-            _ => false,
-        };
-        if known && !held(&entry.grant) && !found.iter().any(|g| same_secret(g, &entry.grant)) {
-            found.push(entry.grant.clone());
-        }
-    }
-    found.sort_by_key(|grant| secret_label(grant).to_owned());
-    found
-}
-
-/// A secret grant's variable name or file path.
-pub(super) fn secret_label(grant: &Grant) -> &str {
-    match grant {
-        Grant::SecretVariable { name, .. } => name,
-        Grant::SecretFile { path, .. } => path,
-        _ => "",
-    }
-}
-
-/// Whether two grants give the same secret: of one kind, on one machine,
-/// by one name or path.
-fn same_secret(a: &Grant, b: &Grant) -> bool {
-    match (a, b) {
-        (
-            Grant::SecretVariable {
-                machine: m1,
-                name: n1,
-                ..
-            },
-            Grant::SecretVariable {
-                machine: m2,
-                name: n2,
-                ..
-            },
-        )
-        | (
-            Grant::SecretFile {
-                machine: m1,
-                path: n1,
-                ..
-            },
-            Grant::SecretFile {
-                machine: m2,
-                path: n2,
-                ..
-            },
-        ) => m1 == m2 && n1 == n2,
-        _ => false,
-    }
-}
-
 /// What an agent's GitHub line says beside its choice: whom it acts as,
 /// and whether that is the profile's default.
 pub(super) fn acts_as_label(github: AgentGitHub) -> String {
@@ -390,7 +439,6 @@ pub(super) fn capability_label(capability: Capability) -> &'static str {
         Capability::Agents => "Agents",
         Capability::Revoke => "Revoke",
         Capability::ProfileSettings => "Profile settings",
-        Capability::Secrets => "Secrets",
         Capability::NamedBrowsers => "Named browsers",
         Capability::Docker => "Docker",
         Capability::UnsandboxSubordinates => "Unsandbox agents",
@@ -421,6 +469,11 @@ pub(super) fn scope_note(kind: ScopeKind) -> &'static str {
 /// A grant's status as its badge says it.
 pub(super) fn status_label(status: GrantStatus) -> &'static str {
     match status {
+        GrantStatus::KeyNotLoaded => "Key not loaded",
+        GrantStatus::SshAgentUnavailable => "SSH agent unavailable",
+        GrantStatus::ClientUnsupported => "Client unsupported",
+        GrantStatus::Active => "Active",
+        GrantStatus::ExecutableChanged => "Executable changed",
         GrantStatus::ActiveInLaunch => "Active in launch",
         GrantStatus::Configured => "Configured (next launch)",
         GrantStatus::PathMissing => "Path missing",
@@ -436,6 +489,24 @@ pub(super) fn status_label(status: GrantStatus) -> &'static str {
 /// already on its way out.
 pub(super) fn changeable(agent: &Agent, entry: &GrantEntry) -> bool {
     agent.access.writable() && entry.grant.readable() && !unsettled(entry)
+}
+
+/// Whether the grant `entry` may be taken away. Core names it by ID and only
+/// narrows access, so a status Core can't verify, as while the grant's machine
+/// is offline, doesn't hold it.
+pub(super) fn revocable(agent: &Agent, entry: &GrantEntry) -> bool {
+    agent.access.writable()
+        && entry.grant.readable()
+        && !entry.id.is_empty()
+        && entry.status != GrantStatus::RevocationPending
+}
+
+/// Whether the grant `entry` may be taken away and that stops its agent: a
+/// folder, file or Docker grant its running launch was started with.
+pub(super) fn revoke_stops_agent(agent: &Agent, entry: &GrantEntry) -> bool {
+    revocable(agent, entry)
+        && entry.status == GrantStatus::ActiveInLaunch
+        && matches!(entry.grant, Grant::Folder { .. } | Grant::Docker { .. })
 }
 
 /// Whether a grant's row is read-only for what it is now: its outcome is
@@ -780,31 +851,18 @@ impl Model {
                     .flatten()
             });
         }
-        let agent_id = agent
-            .machine
-            .as_ref()
-            .map(|m| m.id.trim())
-            .filter(|s| !s.is_empty());
         let mut has_matching_unknown = false;
         let mut has_unproven_different = false;
         let mut unsettled = None;
         for entry in grants {
-            let Grant::Folder {
-                path,
-                machine,
-                access,
-                ..
-            } = &entry.grant
-            else {
+            let Grant::Folder { path, machine, .. } = &entry.grant else {
                 continue;
             };
             if path != value {
                 continue;
             }
-            let grant_id = machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let proven_different_machine =
-                self.overview_fresh && matches!((grant_id, agent_id), (Some(g), Some(a)) if g != a);
-            if *access != Access::Unknown {
+            let proven_different_machine = self.elsewhere(agent, machine.as_deref());
+            if entry.grant.readable() {
                 if !proven_different_machine {
                     unsettled = unsettled.or(unsettled_why(entry));
                 }
@@ -824,39 +882,183 @@ impl Model {
         }
     }
 
+    /// Why adding the repository, or else the folder, `value` to `agent` is
+    /// held: as [`Self::held`], or it holds that path as a single file,
+    /// which is only ever read and so never becomes a folder grant.
+    pub fn add_held(&self, agent: &Agent, repository: bool, value: &str) -> Option<&'static str> {
+        let held = self.held(agent, repository, value);
+        if held.is_some() || repository {
+            return held;
+        }
+        grants(agent)
+            .iter()
+            .any(|entry| {
+                matches!(
+                    &entry.grant,
+                    Grant::Folder { entry: Entry::File, path, machine, .. }
+                        if path == value && !self.elsewhere(agent, machine.as_deref())
+                )
+            })
+            .then_some("It holds this path as a single file, which can't become a folder grant.")
+    }
+
+    /// Whether a grant on `machine` is known to be on another machine than
+    /// `agent`, which a fresh read shows.
+    fn elsewhere(&self, agent: &Agent, machine: Option<&str>) -> bool {
+        let named = |id: &str| Some(id.trim().to_owned()).filter(|id| !id.is_empty());
+        let agent_id = agent.machine.as_ref().and_then(|m| named(&m.id));
+        self.overview_fresh
+            && matches!((machine.and_then(named), agent_id), (Some(g), Some(a)) if g != a)
+    }
+
     /// The agent named `name`.
     pub fn agent(&self, name: &str) -> Option<&Agent> {
         self.overview.agents.iter().find(|agent| agent.name == name)
     }
 
+    /// Whether `agent` has a context-only `revocation_pending` retained across
+    /// overviews that omit `restart_context` or failed detail reads.
+    pub fn has_pending_revocation(&self, agent: &Agent) -> bool {
+        self.pending_revocations
+            .get(&agent.name)
+            .is_some_and(|(reg, ssh_only)| {
+                *reg == agent.registration_id
+                    && (!ssh_only || agent.access.pending_revocation() != PendingRevocation::Ssh)
+            })
+    }
+
+    /// Lock `name`'s obsolete registration read-only and drop its cached
+    /// `restart_context` after a detail read reported a different registration,
+    /// so subsequent overviews still carrying `obsolete_reg` cannot restore it
+    /// as writable until overview delivers the new registration.
+    pub fn mark_registration_mismatched(&mut self, name: &str, obsolete_reg: String, seq: u64) {
+        if let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) {
+            agent.access.restart_context = None;
+            agent.access.mark_incomplete();
+            let entry = self.applied_seq.entry(name.to_owned()).or_insert(0);
+            *entry = (*entry).max(seq);
+            self.mismatched_registrations
+                .insert(name.to_owned(), obsolete_reg);
+        }
+    }
+
+    /// Clear `agent`'s cached `restart_context` when invalidated by a stale,
+    /// lost, or terminal restart result so it cannot be acted on until a fresh
+    /// detail read succeeds. Preserves a known `revocation_pending` context
+    /// until a real refresh confirms it cleared.
+    pub fn clear_restart_context(&mut self, name: &str, seq: u64) {
+        if let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) {
+            if !agent
+                .access
+                .restart_context
+                .as_deref()
+                .is_some_and(|ctx| ctx.is_revocation_pending())
+            {
+                agent.access.restart_context = None;
+            }
+            let entry = self.applied_seq.entry(name.to_owned()).or_insert(0);
+            *entry = (*entry).max(seq);
+        }
+    }
+
     /// Apply an agent's record as Core holds it now, unless the one
     /// shown is newer. False, changing nothing, when no listed agent has its
     /// name.
+    #[cfg(test)]
     pub fn apply_access(&mut self, reply: AgentAccess) -> bool {
-        let Some(agent) = self
-            .overview
-            .agents
-            .iter_mut()
-            .find(|a| a.name == reply.name)
-        else {
+        let name = reply.name.clone();
+        if self.agent(&name).is_none() {
+            return false;
+        }
+        let current_seq = self.applied_seq.get(&name).copied().unwrap_or(0);
+        let _ = self.apply_access_seq(reply, current_seq);
+        true
+    }
+
+    /// Apply a detail/mutation `reply` started at `started_seq`. Returns `true`
+    /// only if the reply was actually accepted (not missing, not held for a
+    /// mismatched obsolete registration, and not discarded as an older
+    /// revision or older same-revision request).
+    pub fn apply_access_seq(&mut self, reply: AgentAccess, started_seq: u64) -> bool {
+        let name = reply.name.clone();
+        let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) else {
             return false;
         };
-        merge(&mut agent.access, reply);
+        if self
+            .mismatched_registrations
+            .get(&name)
+            .is_some_and(|obsolete| agent.registration_id.as_deref() == Some(obsolete.as_str()))
+        {
+            agent.access.restart_context = None;
+            agent.access.mark_incomplete();
+            return false;
+        }
+        let prev_seq = self.applied_seq.get(&name).copied().unwrap_or(0);
+        let newer_or_equal = started_seq >= prev_seq;
+        if !merge(&mut agent.access, reply, newer_or_equal) {
+            return false;
+        }
+        self.applied_seq
+            .insert(name.clone(), prev_seq.max(started_seq));
+        // Only sticky-track explicit context-level revocation_pending; grant-level
+        // RevocationPending is checked directly so legacy Cores clear normally.
+        // Only a complete, valid fresh detail for this revision/registration may
+        // clear an existing pending hold.
+        let complete = agent.access.complete();
+        match agent.access.restart_context.as_deref() {
+            Some(ctx) if ctx.is_revocation_pending() => {
+                let ssh_only = complete
+                    && ctx.is_valid_for(&agent.access, agent.registration_id.as_deref())
+                    && agent.access.pending_revocation() == PendingRevocation::Ssh;
+                self.pending_revocations
+                    .insert(name, (agent.registration_id.clone(), ssh_only));
+            }
+            Some(ctx)
+                if complete
+                    && ctx.is_valid_for(&agent.access, agent.registration_id.as_deref())
+                    && ctx.revocation_pending == Some(false) =>
+            {
+                self.pending_revocations.remove(&name);
+            }
+            _ => {}
+        }
         true
+    }
+
+    /// Whether a read begun after `seq` has already been applied to the
+    /// agent `name`.
+    pub fn applied_after(&self, name: &str, seq: u64) -> bool {
+        self.applied_seq
+            .get(name)
+            .is_some_and(|applied| *applied > seq)
     }
 
     /// Apply `record`, a reply for the agent `target`. With no record, or
     /// one under another name, the reply could not be read, so the record
     /// shown for `target` stays shown and is no longer written. False when
     /// no listed agent has its name.
+    #[cfg(test)]
     pub fn apply_for(&mut self, target: &str, record: Option<AgentAccess>) -> bool {
+        let current_seq = self.applied_seq.get(target).copied().unwrap_or(0);
+        self.apply_for_seq(target, record, current_seq)
+    }
+
+    /// Like [`Self::apply_for`], ordered by per-agent `started_seq`.
+    pub fn apply_for_seq(
+        &mut self,
+        target: &str,
+        record: Option<AgentAccess>,
+        started_seq: u64,
+    ) -> bool {
         match record {
-            Some(record) if record.name == target => self.apply_access(record),
+            Some(record) if record.name == target => self.apply_access_seq(record, started_seq),
             _ => {
                 let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == target) else {
                     return false;
                 };
                 agent.access.mark_incomplete();
+                let entry = self.applied_seq.entry(target.to_owned()).or_insert(0);
+                *entry = (*entry).max(started_seq);
                 true
             }
         }
@@ -866,6 +1068,7 @@ impl Model {
     /// was refused changed nothing; any other without a readable record of
     /// its own agent, or one whose outcome is not known, leaves that agent
     /// shown and no longer written.
+    #[cfg(test)]
     pub fn apply_bulk(&mut self, results: &[BulkResult]) {
         for result in results {
             let unknown = result.error.as_ref().is_some_and(outcome_unknown);
@@ -878,12 +1081,39 @@ impl Model {
         }
     }
 
+    /// Like [`Self::apply_bulk`], ordered per agent by `started_seq`.
+    pub fn apply_bulk_seq(&mut self, results: &[BulkResult], started_seq: u64) {
+        for result in results {
+            let unknown = result.error.as_ref().is_some_and(outcome_unknown);
+            let refused = result.error.is_some() && !unknown;
+            // An outcome not known outweighs any record it carries.
+            let record = result.access.clone().filter(|_| !unknown);
+            if record.is_some() || !refused {
+                self.apply_for_seq(&result.agent, record, started_seq);
+            }
+        }
+    }
+
     /// Take a read of the agents list, keeping each record shown that is
     /// newer than the list's. A name now registered anew takes the list's
-    /// record whole, as its revisions start again. Says whether anything
-    /// changed, and which names are registered anew or no longer listed:
-    /// a name dropped now may come back as another registration.
-    pub fn read_overview(&mut self, mut overview: Overview) -> (bool, Vec<String>) {
+    /// record whole, as its revisions start again.
+    #[cfg(test)]
+    pub fn read_overview(&mut self, overview: Overview) -> (bool, Vec<String>) {
+        let current_seq = self.applied_seq.values().copied().max().unwrap_or(0);
+        let (changed, anew, _) = self.read_overview_seq(overview, current_seq);
+        (changed, anew)
+    }
+
+    /// Like [`Self::read_overview`], ordered per agent by `started_seq`.
+    /// Returns `(changed, anew_or_removed, verify_agents)` where
+    /// `verify_agents` names agents whose fresh overview reported
+    /// `ActiveInLaunch` conflicting with a prior `Unknown` or
+    /// `RevocationPending` status so the pane verifies via a fresh detail read.
+    pub fn read_overview_seq(
+        &mut self,
+        mut overview: Overview,
+        started_seq: u64,
+    ) -> (bool, Vec<String>, Vec<String>) {
         let mut anew: Vec<String> = self
             .overview
             .agents
@@ -891,21 +1121,56 @@ impl Model {
             .filter(|shown| !overview.agents.iter().any(|a| a.name == shown.name))
             .map(|shown| shown.name.clone())
             .collect();
+        for name in &anew {
+            self.applied_seq.remove(name);
+            self.pending_revocations.remove(name);
+            self.mismatched_registrations.remove(name);
+        }
+        let mut verify = Vec::new();
         for agent in &mut overview.agents {
             let Some(shown) = self.agent(&agent.name) else {
+                self.applied_seq.insert(agent.name.clone(), started_seq);
                 continue;
             };
             if shown.registration_id != agent.registration_id {
                 anew.push(agent.name.clone());
+                self.applied_seq.insert(agent.name.clone(), started_seq);
+                self.pending_revocations.remove(&agent.name);
+                self.mismatched_registrations.remove(&agent.name);
                 continue;
             }
+            // Overview still carrying an obsolete registration after a detail
+            // mismatch must keep the record read-only with no restart_context.
+            if self
+                .mismatched_registrations
+                .get(&agent.name)
+                .is_some_and(|obsolete| agent.registration_id.as_deref() == Some(obsolete.as_str()))
+            {
+                agent.access = shown.access.clone();
+                agent.access.restart_context = None;
+                agent.access.mark_incomplete();
+                continue;
+            }
+            let prev_seq = self.applied_seq.get(&agent.name).copied().unwrap_or(0);
+            let newer_or_equal = started_seq >= prev_seq;
             let mut access = shown.access.clone();
-            merge(&mut access, std::mem::take(&mut agent.access));
+            let (accepted, needs_verify) = merge_overview(
+                &mut access,
+                std::mem::take(&mut agent.access),
+                newer_or_equal,
+            );
+            if accepted {
+                self.applied_seq
+                    .insert(agent.name.clone(), prev_seq.max(started_seq));
+            }
+            if needs_verify {
+                verify.push(agent.name.clone());
+            }
             agent.access = access;
         }
         let changed = self.overview != overview;
         self.overview = overview;
-        (changed, anew)
+        (changed, anew, verify)
     }
 
     /// Show a browser as Core returned it, in its place or after the
@@ -953,10 +1218,45 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ssh_grants_and_refusal_survive_overviews_until_the_detail_clears_them() {
+        let detail: AgentAccess = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/access/fixtures/agent-access-ssh.json"
+        ))
+        .unwrap();
+        let mut model = Model::default();
+        model.overview.agents.push(Agent {
+            name: detail.name.clone(),
+            ..Default::default()
+        });
+        assert!(model.apply_access(detail.clone()));
+        for revision in [detail.revision, detail.revision + 1] {
+            let mut overview = model.overview.clone();
+            let record = &mut overview.agents[0].access;
+            record.revision = revision;
+            record.ssh_last_refusal = None;
+            record.execution_access.grants.clear();
+            model.read_overview(overview);
+            let shown = &model.overview.agents[0].access;
+            assert!(shown.ssh_last_refusal.is_some());
+            assert_eq!(
+                shown.execution_access.grants,
+                detail.execution_access.grants
+            );
+        }
+        let mut cleared = model.overview.agents[0].access.clone();
+        cleared.ssh_last_refusal = None;
+        cleared.execution_access.grants.clear();
+        assert!(model.apply_access(cleared));
+        let shown = &model.overview.agents[0].access;
+        assert!(shown.ssh_last_refusal.is_none());
+        assert!(shown.execution_access.grants.is_empty());
+    }
+
     use super::*;
     use agent_interface_roster::{
         Swarm,
-        profiles::access::{ExecutionAccess, Reached},
+        profiles::access::{Access, Entry, ExecutionAccess, Reached},
     };
     use serde_json::json;
 
@@ -971,7 +1271,7 @@ mod tests {
             caps.insert(cap.key().into(), json!(false));
         }
         serde_json::from_value(json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "name": name,
             "revision": revision,
             "mode": mode_str,
@@ -1095,6 +1395,11 @@ mod tests {
         assert_eq!(Filter::AboveOthers.count(&model), 2);
         assert_eq!(Filter::Browser.count(&model), 1);
         assert_eq!(Filter::Unsandboxed.count(&model), 1);
+        // One still running unsandboxed until it restarts counts too.
+        let mut running = model.overview.agents[0].clone();
+        assert!(!Filter::Unsandboxed.matches(&model, &running));
+        running.access.live_mode = Some(Mode::Unsandboxed);
+        assert!(Filter::Unsandboxed.matches(&model, &running));
         let filtered = matching(&model, Filter::AboveOthers, "  COOR ");
         assert!(filtered.orchestrators.is_empty());
         assert_eq!(filtered.coordinators.len(), 1);
@@ -1151,6 +1456,48 @@ mod tests {
         assert!(model.apply_access(older));
         assert_eq!(model.agent("alpha").unwrap().access.revision, 3);
         assert_eq!(model.agent("alpha").unwrap().access.mode, Mode::Sandboxed);
+
+        // A fresh same-revision "unknown" status is never overwritten by a
+        // prior known status, on either a direct read or an overview merge,
+        // and leaves the grant read-only.
+        let folder = |path: &str, status| {
+            let grant = Grant::Folder {
+                entry: Entry::Folder,
+                machine: Some("m2".into()),
+                machine_name: None,
+                path: path.into(),
+                access: Access::Read,
+                external_read_only: false,
+            };
+            grant_entry(path, grant, status)
+        };
+        let read = |revision, status| {
+            let mut record = complete_access("gamma", revision, Mode::Sandboxed);
+            record.execution_access.grants = vec![folder("/srv", status)];
+            record
+        };
+        let entry = |model: &Model| {
+            let agent = model.agent("gamma").unwrap();
+            let entry = &grants(agent)[0];
+            (entry.status, changeable(agent, entry))
+        };
+        assert!(model.apply_access(read(4, GrantStatus::PathMissing)));
+        assert_eq!(entry(&model), (GrantStatus::PathMissing, true));
+        assert!(model.apply_access(read(4, GrantStatus::Unknown)));
+        assert_eq!(entry(&model), (GrantStatus::Unknown, false));
+
+        assert!(model.apply_access(read(5, GrantStatus::PathMissing)));
+        assert_eq!(entry(&model), (GrantStatus::PathMissing, true));
+        let mut overview = model.overview.clone();
+        overview
+            .agents
+            .iter_mut()
+            .find(|agent| agent.name == "gamma")
+            .unwrap()
+            .access = read(5, GrantStatus::Unknown);
+        let (changed, _) = model.read_overview(overview);
+        assert!(changed);
+        assert_eq!(entry(&model), (GrantStatus::Unknown, false));
 
         let same_rev = complete_access("alpha", 3, Mode::Unsandboxed);
         assert!(model.apply_access(same_rev));
@@ -1253,6 +1600,7 @@ mod tests {
             .push(grant_entry(
                 "g-unk",
                 Grant::Folder {
+                    entry: Entry::Folder,
                     machine: Some("m-remote".into()),
                     machine_name: Some("Remote".into()),
                     path: "/srv/data".into(),
@@ -1293,6 +1641,7 @@ mod tests {
             .push(grant_entry(
                 "g-pend",
                 Grant::Folder {
+                    entry: Entry::Folder,
                     machine: Some("m-remote".into()),
                     machine_name: None,
                     path: "/srv/old".into(),
@@ -1311,75 +1660,27 @@ mod tests {
             model.held(&folder_agent, false, "/srv/old"),
             Some("This version can't change this.")
         );
+        // A file is never added as a folder, but may be revoked; the same
+        // path on another machine is another file.
+        let grants = &mut folder_agent.access.execution_access.grants;
+        let entry = grants.last_mut().unwrap();
+        entry.status = GrantStatus::ActiveInLaunch;
+        let Grant::Folder { entry: kind, .. } = &mut entry.grant else {
+            unreachable!()
+        };
+        *kind = Entry::File;
+        assert_eq!(model.held(&folder_agent, false, "/srv/old"), None);
+        assert!(model.add_held(&folder_agent, false, "/srv/old").is_some());
+        folder_agent.machine = Some(Machine {
+            id: "m-local".into(),
+            name: "Local".into(),
+        });
+        assert_eq!(model.add_held(&folder_agent, false, "/srv/old"), None);
     }
 
     #[test]
-    fn existing_secrets_deduplicates_peer_secrets_and_changeable_rejects_unwritable_records() {
-        // existing_secrets excludes target's own secrets, unknown-machine secrets,
-        // deduplicates across peers, and sorts by label.
+    fn changeable_rejects_unwritable_records() {
         let mut target = agent("target", Some(Role::Main), None, Mode::Sandboxed);
-        target.machine = Some(Machine {
-            id: "m1".into(),
-            name: "Box".into(),
-        });
-        let held_var = Grant::SecretVariable {
-            machine: Some("m1".into()),
-            machine_name: Some("Box".into()),
-            name: "ALREADY_HELD".into(),
-        };
-        target.access.execution_access.grants.push(grant_entry(
-            "g1",
-            held_var.clone(),
-            GrantStatus::ActiveInLaunch,
-        ));
-
-        let mut peer_a = agent("peer-a", Some(Role::Main), None, Mode::Sandboxed);
-        peer_a.access.execution_access.grants = vec![
-            grant_entry("pa1", held_var, GrantStatus::ActiveInLaunch),
-            grant_entry(
-                "pa2",
-                Grant::SecretVariable {
-                    machine: Some("m1".into()),
-                    machine_name: None,
-                    name: "ZETA_TOKEN".into(),
-                },
-                GrantStatus::Configured,
-            ),
-            grant_entry(
-                "pa3",
-                Grant::SecretVariable {
-                    machine: Some("   ".into()),
-                    machine_name: None,
-                    name: "NO_MACHINE".into(),
-                },
-                GrantStatus::Configured,
-            ),
-            grant_entry(
-                "pa4",
-                Grant::SecretFile {
-                    machine: Some("m2".into()),
-                    machine_name: Some("Remote".into()),
-                    path: "/etc/key.pem".into(),
-                },
-                GrantStatus::ActiveInLaunch,
-            ),
-        ];
-        let mut peer_b = agent("peer-b", Some(Role::Main), None, Mode::Sandboxed);
-        peer_b.access.execution_access.grants.push(grant_entry(
-            "pb1",
-            Grant::SecretVariable {
-                machine: Some("m1".into()),
-                machine_name: Some("Box".into()),
-                name: "ZETA_TOKEN".into(),
-            },
-            GrantStatus::ActiveInLaunch,
-        ));
-
-        let offered = existing_secrets(&[target.clone(), peer_a, peer_b], &target);
-        assert_eq!(
-            offered.iter().map(secret_label).collect::<Vec<_>>(),
-            vec!["/etc/key.pem", "ZETA_TOKEN"]
-        );
 
         // changeable rejects empty IDs, unreadable grants, pending statuses, and unwritable records.
         let ok_entry = grant_entry(
@@ -1401,6 +1702,14 @@ mod tests {
         assert!(!changeable(&target, &pending_entry));
         assert!(!changeable(&target, &empty_id));
         assert!(!changeable(&target, &unreadable));
+
+        // A status Core can't verify locks the level, not the revocation.
+        let unverified = grant_entry("g-un", ok_entry.grant.clone(), GrantStatus::Unknown);
+        assert!(!changeable(&target, &unverified));
+        assert!(revocable(&target, &unverified));
+        for entry in [&pending_entry, &empty_id, &unreadable] {
+            assert!(!revocable(&target, entry));
+        }
 
         target.access.mark_incomplete();
         assert!(!changeable(&target, &ok_entry));
@@ -1475,6 +1784,7 @@ mod tests {
     fn the_folders_row_claims_no_confinement_or_enforcement_it_lacks() {
         use super::super::agents::{Fold, fold_summary};
         let folder = |path: &str, access| Grant::Folder {
+            entry: Entry::Folder,
             machine: None,
             machine_name: None,
             path: path.into(),
@@ -1482,12 +1792,16 @@ mod tests {
             external_read_only: false,
         };
         let summary = |agent: &Agent| {
-            fold_summary(Fold::Folders, agent, &Model::default())
+            fold_summary(Fold::Folders, agent, &Model::default(), false)
                 .unwrap()
                 .0
         };
         let sandboxed = agent("boxed", None, None, Mode::Sandboxed);
         assert_eq!(summary(&sandboxed), "Only its own folder");
+        // Waiting to become sandboxed, with what runs now not named.
+        let mut waiting = sandboxed.clone();
+        waiting.access.mode_pending_until_restart = Some(true);
+        assert_eq!(summary(&waiting), "No folder grants");
         let mut loose = agent("loose", None, None, Mode::Unsandboxed);
         assert_eq!(summary(&loose), "No folder grants");
         loose.access.execution_access.grants = vec![
@@ -1511,11 +1825,24 @@ mod tests {
                 folder("/srv/d", Access::Write),
                 GrantStatus::Configured,
             ),
+            // No file is ever written: its level isn't one to repeat.
+            grant_entry(
+                "g5",
+                Grant::Folder {
+                    entry: Entry::File,
+                    machine: None,
+                    machine_name: None,
+                    path: "/srv/e".into(),
+                    access: Access::Write,
+                    external_read_only: false,
+                },
+                GrantStatus::ActiveInLaunch,
+            ),
         ];
         assert_eq!(
             summary(&loose),
             "/srv/a (read · recorded only), /srv/b (write), /srv/c (revocation pending), \
-             /srv/d (write · next launch)"
+             /srv/d (write · next launch), /srv/e"
         );
     }
 
@@ -1580,5 +1907,174 @@ mod tests {
         // A browser deleted takes its sites along.
         model.remove_browser(&browser.id);
         assert!(model.sites.is_empty());
+    }
+
+    #[test]
+    fn overview_never_replaces_unknown_grant_status_with_older_active_and_preserves_restart_context()
+     {
+        let mut model = Model::default();
+        let mut worker = agent("worker", Some(Role::Main), None, Mode::Sandboxed);
+        worker.access = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
+        ))
+        .unwrap();
+        worker.access.name = "worker".into();
+        worker.registration_id = Some("019c0000000070008000000000000101".into());
+        worker.access.execution_access.grants[0].status = GrantStatus::Unknown;
+
+        let (_, _, verify) = model.read_overview_seq(
+            Overview {
+                agents: vec![worker.clone()],
+                ..Overview::default()
+            },
+            1,
+        );
+        assert!(verify.is_empty());
+        assert!(model.apply_access_seq(worker.access.clone(), 2));
+
+        // 1. Older overview (seq=1) carrying ActiveInLaunch and omitting restart_context
+        // must NOT overwrite newer detail Unknown (seq=2) or drop restart_context.
+        let mut overview_active = worker.clone();
+        overview_active.access.restart_context = None;
+        overview_active.access.execution_access.grants[0].status = GrantStatus::ActiveInLaunch;
+        let (_, _, verify) = model.read_overview_seq(
+            Overview {
+                agents: vec![overview_active.clone()],
+                ..Overview::default()
+            },
+            1,
+        );
+        assert!(verify.is_empty());
+        let kept = model.agent("worker").unwrap();
+        assert_eq!(
+            kept.access.execution_access.grants[0].status,
+            GrantStatus::Unknown
+        );
+        assert!(kept.access.restart_context.is_some());
+
+        // 2. Fresh overview (seq=3) conflicting with prior Unknown keeps Unknown AND asks
+        // for fresh detail verification (never permanently locks Unknown).
+        let (_, _, verify) = model.read_overview_seq(
+            Overview {
+                agents: vec![overview_active.clone()],
+                ..Overview::default()
+            },
+            3,
+        );
+        assert_eq!(verify, vec!["worker".to_owned()]);
+        assert_eq!(
+            model
+                .agent("worker")
+                .unwrap()
+                .access
+                .execution_access
+                .grants[0]
+                .status,
+            GrantStatus::Unknown
+        );
+        assert!(
+            model
+                .agent("worker")
+                .unwrap()
+                .access
+                .restart_context
+                .is_some()
+        );
+
+        // 3. Slow pre-overview detail Active (seq=2) arriving after newer overview Unknown (seq=3)
+        // is discarded and cannot revive Active.
+        let mut stale_detail_active = worker.access.clone();
+        stale_detail_active.execution_access.grants[0].status = GrantStatus::ActiveInLaunch;
+        assert!(!model.apply_access_seq(stale_detail_active, 2));
+        assert_eq!(
+            model
+                .agent("worker")
+                .unwrap()
+                .access
+                .execution_access
+                .grants[0]
+                .status,
+            GrantStatus::Unknown
+        );
+
+        // 4. A delayed mutation or bulk reply (started at seq=3) arriving after a
+        // stream-triggered detail read at the same revision (seq=4, Unknown) cannot
+        // overwrite Unknown with older ActiveInLaunch.
+        let mut stream_unknown = worker.access.clone();
+        stream_unknown.revision = 10;
+        stream_unknown.execution_access.grants[0].status = GrantStatus::Unknown;
+        assert!(model.apply_access_seq(stream_unknown, 4));
+        let mut delayed_mutation_active = worker.access.clone();
+        delayed_mutation_active.revision = 10;
+        delayed_mutation_active.execution_access.grants[0].status = GrantStatus::ActiveInLaunch;
+        assert!(!model.apply_access_seq(delayed_mutation_active.clone(), 3));
+        model.apply_bulk_seq(
+            &[BulkResult {
+                agent: "worker".into(),
+                ok: true,
+                access: Some(delayed_mutation_active),
+                revocation: None,
+                error: None,
+            }],
+            3,
+        );
+        assert_eq!(
+            model
+                .agent("worker")
+                .unwrap()
+                .access
+                .execution_access
+                .grants[0]
+                .status,
+            GrantStatus::Unknown
+        );
+
+        // 5. Pending revocation clears only when restart_context is valid for the
+        // agent's current revision and registration (a stale nested access_revision
+        // cannot clear it).
+        let mut revoking = worker.access.clone();
+        revoking.revision = 11;
+        if let Some(ctx) = revoking.restart_context.as_deref_mut() {
+            ctx.access_revision = Some(11);
+            ctx.revocation_pending = Some(true);
+        }
+        assert!(model.apply_access_seq(revoking, 5));
+        assert!(model.has_pending_revocation(model.agent("worker").unwrap()));
+
+        let mut stale_nested = worker.access.clone();
+        stale_nested.revision = 12;
+        if let Some(ctx) = stale_nested.restart_context.as_deref_mut() {
+            ctx.access_revision = Some(11);
+            ctx.revocation_pending = Some(false);
+        }
+        assert!(model.apply_access_seq(stale_nested, 6));
+        assert!(model.has_pending_revocation(model.agent("worker").unwrap()));
+
+        let mut valid_clear = worker.access.clone();
+        valid_clear.revision = 12;
+        if let Some(ctx) = valid_clear.restart_context.as_deref_mut() {
+            ctx.access_revision = Some(12);
+            ctx.revocation_pending = Some(false);
+        }
+        assert!(model.apply_access_seq(valid_clear.clone(), 7));
+        assert!(!model.has_pending_revocation(model.agent("worker").unwrap()));
+
+        // 6. Once marked registration-mismatched, mutation and bulk replies for the
+        // obsolete registration cannot unlock it as writable.
+        model.mark_registration_mismatched("worker", "019c0000000070008000000000000101".into(), 8);
+        assert!(!model.apply_access_seq(valid_clear.clone(), 9));
+        model.apply_bulk_seq(
+            &[BulkResult {
+                agent: "worker".into(),
+                ok: true,
+                access: Some(valid_clear),
+                revocation: None,
+                error: None,
+            }],
+            10,
+        );
+        let locked = model.agent("worker").unwrap();
+        assert!(!locked.access.writable());
+        assert!(locked.access.restart_context.is_none());
     }
 }

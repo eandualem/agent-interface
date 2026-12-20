@@ -70,7 +70,12 @@ fn serve_replies(
             };
             requests.push(request);
             let cancelled = hook(at);
-            let body = body.to_string();
+            // No Content has no body.
+            let body = if status == 204 {
+                String::new()
+            } else {
+                body.to_string()
+            };
             let written = write!(
                 stream,
                 "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -275,8 +280,10 @@ fn served_entry(socket: &str) -> Value {
 mod access;
 
 mod browsers;
+mod commands;
 mod peer_shares;
 mod peers;
+mod ssh;
 
 #[test]
 fn connection_agent_controls_reject_invalid_name_and_registration_without_requests() {
@@ -414,6 +421,113 @@ fn connection_remove_agent_stops_then_deletes_and_treats_404_stop_as_removed() {
     assert!(requests[3].starts_with(&format!(
         "post /api/agents/coder/stop?expected_registration_id={reg} "
     )));
+}
+
+#[test]
+fn the_roster_reads_what_it_adds_to_the_agents_at_once() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let server = thread::spawn(move || {
+        let answer = |mut stream: std::os::unix::net::UnixStream, body: Value| {
+            let body = body.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+        let next = |path: &str| {
+            let (stream, request) = next_request(&listener);
+            assert!(request.starts_with(&format!("get {path} ")), "{request}");
+            stream
+        };
+        answer(next("/health"), health(&MINIMUM_CORE.to_string()));
+        answer(next("/api/profile"), identity);
+        answer(
+            next("/api/agents"),
+            json!({"items": [{"name": "coder", "state": "busy"}]}),
+        );
+        // None is answered until all three have been asked for.
+        let waiting: Vec<_> = (0..3).map(|_| next_request(&listener)).collect();
+        let mut asked = Vec::new();
+        for (stream, request) in waiting {
+            let path = request.split(' ').nth(1).unwrap().to_owned();
+            answer(
+                stream,
+                match path.as_str() {
+                    "/api/swarms" => json!({"items": []}),
+                    "/api/status/services" => json!({"machines": []}),
+                    _ => json!({"state": "dnd", "set_at": null}),
+                },
+            );
+            asked.push(path);
+        }
+        asked.sort();
+        asked
+    });
+
+    let roster = profile.connect().unwrap().roster().unwrap();
+    assert_eq!(
+        server.join().unwrap(),
+        ["/api/presence", "/api/status/services", "/api/swarms"]
+    );
+    assert_eq!(roster.states["coder"], "busy");
+    assert!(roster.swarms_read && roster.machines_read);
+    assert!(roster.presence.is_some());
+}
+
+#[test]
+fn document_streams_capability_is_scoped_to_each_connected_instance() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let fixture: Value = serde_json::from_slice(include_bytes!(
+        "../views/fixtures/profile-capabilities.json"
+    ))
+    .unwrap();
+    let mut entry = fixture.clone();
+    let map = entry.as_object_mut().unwrap();
+    map.remove("capabilities");
+    map.insert("state".into(), json!("serving"));
+    map.insert("socket".into(), json!(&socket));
+    map.insert(
+        "tmux_socket".into(),
+        json!(directory.path().join("tmux.sock")),
+    );
+    map.insert("credential_reference".into(), json!({"type": "socket"}));
+    let profile = Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
+
+    let mut without_capability = fixture.clone();
+    without_capability
+        .as_object_mut()
+        .unwrap()
+        .remove("capabilities");
+
+    let server = serve(
+        listener,
+        vec![
+            (200, fixture),
+            (200, without_capability.clone()),
+            (200, without_capability),
+        ],
+    );
+
+    let first = profile.connect().unwrap();
+    assert!(first.document_streams_listed());
+    // verify() checks the binding without rewriting the capability observed at connect().
+    first.verify().unwrap();
+    assert!(first.document_streams_listed());
+
+    // A fresh connection reads its own /api/profile reply and never inherits an earlier one.
+    let second = profile.connect().unwrap();
+    assert!(!second.document_streams_listed());
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|req| req.starts_with("get /api/profile "))
+    );
 }
 
 mod files;

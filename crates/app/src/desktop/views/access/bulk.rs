@@ -14,7 +14,7 @@ use crate::desktop::{
     views::connections::hinted,
 };
 use agent_interface_roster::profiles::access::{
-    Access, BulkEdit, BulkResult, BulkRevoke, Capability, Grant, RepositoryAccess,
+    Access, BulkEdit, BulkResult, BulkRevoke, Capability, Entry, Grant, RepositoryAccess,
 };
 use gpui::{Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
@@ -72,6 +72,7 @@ impl Pane {
                 pane.leave_field(window, cx);
             }
         });
+        self.revoking = None;
         self.bulk = Some(Bulk {
             agents: Vec::new(),
             edit: Edit::Add,
@@ -129,7 +130,7 @@ impl Pane {
         let every = bulk.edit == Edit::Revoke && (bulk.every || bulk.kind == Kind::Docker);
         let named = bulk.edit != Edit::Capability && bulk.kind != Kind::Docker && !every;
         if named && target.is_empty() {
-            return self.bulk_error("Type the repository or folder.", cx);
+            return self.bulk_error("Type the repository or path.", cx);
         }
         let mut agents = Vec::new();
         let mut skipped = Vec::new();
@@ -146,7 +147,12 @@ impl Pane {
                 // Adding or revoking one named grant, as the agent's own pane
                 // would allow it.
                 Some((model, agent)) if named => {
-                    model.held(agent, bulk.kind == Kind::Repository, &target)
+                    let repository = bulk.kind == Kind::Repository;
+                    if bulk.edit == Edit::Add {
+                        model.add_held(agent, repository, &target)
+                    } else {
+                        model.held(agent, repository, &target)
+                    }
                 }
                 // Adding Docker beside a Docker row that is read-only, which
                 // the agent's own pane wouldn't allow.
@@ -169,6 +175,7 @@ impl Pane {
                 access: bulk.repository,
             },
             Kind::Folder => Grant::Folder {
+                entry: Entry::Folder,
                 machine: None,
                 machine_name: None,
                 path: target,
@@ -302,7 +309,15 @@ impl Pane {
             card = card.child(labelled(false, "Grant").child(segments(
                 [
                     (Kind::Repository, "Repository"),
-                    (Kind::Folder, "Folder"),
+                    (
+                        Kind::Folder,
+                        // Core revokes a single file as a folder grant.
+                        if bulk.edit == Edit::Revoke {
+                            "Folder or file"
+                        } else {
+                            "Folder"
+                        },
+                    ),
                     (Kind::Docker, "Docker"),
                 ],
                 bulk.kind,
@@ -360,7 +375,6 @@ impl Pane {
             line(false)
                 .child(
                     self.busy(
-                        "access-bulk",
                         ui::button("access-bulk-apply", "Apply", Button::Primary)
                             .h(px(t.size.icon_button))
                             .when(!ready, |el| el.opacity(c.pane_dim).cursor_default())

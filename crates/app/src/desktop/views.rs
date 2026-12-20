@@ -73,7 +73,7 @@ mod markdown;
 mod pictures;
 mod pins;
 mod plan_tree;
-mod plan_words;
+pub(super) mod plan_words;
 mod plans;
 mod policies;
 mod reader;
@@ -284,13 +284,13 @@ pub(super) struct Open {
 /// What a Reports pane reads: its open record, or else its section's feed.
 /// Another section, such as Plans, reads the record section it would go back
 /// to.
-fn reports_request(reports: &reports::State) -> Request {
+fn reports_request(reports: &reports::State, streamed: bool) -> Request {
     match &reports.open {
         // A correction asked for by number reads only that answer.
         _ if let Some(id) = reports.pending_correction() => Request::Response(id),
         // One too large for this app to open is not read; the reader says so,
         // and the pane reads its section as with nothing open.
-        Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable()) => {
+        Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable(streamed)) => {
             Request::Document(item.id)
         }
         Some(item) if matches!(item.content, views::ReportContent::Response { .. }) => {
@@ -671,7 +671,7 @@ impl ViewPane {
 
     #[cfg(test)]
     pub(in crate::desktop) fn open_document_served_html(&self) -> Option<String> {
-        self.documents.served_html().map(str::to_owned)
+        self.documents.served_html()
     }
 
     #[cfg(test)]
@@ -1389,12 +1389,12 @@ impl ViewPane {
                         let mut served = false;
                         let mut update = update;
                         if let Ok(Data::Document(document)) = &mut update {
-                            served = pane.documents.error.take().is_some()
+                            served = pane.documents.take_error()
                                 || pane.documents.loaded.as_ref() != Some(&document.metadata);
                             documents::serve(pane, document, cx);
-                            // Drop the duplicate raw HTML handle once `documents::serve`
+                            // Drop the duplicate raw HTML/staged handle once `documents::serve`
                             // owns it so `pane.data` retains only metadata.
-                            document.html = std::sync::Arc::default();
+                            document.html = views::DocumentBody::default();
                         }
                         if matches!(request, Request::Document(_)) {
                             pane.documents.exact_error = update.as_ref().err().copied();
@@ -1414,6 +1414,8 @@ impl ViewPane {
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
                         let before_open = pane.reports.open.as_ref().map(|item| item.id);
+                        let queue_read = update.is_ok()
+                            && request == Request::Decisions(views::decisions::DecisionQuery::Open);
                         let changed =
                             read_keeping(&mut pane.error, kept, update, |error, update| {
                                 apply_read(
@@ -1426,6 +1428,9 @@ impl ViewPane {
                             });
                         if changed {
                             pane.data_rev = pane.data_rev.wrapping_add(1);
+                        }
+                        if queue_read {
+                            decisions::clear_closed_notes(pane, cx);
                         }
                         if pane.visible.get()
                             && let Some(item) = pane.reports.open.clone()
@@ -1471,7 +1476,12 @@ impl ViewPane {
             ViewKind::Activity => Request::Activity,
             ViewKind::Skills => Request::Skills,
             ViewKind::Policies => Request::Policies,
-            ViewKind::Reports => reports_request(&self.reports),
+            ViewKind::Reports => reports_request(
+                &self.reports,
+                self.connection
+                    .as_ref()
+                    .is_some_and(Connection::document_streams_listed),
+            ),
             ViewKind::Connections => unreachable!("connections do not use the team content source"),
             ViewKind::Access => unreachable!("access reads through its own pane"),
             ViewKind::Usage => unreachable!("usage reads through its accounts pane"),
@@ -1657,6 +1667,13 @@ impl ViewPane {
         }
     }
 
+    /// Show the account `id` of `machine` in the Usage view.
+    pub(super) fn show_account(&mut self, machine: String, id: String, cx: &mut Context<Self>) {
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| accounts.show_account(machine, id, cx));
+        }
+    }
+
     /// Read the view source only while the pane can be seen and draws it.
     fn pace(&self) {
         if let Some(source) = &self.source {
@@ -1704,7 +1721,8 @@ impl ViewPane {
             Some(_) => self.plans_shown(true, cx),
             None => {
                 let visible = self.visible.clone();
-                let plans = cx.new(|cx| plans::Plans::new(source, visible, cx));
+                let agents = self.agents.clone();
+                let plans = cx.new(|cx| plans::Plans::new(source, agents, visible, cx));
                 self._search
                     .push(cx.observe(&plans, |_, _, cx| cx.notify()));
                 self.plans = Some(plans);
@@ -2912,6 +2930,12 @@ impl ViewPane {
                 documents::reader(self, cx)
             } else {
                 match &data {
+                    None if self.view.kind == ViewKind::Reports
+                        && self.reports.query == views::ReportQuery::Waiting
+                        && !self.reports.waiting.history =>
+                    {
+                        decisions::body(self, None, window, cx)
+                    }
                     None => {
                         let state = match self.error {
                             Some(error) => ui::empty_state(
@@ -2973,7 +2997,7 @@ impl ViewPane {
                     Some(Data::Agent(data)) => agent::body(self, data, cx),
                     Some(Data::Policies(data)) => policies::body(self, data, cx),
                     Some(Data::Reports(data)) => reports::body(self, data, window, cx),
-                    Some(Data::Decisions(page)) => decisions::body(self, page, window, cx),
+                    Some(Data::Decisions(page)) => decisions::body(self, Some(page), window, cx),
                     Some(Data::Document(_)) => unreachable!("document data has a selected reader"),
                 }
             };
@@ -3205,8 +3229,9 @@ mod tests {
         });
         let mut documents = documents::State::default();
         documents.loaded = Some(metadata);
-        assert_eq!(reports_request(&reports), Request::Document(7));
-        // One too large for this app to open is not read at all.
+        assert_eq!(reports_request(&reports, false), Request::Document(7));
+        // One too large for the legacy route is not read on an older Core,
+        // opens on the streamed route, and stays unread when it is a share.
         if let Some(ReportItem {
             content: ReportContent::Document(large),
             ..
@@ -3215,7 +3240,19 @@ mod tests {
             large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         }
         assert_eq!(
-            reports_request(&reports),
+            reports_request(&reports, false),
+            Request::Decisions(reports.waiting.request())
+        );
+        assert_eq!(reports_request(&reports, true), Request::Document(7));
+        if let Some(ReportItem {
+            content: ReportContent::Document(large),
+            ..
+        }) = &mut reports.open
+        {
+            large.origin = Some(agent_interface_roster::origin::Origin::Unknown);
+        }
+        assert_eq!(
+            reports_request(&reports, true),
             Request::Decisions(reports.waiting.request())
         );
         // Over the Documents list, it reads every document, whatever agent
@@ -3223,13 +3260,13 @@ mod tests {
         reports.query = views::ReportQuery::Documents(None, None);
         reports.agent = Some("worker".into());
         assert_eq!(
-            reports_request(&reports),
+            reports_request(&reports, false),
             Request::Reports(views::ReportQuery::Documents(None, None), None)
         );
         leave(&mut documents, &mut reports);
         assert!(reports.open.is_none() && documents.loaded.is_none());
         // A read of the Document still in flight no longer matches.
-        assert_ne!(reports_request(&reports), Request::Document(7));
+        assert_ne!(reports_request(&reports, false), Request::Document(7));
     }
 
     #[gpui::test]

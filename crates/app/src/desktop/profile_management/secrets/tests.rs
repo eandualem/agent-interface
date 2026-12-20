@@ -38,7 +38,7 @@ fn submitting_empty_secret_value_is_refused_locally_without_http_request(
     cx.run_until_parked();
 
     section.update_in(cx, |view, window, cx| {
-        view.edit(Some("TELEGRAM_TOKEN".into()), window, cx);
+        view.edit("TELEGRAM_TOKEN".into(), window, cx);
     });
     cx.refresh().unwrap();
     cx.run_until_parked();
@@ -77,7 +77,7 @@ fn adding_a_secret_sends_put_and_refreshes_list(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 
     section.update_in(cx, |view, window, cx| {
-        view.edit(Some("TELEGRAM_TOKEN".into()), window, cx);
+        view.edit("TELEGRAM_TOKEN".into(), window, cx);
     });
     cx.refresh().unwrap();
     cx.run_until_parked();
@@ -148,7 +148,7 @@ fn refused_secret_update_surfaces_core_reason(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 
     section.update_in(cx, |view, window, cx| {
-        view.edit(Some("GITHUB_TOKEN".into()), window, cx);
+        view.edit("GITHUB_TOKEN".into(), window, cx);
     });
     cx.refresh().unwrap();
     cx.run_until_parked();
@@ -227,38 +227,6 @@ fn removing_a_secret_sends_delete_and_refreshes_list(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
-fn adding_a_new_named_secret_rejects_invalid_names_locally(cx: &mut gpui::TestAppContext) {
-    let server = FakeCore::start("secrets-new");
-    server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
-
-    let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-
-    section.update_in(cx, |view, window, cx| {
-        view.edit(None, window, cx);
-    });
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-
-    let cursor = server.request_cursor();
-    // NameField is focused first; typing a lowercase name and pressing Enter is refused locally.
-    cx.simulate_input("bad_name");
-    cx.simulate_keystrokes("enter");
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-    section.read_with(cx, |view, _| {
-        assert!(
-            view.note
-                .as_deref()
-                .is_some_and(|note| note.contains("capital letters"))
-        );
-        assert!(view.edit.is_some());
-    });
-    assert_eq!(server.request_cursor(), cursor);
-}
-
-#[gpui::test]
 fn refresh_requested_during_initial_load_reloads_secrets_once_connected(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -293,7 +261,7 @@ fn refresh_requested_during_initial_load_reloads_secrets_once_connected(
             List::Shown(vec![Secret {
                 name: "GITHUB_TOKEN".into(),
                 set: true,
-                problem: Some(service::Problem {
+                problem: Some(agent_interface_roster::profiles::secrets::Problem {
                     code: "token_rejected".into(),
                     message: "GitHub refused the token.".into(),
                 }),
@@ -320,7 +288,7 @@ fn failed_refresh_after_rejected_update_keeps_existing_secret_rows(cx: &mut gpui
     cx.run_until_parked();
 
     section.update_in(cx, |view, window, cx| {
-        view.edit(Some("TELEGRAM_TOKEN".into()), window, cx);
+        view.edit("TELEGRAM_TOKEN".into(), window, cx);
     });
     cx.refresh().unwrap();
     cx.run_until_parked();
@@ -348,4 +316,26 @@ fn failed_refresh_after_rejected_update_keeps_existing_secret_rows(cx: &mut gpui
             ])
         );
     });
+}
+
+#[gpui::test]
+fn a_refresh_closes_the_field_only_when_its_row_is_gone(cx: &mut gpui::TestAppContext) {
+    let server = FakeCore::start("secrets-row-gone");
+    server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+    server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+    server.route(
+        "GET",
+        "/api/secrets",
+        FakeReply::ok(json!({"secrets": [{"name": "GITHUB_TOKEN", "set": true}]})),
+    );
+    let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+    cx.run_until_parked();
+    section.update_in(cx, |view, window, cx| {
+        view.edit("TELEGRAM_TOKEN".into(), window, cx);
+    });
+    for open in [true, false] {
+        section.update(cx, |view, cx| view.refresh(cx));
+        cx.run_until_parked();
+        section.read_with(cx, |view, _| assert_eq!(view.editing(), open));
+    }
 }

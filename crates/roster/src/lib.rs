@@ -17,6 +17,7 @@ pub mod interactions;
 pub mod joining;
 pub mod library_snapshots;
 pub mod lifecycle;
+pub mod media;
 pub mod origin;
 pub mod pro;
 pub mod profiles;
@@ -203,22 +204,25 @@ impl MachineState {
     }
 }
 
-/// One machine joined to the profile, as reported by `GET /api/status/services`.
-/// Machine IDs are compared in full; names are for display only.
+/// One machine joined to the profile, as reported by `GET /api/status/services`
+/// and `GET /api/profile/machines`. Machine IDs are compared in full; names are
+/// for display only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileMachine {
     /// Stable machine identifier (64 lowercase hex digits on the Rust service).
     pub id: String,
     /// Human-readable display name.
     pub name: String,
-    /// Whether this machine is the profile's home.
-    pub home: bool,
+    /// Whether this machine is the profile's home, when reported.
+    pub home: Option<bool>,
     /// Reachability (`online`, `offline`, or `unknown`).
     pub state: MachineState,
     /// When the machine joined the profile, in RFC 3339.
     pub joined_at: Option<String>,
     /// When the home last heard from this machine, in RFC 3339.
     pub last_seen: Option<String>,
+    /// Agent Interface Core version reported for this machine, when known.
+    pub version: Option<String>,
 }
 
 /// What an agent waits on outside itself, as the Rust service reports it.
@@ -676,6 +680,8 @@ fn decode_machines(response: &[u8]) -> Option<Vec<ProfileMachine>> {
         joined_at: Option<String>,
         #[serde(deserialize_with = "lenient")]
         last_seen: Option<String>,
+        #[serde(deserialize_with = "lenient")]
+        version: Option<String>,
     }
     if response.len() > RESPONSE_LIMIT || !within_depth(response) {
         return None;
@@ -699,16 +705,27 @@ fn decode_machines(response: &[u8]) -> Option<Vec<ProfileMachine>> {
         if !machine.valid() || !seen.insert(machine.id.clone()) {
             continue;
         }
+        let version = raw
+            .version
+            .as_deref()
+            .map(str::trim)
+            .filter(|version| {
+                !version.is_empty()
+                    && version.len() <= 64
+                    && version.bytes().all(|byte| byte.is_ascii_graphic())
+            })
+            .map(str::to_owned);
         machines.push(ProfileMachine {
             id: machine.id,
             name: machine.name,
-            home: raw.home.unwrap_or(false),
+            home: raw.home,
             state: raw
                 .state
                 .as_deref()
                 .map_or(MachineState::Unknown, MachineState::from_wire),
             joined_at: raw.joined_at,
             last_seen: raw.last_seen,
+            version,
         });
         if machines.len() == PROFILE_MACHINES {
             break;

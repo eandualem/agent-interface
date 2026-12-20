@@ -35,7 +35,7 @@ use std::{
     ffi::{OsStr, OsString},
     fmt,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -420,7 +420,10 @@ fn execute(
             let archive = read_archive(archive)?;
             let release = manifest.check(target, &archive).map_err(refused)?;
             match layout {
-                Layout::Program => place(places, &archive, &release.version)?,
+                Layout::Program => {
+                    place(places, &archive, &release.version)?;
+                    restart_service(&places.program())?
+                }
                 Layout::Launcher => {
                     let held = held.as_ref().expect("held with the launcher layout");
                     place_bundle(places, held, &archive, &release.version)?
@@ -1475,6 +1478,43 @@ fn reinstall_service(program: &Path) -> Result<(), Failure> {
     )
     .map_err(|error| failed(&error))?;
     match finish(&mut child, Duration::from_secs(120)).map_err(|error| failed(&error))? {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(failed(&status)),
+        None => Err(failed(&"it did not finish within 2 minutes")),
+    }
+}
+
+/// Has `program` restart Core's login service if it runs, so that it runs
+/// the program now in place. One that is stopped stays so, and a computer
+/// where that can't be told is left as it is.
+fn restart_service(program: &Path) -> Result<(), Failure> {
+    let failed = |why: &dyn fmt::Display| {
+        Failure::failed(format_args!(
+            "it was installed, but its running service could not be restarted ({why}); run `agent-interface service restart`"
+        ))
+    };
+    // A file, which a helper left holding it open can't make us wait for.
+    let mut said = tempfile::tempfile().map_err(|error| failed(&error))?;
+    let ask = |argument: &str, stdout: Stdio, limit| {
+        let mut child = spawn(
+            std::process::Command::new(program)
+                .args(["service", argument])
+                .stdin(Stdio::null())
+                .stdout(stdout),
+        )?;
+        finish(&mut child, Duration::from_secs(limit))
+    };
+    let copy = said.try_clone().map_err(|error| failed(&error))?;
+    let asked = ask("status", copy.into(), 10).map_err(|error| failed(&error))?;
+    let mut state = String::new();
+    said.rewind()
+        .and_then(|()| said.take(OUTPUT).read_to_string(&mut state))
+        .map_err(|error| failed(&error))?;
+    if !asked.is_some_and(|status| status.success()) || state.trim() != "service: running" {
+        return Ok(());
+    }
+    // The installer reads the version from this command's output.
+    match ask("restart", Stdio::null(), 120).map_err(|error| failed(&error))? {
         Some(status) if status.success() => Ok(()),
         Some(status) => Err(failed(&status)),
         None => Err(failed(&"it did not finish within 2 minutes")),

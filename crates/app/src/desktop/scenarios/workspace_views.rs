@@ -1202,7 +1202,7 @@ fn settings_over_a_quick_view_keeps_what_had_the_keys_before_it(cx: &mut TestApp
     window
         .update(&mut vcx, |browser, window, cx| {
             browser.open_quick(Quick::Usage, window, cx);
-            browser.open_settings(Origin::capture(cx), None, window, cx);
+            browser.open_settings(Origin::capture(cx), window, cx);
         })
         .expect("open a quick view, then Settings");
     vcx.run_until_parked();
@@ -1631,7 +1631,7 @@ fn closing_settings_over_notes_gives_the_note_back_the_keys(cx: &mut TestAppCont
     window
         .update(&mut vcx, |browser, window, cx| {
             browser.open_quick(Quick::Notes, window, cx);
-            browser.open_settings(Origin::capture(cx), None, window, cx);
+            browser.open_settings(Origin::capture(cx), window, cx);
         })
         .expect("open Notes, then Settings");
     vcx.run_until_parked();
@@ -1997,4 +1997,36 @@ fn the_status_row_marks_usage_while_an_account_needs_you(cx: &mut TestAppContext
     core.route("GET", "/api/runtime-accounts/attention", attention(0));
     usage_count(&mut vcx, 0);
     close_browser(window, &mut vcx);
+}
+
+/// Only the newest responses are read, so while older ones remain the
+/// count beside Responses says there may be more.
+#[gpui::test]
+fn the_status_row_says_when_older_responses_were_not_counted(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let core = FakeCore::start("responses-more");
+    route_default_core(&core);
+    let responses = |more: bool| {
+        FakeReply::ok(serde_json::json!({"items": [{
+            "id": 12, "author_id": "b".repeat(32), "author_name": "worker",
+            "agent_name": "worker", "created_at": "2026-12-05T12:00:00Z",
+            "conversation_id": "12", "superseded_by": null,
+            "response": {"question": "Ship it?", "answer": "Yes.", "action": "Done"},
+        }], "has_more": more, "next_before_id": more.then_some(12)}))
+    };
+    for (more, label) in [(true, "1+"), (false, "1")] {
+        core.route("GET", "/api/responses?limit=50", responses(more));
+        // The page after it can't be read, which ends the read there.
+        let older = "/api/responses?limit=50&before_id=12";
+        core.route("GET", older, FakeReply::raw(500, ""));
+        let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+        wait_until(&mut vcx, window, |browser, cx| {
+            browser.quick_count(Quick::Responses, cx) == 1
+        });
+        let said = window
+            .read_with(&vcx, |browser, _| browser.quick_more(&[Quick::Responses]))
+            .expect("read browser");
+        assert_eq!(crate::desktop::components::count_label(1, said), label);
+        close_browser(window, &mut vcx);
+    }
 }

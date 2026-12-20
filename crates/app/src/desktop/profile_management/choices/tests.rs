@@ -111,10 +111,11 @@ fn machine_choices_switching_and_remote_tool_read_guards_enforce_reachability() 
         |id: &str, name: &str, state: MachineState, last_seen: Option<&str>| ProfileMachine {
             id: id.into(),
             name: name.into(),
-            home: false,
+            home: Some(false),
             state,
             joined_at: None,
             last_seen: last_seen.map(str::to_owned),
+            version: None,
         };
 
     // Single-machine or missing-local lists offer no machine switcher.

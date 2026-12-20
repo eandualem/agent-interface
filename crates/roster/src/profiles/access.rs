@@ -3,7 +3,7 @@
 //! its consequence sentences), `GET /api/agents/{name}/access`, the atomic
 //! changes `PUT .../capabilities/{capability}`, `PUT .../scope/kind`,
 //! `POST .../scope/agents`, `DELETE .../scope/agents/{agent}`,
-//! `POST .../grant`, `DELETE .../grants/{id}`, `POST .../secrets`,
+//! `POST .../grant`, `DELETE .../grants/{id}`,
 //! `PUT .../mode` after `GET .../mode/preflight`,
 //! `PUT .../unsandboxed-skip-prompts`, `POST /api/access/bulk`, and the role
 //! with `GET /api/roles/{role}/defaults` and `PUT /api/agents/{name}/place`.
@@ -20,7 +20,309 @@ use std::collections::BTreeMap;
 
 /// The access record's schema this version reads and writes; a record of
 /// another schema is shown read-only.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
+
+/// Maximum character count Core accepts for a guarded restart reason
+/// (Core refuses outside `1..=500` with HTTP 422).
+pub const RESTART_REASON_MAX_CHARS: usize = 500;
+
+/// Validate a guarded restart reason against Core's `1..=500` character rule,
+/// returning the trimmed text to send.
+pub fn valid_restart_reason(reason: &str) -> Result<&str, &'static str> {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a reason before restarting (1 to 500 characters).");
+    }
+    if trimmed.chars().count() > RESTART_REASON_MAX_CHARS {
+        return Err("Reason must be 500 characters or fewer.");
+    }
+    Ok(trimmed)
+}
+
+/// Whether the agent's launch is running, stopped, or could not be confirmed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchState {
+    /// Core sees an active launch for this agent.
+    Running,
+    /// Core confirmed no launch is running.
+    Stopped,
+    /// Core could not confirm whether a launch is running, or reported a state
+    /// this version does not know. Never treated as stopped.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// One saved permission or setting change waiting for the agent's next launch.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PendingChange {
+    /// Execution mode (`sandboxed` / `unsandboxed`).
+    Mode,
+    /// Unsandboxed skip-prompts switch.
+    SkipPrompts,
+    /// Next runtime account selection.
+    Account,
+    /// A launch-carried folder or single-file grant.
+    Folder {
+        /// The granted entry's ID, when reported.
+        grant_id: Option<String>,
+    },
+    /// A launch-carried Docker grant.
+    Docker {
+        /// The granted entry's ID, when reported.
+        grant_id: Option<String>,
+    },
+    /// A pending-change kind this version does not recognize, kept visible so
+    /// nothing pending is silently hidden.
+    Unknown {
+        /// Core's `kind` string, or empty if unreadable.
+        kind: String,
+        /// Optional `grant_id` carried alongside it.
+        grant_id: Option<String>,
+    },
+}
+
+/// What needs a restart to take effect and the guard Core checks on
+/// `POST /api/agents/{name}/restart`. Retains the exact raw JSON object from
+/// Core (including unknown `pending_changes` kinds and extra fields) so
+/// `expected_restart_context` is sent back verbatim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestartContext {
+    raw: Value,
+    guard_shape_valid: bool,
+    /// The agent's durable registration ID.
+    pub registration_id: String,
+    /// The access revision this context belongs to.
+    pub access_revision: Option<u64>,
+    /// The running launch's ID; present only for an identifiable running launch.
+    pub launch_id: Option<String>,
+    /// The agent's runtime CLI.
+    pub runtime: Option<String>,
+    /// The execution mode reported in the restart context.
+    pub mode: Mode,
+    /// Next account ID, when pending.
+    pub next_account_id: Option<String>,
+    /// All non-revocation changes waiting for restart.
+    pub pending_changes: Vec<PendingChange>,
+    /// Whether a revocation stop is still pending on a live launch; `None` if
+    /// missing or malformed in a present context (fails closed).
+    pub revocation_pending: Option<bool>,
+    /// Whether the launch is running, stopped, or unknown.
+    pub launch_state: LaunchState,
+}
+
+impl RestartContext {
+    /// The exact raw JSON value received from Core for `restart_context`.
+    pub fn raw(&self) -> &Value {
+        &self.raw
+    }
+
+    /// Whether Core reported a pending revocation stop on a live launch.
+    pub fn is_revocation_pending(&self) -> bool {
+        self.revocation_pending == Some(true)
+    }
+
+    /// Whether Core confirmed an identifiable running launch (`running` with a
+    /// non-empty `launch_id`).
+    pub fn has_identifiable_running_launch(&self) -> bool {
+        self.launch_state == LaunchState::Running
+            && self
+                .launch_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty())
+    }
+
+    /// Single shared guard-field validation used by both the UI and
+    /// [`Connection::restart_with_context`]. Validates all known guard fields
+    /// (`registration_id`, `access_revision`, `runtime`, `mode`,
+    /// `next_account_id`, `launch_state`, `launch_id`, `pending_changes`,
+    /// `revocation_pending`) without rejecting future unknown `pending_changes`
+    /// kinds.
+    pub fn has_valid_guard(&self) -> bool {
+        self.raw.is_object()
+            && self.guard_shape_valid
+            && super::runtime_context::valid_registration(&self.registration_id)
+            && self.access_revision.is_some()
+            && self
+                .runtime
+                .as_deref()
+                .is_some_and(|rt| !rt.trim().is_empty() && !rt.chars().any(char::is_control))
+            && self.mode != Mode::Unknown
+            && self.revocation_pending.is_some()
+    }
+
+    /// Whether this context has a valid guard shape and matches `access` and
+    /// `agent_registration` (when known).
+    pub fn is_valid_for(&self, access: &AgentAccess, agent_registration: Option<&str>) -> bool {
+        self.has_valid_guard()
+            && agent_registration.is_none_or(|reg| reg == self.registration_id)
+            && self.access_revision == Some(access.revision)
+    }
+
+    /// A restart can apply saved changes or finish an SSH-only revocation.
+    pub fn offers_restart_choices(
+        &self,
+        access: &AgentAccess,
+        agent_registration: Option<&str>,
+    ) -> bool {
+        self.is_valid_for(access, agent_registration)
+            && self.has_identifiable_running_launch()
+            && match access.pending_revocation() {
+                PendingRevocation::Ssh => true,
+                PendingRevocation::None => {
+                    !self.is_revocation_pending() && !self.pending_changes.is_empty()
+                }
+                PendingRevocation::Commands | PendingRevocation::Other => false,
+            }
+    }
+
+    fn parse_raw(raw: Value) -> Self {
+        let Some(map) = raw.as_object() else {
+            return Self {
+                raw,
+                guard_shape_valid: false,
+                registration_id: String::new(),
+                access_revision: None,
+                launch_id: None,
+                runtime: None,
+                mode: Mode::Unknown,
+                next_account_id: None,
+                pending_changes: Vec::new(),
+                revocation_pending: None,
+                launch_state: LaunchState::Unknown,
+            };
+        };
+        let opt_str = |key: &str| {
+            map.get(key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .filter(|s| !s.is_empty())
+        };
+        let registration_id = map
+            .get("registration_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let access_revision = map.get("access_revision").and_then(Value::as_u64);
+        let runtime = opt_str("runtime");
+        let mode = map
+            .get("mode")
+            .and_then(|v| serde_json::from_value::<Mode>(v.clone()).ok())
+            .unwrap_or(Mode::Unknown);
+        let (next_account_id, next_account_valid) = match map.get("next_account_id") {
+            Some(Value::Null) => (None, true),
+            Some(Value::String(s)) if !s.trim().is_empty() => (Some(s.clone()), true),
+            _ => (None, false),
+        };
+        let revocation_pending = map.get("revocation_pending").and_then(Value::as_bool);
+        let (launch_state, launch_state_valid) =
+            match map.get("launch_state").and_then(Value::as_str) {
+                Some("running") => (LaunchState::Running, true),
+                Some("stopped") => (LaunchState::Stopped, true),
+                Some("unknown") => (LaunchState::Unknown, true),
+                Some(_) => (LaunchState::Unknown, true),
+                None => (LaunchState::Unknown, false),
+            };
+        let (launch_id, launch_id_valid) = match map.get("launch_id") {
+            Some(Value::Null) => (None, launch_state != LaunchState::Running),
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                (Some(s.clone()), launch_state == LaunchState::Running)
+            }
+            _ => (None, false),
+        };
+        let (pending_changes, pending_changes_valid) = match map.get("pending_changes") {
+            Some(Value::Array(items)) => {
+                let mut valid = true;
+                let parsed = items
+                    .iter()
+                    .filter_map(|item| match parse_pending_change(item) {
+                        Some(change) => Some(change),
+                        None => {
+                            valid = false;
+                            None
+                        }
+                    })
+                    .collect();
+                (parsed, valid)
+            }
+            // Missing or non-array pending_changes fails closed (never fabricates a pending change).
+            _ => (Vec::new(), false),
+        };
+        let guard_shape_valid =
+            next_account_valid && launch_state_valid && launch_id_valid && pending_changes_valid;
+        Self {
+            raw,
+            guard_shape_valid,
+            registration_id,
+            access_revision,
+            launch_id,
+            runtime,
+            mode,
+            next_account_id,
+            pending_changes,
+            revocation_pending,
+            launch_state,
+        }
+    }
+}
+
+fn parse_pending_change(value: &Value) -> Option<PendingChange> {
+    let obj = value.as_object()?;
+    let kind = obj.get("kind").and_then(Value::as_str)?.trim();
+    if kind.is_empty() {
+        return None;
+    }
+    let grant_id = obj
+        .get("grant_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some(match kind {
+        "mode" => PendingChange::Mode,
+        "skip_prompts" => PendingChange::SkipPrompts,
+        "account" => PendingChange::Account,
+        "folder" => PendingChange::Folder { grant_id },
+        "docker" => PendingChange::Docker { grant_id },
+        other => PendingChange::Unknown {
+            kind: other.to_owned(),
+            grant_id,
+        },
+    })
+}
+
+/// Accepted guarded restart job returned by `POST /api/agents/{name}/restart`.
+/// Only a reply with an identifiable `id` for the target agent is returned;
+/// follow-up polls use [`Connection::agent_restart`] with that `id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestartJob {
+    /// Core's restart job ID.
+    pub id: i64,
+    /// The agent's name, verified against the requested agent.
+    pub session: String,
+    /// Job status (`Some(Pending | Completed | Failed)`), or `None` for an
+    /// unrecognized status.
+    pub status: Option<super::runtime_accounts::RestartStatus>,
+    /// Finer-grained phase reported by Core, such as `"stopping"`.
+    pub phase: Option<String>,
+    /// How the job ended (including `reason` on failure).
+    pub result: super::runtime_accounts::RestartResult,
+}
+
+/// Why a guarded access restart did not return an identifiable job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestartFailure {
+    /// Core refused with 409 `stale_restart_context`: pending changes, launch
+    /// state, or revocation state changed since the context was read.
+    StaleRestartContext(Refusal),
+    /// Core definitely refused the request and did not start a restart
+    /// (including 422 validation errors and 401/403/404).
+    Refused(Refusal),
+    /// Core did not answer, returned `outcome_unknown` / `internal`, or gave
+    /// an unreadable reply (including one with no job ID): a restart may have
+    /// been accepted; read state again and never auto-resend.
+    Unknown(Error),
+}
 
 /// An agent's role below the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -160,6 +462,20 @@ pub enum Access {
     Unknown,
 }
 
+/// Whether a path grant names a folder or one file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Entry {
+    /// A folder and everything below it.
+    Folder,
+    /// One file, which is only ever read.
+    File,
+    /// An entry this version does not know, or none was read; never sent.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 /// What an agent may do with a repository on GitHub.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -177,15 +493,36 @@ pub enum RepositoryAccess {
     Unknown,
 }
 
-/// Something outside its own workspace an agent may reach. Folders and
-/// secrets are on one machine, named by ID with its name beside it in a
-/// reply; a browser and Docker belong to the profile, their machine only
-/// informative. A grant from a reply is sent back as it is.
+/// One executable and the leading arguments authorized by a command set.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CommandEntry {
+    /// Resolved executable path on the agent's machine.
+    pub executable_realpath: String,
+    /// Tool name.
+    pub label: String,
+    /// Arguments which must match, in order.
+    pub subcommand: Vec<String>,
+}
+
+impl std::fmt::Debug for CommandEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandEntry")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Something outside its own workspace an agent may reach. A folder or file
+/// is on one machine, named by ID with its name beside it in a reply; a browser and Docker belong to the profile, their machine only
+/// informative. Command grants can only be revoked by ID.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Grant {
-    /// A folder and everything below it.
+    /// A folder and everything below it, or one file.
     Folder {
+        /// Which of the two it is.
+        #[serde(default, deserialize_with = "entry")]
+        entry: Entry,
         /// The machine it is on, by ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         machine: Option<String>,
@@ -194,10 +531,10 @@ pub enum Grant {
         machine_name: Option<String>,
         /// Its absolute path.
         path: String,
-        /// What the agent may do there.
+        /// What the agent may do there; a file is only ever read.
         #[serde(default = "unknown_access", deserialize_with = "access")]
         access: Access,
-        /// A read-only folder outside the profile's workspace root, which
+        /// A read-only path outside the profile's workspace root, which
         /// only the owner grants.
         #[serde(default)]
         external_read_only: bool,
@@ -210,28 +547,6 @@ pub enum Grant {
         #[serde(default = "unknown_repository", deserialize_with = "repository")]
         access: RepositoryAccess,
     },
-    /// A secret a program reads as a file.
-    SecretFile {
-        /// The machine it is on, by ID.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine: Option<String>,
-        /// That machine's name, in a reply.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine_name: Option<String>,
-        /// Its absolute path.
-        path: String,
-    },
-    /// A secret a program reads as an environment variable.
-    SecretVariable {
-        /// The machine it is placed on, by ID.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine: Option<String>,
-        /// That machine's name, in a reply.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine_name: Option<String>,
-        /// The variable's name.
-        name: String,
-    },
     /// A named browser (see [`super::browsers`]).
     Browser {
         /// The machine its profile is on, by ID.
@@ -243,6 +558,32 @@ pub enum Grant {
         /// The browser's ID.
         browser: String,
     },
+    /// Commands approved together, each with its own argument prefix.
+    CommandSet {
+        /// Machine ID.
+        machine: Option<String>,
+        /// Machine name.
+        machine_name: Option<String>,
+        /// Folder in which these commands may run.
+        working_directory: String,
+        /// Every approved command.
+        entries: Vec<CommandEntry>,
+    },
+    /// Any command for one executable.
+    ToolFamily {
+        /// Machine ID.
+        machine: Option<String>,
+        /// Machine name.
+        machine_name: Option<String>,
+        /// Folder in which the tool may run.
+        working_directory: String,
+        /// Resolved executable path.
+        executable_realpath: String,
+        /// Tool name.
+        label: String,
+    },
+    /// One sign-in checked and confirmed in the SSH form.
+    SshDestination(Box<super::ssh::Destination>),
     /// Control of Docker.
     Docker {
         /// The machine Docker runs on, by ID.
@@ -260,15 +601,33 @@ pub enum Grant {
 }
 
 impl Grant {
-    /// Whether this version understands the grant fully, so it can be sent
-    /// back as the same grant: not one it could not read, nor one with an
-    /// access level it does not know.
+    /// Only a command request can create these grants.
+    pub fn is_command(&self) -> bool {
+        matches!(self, Self::CommandSet { .. } | Self::ToolFamily { .. })
+    }
+
+    /// Whether this version understands the grant fully: not one it could
+    /// not read, nor one with an
+    /// entry or access level it does not know, nor a file that is not only
+    /// read.
     pub fn readable(&self) -> bool {
+        if let Self::SshDestination(destination) = self {
+            return destination.readable();
+        }
         !matches!(
             self,
             Self::Unknown
                 | Self::Folder {
+                    entry: Entry::Unknown,
+                    ..
+                }
+                | Self::Folder {
                     access: Access::Unknown,
+                    ..
+                }
+                | Self::Folder {
+                    entry: Entry::File,
+                    access: Access::Write,
                     ..
                 }
                 | Self::Repository {
@@ -283,13 +642,23 @@ impl Grant {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantStatus {
+    /// The selected key is no longer loaded.
+    KeyNotLoaded,
+    /// Core cannot reach the owner's SSH agent.
+    SshAgentUnavailable,
+    /// The local SSH client cannot bind the session.
+    ClientUnsupported,
+    /// The grant is effective immediately.
+    Active,
+    /// The approved executable changed. A new request is needed.
+    ExecutableChanged,
     /// Enforced in the agent's running launch.
     ActiveInLaunch,
     /// Recorded, and enforced from its next launch.
     Configured,
     /// Its path does not exist on its machine now.
     PathMissing,
-    /// Taken away, while a live launch still holds it.
+    /// A launch or command is still being stopped.
     RevocationPending,
     /// Recorded on an unsandboxed agent, which no sandbox confines.
     RecordedOnly,
@@ -428,7 +797,7 @@ pub struct TargetScope {
     pub agents: Vec<String>,
 }
 
-/// One of the eleven things an agent may manage.
+/// One of the ten things an agent may manage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Capability {
     /// Granting folders inside the workspace root.
@@ -441,8 +810,6 @@ pub enum Capability {
     Revoke,
     /// Changing profile settings, policies, skills and templates.
     ProfileSettings,
-    /// Granting secrets.
-    Secrets,
     /// Granting named browsers.
     NamedBrowsers,
     /// Granting Docker.
@@ -457,13 +824,12 @@ pub enum Capability {
 
 impl Capability {
     /// Every capability, in Core's order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::Folders,
         Self::Repos,
         Self::Agents,
         Self::Revoke,
         Self::ProfileSettings,
-        Self::Secrets,
         Self::NamedBrowsers,
         Self::Docker,
         Self::UnsandboxSubordinates,
@@ -479,7 +845,6 @@ impl Capability {
             Self::Agents => "agents",
             Self::Revoke => "revoke",
             Self::ProfileSettings => "profile_settings",
-            Self::Secrets => "secrets",
             Self::NamedBrowsers => "named_browsers",
             Self::Docker => "docker",
             Self::UnsandboxSubordinates => "unsandbox_subordinates",
@@ -512,15 +877,31 @@ pub struct AgentAccess {
     /// How its running session is confined; none while it does not run.
     #[serde(deserialize_with = "lenient_live_mode")]
     pub live_mode: Option<Mode>,
-    /// Whether `mode` applies only once it restarts.
-    #[serde(deserialize_with = "or_default")]
-    pub mode_pending_until_restart: bool,
+    /// Whether `mode` applies only once it restarts; `None` means unknown
+    /// (explicit `null`) or omitted by an older service.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub mode_pending_until_restart: Option<bool>,
     /// Whether its unsandboxed launches skip its CLI's permission prompts.
     #[serde(deserialize_with = "or_default")]
     pub unsandboxed_skip_prompts: bool,
+    /// Whether the running launch skips its CLI's permission prompts; `None`
+    /// when stopped, unknown, or omitted by an older service.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub live_unsandboxed_skip_prompts: Option<bool>,
+    /// Whether a skip-prompts change waits for a restart; `None` means unknown
+    /// (never "no change"), or omitted by an older service.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub skip_prompts_pending_until_restart: Option<bool>,
+    /// Pending restart changes and the guard Core requires for a guarded
+    /// restart; `None` when omitted or null (older service).
+    #[serde(deserialize_with = "lenient_restart_context")]
+    pub restart_context: Option<Box<RestartContext>>,
     /// What it reaches when it runs.
     #[serde(deserialize_with = "or_default")]
     pub execution_access: ExecutionAccess,
+    /// The latest SSH sign-in refusal, when reported.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub ssh_last_refusal: Option<Box<super::ssh::LastRefusal>>,
     /// The agents its capabilities act on.
     #[serde(deserialize_with = "or_default")]
     pub target_scope: TargetScope,
@@ -576,7 +957,50 @@ impl<'de> Deserialize<'de> for AgentAccess {
     }
 }
 
+/// What a restart would encounter while Core revokes access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingRevocation {
+    /// Nothing is being revoked.
+    None,
+    /// Only SSH connections remain. A restart finishes the revocation.
+    Ssh,
+    /// Only commands are stopping.
+    Commands,
+    /// Another grant, a mixture, or a pending flag without grant evidence.
+    Other,
+}
+
 impl AgentAccess {
+    /// Classify every pending grant, including those absent from pending_changes.
+    pub fn pending_revocation(&self) -> PendingRevocation {
+        let mut kind = PendingRevocation::None;
+        for entry in self
+            .execution_access
+            .grants
+            .iter()
+            .filter(|g| g.status == GrantStatus::RevocationPending)
+        {
+            let next = match &entry.grant {
+                Grant::SshDestination(_) if entry.grant.readable() => PendingRevocation::Ssh,
+                grant if grant.is_command() => PendingRevocation::Commands,
+                _ => return PendingRevocation::Other,
+            };
+            if kind != PendingRevocation::None && kind != next {
+                return PendingRevocation::Other;
+            }
+            kind = next;
+        }
+        if kind == PendingRevocation::None
+            && self
+                .restart_context
+                .as_deref()
+                .is_some_and(RestartContext::is_revocation_pending)
+        {
+            return PendingRevocation::Other;
+        }
+        kind
+    }
+
     /// Whether every part the record needs was read, of its own type.
     pub fn complete(&self) -> bool {
         self.complete
@@ -605,7 +1029,7 @@ impl AgentAccess {
         Confinement {
             next: Some(self.mode),
             live: self.live_mode,
-            pending: self.mode_pending_until_restart,
+            pending: self.mode_pending_until_restart.unwrap_or(false),
         }
     }
 
@@ -771,31 +1195,6 @@ pub struct Revoked {
     pub revocation: Revocation,
 }
 
-/// A secret variable to store on a machine and grant to an agent.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct NewSecret {
-    /// The variable's name.
-    pub name: String,
-    /// Its value, never shown.
-    pub value: String,
-    /// The machine to store it on, by ID; the agent's own when none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub machine: Option<String>,
-    /// Whether to overwrite a variable of the same name there.
-    pub replace: bool,
-}
-
-impl std::fmt::Debug for NewSecret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NewSecret")
-            .field("name", &self.name)
-            .field("value", &"<redacted>")
-            .field("machine", &self.machine)
-            .field("replace", &self.replace)
-            .finish()
-    }
-}
-
 /// A revocation in a bulk edit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -885,6 +1284,45 @@ pub struct Refusal {
     pub reasons: Vec<String>,
 }
 
+/// What a cleanup notice says was left on disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupKind {
+    /// The old file of program secrets.
+    ProgramSecretsFile,
+    /// The old folder of AWS accounts.
+    AwsAccountsFolder,
+    /// A kind this version does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// A file or folder Core no longer uses and left on disk, until the owner
+/// dismisses the notice. Dismissing it never touches the file.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CleanupNotice {
+    /// Its ID, which dismissing it names.
+    pub id: String,
+    /// What was left.
+    #[serde(default, deserialize_with = "or_default")]
+    pub kind: CleanupKind,
+    /// The machine it is on, by ID.
+    #[serde(default, deserialize_with = "crate::lenient_string")]
+    pub machine: String,
+    /// That machine's name, when known.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub machine_name: Option<String>,
+    /// Its absolute path.
+    pub path: String,
+    /// The names of the variables in it, never their values.
+    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    pub names: Vec<String>,
+    /// The agents that used it.
+    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    pub agents: Vec<String>,
+}
+
 /// A change Core did not make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -907,6 +1345,9 @@ impl From<Error> for Failure {
         Self::Connection(error)
     }
 }
+
+/// How long a change that stops nothing may wait for Core to answer.
+const CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl Connection {
     /// Read every registered agent's place and access, and the running
@@ -983,25 +1424,52 @@ impl Connection {
         self.change_access("POST", agent_path(name, "grant")?, Some(body))
     }
 
-    /// Take the grant `id` from the agent `name`. Runs on an I/O worker.
+    /// Take the grant `id` from the agent `name`. Core answers once any
+    /// launch that holds it has stopped. Runs on an I/O worker.
     pub fn revoke(&self, name: &str, id: &str) -> Result<Revoked, Failure> {
         if id.is_empty() {
             return Err(Error::Invalid.into());
         }
         let path = agent_path(name, &format!("grants/{}", encode(id)))?;
-        self.change_access("DELETE", path, None)
+        let response = self.send_change_within("DELETE", &path, None, super::LIFECYCLE_WAIT)?;
+        let mut revoked: Revoked =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        if response.status == 202 {
+            revoked.revocation.status = RevocationStatus::Pending;
+        }
+        Ok(revoked)
     }
 
-    /// Store `secret` on its machine and grant it to the agent `name`. Runs
-    /// on an I/O worker.
-    pub fn add_secret(&self, name: &str, secret: &NewSecret) -> Result<AgentAccess, Failure> {
+    /// Read what Core no longer uses and left on disk; none from a Core
+    /// without the route. One that can't be read is left out. Runs on an I/O
+    /// worker.
+    pub fn cleanup_notices(&self) -> Result<Vec<CleanupNotice>, Error> {
         #[derive(Deserialize)]
-        struct Added {
-            access: AgentAccess,
+        struct Document {
+            items: Vec<Value>,
         }
-        let body = serde_json::to_value(secret).map_err(|_| Error::Invalid)?;
-        let added: Added = self.change_access("POST", agent_path(name, "secrets")?, Some(body))?;
-        Ok(added.access)
+        let response = self.response("/api/cleanup-notices", None, RESPONSE_LIMIT)?;
+        if response.status == 404 {
+            return Ok(Vec::new());
+        }
+        successful(&response)?;
+        let document: Document =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        Ok(document
+            .items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect())
+    }
+
+    /// Dismiss the cleanup notice `id`, leaving what it names on disk. Runs
+    /// on an I/O worker.
+    pub fn dismiss_cleanup_notice(&self, id: &str) -> Result<(), Failure> {
+        if id.is_empty() {
+            return Err(Error::Invalid.into());
+        }
+        let path = format!("/api/cleanup-notices/{}", encode(id));
+        self.send_change("DELETE", &path, None).map(drop)
     }
 
     /// What switching the agent `name` to `mode` would do. Runs on an I/O
@@ -1039,8 +1507,124 @@ impl Connection {
         self.change_access("PUT", path, Some(body))
     }
 
+    /// Restart the running agent `name` into a fresh session (`resume: false`,
+    /// `start: true`) only while Core's `restart_context` still matches
+    /// `access.restart_context` verbatim. Uses `LIFECYCLE_WAIT`, never falls back to an
+    /// unguarded restart (including on 422), and never retries on its own.
+    /// Runs on an I/O worker.
+    pub fn restart_with_context(
+        &self,
+        access: &AgentAccess,
+        reason: &str,
+    ) -> Result<RestartJob, RestartFailure> {
+        let local_refused = |code: &str, message: &str| {
+            RestartFailure::Refused(Refusal {
+                code: code.into(),
+                message: message.into(),
+                reason: None,
+                capability: None,
+                reasons: Vec::new(),
+            })
+        };
+        let name = &access.name;
+        if !crate::valid_agent(name) {
+            return Err(local_refused(
+                "invalid_request",
+                "This session is not a registered agent.",
+            ));
+        }
+        let reason = valid_restart_reason(reason)
+            .map_err(|message| local_refused("invalid_request", message))?;
+        let Some(expected) = access
+            .restart_context
+            .as_deref()
+            .filter(|ctx| access.writable() && ctx.offers_restart_choices(access, None))
+        else {
+            return Err(local_refused(
+                "invalid_request",
+                "Restart now requires a running launch with pending changes or an SSH revocation and no other revocation.",
+            ));
+        };
+        let body = serde_json::to_vec(&json!({
+            "expected_restart_context": expected.raw,
+            "reason": reason,
+            "resume": false,
+            "start": true,
+        }))
+        .map_err(|_| local_refused("invalid_request", "Could not encode restart request."))?;
+        let path = agent_path(name, "restart")
+            .map_err(|_| local_refused("invalid_request", "Invalid agent name."))?;
+        let response = match self.write_within(
+            "POST",
+            &path,
+            Some(body),
+            None,
+            super::LIFECYCLE_WAIT,
+        ) {
+            Ok(response) => response,
+            Err(Error::BindingRequired | Error::BindingMismatch) => {
+                return Err(local_refused(
+                    "binding_mismatch",
+                    "The Agent Interface Core profile binding was refused. No restart was sent.",
+                ));
+            }
+            Err(error) => return Err(RestartFailure::Unknown(error)),
+        };
+        if (200..300).contains(&response.status) {
+            return decode_restart_job(&response.body, name)
+                .ok_or(RestartFailure::Unknown(Error::Invalid));
+        }
+        let raw_detail = serde_json::from_slice::<Value>(&response.body)
+            .ok()
+            .and_then(|v| v.get("detail").cloned());
+        if response.status == 409
+            && raw_detail.as_ref().is_some_and(|d| {
+                d.get("reason").and_then(Value::as_str) == Some("stale_restart_context")
+                    || d.get("code").and_then(Value::as_str) == Some("stale_restart_context")
+            })
+        {
+            let message = raw_detail
+                .as_ref()
+                .and_then(|d| d.get("message").and_then(Value::as_str))
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(
+                    "Pending changes or launch state changed. Refresh access before restarting.",
+                )
+                .to_owned();
+            return Err(RestartFailure::StaleRestartContext(Refusal {
+                code: "stale_restart_context".into(),
+                message,
+                reason: None,
+                capability: None,
+                reasons: Vec::new(),
+            }));
+        }
+        match refusal(&response) {
+            Err(Failure::Refused(r))
+                if matches!(r.code.as_str(), "outcome_unknown" | "internal") =>
+            {
+                Err(RestartFailure::Unknown(Error::Refused(response.status)))
+            }
+            Err(Failure::Refused(r)) if (400..500).contains(&response.status) => {
+                Err(RestartFailure::Refused(r))
+            }
+            Err(_) if (400..500).contains(&response.status) => Err(local_refused(
+                &format!("http_{}", response.status),
+                match response.status {
+                    401 | 403 => "Agent Interface Core refused access to restart this agent.",
+                    404 => "This agent is not registered.",
+                    409 => "This agent cannot be restarted right now.",
+                    422 => "Agent Interface Core refused the restart request.",
+                    _ => "Agent Interface Core refused the restart request.",
+                },
+            )),
+            _ => Err(RestartFailure::Unknown(Error::Refused(response.status))),
+        }
+    }
+
     /// Make `edit` to each of its agents, which succeeds or fails for each
-    /// on its own. Runs on an I/O worker.
+    /// on its own. Its revokes may stop agents, as [`Self::revoke`] does.
+    /// Runs on an I/O worker.
     pub fn bulk_edit(&self, edit: &BulkEdit) -> Result<Vec<BulkResult>, Failure> {
         #[derive(Deserialize)]
         struct Results {
@@ -1050,13 +1634,28 @@ impl Connection {
             sendable(grant)?;
         }
         for revoke in &edit.revoke {
-            if let BulkRevoke::Grant { grant } = revoke {
-                sendable(grant)?;
+            match revoke {
+                BulkRevoke::Grant { grant } => {
+                    sendable(grant)?;
+                }
+                BulkRevoke::All { grant_kind }
+                    if matches!(
+                        grant_kind.as_deref(),
+                        None | Some("command_set" | "tool_family" | "ssh_destination")
+                    ) =>
+                {
+                    return Err(Error::Invalid.into());
+                }
+                BulkRevoke::All { .. } => {}
             }
         }
         let body = serde_json::to_value(edit).map_err(|_| Error::Invalid)?;
-        let results: Results =
-            self.change_access("POST", "/api/access/bulk".to_owned(), Some(body))?;
+        let results: Results = self.change_access_within(
+            "POST",
+            "/api/access/bulk".to_owned(),
+            Some(body),
+            super::LIFECYCLE_WAIT,
+        )?;
         Ok(results.results)
     }
 
@@ -1098,7 +1697,17 @@ impl Connection {
         path: String,
         body: Option<Value>,
     ) -> Result<T, Failure> {
-        let response = self.send_change(method, &path, body)?;
+        self.change_access_within(method, path, body, CHANGE_WAIT)
+    }
+
+    fn change_access_within<T: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+        wait: std::time::Duration,
+    ) -> Result<T, Failure> {
+        let response = self.send_change_within(method, &path, body, wait)?;
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 
@@ -1109,7 +1718,7 @@ impl Connection {
         path: &str,
         body: Option<Value>,
     ) -> Result<local::Response, Failure> {
-        self.send_change_within(method, path, body, std::time::Duration::from_secs(15))
+        self.send_change_within(method, path, body, CHANGE_WAIT)
     }
 
     /// [`Self::send_change`], waiting at most `wait` for the reply.
@@ -1132,7 +1741,7 @@ impl Connection {
     }
 }
 
-fn agent_path(name: &str, action: &str) -> Result<String, Error> {
+pub(super) fn agent_path(name: &str, action: &str) -> Result<String, Error> {
     if !crate::valid_agent(name) {
         return Err(Error::Invalid);
     }
@@ -1143,7 +1752,7 @@ fn agent_path(name: &str, action: &str) -> Result<String, Error> {
 /// with an access level it does not know, is never sent, as it would not be
 /// the same grant.
 fn sendable(grant: &Grant) -> Result<Value, Error> {
-    if !grant.readable() {
+    if grant.is_command() || matches!(grant, Grant::SshDestination(_)) || !grant.readable() {
         return Err(Error::Invalid);
     }
     serde_json::to_value(grant).map_err(|_| Error::Invalid)
@@ -1299,12 +1908,54 @@ fn access<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Access, D
     Ok(serde_json::from_value(value).unwrap_or(Access::Unknown))
 }
 
+fn entry<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Entry, D::Error> {
+    // A tagged enum's fields arrive buffered, which raw JSON cannot borrow.
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 fn repository<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<RepositoryAccess, D::Error> {
     // A tagged enum's fields arrive buffered, which raw JSON cannot borrow.
     let value = Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or(RepositoryAccess::Unknown))
+}
+
+fn lenient_restart_context<'de, D>(deserializer: D) -> Result<Option<Box<RestartContext>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(Box::new(RestartContext::parse_raw(value))))
+}
+
+fn decode_restart_job(body: &[u8], expected_agent: &str) -> Option<RestartJob> {
+    #[derive(Deserialize)]
+    struct Wire {
+        id: i64,
+        session: String,
+        #[serde(default, deserialize_with = "crate::lenient")]
+        status: Option<super::runtime_accounts::RestartStatus>,
+        #[serde(default, deserialize_with = "crate::lenient")]
+        phase: Option<String>,
+        #[serde(default)]
+        result: super::runtime_accounts::RestartResult,
+    }
+    let wire: Wire = serde_json::from_slice(body).ok()?;
+    if wire.session != expected_agent {
+        return None;
+    }
+    Some(RestartJob {
+        id: wire.id,
+        session: wire.session,
+        status: wire.status,
+        phase: wire.phase.filter(|p| !p.trim().is_empty()),
+        result: wire.result,
+    })
 }
 
 fn reached<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Reached>, D::Error> {

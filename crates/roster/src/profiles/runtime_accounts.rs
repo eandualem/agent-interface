@@ -23,9 +23,15 @@ mod alerts;
 mod strategies;
 pub use alerts::{Alert, AlertKind, AlertState, Alerts, Attention, Dependent, MachineAttention};
 pub use strategies::{
-    AgentStrategy, Choice, Handoff, HandoffState, Saved, Strategies, Strategy, Target, Trigger,
-    Unavailable, ValidTarget,
+    AgentStrategy, Choice, CliStrategy, CliStrategyChanged, CurrentStrategy, Handoff, HandoffState,
+    SaveSkipped, Saved, Strategies, Strategy, StrategyOrigin, Target, Trigger, Unavailable,
+    ValidTarget,
 };
+
+/// The push-stream subscription path for runtime accounts, alerts, and
+/// agent/CLI strategies.
+pub const ACCOUNTS_STREAM_PATH: &str =
+    "/api/stream?kinds=account.changed,account.alert,account.strategy,account.cli_strategy,resync";
 
 /// A machine's accounts and agents.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -513,6 +519,22 @@ pub struct SignInError {
     pub message: String,
 }
 
+/// What became of an agent's running session after a pane sign-in ended
+/// with [`Outcome::DifferentIdentity`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInSession {
+    /// The agent is running in a fresh session on the new account.
+    Restarted,
+    /// The account is assigned; the session has not restarted yet.
+    Waiting,
+    /// The account was saved, but the session did not restart.
+    Failed,
+    /// A session state this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// A sign-in to an account, new or again.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SignIn {
@@ -558,6 +580,17 @@ pub struct SignIn {
     /// [`Outcome::DifferentIdentity`].
     #[serde(default)]
     pub previous_account_id: Option<String>,
+    /// The agent's registration, for a sign-in started from an agent's pane.
+    #[serde(default)]
+    pub registration_id: Option<String>,
+    /// What became of the agent's session, when a pane sign-in ended with
+    /// [`Outcome::DifferentIdentity`].
+    #[serde(default)]
+    pub session: Option<SignInSession>,
+    /// Why the agent's session did not restart, when `session` is
+    /// [`SignInSession::Failed`].
+    #[serde(default)]
+    pub session_reason: Option<String>,
 }
 
 /// The account one agent runs on, read before signing in from its pane.
@@ -565,6 +598,8 @@ pub struct SignIn {
 pub struct AgentAccount {
     /// The agent's registration.
     pub registration_id: String,
+    /// The agent's name.
+    pub agent: String,
     /// Its machine, by ID.
     pub machine: String,
     /// Its CLI.
@@ -577,7 +612,7 @@ pub struct AgentAccount {
     #[serde(default)]
     pub other_agents: Vec<String>,
     /// Those on the login that run now, by name, the agent among them;
-    /// Core starts no sign-in until they stop.
+    /// information only, never blocks a sign-in.
     #[serde(default)]
     pub running_agents: Vec<String>,
 }
@@ -585,11 +620,10 @@ pub struct AgentAccount {
 /// A sign-in started for one agent.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct AgentSignIn {
-    /// The sign-in, followed as any other on its machine.
+    /// The sign-in, followed as any other on its machine. Its
+    /// `registration_id` names the agent's registration.
     #[serde(flatten)]
     pub sign_in: SignIn,
-    /// The agent's registration.
-    pub registration_id: String,
     /// The other agents on the same login, by name.
     #[serde(default)]
     pub other_agents: Vec<String>,
@@ -739,16 +773,13 @@ pub struct Refusal {
     /// The owner's choices' revision now.
     #[serde(default)]
     pub current_revision: Option<u64>,
-    /// The agents to stop first, by name, for `stop_required`.
-    #[serde(default)]
-    pub running_agents: Vec<String>,
     /// The other agents on the same login, by name.
     #[serde(default)]
     pub other_agents: Vec<String>,
-    /// The agent's strategy as it stands, for a strategy drawn up against
-    /// an older revision.
+    /// The agent's or CLI's strategy as it stands, for a strategy drawn up
+    /// against an older revision.
     #[serde(default)]
-    pub current: Option<AgentStrategy>,
+    pub current: Option<CurrentStrategy>,
     /// What was out of range, such as `grace_seconds`, for `out_of_range`.
     #[serde(default)]
     pub field: Option<String>,
@@ -834,6 +865,9 @@ pub enum AccountEvent {
     /// An agent's strategy was saved or cleared, or its move came further:
     /// sent whole, as the answer to a save is.
     Strategy(Saved),
+    /// A CLI's strategy on a machine changed; strategies are read whole
+    /// again rather than patched from the event.
+    CliStrategy(CliStrategyChanged),
 }
 
 /// What an `account.changed` event says changed on a machine; the snapshot
@@ -852,16 +886,33 @@ pub struct Changed {
     /// The account it is about.
     #[serde(default)]
     pub account_id: Option<String>,
+    /// The agent's registration, for a pane sign-in or binding change.
+    #[serde(default)]
+    pub registration_id: Option<String>,
     /// Where that account was first signed in to, for a `slot` change.
     #[serde(default)]
     pub origin: Option<Origin>,
     /// What became of that account, for a `slot` change.
     #[serde(default)]
     pub change: Option<SlotChange>,
+    /// What signing in did, for a `slot` change from a sign-in.
+    #[serde(default)]
+    pub outcome: Option<Outcome>,
+    /// The account a sign-in was started for, when `outcome` is
+    /// [`Outcome::DifferentIdentity`].
+    #[serde(default)]
+    pub previous_account_id: Option<String>,
     /// The sign-in, for a sign-in's change.
     #[serde(default)]
     pub sign_in_id: Option<String>,
 }
+
+/// How long a change that runs nothing long may wait for Core to answer.
+const ACCOUNT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long removing an account may wait: Core checks the login on its
+/// machine, then deletes it, each allowed up to 180 seconds for OpenCode.
+const REMOVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(370);
 
 impl Connection {
     /// Read the machine `machine`'s accounts, those of `runtime` only when
@@ -959,7 +1010,7 @@ impl Connection {
     ) -> Result<(), Failure> {
         let path = accounts_path(machine, &format!("/{}", segment(id)?))?;
         let path = format!("{path}&expected_revision={expected}");
-        self.account_delete(&path, Some(request_id))
+        self.account_delete(&path, Some(request_id), REMOVAL_WAIT)
     }
 
     /// Begin signing in, as `start` says. Never retried with a request ID:
@@ -971,7 +1022,6 @@ impl Connection {
                 "/sign-ins".to_owned(),
                 serde_json::json!({ "runtime": runtime, "surface": surface }),
             ),
-            // Core refuses with `stop_required` while agents run on it.
             Start::Renew { account_id, .. } => (
                 format!("/{}/renew", segment(account_id)?),
                 serde_json::json!({}),
@@ -1034,7 +1084,7 @@ impl Connection {
     /// I/O worker.
     pub fn cancel_account_sign_in(&self, machine: &str, id: &str) -> Result<(), Failure> {
         let path = accounts_path(machine, &format!("/sign-ins/{}", segment(id)?))?;
-        self.account_delete(&path, None)
+        self.account_delete(&path, None, ACCOUNT_WAIT)
     }
 
     /// Whether each CLI still needs a sign-in on each of the profile's
@@ -1059,8 +1109,7 @@ impl Connection {
     }
 
     /// Begin signing `agent` in from its pane: to its account again, or to
-    /// its first. Core refuses with `stop_required` while agents run on
-    /// the login. Never retried, like any sign-in. Runs on an I/O worker.
+    /// its first. Never retried, like any sign-in. Runs on an I/O worker.
     pub fn start_agent_sign_in(&self, agent: &str) -> Result<AgentSignIn, Failure> {
         let path = agent_path(agent, "sign-in")?;
         self.account_write("POST", &path, Some(serde_json::json!({})), None)
@@ -1146,32 +1195,23 @@ impl Connection {
         }
     }
 
-    /// Follow `account.changed`, `account.alert` and `account.strategy` on
-    /// the push stream until `cancel` is stopped, calling `event` with each one, or with
-    /// `None` when some may have been missed (a stream opened again, a
-    /// resync, or one this version can't read), so the snapshot, the alerts
-    /// and the strategies are read again. A service without the stream is
-    /// `Unsupported`. Blocks its caller, an I/O worker of its own.
+    /// Follow `account.changed`, `account.alert`, `account.strategy` and
+    /// `account.cli_strategy` on the push stream until `cancel` is stopped,
+    /// calling `event` with each one, or with `None` when some may have been
+    /// missed (a stream opened again, a resync, or one this version can't
+    /// read), so the snapshot, the alerts and the strategies are read again.
+    /// A service without the stream is `Unsupported`. Blocks its caller, an
+    /// I/O worker of its own.
     pub fn watch_accounts_with_cancel(
         &self,
         cancel: &crate::StreamCancel,
         event: &mut dyn FnMut(Option<AccountEvent>),
     ) -> Result<(), Error> {
-        self.watch_frames(
-            "/api/stream?kinds=account.changed,account.alert,account.strategy,resync",
-            cancel,
-            &mut |kind, data| match kind {
-                b"hello" | b"resync" => event(None),
-                b"account.changed" => {
-                    event(serde_json::from_slice(data).ok().map(AccountEvent::Changed))
-                }
-                b"account.alert" => {
-                    event(serde_json::from_slice(data).ok().map(AccountEvent::Alert))
-                }
-                b"account.strategy" => event(Saved::read(data).ok().map(AccountEvent::Strategy)),
-                _ => {}
-            },
-        )
+        self.watch_frames(ACCOUNTS_STREAM_PATH, cancel, &mut |kind, data| {
+            if let Some(decoded) = decode_account_frame(kind, data) {
+                event(decoded);
+            }
+        })
     }
 
     fn account_read<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
@@ -1193,8 +1233,13 @@ impl Connection {
 
     /// A DELETE, done only on Core's 204: any other success leaves the
     /// outcome unknown.
-    fn account_delete(&self, path: &str, request_id: Option<&str>) -> Result<(), Failure> {
-        match self.account_send("DELETE", path, None, request_id)? {
+    fn account_delete(
+        &self,
+        path: &str,
+        request_id: Option<&str>,
+        wait: std::time::Duration,
+    ) -> Result<(), Failure> {
+        match self.account_send_within("DELETE", path, None, request_id, wait)? {
             response if response.status == 204 => Ok(()),
             _ => Err(Error::Invalid.into()),
         }
@@ -1207,13 +1252,7 @@ impl Connection {
         body: Option<Value>,
         request_id: Option<&str>,
     ) -> Result<local::Response, Failure> {
-        self.account_send_within(
-            method,
-            path,
-            body,
-            request_id,
-            std::time::Duration::from_secs(15),
-        )
+        self.account_send_within(method, path, body, request_id, ACCOUNT_WAIT)
     }
 
     fn account_send_within(
@@ -1290,6 +1329,25 @@ fn refusal(response: &local::Response) -> Result<(), Failure> {
             })))
         }
         _ => Err(successful(response).unwrap_err().into()),
+    }
+}
+
+fn decode_account_frame(kind: &[u8], data: &[u8]) -> Option<Option<AccountEvent>> {
+    match kind {
+        b"hello" | b"resync" => Some(None),
+        b"account.changed" => Some(serde_json::from_slice(data).ok().map(AccountEvent::Changed)),
+        b"account.alert" => Some(serde_json::from_slice(data).ok().map(AccountEvent::Alert)),
+        b"account.strategy" => Some(
+            Saved::<AgentStrategy>::read(data)
+                .ok()
+                .map(AccountEvent::Strategy),
+        ),
+        b"account.cli_strategy" => Some(
+            serde_json::from_slice(data)
+                .ok()
+                .map(AccountEvent::CliStrategy),
+        ),
+        _ => None,
     }
 }
 
