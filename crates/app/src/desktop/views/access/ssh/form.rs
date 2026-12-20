@@ -1004,6 +1004,7 @@ mod tests {
                 let seq = pane.ssh.form.as_ref().unwrap().seq;
                 pane.send_ssh(seq, Action::Grant, cx);
                 pane.send_ssh(seq, Action::Grant, cx);
+                pane.fold = None;
             })
             .unwrap();
         wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
@@ -1014,6 +1015,9 @@ mod tests {
                 let form = pane.ssh.form.as_ref().unwrap();
                 assert!(matches!(form.step, Step::RetryRead(_)));
                 assert_eq!(form.field.read(cx).value(), text);
+                let notice = pane.notice.as_ref().unwrap();
+                assert!(notice.refused && notice.text.contains(text));
+                pane.fold = Some(agents::Fold::Docker);
                 pane.send_ssh(form.seq, Action::ReadAgain, cx);
             })
             .unwrap();
