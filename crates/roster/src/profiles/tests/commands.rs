@@ -200,23 +200,36 @@ fn missing_machine_labels_and_null_prefixes_keep_commands_readable() {
     request.as_object_mut().unwrap().remove("machine_name");
     request["commands"][0]["subcommand"] = Value::Null;
     let mut runs = fixture!("command-runs");
-    runs["items"][0].as_object_mut().unwrap().remove("machine_name");
+    runs["items"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("machine_name");
     let mut access: Value = serde_json::from_str(include_str!(
         "../access/fixtures/agent-access-commands.json"
-    )).unwrap();
+    ))
+    .unwrap();
     for item in access["execution_access"]["grants"].as_array_mut().unwrap() {
         let grant = item["grant"].as_object_mut().unwrap();
         grant.remove("machine_name");
         grant.remove("machine");
     }
-    let server = serve(listener, vec![(200, identity), (200, open), (200, runs), (200, access)]);
+    let server = serve(
+        listener,
+        vec![(200, identity), (200, open), (200, runs), (200, access)],
+    );
     let c = profile.connect().unwrap();
     let requests = c.command_requests().unwrap();
     let request = requests[0].as_ref().unwrap();
     assert!(request.commands[0].subcommand.is_empty());
-    let page = c.command_runs(RunFilter::Agent("deployer"), None, 6).unwrap();
+    let page = c
+        .command_runs(RunFilter::Agent("deployer"), None, 6)
+        .unwrap();
     assert_eq!(page.items[0].as_ref().unwrap().machine, request.machine);
     let grants = c.agent_access("deployer").unwrap().execution_access.grants;
-    assert!(grants.iter().all(|g| g.grant.is_command() && g.grant.readable()));
+    assert!(
+        grants
+            .iter()
+            .all(|g| g.grant.is_command() && g.grant.readable())
+    );
     server.join().unwrap();
 }
