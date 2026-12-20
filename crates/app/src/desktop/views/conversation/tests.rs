@@ -128,6 +128,46 @@ fn a_redelivery_settled_in_another_pane_is_not_repeated() {
 }
 
 #[test]
+fn a_refused_redelivery_keeps_the_request_another_pane_repeated() {
+    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
+    let key = (
+        super::super::seen::origin_key(connection.identity()),
+        Kind::Response,
+        "1".to_owned(),
+        1,
+    );
+    let refused = Redelivery::Note("Try again later.".into());
+    let lost = Redelivery::Unconfirmed {
+        request: "first".into(),
+        since: std::time::Instant::now(),
+        refusal: None,
+    };
+    let start = |joined| {
+        REDELIVERIES
+            .with_borrow_mut(|requests| requests.insert(key.clone(), ("first".into(), joined)));
+    };
+    let open = || REDELIVERIES.with_borrow(|requests| requests.contains_key(&key));
+
+    start(false);
+    settle_redelivery(&key, "first", false, &refused);
+    assert!(!open(), "nothing else was sent with it");
+
+    start(false);
+    start(true);
+    settle_redelivery(&key, "first", false, &refused);
+    assert!(open(), "the repeat has no answer yet");
+    settle_redelivery(&key, "first", true, &lost);
+    assert!(open());
+    settle_redelivery(
+        &key,
+        "first",
+        true,
+        &Redelivery::Queued(std::time::Instant::now()),
+    );
+    assert!(!open());
+}
+
+#[test]
 fn apply_older_and_settle_preserve_precedence_and_missing_notes() {
     let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
     let origin = connection.identity().clone();
@@ -1585,7 +1625,8 @@ mod view_tests {
                 c.stored.as_ref().unwrap().entry_key(42)
             })
             .unwrap();
-        REDELIVERIES.with_borrow_mut(|requests| requests.insert(key.clone(), unanswered.clone()));
+        REDELIVERIES
+            .with_borrow_mut(|requests| requests.insert(key.clone(), (unanswered.clone(), false)));
         let since = harness.core.requests().len();
         harness
             .window

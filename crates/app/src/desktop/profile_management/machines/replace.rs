@@ -49,7 +49,7 @@ pub(super) struct PendingReplace {
 }
 
 /// By profile: the executes still unanswered or uncertain, and the answers
-/// whose page closed first, kept for the next page of that profile.
+/// no open page could show, kept for the next page of that profile that can.
 #[derive(Default)]
 pub(super) struct UnansweredReplaces(
     pub(super) HashMap<String, PendingReplace>,
@@ -590,28 +590,35 @@ impl Section {
         cx.spawn(async move |this, cx| {
             let outcome = work.await;
             // Settled in app globals first. A page that closed during the
-            // request leaves its answer there for the profile's next page.
+            // request, or can't show the answer now, leaves it there until a
+            // page of the profile can.
             cx.update(|cx| {
                 apply_replace_global_settlement(cx, &profile_id, &pending, &outcome);
+                // One still unanswered shows its own card.
+                let unanswered = cx
+                    .try_global::<UnansweredReplaces>()
+                    .is_some_and(|replaces| replaces.0.contains_key(&profile_id));
+                let shown = this.update(cx, |section, cx| {
+                    section.replace.executing = false;
+                    cx.notify();
+                    unanswered || section.replace_availability() == Some(true)
+                });
                 match this.upgrade() {
-                    Some(section) => section.update(cx, |section, cx| {
-                        section.replace.executing = false;
+                    Some(section) if shown.unwrap_or(false) => section.update(cx, |section, cx| {
                         section.apply_replace_outcome(pending, outcome, true, cx);
                     }),
-                    None => mutate_replaces(cx, |replaces| {
-                        // One still unanswered shows its own card.
-                        if !replaces.0.contains_key(&profile_id) {
-                            replaces.1.insert(profile_id, (pending, outcome));
-                        }
+                    _ if !unanswered => mutate_replaces(cx, |replaces| {
+                        replaces.1.insert(profile_id, (pending, outcome));
                     }),
+                    _ => {}
                 }
             });
         })
         .detach();
     }
 
-    /// Take the answer to a replacement whose page closed first, once this
-    /// page can show it. What it asks for is shown; nothing is sent until the
+    /// Take the answer to a replacement that no page could show, once this
+    /// page can. What it asks for is shown; nothing is sent until the
     /// person acts.
     pub(super) fn take_undelivered_replace(&mut self, cx: &mut Context<Self>) {
         if self.replace_availability() != Some(true)

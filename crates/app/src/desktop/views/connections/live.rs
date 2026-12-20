@@ -142,19 +142,9 @@ impl Change {
                     .connections
                     .iter()
                     .any(|p| p.connection == m.connection && p.state == "connected");
-                if !connected || snapshot.summary.count(&m.connection.generation) == 0 {
-                    return false;
-                }
-                if snapshot.selection.as_ref() == Some(&Selection::Peer(m.connection.clone()))
-                    && let Some(history) = &snapshot.history
-                    && let Some(item) = history
-                        .items
-                        .iter()
-                        .find(|item| item.message_id == m.message_id)
-                {
-                    return item.state == "pending_review";
-                }
-                true
+                connected
+                    && snapshot.summary.count(&m.connection.generation) != 0
+                    && !snapshot.decided(m)
             }
             Self::Share(share, action) => {
                 let shown = Self::listed(snapshot, share);
@@ -432,6 +422,17 @@ impl Snapshot {
                     && keepable(item)
             })
         })
+    }
+
+    /// Whether the thread read here shows `message` as no longer waiting.
+    /// The count can't say so: it is older, and no one message's.
+    fn decided(&self, message: &api::Message) -> bool {
+        self.selection.as_ref() == Some(&Selection::Peer(message.connection.clone()))
+            && self.history.as_ref().is_some_and(|history| {
+                history.items.iter().any(|item| {
+                    item.message_id == message.message_id && item.state != "pending_review"
+                })
+            })
     }
 
     fn read(
@@ -1005,10 +1006,11 @@ impl Pane {
                                 !matches!(pending.action, Change::Review(_, DecisionKind::Revise(_)))
                                     && !pending.action.still_pending(&snapshot)
                             }) {
-                                // Its reply was lost, but the decision is made.
+                                // Its reply may be lost. The note goes only
+                                // once the thread shows the decision.
                                 if let Some(pending) = live.retry.take()
                                     && let Change::Review(message, _) = &pending.action
-                                    && connected(&message.connection.generation)
+                                    && snapshot.decided(message)
                                     && let Some((key, edit_gen)) = pending.dropped_note()
                                 {
                                     let profile_id = &live.connection.identity().profile_id;
@@ -2697,6 +2699,65 @@ mod tests {
                 harness.draw();
                 harness.finish();
             }
+        }
+
+        #[gpui::test]
+        fn an_older_count_never_drops_the_note_of_an_unsent_decision(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let msg_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c60";
+            let mut harness = open_connections(
+                "conn-pass-old-count",
+                move |core| {
+                    // Counted before the message came; its thread shows it.
+                    let mut overview = peer_overview();
+                    overview["pending_reviews"] = json!(0);
+                    overview["pending_share_reviews"] = json!(0);
+                    core.route("GET", "/api/peer-connections", FakeReply::ok(overview));
+                    core.route(
+                        "POST",
+                        &format!("/api/peer-connections/{GEN_ID}/messages/{msg_id}/review"),
+                        FakeReply::raw(503, ""),
+                    );
+                },
+                cx,
+            );
+            select_example_peer(&mut harness);
+            let profile_id = harness.core.profile_id().to_owned();
+            let message = harness.read(|pane, cx| {
+                let p = pane.connections.as_ref().unwrap().read(cx);
+                let history = p.live.snapshot.as_ref().unwrap().history.as_ref();
+                history.unwrap().items[0].clone()
+            });
+            assert_eq!(message.state, "pending_review");
+            let key = revise_key(&message);
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(Form::Revise(message.clone()), window, cx);
+                    p.input
+                        .update(cx, |f, cx| f.set_value("Say which version.", cx));
+                });
+            });
+            harness.draw();
+            assert!(drafts::get(&profile_id, &key).is_some());
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.cancel_form(window, cx);
+                    let pass = Change::Review(Box::new(message), DecisionKind::Pass);
+                    p.decide(pass, window, cx);
+                    assert!(p.live.sending);
+                    p.back_to_list(window, cx);
+                });
+            });
+            harness.wait_until(|pane, cx| {
+                let live = &pane.connections.as_ref().unwrap().read(cx).live;
+                !live.sending && !live.reading && live.retry.is_none()
+            });
+            assert!(drafts::get(&profile_id, &key).is_some());
+            harness.draw();
+            harness.finish();
         }
 
         #[gpui::test]

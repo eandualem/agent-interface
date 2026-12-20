@@ -1425,6 +1425,53 @@ fn a_replace_answer_outlives_the_page_that_asked(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
+fn a_replace_answer_waits_while_its_open_page_has_no_list(cx: &mut gpui::TestAppContext) {
+    let (server, _) = replace_home("replace-unlisted", REGISTRATION);
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::json(
+            409,
+            parse_json(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/error-replace-affected-agents-changed.json"
+            )),
+        ),
+    );
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    cx.run_until_parked();
+    section.update(cx, |s, cx| s.open_replace(cx));
+    cx.run_until_parked();
+    section.update(cx, |s, cx| {
+        s.select_replace_agent("builder".into(), cx);
+        s.select_replace_destination(DEST_MEMBER_ID.into(), cx);
+        s.run_replace_check(cx);
+    });
+    cx.run_until_parked();
+    section.update(cx, |s, cx| {
+        s.toggle_replace_overlap(cx);
+        s.execute_replace(cx);
+        // A refresh fails before the answer comes.
+        s.apply_machines_list(Err(agent_interface_roster::profiles::Error::Unavailable));
+        assert!(s.list_unavailable());
+    });
+    cx.run_until_parked();
+    section.read_with(cx, |s, cx| {
+        assert!(!s.replace.executing);
+        assert!(s.pending_replace(cx).is_none());
+        assert!(s.replace.changed_warning.is_none(), "nothing could show it");
+    });
+
+    let (reopened, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    cx.run_until_parked();
+    reopened.read_with(cx, |s, _| {
+        assert!(s.replace.open);
+        assert!(s.replace.changed_warning.is_some());
+    });
+}
+
+#[gpui::test]
 fn replace_asks_again_when_the_chosen_agent_was_registered_anew(cx: &mut gpui::TestAppContext) {
     let (server, _) = replace_home("replace-recreated", "fedcba0987654321fedcba0987654321");
     let (section, cx) =
