@@ -671,7 +671,7 @@ mod tests {
                 200,
                 serde_json::json!({
                     "results": [
-                        {"result": "accepted", "decision": sample_decision},
+                        {"result": "accepted", "decision": sample_decision.clone()},
                         {"result": "refused", "reason": "revised", "decision": null}
                     ]
                 }),
@@ -680,6 +680,11 @@ mod tests {
             reply(
                 200,
                 serde_json::json!({"results": [{"result": "accepted", "decision": null}]}),
+            ),
+            // Nor does another decision's acceptance settle this answer.
+            reply(
+                200,
+                serde_json::json!({"results": [{"result": "accepted", "decision": sample_decision}]}),
             ),
             // 3. 413 with no detail message -> Refused("These answers are too long...")
             reply(413, serde_json::json!({})),
@@ -753,6 +758,7 @@ mod tests {
 
         let one = [draft("d-1", None)];
         assert_eq!(submit(&conn, &one, "req-2"), Err(SubmitError::Unknown));
+        assert_eq!(submit(&conn, &one, "req-2b"), Err(SubmitError::Unknown));
         assert_eq!(
             submit(&conn, &one, "req-3"),
             Err(SubmitError::Refused(
@@ -766,8 +772,8 @@ mod tests {
         assert_eq!(submit(&conn, &one, "req-5"), Err(SubmitError::Unknown));
 
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 5);
-        for (idx, req_id) in ["req-1", "req-2", "req-3", "req-4", "req-5"]
+        assert_eq!(requests.len(), 6);
+        for (idx, req_id) in ["req-1", "req-2", "req-2b", "req-3", "req-4", "req-5"]
             .iter()
             .enumerate()
         {

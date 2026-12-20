@@ -438,10 +438,14 @@ fn a_confirmed_completion_outweighs_the_local_deadline(cx: &mut gpui::TestAppCon
         dialog.update(cx, |dialog, cx| {
             let waiting = sign_in("s8", "waiting", "paste_into_app", None);
             dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+            dialog.opened = Some("https://example.org/login".into());
             dialog.send_code("example".into(), cx);
+            assert!(dialog.opened.is_some());
         })
     });
     harness.wait_until(|_, cx| !dialog.read(cx).busy);
+    // Its sign-in page is let go with it.
+    assert!(harness.read(|_, cx| dialog.read(cx).opened.is_none()));
     harness.draw();
     assert!(harness.visual.debug_bounds("sign-in-close").is_some());
     harness.update(|_, _, cx| {

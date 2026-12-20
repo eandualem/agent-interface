@@ -2582,7 +2582,9 @@ mod tests {
         }
 
         #[gpui::test]
-        fn passing_or_declining_sends_only_the_verdict(cx: &mut gpui::TestAppContext) {
+        fn passing_or_declining_sends_only_the_verdict_and_drops_its_note(
+            cx: &mut gpui::TestAppContext,
+        ) {
             let actions = peer_actions();
             for (verdict, fixture) in [
                 (DecisionKind::Pass, "pass_outgoing"),
@@ -2619,10 +2621,26 @@ mod tests {
                         .clone()
                 });
 
+                let profile_id = harness.core.profile_id().to_owned();
+                let key = DraftKey::ConnectionRevise {
+                    generation: pending_msg.connection.generation.clone(),
+                    message_id: pending_msg.message_id.clone(),
+                };
                 let since = harness.core.requests().len();
                 harness.update(|pane, window, cx| {
                     let conn = pane.connections.clone().unwrap();
                     conn.update(cx, |p, cx| {
+                        p.show_form(Form::Revise(pending_msg.clone()), window, cx);
+                        p.input
+                            .update(cx, |f, cx| f.set_value("Say which version.", cx));
+                    });
+                });
+                harness.draw();
+                assert!(drafts::get(&profile_id, &key).is_some());
+                harness.update(|pane, window, cx| {
+                    let conn = pane.connections.clone().unwrap();
+                    conn.update(cx, |p, cx| {
+                        p.cancel_form(window, cx);
                         p.decide(Change::Review(Box::new(pending_msg), verdict), window, cx);
                     });
                 });
@@ -2633,6 +2651,7 @@ mod tests {
                     let c = pane.connections.as_ref().unwrap().read(cx);
                     !c.live.sending && c.live.notice.is_none() && c.live.retry.is_none()
                 });
+                assert!(drafts::get(&profile_id, &key).is_none());
                 harness.draw();
                 harness.finish();
             }

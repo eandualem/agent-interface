@@ -4171,7 +4171,28 @@ fn an_alert_shows_its_account_on_its_machine(cx: &mut gpui::TestAppContext) {
             (devbox, Some("b"))
         );
     });
+    // Choosing the account shown ends the wait for one not read yet.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.show_account(devbox.into(), "not-read".into(), cx);
+            assert!(pane.showing.is_some());
+            pane.select("b".into(), cx);
+            assert!(pane.showing.is_none());
+        })
+    });
     harness.finish();
+}
+
+/// Strategies with no conditions to change, or no longer written, take no
+/// timing edit.
+#[test]
+fn a_timing_edit_never_writes_back_a_retired_strategy() {
+    use super::{Plan, Strategy, Trigger, apply_plan_edit};
+    for strategy in [Strategy::NotifyOnly, Strategy::StopAndWait] {
+        for edit in [Plan::Grace(60), Plan::Exhausted(true)] {
+            assert!(apply_plan_edit(&strategy, Trigger::default(), 300, edit).is_none());
+        }
+    }
 }
 
 /// From an agent's pane, Usage opens on the account, on its own machine,

@@ -1122,4 +1122,34 @@ mod tests {
         );
         close_window(&mut visual, window);
     }
+
+    #[gpui::test]
+    fn a_grant_reply_overtaken_by_a_list_read_still_confirms_the_sign_in(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let core = FakeCore::start("ssh-overtaken");
+        let (window, mut visual) = open(cx, &core);
+        window
+            .update(&mut visual, |pane, _, cx| {
+                let mut reviewed = review(KNOWN);
+                reviewed.selected = Some(0);
+                let request = reviewed
+                    .request("deploy@server.example.com", MACHINE, false)
+                    .unwrap();
+                let record: AgentAccess = serde_json::from_str(ACCESS).unwrap();
+                let seq = pane.ssh.form.as_ref().unwrap().seq;
+                let started = pane.next_fetch_seq();
+                // The list read began later and landed first.
+                let later = pane.next_fetch_seq();
+                let model = pane.model.as_mut().unwrap();
+                let mut listed = model.overview.clone();
+                listed.agents[0].access.revision = record.revision;
+                let _ = model.read_overview_seq(listed, later);
+                let record = Outcome::Record(Box::new(record));
+                pane.settle_ssh("deployer", seq, started, request, record, cx);
+                assert!(pane.ssh.form.is_none() && pane.notice.is_none());
+            })
+            .unwrap();
+        close_window(&mut visual, window);
+    }
 }

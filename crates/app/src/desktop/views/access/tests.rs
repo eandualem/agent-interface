@@ -2511,6 +2511,49 @@ fn a_record_overtaken_by_a_list_read_is_read_again(cx: &mut gpui::TestAppContext
     h.finish();
 }
 
+/// The list is not polled while an agent's record is still being read, and a
+/// record whose read failed is read again after the next list.
+#[gpui::test]
+fn a_slow_record_holds_the_poll_and_a_failed_one_is_read_again(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "record-slow", r#"{"items":[]}"#);
+    let idle = |pane: &Pane| !pane.reading && pane.records_reading.is_empty();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| idle(pane));
+    for held in [true, false] {
+        h.window
+            .update(&mut h.visual, |pane, _, _| {
+                if held {
+                    pane.records_reading.insert("worker".into());
+                } else {
+                    pane.records_reading.clear();
+                }
+            })
+            .unwrap();
+        let before = h.window.read_with(&h.visual, |p, _| p.fetch_seq).unwrap();
+        h.visual.executor().advance_clock(super::EVERY);
+        h.visual.run_until_parked();
+        let after = h.window.read_with(&h.visual, |p, _| p.fetch_seq).unwrap();
+        assert_eq!(after == before, held);
+    }
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| idle(pane));
+
+    let path = "/api/agents/worker/access";
+    h.core.enqueue("GET", path, FakeReply::raw(500, ""));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.read_record("worker".into(), cx)
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        idle(pane) && pane.record_retry.is_some()
+    });
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(&h.core, &mut h.visual, cursor, "GET", path, TEST_TIMEOUT);
+    h.finish();
+}
+
 #[test]
 fn a_docker_grant_says_what_core_says_of_it_before_its_risk() {
     let entry = |detail: Value| -> agent_interface_roster::profiles::access::GrantEntry {
