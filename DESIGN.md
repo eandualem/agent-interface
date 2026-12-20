@@ -116,7 +116,7 @@ extending an existing component to drawing a similar one in a view.
   item once the frame is `quick_split` wide, the first item open; narrower,
   list and reader take turns. Plans groups the agents by what they need, one
   row each, and opens an agent in its place. Interactions is three
-  columns (below). These views open nowhere else: a link chosen in one opens
+  columns (below). Reviews opens one in place of its list (below). These views open nowhere else: a link chosen in one opens
   an answer in Responses and a plan item in Plans, each a quick view, and a
   document or sheet in a pane; Decide always opens Decisions. A view switched
   off in Settings closes if it was opened from the row, and stays open if a
@@ -331,6 +331,22 @@ reader composition are separate modules under `desktop/views/interactions/`.
 No view-specific colours or new font families are added. Native accessibility
 exposes rows as named buttons with selected state, the rail as an image description,
 and the window, direction and recipient controls as radio groups.
+
+## Independent reviews
+
+Reviews opens from the status row as a quick view, and only there. The list is
+one `group_card` of two-line rows: the repository, the outcome and its age, then
+the commits, who asked and the reviewer in `muted`. A review opens in place of
+the list, with a way back and, while it has not ended, **Stop**, whose confirm
+takes its place.
+
+The outcome is a tag (`tag_with`) and always in words. `Tone::Done` is kept for
+a review that completed and approves. `Attention` marks one that asks for
+changes, failed, was lost, has no verdict, or has a state or verdict this version
+does not know. Running is `Tag`, queued `Quiet` and stopped `Plain`. A finding is
+an `info_card` with its severity as a tag, its title, its place in mono and its
+body. Loading, error, empty and possibly out of date read differently, and an
+empty list of findings says "None recorded.", never that the change is clean.
 
 ## Opening scene
 
