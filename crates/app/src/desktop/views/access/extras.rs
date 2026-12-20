@@ -137,21 +137,9 @@ pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> (String, Summar
 }
 
 impl Pane {
-    /// Whether the agent's own record, which says what its CLI brings along,
-    /// is being read and none of it is known yet. After a read that failed
-    /// it stays not known until one succeeds, however often it is retried.
-    pub(super) fn reading_extras(&self, agent: &Agent) -> bool {
-        agent.access.extras.is_empty()
-            && self.records_reading.contains(&agent.name)
-            && !self
-                .record_retry
-                .as_ref()
-                .is_some_and(|(name, reg)| agent.name == *name && agent.registration_id == *reg)
-    }
-
     /// The CLI's extras, each with a switch that holds the saved choice. One
     /// that is not known has none.
-    pub(super) fn extras(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
+    pub(super) fn extras(&self, agent: &Agent, reading: bool, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let access = &agent.access;
         let refreshing = self.restart.is_refreshing(agent);
@@ -183,9 +171,7 @@ impl Pane {
                     };
                     switch.into_any_element()
                 }
-                None if self.reading_extras(agent) => {
-                    badge(extra, "Reading…", Tone::Quiet).into_any_element()
-                }
+                None if reading => badge(extra, "Reading…", Tone::Quiet).into_any_element(),
                 None => badge(extra, "Not known", Tone::Quiet).into_any_element(),
             };
             let lines: Vec<String> = state

@@ -41,12 +41,19 @@ pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> (String, Summar
 }
 
 impl Pane {
-    pub(super) fn development_access(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
+    pub(super) fn development_access(
+        &self,
+        agent: &Agent,
+        reading: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let access = &agent.access;
         let Some(state) = &access.development_access else {
-            return fold_card().child(super::fold_note(
-                "Development access is unknown. Reopen this row to check again.",
-            ));
+            return fold_card().child(super::fold_note(if reading {
+                "Reading…"
+            } else {
+                "Development access is unknown. Reopen this row to check again."
+            }));
         };
         let (t, c) = (tokens(), colors());
         let on = state.enabled;

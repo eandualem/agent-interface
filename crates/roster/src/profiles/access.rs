@@ -953,10 +953,8 @@ pub struct DevelopmentAccess {
     /// Reason for unavailability or a platform limit.
     pub note: Option<String>,
     /// Tool folders the next start would open for reading and running.
-    #[serde(default)]
     pub read_only: Vec<String>,
     /// Only the writable folders this setting would add.
-    #[serde(default)]
     pub writable: Vec<String>,
 }
 

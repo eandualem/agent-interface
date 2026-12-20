@@ -172,10 +172,15 @@ fn only_the_selected_agents_detail_supplies_the_folders_and_switch(cx: &mut gpui
     h.read_worker();
     assert!(!h.drawn(SWITCH));
     assert_eq!(h.lines("/tools"), 0);
+    record["development_access"]
+        .as_object_mut()
+        .unwrap()
+        .remove("writable");
+    let missing_writable = record.clone();
     record.as_object_mut().unwrap().remove("development_access");
     let missing = record.clone();
     record["development_access"] = json!({"enabled": true});
-    for detail in [missing, record] {
+    for detail in [missing_writable, missing, record] {
         h.core.route("GET", RECORD, FakeReply::ok(&detail));
         h.read_worker();
         assert!(h.drawn(ROW));

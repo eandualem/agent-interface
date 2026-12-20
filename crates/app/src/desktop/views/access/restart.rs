@@ -779,14 +779,7 @@ impl Pane {
         });
         for label in changes
             .iter()
-            .map(|change| match change {
-                PendingChange::DevelopmentAccess
-                    if !self.connection.development_access_listed() =>
-                {
-                    "Pending change: development_access".into()
-                }
-                _ => pending_change_label(change, access),
-            })
+            .map(|change| pending_change_label(change, access))
             .chain(revoked)
         {
             list = list.child(

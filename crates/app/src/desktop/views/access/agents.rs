@@ -463,6 +463,12 @@ impl Pane {
         .children(model::agent_machine_label(agent).map(ui::machine_chip));
         let open = self.fold;
         let stacked = self.stacked();
+        // A failed read leaves missing settings unknown even during a retry.
+        let first_read = self.records_reading.contains(&agent.name)
+            && !self
+                .record_retry
+                .as_ref()
+                .is_some_and(|(name, reg)| agent.name == *name && agent.registration_id == *reg);
         let mut folds = div().flex().flex_shrink_0().flex_col();
         for fold in Fold::ALL {
             if (fold == Fold::Extras && !self.connection.runtime_extras_listed())
@@ -474,7 +480,13 @@ impl Pane {
             let Some((mut summary, tone)) = fold_summary(fold, agent, model, refreshing) else {
                 continue;
             };
-            if fold == Fold::Extras && self.reading_extras(agent) {
+            let reading = first_read
+                && match fold {
+                    Fold::Extras => agent.access.extras.is_empty(),
+                    Fold::Development => agent.access.development_access.is_none(),
+                    _ => false,
+                };
+            if reading {
                 summary = "Reading…".into();
             }
             let is_open = open == Some(fold);
@@ -485,8 +497,8 @@ impl Pane {
                 Fold::Browsers => self.browsers_section(agent, model, cx),
                 Fold::Docker => self.docker(agent, cx).child(self.ssh_section(agent, cx)),
                 Fold::Commands => self.approved_commands(agent, cx),
-                Fold::Development => self.development_access(agent, cx),
-                Fold::Extras => self.extras(agent, cx),
+                Fold::Development => self.development_access(agent, reading, cx),
+                Fold::Extras => self.extras(agent, reading, cx),
                 Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
                 Fold::Manages => div()
                     .flex()

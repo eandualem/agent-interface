@@ -283,7 +283,6 @@ fn each_limit_is_named_and_only_an_enforced_choice_says_the_session_lacks_them(
     assert!(h.drawn("access-extra-plugin_tools-Not verified"));
     assert_eq!(h.lines("• Hosted connectors will turn on"), 1);
     // Only the extras token was advertised, even though the fixture carries both.
-    assert_eq!(h.lines("• Pending change: development_access"), 1);
     assert!(!h.drawn("access-fold-Development access"));
 
     // Stopped, with two that this CLI does not have.
