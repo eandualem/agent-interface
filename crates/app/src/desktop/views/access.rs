@@ -1280,8 +1280,14 @@ impl Pane {
                 n == &agent.name && agent.registration_id.as_deref() == Some(reg.as_str())
             });
             let pending_rev = model.has_pending_revocation(agent);
+            let refresh_ssh = self.shown == Shown::Agents
+                && self.bulk.is_none()
+                && self.fold == Some(agents::Fold::Docker)
+                && (agent.access.ssh_last_refusal.is_some()
+                    || model::grants(agent).iter().any(|g| matches!(g.grant, Grant::SshDestination(_))));
             if !mismatch_held
-                && (self.restart.is_refreshing(agent)
+                && (refresh_ssh
+                    || self.restart.is_refreshing(agent)
                     || restart::needs_detail_refresh(agent, pending_rev)
                     || before_live_mode.is_some_and(|prev| prev != agent.access.live_mode))
                 && !to_read.contains(&agent.name)

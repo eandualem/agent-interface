@@ -1,5 +1,5 @@
 //! The input, the reviewed server and the result of one explicit submission.
-use super::super::{AgentAccess, Connection, NameEvent, NameField, Shown, inline_error};
+use super::super::{AgentAccess, Connection, NameEvent, NameField, Notice, Shown, inline_error};
 use super::*;
 use crate::desktop::views::connections::hinted;
 use agent_interface_roster::profiles::{
@@ -446,7 +446,7 @@ impl Pane {
                     .and_then(|m| m.agent(&target.agent))
                     .and_then(Target::of);
                 if current.as_ref() == Some(&target) {
-                    pane.settle_ssh(seq, started, request, outcome, cx);
+                    pane.settle_ssh(&target.agent, seq, started, request, outcome, cx);
                     pane.sync_restart_selected();
                 }
                 pane.read(cx);
@@ -459,6 +459,7 @@ impl Pane {
 
     fn settle_ssh(
         &mut self,
+        agent: &str,
         seq: u64,
         started: u64,
         request: Request,
@@ -468,43 +469,51 @@ impl Pane {
         let Some(model) = self.model.as_mut() else {
             return;
         };
-        let Some(form) = self.ssh.form.as_mut().filter(|form| form.seq == seq) else {
-            return;
-        };
-        let agent = &form.target.agent;
-        form.seq = started;
-        form.field.update(cx, |field, _| field.set_read_only(false));
-        match outcome {
+        let mut form = self.ssh.form.as_mut().filter(|form| form.seq == seq);
+        let explanation = match outcome {
             Outcome::Record(record) => {
                 model.apply_for_seq(agent, Some(*record), started);
-                if model
-                    .agent(agent)
-                    .is_some_and(|a| recorded(&a.access, &request))
-                {
-                    self.ssh.form = None;
-                } else {
-                    form.step = Step::Editing;
-                    form.error = Some(format!(
-                        "The sign-in isn't in {}'s access yet. It couldn't be confirmed. Check again before adding it.",
-                        token(agent)
-                    ));
+                if model.agent(agent).is_some_and(|a| recorded(&a.access, &request)) {
+                    if form.is_some() {
+                        self.ssh.form = None;
+                    }
+                    return;
                 }
+                if let Some(form) = &mut form {
+                    form.step = Step::Editing;
+                }
+                format!("The sign-in isn't in {}'s access yet. It couldn't be confirmed. Check again before adding it.", token(agent))
             }
             Outcome::Unconfirmed => {
                 model.apply_for_seq(agent, None, started);
-                form.field.update(cx, |field, _| field.set_read_only(true));
-                form.step = Step::RetryRead(Box::new(request));
-                form.error =
-                    Some("Couldn't confirm the sign-in. Read access again to check.".into());
+                if let Some(form) = &mut form {
+                    form.step = Step::RetryRead(Box::new(request.clone()));
+                }
+                "Couldn't confirm the sign-in. Read access again to check.".into()
             }
             Outcome::Refused(failure) => {
-                form.step.refuse(&failure);
-                form.error = Some(message(&failure));
+                if let Some(form) = &mut form {
+                    form.step.refuse(&failure);
+                }
+                message(&failure)
             }
-            Outcome::Reload(message, keys) => {
-                form.step.reload_keys(keys);
-                form.error = Some(message);
+            Outcome::Reload(text, keys) => {
+                if let Some(form) = &mut form {
+                    form.step.reload_keys(keys);
+                }
+                text
             }
+        };
+        if let Some(form) = form {
+            form.seq = started;
+            form.error = Some(explanation);
+            let locked = matches!(form.step, Step::RetryRead(_));
+            form.field.update(cx, |field, _| field.set_read_only(locked));
+        } else {
+            self.notice = Some(Notice {
+                text: format!("{} · {} · {explanation}", token(agent), address(&request.grant.server)),
+                refused: true,
+            });
         }
     }
 

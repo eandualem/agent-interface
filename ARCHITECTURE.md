@@ -841,7 +841,11 @@ for the selected agent after a resync. Separately, while visible, the pane
 polls every three seconds for the agents/swarms overview and browsers (plus the
 selected browser's detail when the Browsers tab is open). It refreshes
 the selected record for missing consequences, uncertain grant or launch
-status, pending changes and revocations. Switching mode first reads
+status, pending changes and revocations. While **Docker and SSH** is open
+with an SSH grant or a recent refusal, the same poll refreshes the agent's
+detail. A refusal can change without a revision increase. An overview that
+omits it preserves the last report for that registration until a detail or
+change reply clears it. Switching mode first reads
 its preflight, and choosing a role first reads that role's defaults. Access-record
 writes return the agent's record, which the pane applies unless the one it
 shows has a newer revision; at the same revision, a record without sentences

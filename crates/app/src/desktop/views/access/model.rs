@@ -280,6 +280,11 @@ fn merge_overview(
 ) -> (bool, bool) {
     let stale =
         record.revision < shown.revision || (record.revision == shown.revision && !newer_or_equal);
+    // Refusals can change without a revision bump. Only a detail or change
+    // reply can clear one for this registration.
+    if !stale && record.ssh_last_refusal.is_none() {
+        record.ssh_last_refusal = shown.ssh_last_refusal.take();
+    }
     if !record.complete() {
         if stale {
             shown.mark_incomplete();
@@ -1180,6 +1185,31 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ssh_refusal_survives_overviews_until_the_detail_clears_it() {
+        let detail: AgentAccess = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/access/fixtures/agent-access-ssh.json"
+        )).unwrap();
+        let mut model = Model::default();
+        model.overview.agents.push(Agent {
+            name: detail.name.clone(),
+            ..Default::default()
+        });
+        assert!(model.apply_access(detail.clone()));
+        for revision in [detail.revision, detail.revision + 1] {
+            let mut overview = model.overview.clone();
+            let record = &mut overview.agents[0].access;
+            record.revision = revision;
+            record.ssh_last_refusal = None;
+            model.read_overview(overview);
+            assert!(model.overview.agents[0].access.ssh_last_refusal.is_some());
+        }
+        let mut cleared = model.overview.agents[0].access.clone();
+        cleared.ssh_last_refusal = None;
+        assert!(model.apply_access(cleared));
+        assert!(model.overview.agents[0].access.ssh_last_refusal.is_none());
+    }
+
     use super::*;
     use agent_interface_roster::{
         Swarm,
