@@ -78,9 +78,13 @@ fn the_overview_lists_registered_agents_with_their_place_access_and_swarms() {
         (Some(Role::Main), None)
     );
     assert!(reviewer.access.execution_access.grants.is_empty());
-    assert_eq!(overview.swarms[0].name, "app-squad");
+    assert_eq!(overview.swarms.len(), 1);
+    assert_eq!(overview.swarms[0].name, "research");
     assert_eq!(overview.swarms[0].initiator, "builder");
-    assert_eq!(overview.swarms[0].members.len(), 3);
+    assert_eq!(
+        overview.swarms[0].members,
+        ["research-coordinator", "research-coder"]
+    );
     // Every role Core places an agent in, as its placing reply says it.
     let placed = [
         (

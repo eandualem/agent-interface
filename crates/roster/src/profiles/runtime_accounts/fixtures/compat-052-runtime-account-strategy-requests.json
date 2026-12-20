@@ -22,7 +22,6 @@
       "agent": "builder",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
-      "origin": "agent",
       "strategy": {
         "kind": "switch_cli",
         "runtime": "claude",
@@ -71,7 +70,7 @@
     "status": 200,
     "request": {
       "strategy": {
-        "kind": "notify_only"
+        "kind": "stop_and_wait"
       },
       "expected_revision": 4
     },
@@ -80,9 +79,8 @@
       "agent": "guide",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
-      "origin": "agent",
       "strategy": {
-        "kind": "notify_only"
+        "kind": "stop_and_wait"
       },
       "trigger": {
         "used_pct": null,
@@ -124,7 +122,6 @@
       "agent": "builder",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
-      "origin": "default",
       "strategy": {
         "kind": "notify_only"
       },
@@ -165,7 +162,7 @@
     "status": 409,
     "request": {
       "strategy": {
-        "kind": "notify_only"
+        "kind": "stop_and_wait"
       },
       "expected_revision": 3
     },
@@ -179,7 +176,6 @@
           "agent": "builder",
           "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
           "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
-          "origin": "default",
           "strategy": {
             "kind": "notify_only"
           },
@@ -222,7 +218,7 @@
     "status": 422,
     "request": {
       "strategy": {
-        "kind": "notify_only"
+        "kind": "stop_and_wait"
       },
       "grace_seconds": 901,
       "expected_revision": 6
@@ -244,7 +240,7 @@
     "status": 422,
     "request": {
       "strategy": {
-        "kind": "notify_only"
+        "kind": "stop_and_wait"
       },
       "trigger": {
         "used_pct": 0
@@ -268,7 +264,7 @@
     "status": 409,
     "request": {
       "strategy": {
-        "kind": "notify_only"
+        "kind": "stop_and_wait"
       },
       "expected_revision": 6
     },

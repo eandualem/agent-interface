@@ -1599,6 +1599,21 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn the_team_lists_the_active_swarms_issue_and_members() {
+        let team = super::Team::decode(
+            br#"{"items":[]}"#,
+            include_bytes!("profiles/access/fixtures/swarms.json"),
+        )
+        .unwrap();
+        assert_eq!(team.swarms.len(), 1);
+        let swarm = &team.swarms[0];
+        assert_eq!(swarm.name, "research");
+        assert_eq!(swarm.repo, "example/app");
+        assert_eq!(swarm.issue, Some(42));
+        assert_eq!(swarm.members, ["research-coder", "research-coordinator"]);
+    }
+
     /// A swarm with neither an issue nor a GitHub remote has a `null`
     /// repository, and is still listed.
     #[test]

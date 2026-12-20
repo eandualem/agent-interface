@@ -18,7 +18,8 @@
       "state": "offline",
       "joined_at": "2026-11-10T12:01:30Z",
       "last_seen": "2026-11-10T13:40:12Z",
-      "version": null
+      "version": null,
+      "membership_generation": "019a7e1f4c207b118a203c40d5e6f701"
     }
   ]
 }
