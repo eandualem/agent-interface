@@ -1280,7 +1280,7 @@ so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **and N
 more**. Choose an agent to see its access as one row per kind: **Runs**,
 **GitHub**, **Folders and files**, **Browsers**, **Docker and SSH**, **Approved commands**,
-**Other** (only when it holds grants this version can't change),
+**CLI extras** (only when your Agent Interface Core reports them), **Other** (only when it holds grants this version can't change),
 **Manages** and **Role**, each saying
 what it holds in one line. Click a row to open its controls in place, closing
 the one open before. Role and **Answers to**
@@ -1293,7 +1293,7 @@ than assuming the local host.
 first shows what an agent of that role manages and the capabilities it starts
 with; **Make it ROLE** confirms it.
 
-The rows from **Runs** through **Approved commands** show the agent's own access.
+The rows from **Runs** through **CLI extras** show the agent's own access.
 
 - **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
@@ -1330,6 +1330,9 @@ The rows from **Runs** through **Approved commands** show the agent's own access
   grant by switching it off. You can grant command access only by
   [answering a request](#answer-a-command-request). Bulk edits leave these
   grants alone.
+- **CLI extras** are things an agent's CLI brings along by itself: **Hosted
+  connectors**, **Account-synced skills**, **Built-in skills** and **Plugin
+  tools**. See [Allow or limit CLI extras](#allow-or-limit-cli-extras).
 
 Under **Approved commands**, **Recent runs** shows the newest runs first.
 Choose **Show older** to read further back. An exit code of zero means success.
@@ -1366,7 +1369,7 @@ can end open connections. The card names each affected server. If Core
 cannot confirm the outcome, the pane shows **Revocation not confirmed yet**.
 
 When saved changes need a restart on a running agent (such as execution mode,
-**Skip prompts**, account selection, or launch-carried grants), **Access**
+**Skip prompts**, account selection, CLI extras, or launch-carried grants), **Access**
 lists all pending changes together above the agent's rows and offers three
 choices. **Apply on next restart** keeps the saved settings and sends no
 restart request. **Ask agent to restart** sends a message to the running agent
@@ -1429,6 +1432,41 @@ want to.
 whether to keep them on its sites, and **Save browser**. **Discard** signs out
 and deletes that Chrome, and a browser left signing in offers **Finish signing
 in** on its card later.
+
+### Allow or limit CLI extras
+
+An agent's CLI can bring things along by itself, beside what you grant:
+**Hosted connectors** (connectors that come with the CLI's account),
+**Account-synced skills**, **Built-in skills** and **Plugin tools**. In
+**Access → Agents**, choose the agent and open **CLI extras** to allow or
+switch off each of them.
+
+Each switch holds the saved choice. The line under it says what is known of the
+running session, which can differ: a choice reaches the agent when it next
+starts, and the row says **The saved choice applies at the next start** while
+one waits. Switching one changes only that one.
+
+How far a choice holds depends on the CLI and its version. A badge and a note
+from Agent Interface Core say so:
+
+- No badge: Core holds the CLI to the choice. Only then can the row say that
+  the running session does not have them.
+- **Partly supported**: the choice holds in part, and the note says which part
+  doesn't.
+- **Not supported**: this CLI version offers no way to hold it to the choice.
+- **Not verified**: Core has not confirmed that the choice holds for this CLI
+  version.
+
+With any of these badges, a switch that is off does not mean that the agent
+lacks them: the row says **Not confirmed** unless it knows that the running
+session has them. **This CLI has none of them** means that there is nothing to
+limit.
+
+The closed row names what is allowed, or **None allowed**, and adds a short
+warning when a limit applies or a change waits for the next start. When Core
+can't be read or doesn't say, it shows **Not known**, and what is not known has
+no switch. If Core reserves a change for the profile's owner, it refuses it and
+**Access** says so.
 
 ### Give an agent SSH access
 

@@ -780,13 +780,22 @@ folder grant's `entry` says whether it names a folder or one file, which is
 only ever read; a grant whose entry is unknown or missing, or a file to write,
 is shown and never sent. The adapter also
 sends the Access pane's changes on the same binding, each through its own
-route: a grant, a revocation by grant ID, a capability, the target scope,
+route: a grant, a revocation by grant ID, a capability, one of the CLI's
+extras (`PUT /api/agents/{name}/extras/{category}`), the target scope,
 confinement and its skip-prompts flag, placement, and a bulk edit of several
 agents (`POST /api/access/bulk`, answered per agent). The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Core's sentence for each capability, the mode's warning, and
 `restart_context` alongside nullable `live_unsandboxed_skip_prompts` and
 `skip_prompts_pending_until_restart` (`null` means unknown, never "no change").
+From a Core that lists `runtime_extras_v1` in `GET /api/profile`'s
+`capabilities`, it also carries `extras`: for hosted connectors, account-synced
+skills, built-in skills and plugin tools, the saved choice (`enabled`), what
+runs (`live`) and how far Core can hold the CLI to the choice (`control`, with
+its `note`). Each is read on its own, and one that is missing or unreadable is
+not known: it gets no switch. Only an `enforced` control with `live: false` in
+a launch known to run is shown as missing from the session. Without the token
+the pane shows no **CLI extras** row and sends nothing for it.
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
@@ -870,6 +879,16 @@ with an SSH grant or a recent refusal, the same poll refreshes the agent's
 detail. A refusal can change without a revision increase. An overview that
 omits it preserves the last report for that registration until a detail or
 change reply clears it, and so for SSH grants, which the overview never lists.
+With `runtime_extras_v1`, what runs of the CLI's extras changes without a
+revision increase too. The pane then also reads the selected agent's record on an
+`agent.access` event at the revision shown, when the overview changes its live
+mode, pending mode or machine, when its machine goes offline or comes back in
+the roster's machine list, when **CLI extras** is opened, and once after a change
+that left the record without them. An event during a read leads to one more read
+after it. The overview never carries the extras, so it never clears them; a
+failed read and choosing another agent do, until the next good read. A CLI
+upgraded while its agent is idle and its machine online sends no event until
+Core's next probe or launch; choosing the agent or opening the row reads it.
 Switching mode first reads
 its preflight, and choosing a role first reads that role's defaults. Access-record
 writes return the agent's record, which the pane applies unless the one it
@@ -881,7 +900,7 @@ merged as incomplete directly (retaining the max revision) and never written.
 For a single-agent record read (`GET /api/agents/{name}/access`), an unreadable
 success reply (`Error::Invalid`) or wrong-agent reply calls `apply_for` to mark
 that agent incomplete (read-only at its highest seen revision), while other
-read errors leave the shown record as it is. For access-record mutations and
+read errors leave the shown record as it is, apart from its CLI's extras. For access-record mutations and
 bulk edits (`record_for` targets, not role/place, GitHub identity or browser
 lifecycle writes), an unreadable success reply, wrong-agent reply, structured
 `outcome_unknown` or `internal` refusal, or an omitted bulk-edit result

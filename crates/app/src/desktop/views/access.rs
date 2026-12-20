@@ -3,18 +3,22 @@
 //! Core, and the pane shows what Core returns, a refusal and its
 //! reason included.
 use super::{NameEvent, NameField, colors, tokens, ui};
-use agent_interface_roster::profiles::{
-    Connection, Error,
-    access::{
-        Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
-        CleanupNotice, Entry, Failure, Grant, GrantStatus, Mode, Overview, Placed, Preflight,
-        Refusal, RepositoryAccess, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind,
+use agent_interface_roster::{
+    MachineState,
+    profiles::{
+        Connection, Error,
+        access::{
+            Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
+            CleanupNotice, Entry, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed,
+            Preflight, Refusal, RepositoryAccess, Revocation, RevocationStatus, Role, RoleDefaults,
+            ScopeKind,
+        },
+        browsers::{
+            self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
+            SignInTo, Site,
+        },
+        github_identity::{AgentGitHub, Mode as GitHubMode},
     },
-    browsers::{
-        self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
-        SignInTo, Site,
-    },
-    github_identity::{AgentGitHub, Mode as GitHubMode},
 };
 use futures::StreamExt as _;
 use gpui::{Context, Div, Entity, Render, Subscription, Task, Window, div, prelude::*, px};
@@ -29,6 +33,7 @@ mod agents;
 mod browsers;
 mod bulk;
 mod commands;
+mod extras;
 mod github;
 mod model;
 mod restart;
@@ -82,6 +87,17 @@ enum Menu {
     BulkCapability,
 }
 
+/// What the agents list says of the chosen agent's launch, which can change
+/// while its access revision stays the same.
+#[derive(Clone, Debug, PartialEq)]
+struct LaunchSigns {
+    agent: String,
+    live_mode: Option<Mode>,
+    /// Whether its mode waits for a restart, and its machine's ID, from a
+    /// Core whose records carry the CLI's extras.
+    extras: Option<(Option<bool>, Option<String>)>,
+}
+
 /// A thing being added to the chosen agent, with the access chosen for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Adding {
@@ -99,6 +115,8 @@ enum Change {
     Revoke(String, String),
     /// Turn one of an agent's management capabilities on or off.
     Capability(String, Capability, bool),
+    /// Allow an agent one of its CLI's extras, or not.
+    RuntimeExtra(String, Extra, bool),
     Mode(String, Mode),
     /// Whether an unsandboxed agent skips its CLI's permission prompts.
     SkipPrompts(String, bool),
@@ -219,9 +237,15 @@ pub(super) struct Pane {
     reading: bool,
     /// The agents whose own records are being read.
     records_reading: HashSet<String>,
+    /// Those of them to read once more when that read ends, as something
+    /// changed while it was under way.
+    records_again: HashSet<String>,
     /// Selected agent whose detail read failed, to retry on the next overview
     /// while it still has an unknown grant status.
     record_retry: Option<(String, Option<String>)>,
+    /// The chosen agent, its machine's ID and whether that machine was last
+    /// known to be online or offline.
+    machine_seen: Option<(String, String, MachineState)>,
     /// A read asked for while one was under way, made when it ends.
     again: bool,
     /// How many change replies have been applied, so a read that started
@@ -605,7 +629,9 @@ impl Pane {
             error: None,
             reading: false,
             records_reading: HashSet::new(),
+            records_again: HashSet::new(),
             record_retry: None,
+            machine_seen: None,
             again: false,
             writes: 0,
             fetch_seq: 0,
@@ -735,11 +761,7 @@ impl Pane {
         self.reading = true;
         let (writes, forgotten) = (self.writes, self.sites_forgotten);
         let started_seq = self.next_fetch_seq();
-        let before_live_mode = self
-            .selected
-            .as_deref()
-            .and_then(|name| self.model.as_ref()?.agent(name))
-            .map(|agent| agent.access.live_mode);
+        let before_signs = self.launch_signs();
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
         let requested_detail = shown.is_some();
@@ -815,9 +837,9 @@ impl Pane {
                             pane.error = None;
                             pane.keep_selection(cx);
                             pane.sync_restart_selected();
+                            pane.reread_restart_selected(None, cx);
                             pane.read_unread_record(cx);
                             pane.reread_unknown_selected(None, cx);
-                            pane.reread_restart_selected(None, cx);
                         }
                         Err(error) => {
                             changed |= replace(&mut pane.browsing.detail_fresh, false);
@@ -875,9 +897,10 @@ impl Pane {
                     if overview_ok {
                         pane.keep_selection(cx);
                         pane.sync_restart_selected();
+                        // First, as it repeats a read already under way.
+                        pane.reread_restart_selected(before_signs, cx);
                         pane.read_unread_record(cx);
                         pane.reread_unknown_selected(before_known, cx);
-                        pane.reread_restart_selected(before_live_mode, cx);
                         for name in verify_agents {
                             pane.read_record(name, cx);
                         }
@@ -1059,6 +1082,9 @@ impl Pane {
         if !self.records_reading.insert(name.clone()) {
             return;
         }
+        if self.visible.get() && self.extras_missing(&name) {
+            cx.notify();
+        }
         let connection = self.connection.clone();
         let asked = name.clone();
         let writes = self.writes;
@@ -1077,6 +1103,7 @@ impl Pane {
             let record = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.records_reading.remove(&name);
+                let again = pane.records_again.remove(&name);
                 // Read before a change settled, or for a registration the name
                 // no longer has: read again, while the name is listed.
                 let current = registration(pane, &name);
@@ -1124,6 +1151,7 @@ impl Pane {
                     }
                     return;
                 }
+                let again = again && current.is_some();
                 let answered = record.is_ok();
                 // A reply that can't be read leaves the agent shown and no
                 // longer written.
@@ -1162,7 +1190,11 @@ impl Pane {
                         }
                         model.apply_for_seq(&name, None, started_seq)
                     }
-                    (Err(_), _) => {
+                    (Err(_), model) => {
+                        // What runs may have changed since the last record.
+                        if let Some(model) = model {
+                            model.forget_extras(&name);
+                        }
                         if pane.selected.as_deref() == Some(name.as_str()) {
                             pane.record_retry = current.map(|reg| (name.clone(), reg));
                         }
@@ -1191,13 +1223,94 @@ impl Pane {
                         let pending_rev = model.has_pending_revocation(agent);
                         pane.restart.sync_with_agent(agent, pending_rev);
                     }
-                    if pane.visible.get() {
-                        cx.notify();
-                    }
+                }
+                if again {
+                    pane.read_record(name.clone(), cx);
+                }
+                if pane.visible.get() && (applied || pane.extras_missing(&name)) {
+                    cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// Read the agent `name`'s own record for a change just seen: again after
+    /// a read under way, which may have begun before the change.
+    fn read_record_again(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.records_reading.contains(&name) {
+            self.records_again.insert(name);
+        } else {
+            self.read_record(name, cx);
+        }
+    }
+
+    /// Whether the agent `name` is shown without its CLI's extras, from a
+    /// Core whose records carry them.
+    fn extras_missing(&self, name: &str) -> bool {
+        self.connection.runtime_extras_listed()
+            && self
+                .model
+                .as_ref()
+                .and_then(|model| model.agent(name))
+                .is_some_and(|agent| agent.access.extras.is_empty())
+    }
+
+    /// Read the chosen agent's own record once when a change left it without
+    /// its CLI's extras, as nothing else may ask for it.
+    fn read_missing_extras(&mut self, cx: &mut Context<Self>) {
+        if let Some(name) = self.selected.clone()
+            && self.extras_missing(&name)
+        {
+            self.read_record(name, cx);
+        }
+    }
+
+    fn launch_signs(&self) -> Option<LaunchSigns> {
+        let agent = self.model.as_ref()?.agent(self.selected.as_deref()?)?;
+        Some(LaunchSigns {
+            agent: agent.name.clone(),
+            live_mode: agent.access.live_mode,
+            extras: self.connection.runtime_extras_listed().then(|| {
+                (
+                    agent.access.mode_pending_until_restart,
+                    agent.machine.as_ref().map(|machine| machine.id.clone()),
+                )
+            }),
+        })
+    }
+
+    /// Whether the chosen agent's machine went offline or came back since it
+    /// was last known, which changes what its record can say of a running
+    /// session. A machine list that was not read, or that does not say, keeps
+    /// what was known.
+    fn machine_moved(&mut self) -> bool {
+        if !self.connection.runtime_extras_listed() {
+            return false;
+        }
+        let Some((agent, machine)) = self
+            .selected
+            .as_deref()
+            .and_then(|name| self.model.as_ref()?.agent(name))
+            .and_then(|agent| Some((agent.name.clone(), agent.machine.as_ref()?.id.clone())))
+        else {
+            return false;
+        };
+        let (machines, read) = self.agents.machines();
+        let Some(state) = machines
+            .iter()
+            .find(|listed| read && listed.id == machine)
+            .map(|listed| listed.state)
+            .filter(|state| *state != MachineState::Unknown)
+        else {
+            return false;
+        };
+        let moved = self
+            .machine_seen
+            .as_ref()
+            .is_some_and(|(a, m, seen)| *a == agent && *m == machine && *seen != state);
+        self.machine_seen = Some((agent, machine, state));
+        moved
     }
 
     /// Read the chosen agent's own record when the one shown came from the
@@ -1273,14 +1386,16 @@ impl Pane {
 
     /// Re-read the selected agent's access record when it has a pending
     /// revocation, pending restart changes, an unknown launch state, an
-    /// invalid restart context, or its `live_mode` changed on the overview
-    /// poll (so revocation clearing or launch transitions at the same revision
-    /// are picked up even when `GET /api/agents` omits `restart_context`).
-    fn reread_restart_selected(
-        &mut self,
-        before_live_mode: Option<Option<Mode>>,
-        cx: &mut Context<Self>,
-    ) {
+    /// invalid restart context, or the overview poll changed what it says of
+    /// its launch or its machine (so revocation clearing or launch transitions
+    /// at the same revision are picked up even when `GET /api/agents` omits
+    /// `restart_context`).
+    fn reread_restart_selected(&mut self, before: Option<LaunchSigns>, cx: &mut Context<Self>) {
+        let machine_moved = self.machine_moved();
+        let changed = machine_moved
+            || before
+                .zip(self.launch_signs())
+                .is_some_and(|(before, now)| before.agent == now.agent && before != now);
         let Some(model) = &self.model else {
             return;
         };
@@ -1295,6 +1410,7 @@ impl Pane {
             })
             .cloned()
             .collect();
+        let mut again = None;
         if let Some(agent) = self.selected.as_deref().and_then(|name| model.agent(name)) {
             let mismatch_held = self.reg_mismatch_reread.as_ref().is_some_and(|(n, reg)| {
                 n == &agent.name && agent.registration_id.as_deref() == Some(reg.as_str())
@@ -1308,12 +1424,17 @@ impl Pane {
             if !mismatch_held
                 && (refresh_ssh
                     || self.restart.is_refreshing(agent)
-                    || restart::needs_detail_refresh(agent, pending_rev)
-                    || before_live_mode.is_some_and(|prev| prev != agent.access.live_mode))
+                    || restart::needs_detail_refresh(agent, pending_rev))
                 && !to_read.contains(&agent.name)
             {
                 to_read.push(agent.name.clone());
             }
+            if !mismatch_held && changed {
+                again = Some(agent.name.clone());
+            }
+        }
+        if let Some(name) = again {
+            self.read_record_again(name, cx);
         }
         for name in to_read {
             self.read_record(name, cx);
@@ -1411,6 +1532,20 @@ impl Pane {
             self.restore_add_draft_for_agent(cx);
         }
         self.fold = self.draft_fold();
+        if self.connection.runtime_extras_listed()
+            && let Some(name) = self.selected.clone()
+        {
+            self.forget_extras(&name);
+            self.read_record(name, cx);
+        }
+    }
+
+    /// Drop what is known of the agent `name`'s CLI extras until its own
+    /// record is read.
+    fn forget_extras(&mut self, name: &str) {
+        if let Some(model) = self.model.as_mut() {
+            model.forget_extras(name);
+        }
     }
 
     /// The row of the chosen agent's kept form, when an add draft is open.
@@ -1455,6 +1590,7 @@ impl Pane {
             Change::Grant(name, _)
             | Change::Revoke(name, _)
             | Change::Capability(name, ..)
+            | Change::RuntimeExtra(name, ..)
             | Change::Mode(name, _)
             | Change::SkipPrompts(name, _)
             | Change::Scope(name, _)
@@ -1507,6 +1643,9 @@ impl Pane {
                 }),
                 Change::Capability(name, capability, enabled) => connection
                     .set_capability(&name, capability, enabled)
+                    .map(|access| Applied::Access(access, None)),
+                Change::RuntimeExtra(name, extra, enabled) => connection
+                    .set_runtime_extra(&name, extra, enabled)
                     .map(|access| Applied::Access(access, None)),
                 Change::Mode(name, mode) => connection
                     .set_mode(&name, mode)
@@ -1771,6 +1910,7 @@ impl Pane {
                         }
                         _ => {}
                     }
+                    pane.read_missing_extras(cx);
                     cx.notify();
                     return;
                 }
@@ -1940,6 +2080,7 @@ impl Pane {
                                 .and_then(|model| settle(model, other, started_seq));
                         }
                     }
+                    pane.read_missing_extras(cx);
                     pane.read(cx);
                     if pane.visible.get() {
                         cx.notify();
@@ -1951,6 +2092,7 @@ impl Pane {
                     .find(|list| key.starts_with(list.prefix()))
                 {
                     settle_browser_add(pane, list, result, started_seq);
+                    pane.read_missing_extras(cx);
                     pane.read(cx);
                     if pane.visible.get() {
                         cx.notify();
@@ -2146,6 +2288,7 @@ impl Pane {
                 {
                     pane.read_record(name, cx);
                 }
+                pane.read_missing_extras(cx);
                 pane.read(cx);
                 if pane.visible.get() {
                     cx.notify();
@@ -3017,16 +3160,23 @@ impl BrowserStream {
                                 }
                             }
                         }
-                        // Only a newer record is read; the poll keeps the
-                        // rest of the list.
+                        // Only a newer record is read, and the chosen agent's
+                        // at the same revision too, as what runs of its CLI's
+                        // extras changes without a new one; the poll keeps
+                        // the rest of the list.
                         served::Change::Access { agent, revision } => {
+                            let same = pane.connection.runtime_extras_listed()
+                                && pane.selected.as_deref() == Some(agent.as_str());
                             if pane
                                 .model
                                 .as_ref()
                                 .and_then(|model| model.agent(&agent))
-                                .is_some_and(|shown| shown.access.revision < revision)
+                                .is_some_and(|shown| {
+                                    shown.access.revision < revision
+                                        || (same && shown.access.revision == revision)
+                                })
                             {
-                                pane.read_record(agent, cx);
+                                pane.read_record_again(agent, cx);
                             }
                             return;
                         }
@@ -3036,7 +3186,7 @@ impl BrowserStream {
                         // record is read again with the list.
                         served::Change::Read => {
                             if let Some(name) = pane.selected.clone() {
-                                pane.read_record(name, cx);
+                                pane.read_record_again(name, cx);
                             }
                             // A browser deleted and made again under its ID
                             // meanwhile starts its sites revision over.

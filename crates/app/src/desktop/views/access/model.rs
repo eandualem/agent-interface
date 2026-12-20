@@ -285,6 +285,10 @@ fn merge_overview(
     if !stale && record.ssh_last_refusal.is_none() {
         record.ssh_last_refusal = shown.ssh_last_refusal.take();
     }
+    // The list never carries the CLI's extras, at any revision.
+    if !stale {
+        record.extras = std::mem::take(&mut shown.extras);
+    }
     // Nor does the list carry SSH grants, which only a detail or change reply
     // names. Either raises the revision, so the record is read again.
     let ssh = |entry: &GrantEntry| matches!(entry.grant, Grant::SshDestination(_));
@@ -556,6 +560,15 @@ pub(super) fn changed_parts(old: &AgentAccess, new: &AgentAccess) -> Vec<&'stati
         ),
         (old.target_scope != new.target_scope, "its scope"),
         (old.capabilities != new.capabilities, "its capabilities"),
+        // One that only one of the records holds is not known to differ.
+        (
+            old.extras.iter().any(|(extra, old)| {
+                new.extras
+                    .get(extra)
+                    .is_some_and(|new| new.enabled != old.enabled)
+            }),
+            "its CLI extras",
+        ),
     ]
     .into_iter()
     .filter_map(|(changed, part)| changed.then_some(part))
@@ -944,11 +957,20 @@ impl Model {
     pub fn mark_registration_mismatched(&mut self, name: &str, obsolete_reg: String, seq: u64) {
         if let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) {
             agent.access.restart_context = None;
+            agent.access.extras.clear();
             agent.access.mark_incomplete();
             let entry = self.applied_seq.entry(name.to_owned()).or_insert(0);
             *entry = (*entry).max(seq);
             self.mismatched_registrations
                 .insert(name.to_owned(), obsolete_reg);
+        }
+    }
+
+    /// Drop what is known of the agent `name`'s CLI extras, which only its
+    /// own record says: after a read of it failed, or before its first.
+    pub fn forget_extras(&mut self, name: &str) {
+        if let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) {
+            agent.access.extras.clear();
         }
     }
 
@@ -1067,6 +1089,7 @@ impl Model {
                     return false;
                 };
                 agent.access.mark_incomplete();
+                agent.access.extras.clear();
                 let entry = self.applied_seq.entry(target.to_owned()).or_insert(0);
                 *entry = (*entry).max(started_seq);
                 true
@@ -1261,6 +1284,50 @@ mod tests {
         let shown = &model.overview.agents[0].access;
         assert!(shown.ssh_last_refusal.is_none());
         assert!(shown.execution_access.grants.is_empty());
+    }
+
+    #[test]
+    fn a_list_read_keeps_the_extras_until_the_agent_is_registered_anew() {
+        let detail: AgentAccess = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/access/fixtures/agent-access-extras-controls.json"
+        ))
+        .unwrap();
+        let mut model = Model::default();
+        model.overview.agents.push(Agent {
+            name: detail.name.clone(),
+            registration_id: Some("first".into()),
+            ..Default::default()
+        });
+        assert!(model.apply_access(detail.clone()));
+        assert_eq!(detail.extras.len(), Extra::ALL.len());
+        let listed = |model: &Model, revision: u64, complete: bool| {
+            let mut overview = model.overview.clone();
+            let record = &mut overview.agents[0].access;
+            record.revision = revision;
+            record.extras.clear();
+            if !complete {
+                record.mark_incomplete();
+            }
+            overview
+        };
+        for (revision, complete) in [
+            (detail.revision, true),
+            (detail.revision + 1, true),
+            (detail.revision + 2, false),
+            // Older than the one shown.
+            (detail.revision, true),
+        ] {
+            let overview = listed(&model, revision, complete);
+            model.read_overview(overview);
+            assert_eq!(
+                model.overview.agents[0].access.extras, detail.extras,
+                "{revision} {complete}"
+            );
+        }
+        let mut anew = listed(&model, 1, true);
+        anew.agents[0].registration_id = Some("second".into());
+        model.read_overview(anew);
+        assert!(model.overview.agents[0].access.extras.is_empty());
     }
 
     use super::*;
