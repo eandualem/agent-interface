@@ -2,7 +2,7 @@
 //! Its state and work, its connections, the skills it loads and why each
 //! reaches it, what it receives at its next start, and its usage. Choosing a skill or policy reads it here; nothing opens elsewhere.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use agent_interface_model::AgentSection;
 use agent_interface_roster::{
@@ -62,7 +62,7 @@ pub(super) fn targets(pane: &ViewPane, agent: &Agent) -> Vec<Target> {
     match pane.section {
         AgentSection::Skills => loaded(&agent.skills)
             .map(|loadout| {
-                skill_rows(loadout, &agent.runtime)
+                skill_rows(loadout, &agent.name, &agent.runtime)
                     .into_iter()
                     .flat_map(|(_, rows)| rows)
                     .map(|row| Target::Skill(row.path.to_owned()))
@@ -105,7 +105,7 @@ fn page<'a>(pane: &'a ViewPane, agent: &'a Agent) -> Option<reader::Page<'a>> {
         }
         Target::Skill(folder) => {
             let loadout = loaded(&agent.skills)?;
-            let rows: Vec<_> = skill_rows(loadout, &agent.runtime)
+            let rows: Vec<_> = skill_rows(loadout, &agent.name, &agent.runtime)
                 .into_iter()
                 .flat_map(|(_, rows)| rows)
                 .collect();
@@ -169,6 +169,7 @@ struct SkillRow<'a> {
 /// the store, user-level, repository.
 fn skill_rows<'a>(
     loadout: &'a Loadout,
+    agent_name: &str,
     runtime: &str,
 ) -> Vec<((&'static str, String), Vec<SkillRow<'a>>)> {
     let store = loadout
@@ -179,7 +180,7 @@ fn skill_rows<'a>(
             description: &skill.description,
             error: skill.error.as_deref(),
             path: &skill.path,
-            why: Why::Store(None),
+            why: Why::Store(Reason::of(&skill.tags, agent_name, &loadout.tags)),
         })
         .collect();
     fn local<'a>(skills: &'a [LocalSkill], label: &str) -> Vec<SkillRow<'a>> {
@@ -252,7 +253,7 @@ pub(super) fn skills_section<V: 'static>(
         Some(Ok(loadout)) => loadout,
     };
     let c = colors();
-    let groups = skill_rows(loadout, &agent.runtime);
+    let groups = skill_rows(loadout, &agent.name, &agent.runtime);
     let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
     let summary = match &loadout.runtime_skills {
         RuntimePreview::Unsupported => format!(
@@ -266,11 +267,6 @@ pub(super) fn skills_section<V: 'static>(
         ),
     };
     let mut column = div().child(ui::group_note(summary));
-    let mut store_skills: HashMap<&str, &agent_interface_roster::views::Skill> =
-        HashMap::with_capacity(loadout.skills.len());
-    for skill in &loadout.skills {
-        store_skills.entry(skill.path.as_str()).or_insert(skill);
-    }
     let mut at = 0;
     for ((heading, note), group) in groups {
         let (title, note) = match heading {
@@ -295,15 +291,6 @@ pub(super) fn skills_section<V: 'static>(
         let mut card = ui::group_card();
         for (index, row) in group.into_iter().enumerate() {
             at += 1;
-            let why = match row.why {
-                Why::Store(_) => {
-                    let skill = store_skills.get(row.path).copied();
-                    Why::Store(
-                        skill.and_then(|skill| Reason::of(&skill.tags, &agent.name, &loadout.tags)),
-                    )
-                }
-                other => other,
-            };
             let target = Target::Skill(row.path.to_owned());
             card = card.child(
                 ui::group_row(
@@ -313,7 +300,7 @@ pub(super) fn skills_section<V: 'static>(
                     row.name.to_owned(),
                     match row.error {
                         Some(error) => div().text_color(c.attention_text).child(line(error)),
-                        None => div().child(self::why(&why)),
+                        None => div().child(self::why(&row.why)),
                     },
                 )
                 .on_click(cx.listener(move |host, _, _, cx| open(host, target.clone(), cx))),
@@ -1526,5 +1513,45 @@ mod tests {
             stop_notice(&Stopped::Ended(run(UNCONFIRMED))),
             "Review round 2, gpt-example had already ended."
         );
+    }
+
+    #[test]
+    fn skill_reader_rows_carry_store_match_reason_instead_of_generic_linked() {
+        use agent_interface_roster::views::Skill;
+
+        let loadout = Loadout {
+            tags: vec!["web".into()],
+            skills: vec![
+                Skill {
+                    name: "tagged".into(),
+                    path: "tagged".into(),
+                    tags: vec!["web".into()],
+                    ..Default::default()
+                },
+                Skill {
+                    name: "every".into(),
+                    path: "every".into(),
+                    tags: vec!["all".into()],
+                    ..Default::default()
+                },
+                Skill {
+                    name: "assigned".into(),
+                    path: "assigned".into(),
+                    tags: vec!["agent:worker".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let groups = skill_rows(&loadout, "worker", "claude");
+        let store_rows = &groups[0].1;
+        let label = |row: &SkillRow<'_>| match &row.why {
+            Why::Store(Some(reason)) => reason.label(),
+            Why::Store(None) => "linked".to_owned(),
+            Why::Plain(text) => text.clone(),
+        };
+        assert_eq!(label(&store_rows[0]), "tag web");
+        assert_eq!(label(&store_rows[1]), "all");
+        assert_eq!(label(&store_rows[2]), "direct");
     }
 }
