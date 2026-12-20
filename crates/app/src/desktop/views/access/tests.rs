@@ -2440,6 +2440,31 @@ fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestA
     h.finish();
 }
 
+#[gpui::test]
+fn a_record_overtaken_by_a_list_read_is_read_again(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "record-overtaken", r#"{"items":[]}"#);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            // As a list read leaves it: the record is there, its sentences not.
+            let mut listed = pane.model.as_ref().unwrap().overview.clone();
+            for agent in &mut listed.agents {
+                agent.access.consequences.clear();
+            }
+            pane.model.as_mut().unwrap().overview = listed.clone();
+            pane.read_record("worker".into(), cx);
+            // A list read that began after the record's lands before it.
+            let later = pane.next_fetch_seq();
+            let model = pane.model.as_mut().unwrap();
+            let _ = model.read_overview_seq(listed, later);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let agent = pane.model.as_ref().and_then(|model| model.agent("worker"));
+        agent.is_some_and(|agent| !agent.access.consequences.is_empty())
+    });
+    h.finish();
+}
+
 #[test]
 fn a_docker_grant_says_what_core_says_of_it_before_its_risk() {
     let entry = |detail: Value| -> agent_interface_roster::profiles::access::GrantEntry {

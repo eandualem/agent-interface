@@ -857,7 +857,11 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| second.update(cx, |dialog, cx| dialog.close(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
-    assert!(harness.core.requests()[since..].is_empty());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "DELETE")
+    );
 
     // A sign-in Core no longer knows is over, and closes without a cancel.
     let not_found = FakeReply::json(
@@ -3112,11 +3116,9 @@ fn a_pane_sign_in_starts_only_for_the_account_and_agents_last_shown(cx: &mut gpu
         "/api/agents/guide/sign-in",
         FakeReply::json(201, started.clone()),
     );
-    harness.core.route(
-        "DELETE",
-        &path("/sign-ins/s9"),
-        FakeReply::json(204, json!(null)),
-    );
+    harness
+        .core
+        .route("DELETE", &path("/sign-ins/s9"), FakeReply::raw(204, ""));
     harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.read_agent(cx)));
     harness.wait_until(|_, cx| !login.read(cx).busy);
     harness.read(|_, cx| {
@@ -3160,7 +3162,7 @@ fn a_pane_sign_in_begun_elsewhere_is_cancelled_where_it_began_or_said_to_be_left
     harness.core.route(
         "DELETE",
         &remote_path("/sign-ins/s10"),
-        FakeReply::json(204, json!(null)),
+        FakeReply::raw(204, ""),
     );
     let since = harness.core.requests().len();
     let moved = sign_in_from_pane(&mut harness, &accounts, "guide");

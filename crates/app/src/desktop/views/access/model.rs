@@ -1000,6 +1000,14 @@ impl Model {
         true
     }
 
+    /// Whether a read begun after `seq` has already been applied to the
+    /// agent `name`.
+    pub fn applied_after(&self, name: &str, seq: u64) -> bool {
+        self.applied_seq
+            .get(name)
+            .is_some_and(|applied| *applied > seq)
+    }
+
     /// Apply `record`, a reply for the agent `target`. With no record, or
     /// one under another name, the reply could not be read, so the record
     /// shown for `target` stays shown and is no longer written. False when

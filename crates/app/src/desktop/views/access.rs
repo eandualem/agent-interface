@@ -1116,6 +1116,7 @@ impl Pane {
                     }
                     return;
                 }
+                let answered = record.is_ok();
                 // A reply that can't be read leaves the agent shown and no
                 // longer written.
                 let applied = match (record, pane.model.as_mut()) {
@@ -1161,6 +1162,17 @@ impl Pane {
                     }
                     _ => false,
                 };
+                // A list read that began later landed first, without what only
+                // this record carries: read it again now, not at the next poll.
+                if answered
+                    && !applied
+                    && pane
+                        .model
+                        .as_ref()
+                        .is_some_and(|model| model.applied_after(&name, started_seq))
+                {
+                    pane.read_unread_record(cx);
+                }
                 if applied {
                     if let Some(model) = &pane.model
                         && let Some(agent) = model.agent(&name)
