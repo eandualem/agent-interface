@@ -1,0 +1,13 @@
+{
+  "name": "review-practice",
+  "has_default": false,
+  "built_in": false,
+  "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b70",
+  "status": "active",
+  "latest_revision_id": "13",
+  "scopes": [
+    "role:main",
+    "web"
+  ],
+  "scopes_built_in": false
+}
