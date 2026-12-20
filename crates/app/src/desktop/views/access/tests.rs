@@ -2760,6 +2760,67 @@ fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui:
     h.finish();
 }
 
+/// At the default window size the pane is 750 wide: a grant's path, its
+/// revoke mark, the add form and the scope all have to fit beside the list.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui::TestAppContext) {
+    let path = "/home/user/projects/example/research/data/archive";
+    let mut h = AccessHarness::open_with(cx, "access-narrow", r#"{"items":[]}"#, |agents| {
+        agents["items"][0]["execution_access"]["grants"][0]["grant"]["path"] = json!(path);
+    });
+    h.visual.simulate_resize(gpui::size(px(750.0), px(634.0)));
+    // The detail's padding is what a row may not reach into.
+    let edge = px(750.0 - tokens().space.s24);
+    let inside = |h: &mut AccessHarness, selector: &'static str, least: f32| {
+        let bounds = h.visual.debug_bounds(selector).expect(selector);
+        assert!(
+            bounds.right() <= edge && bounds.size.width >= px(least),
+            "{selector} is cut off: {bounds:?}"
+        );
+    };
+
+    for (fold, adding, remove, field, submit) in [
+        (
+            agents::Fold::Folders,
+            Adding::Folder(Access::Read),
+            "access-folder-5f2c9e0d1b7a4e38-/home/user/projects/example/research/data/archive-remove",
+            "access-add-folder-field",
+            "access-add-folder-submit",
+        ),
+        (
+            agents::Fold::GitHub,
+            Adding::Repository(RepositoryAccess::ReadIssues),
+            "access-repo-example/library-remove",
+            "access-add-repo-field",
+            "access-add-repo-submit",
+        ),
+    ] {
+        h.open_fold(fold);
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.start_add(adding, window, cx);
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        inside(&mut h, "access-grant-target", 100.0);
+        if fold == agents::Fold::Folders {
+            // The whole path shows, on more than one line.
+            let path = h.visual.debug_bounds("access-grant-target").unwrap();
+            assert!(
+                path.size.height > px(tokens().text.status.size * 2.0),
+                "{path:?}"
+            );
+        }
+        inside(&mut h, remove, 1.0);
+        inside(&mut h, field, 150.0);
+        inside(&mut h, submit, 1.0);
+    }
+    h.open_fold(agents::Fold::Manages);
+    inside(&mut h, "access-scope", 1.0);
+    h.finish();
+}
+
 #[gpui::test]
 fn copying_a_github_notice_takes_precedence_over_the_child_selection(
     cx: &mut gpui::TestAppContext,

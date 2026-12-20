@@ -1259,11 +1259,11 @@ impl Pane {
         let (name, grant) = (agent.name.clone(), entry.id.clone());
         let id = format!("{key}-remove");
         self.busy(
-            ui::icon_button(SharedString::from(id), "x").on_click(cx.listener(
-                move |pane, _, _, cx| {
+            ui::icon_button(SharedString::from(id.clone()), "x")
+                .debug_selector(move || id)
+                .on_click(cx.listener(move |pane, _, _, cx| {
                     pane.revoke(key.clone(), name.clone(), grant.clone(), cx);
-                },
-            )),
+                })),
         )
         .into_any_element()
     }
@@ -1366,9 +1366,12 @@ impl Pane {
                 .id(SharedString::from(id))
                 .flex()
                 .flex_shrink_0()
+                .flex_wrap()
                 .items_center()
-                .gap(px(t.space.s10))
-                .h(px(t.size.group_row))
+                .gap_x(px(t.space.s10))
+                .gap_y(px(t.space.s6))
+                .min_h(px(t.size.group_row))
+                .py(px(t.space.s4))
                 .pl(px(t.space.s12))
                 .pr(px(t.space.s8))
                 .when(!first, |el| {
@@ -1423,7 +1426,9 @@ impl Pane {
                 line.child(
                     ui::field_frame(true)
                         .flex_1()
+                        .min_w(px(t.size.access_label))
                         .h(px(t.size.chip + t.space.s2))
+                        .debug_selector(move || format!("{id}-field"))
                         .child(hinted(&self.add_field, hint, cx)),
                 )
                 .child(segments)
@@ -1441,6 +1446,7 @@ impl Pane {
                             Button::Secondary,
                         )
                         .h(px(t.size.icon_button))
+                        .debug_selector(move || format!("{id}-submit"))
                         .on_click(cx.listener(|pane, _, window, cx| {
                             if pane.submit_add(cx) {
                                 pane.leave_field(window, cx);
@@ -1534,11 +1540,7 @@ impl Pane {
             .then(|| (agent.name.clone(), repo.clone()));
             card = card.child(
                 line(!has_rows)
-                    .child(ui::icon("git-branch", t.size.icon, c.muted))
-                    .child(ui::text(
-                        ui::mono_with(selection::text(self, repo, cx)).text_color(c.text),
-                        &t.text.status,
-                    ))
+                    .child(target("git-branch", selection::text(self, repo, cx)))
                     .when(*source == Source::OwnRepository, |el| {
                         el.child(ui::tag("its own repository", Tone::Quiet))
                     })
@@ -1776,7 +1778,7 @@ impl Pane {
     }
 
     fn folders(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
+        let t = tokens();
         let mut card = fold_card();
         let mut first = true;
         for entry in model::grants(agent) {
@@ -1799,18 +1801,13 @@ impl Pane {
             let unknown = !entry.grant.readable();
             card = card.child(
                 line(first)
-                    .child(ui::icon(
+                    .child(target(
                         match kind {
                             Entry::Folder => "folder",
                             Entry::File => "file-text",
                             Entry::Unknown => "circle-help",
                         },
-                        t.size.icon,
-                        c.muted,
-                    ))
-                    .child(ui::text(
-                        ui::mono_with(selection::text(self, path, cx)).text_color(c.text),
-                        &t.text.status,
+                        selection::text(self, path, cx),
                     ))
                     .children(
                         model::machine_label(
@@ -2269,6 +2266,27 @@ fn mode_label(mode: Mode) -> &'static str {
 /// Whether the GitHub card offers "Add a repository" for `agent`.
 pub(super) fn offers_add_repo(agent: &Agent) -> bool {
     agent.access.execution_access.reach != Reach::Unknown && agent.access.writable()
+}
+
+/// What a grant's row is for, a path or a repository: its icon and its name,
+/// which wraps rather than being cut short.
+fn target(icon: &'static str, name: impl IntoElement) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s10))
+        .max_w_full()
+        .child(ui::icon(icon, t.size.icon, c.muted))
+        .child(
+            ui::text(div(), &t.text.status)
+                .min_w_0()
+                .whitespace_normal()
+                .font_family(t.font.mono.clone())
+                .text_color(c.text)
+                .child(name)
+                .debug_selector(|| "access-grant-target".into()),
+        )
 }
 
 /// The space a row without a remove mark keeps, so access controls line up.

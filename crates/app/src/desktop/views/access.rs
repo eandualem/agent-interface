@@ -3178,15 +3178,19 @@ fn fold_note(note: &'static str) -> Div {
 }
 
 /// One line on a section's card, separated from the line above by a hairline.
+/// What does not fit a narrow pane goes on below, so no control is cut off.
 fn line(first: bool) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
             .flex()
             .flex_shrink_0()
+            .flex_wrap()
             .items_center()
-            .gap(px(t.space.s10))
-            .h(px(t.size.group_row))
+            .gap_x(px(t.space.s10))
+            .gap_y(px(t.space.s6))
+            .min_h(px(t.size.group_row))
+            .py(px(t.space.s4))
             .pl(px(t.space.s12))
             .pr(px(t.space.s8))
             .whitespace_nowrap()

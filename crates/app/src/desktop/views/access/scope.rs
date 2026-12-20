@@ -40,7 +40,8 @@ impl Pane {
                 ui::segments()
                     .child(segment(ScopeKind::None))
                     .child(segment(ScopeKind::Team))
-                    .child(segment(ScopeKind::Profile)),
+                    .child(segment(ScopeKind::Profile))
+                    .debug_selector(|| "access-scope".into()),
             )
             .into_any_element()
         } else {
