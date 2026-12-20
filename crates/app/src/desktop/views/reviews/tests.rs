@@ -431,8 +431,10 @@ fn a_read_that_failed_never_looks_like_no_reviews(cx: &mut gpui::TestAppContext)
     press_review(&mut harness, 1);
     assert!(drawn(&mut harness).contains("This review could not be read."));
 
-    // The stream's end alone has it all read again.
+    // The stream's end alone has it all read again. It is refused until what
+    // that shows was checked.
     harness.core.route("GET", LIST, FakeReply::raw(503, ""));
+    harness.core.route("GET", STREAM, FakeReply::raw(503, ""));
     harness.core.end_streams(STREAM);
     wait(&mut harness, |view| view.list_error.is_some());
     let reviews = view(&harness);
@@ -444,6 +446,7 @@ fn a_read_that_failed_never_looks_like_no_reviews(cx: &mut gpui::TestAppContext)
     // The stream opening again has it read, with no change reported.
     let ended = review(1, "completed", json!("approve"));
     harness.core.route("GET", LIST, page(&[ended], None));
+    harness.core.unroute("GET", STREAM);
     wait(&mut harness, |view| view.list_error.is_none());
     let text = drawn(&mut harness);
     assert!(text.contains("example/repo-1\n\nApproved"), "{text}");

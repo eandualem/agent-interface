@@ -373,6 +373,12 @@ impl FakeCore {
         state.routes.insert(key, reply);
     }
 
+    /// Take the standing reply of [`Self::route`] away again.
+    pub fn unroute(&self, method: &str, path: &str) {
+        let mut state = self.shared.0.lock().expect("lock fake core state");
+        state.routes.remove(&RouteKey::new(method, path));
+    }
+
     /// Dynamic handler invoked for every matching `(method, path)` request when
     /// no one-shot reply is queued for that key. Runs without holding the server
     /// state mutex and completes before the request is recorded / condvar-notified.
