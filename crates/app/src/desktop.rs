@@ -54,6 +54,7 @@ mod settings_profiles;
 mod settings_window;
 mod shortcuts;
 mod sidebar;
+mod command_requests;
 mod site_requests;
 mod split_resize;
 mod status;
@@ -575,6 +576,15 @@ struct Browser {
         (
             agent_interface_roster::profiles::ConnectionKey,
             gpui::Entity<join_requests::Requests>,
+            gpui::Subscription,
+        ),
+    >,
+    /// Requests for commands outside the sandbox, shared by profile.
+    command_requests: HashMap<
+        String,
+        (
+            agent_interface_roster::profiles::ConnectionKey,
+            gpui::Entity<command_requests::CommandRequests>,
             gpui::Subscription,
         ),
     >,

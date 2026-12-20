@@ -277,6 +277,7 @@ pub(super) fn close_browser(window: WindowHandle<Browser>, vcx: &mut VisualTestC
         browser.peer_inboxes.clear();
         browser.join_requests.clear();
         browser.site_requests.clear();
+        browser.command_requests.clear();
         window.remove_window();
     });
     vcx.run_until_parked();

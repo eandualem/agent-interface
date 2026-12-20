@@ -128,6 +128,11 @@ pub(super) struct State {
         Entity<crate::desktop::join_requests::Requests>,
         Subscription,
     )>,
+    /// Agent requests to run commands outside their sandbox.
+    commands: Option<(
+        Entity<crate::desktop::command_requests::CommandRequests>,
+        Subscription,
+    )>,
     /// Agents asking the owner for a site, answered here, and what redraws
     /// the pane when they change.
     sites: Option<(

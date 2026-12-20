@@ -12,6 +12,7 @@ use super::{
     routing, submit, submitted_summary, unconfirmed_replay_block, unwanted_note,
 };
 use crate::desktop::{
+    command_requests::{self, CommandRequests},
     components as ui,
     design::{colors, tokens},
     join_requests::{self, Requests},
@@ -44,12 +45,23 @@ pub(super) fn queue(
     let joining = joins.as_ref().map_or(0, |(waiting, _)| *waiting);
     let sites = sites(pane, cx);
     let asking = sites.as_ref().map_or(0, |(open, _)| *open);
+    if pane.reports.waiting.commands.is_none()
+        && let Some(connection) = pane.connection.as_ref()
+    {
+        let requests = CommandRequests::shared(connection, cx);
+        let redraw = cx.observe(&requests, |_, _, cx| cx.notify());
+        pane.reports.waiting.commands = Some((requests, redraw));
+    }
+    let commands = pane.reports.waiting.commands.as_ref()
+        .map(|(requests, _)| command_requests::cards(requests, cx)).unwrap_or_default();
+    let has_commands = !commands.is_empty();
     let mut list = column()
         .pt(px(t.space.s18))
         .pb(px(t.space.s24))
         .gap(px(t.space.s12))
         .children(joins.map(|(_, group)| group))
-        .children(sites.map(|(_, group)| group));
+        .children(sites.map(|(_, group)| group))
+        .children(commands);
     if let Some(to) = pane.reports.waiting.sent.clone() {
         list = list.child(sent(&to, cx));
     }
@@ -86,7 +98,7 @@ pub(super) fn queue(
         }
     }
     // Each is read on its own: what one shows never waits for another, and
-    // nothing is said to wait only once all three were read.
+    // nothing is said to wait only once all four were read.
     let waiting = &pane.reports.waiting;
     let read = [
         match pane.error {
@@ -102,6 +114,11 @@ pub(super) fn queue(
             .as_ref()
             .map_or(Some(true), |(requests, _)| requests.read(cx).current),
     ];
+    let command_read = waiting.commands.as_ref()
+        .map_or(Some(true), |(requests, _)| requests.read(cx).current);
+    if command_read == Some(false) {
+        list = list.child(ui::notice("triangle-alert", "Couldn't read command requests. Trying again.", None));
+    }
     // Over a page, the pane itself says that a later read failed.
     if let Some(error) = pane.error.filter(|_| page.is_none()) {
         list = list.child(ui::notice("triangle-alert", error, None));
@@ -118,11 +135,11 @@ pub(super) fn queue(
             None,
         )));
     }
-    if read.contains(&None) {
+    if read.contains(&None) || command_read.is_none() {
         list = list.child(
             ui::text(div().text_color(c.muted), &t.text.row).child("Reading Agent Interface Core…"),
         );
-    } else if open.is_empty() && joining == 0 && asking == 0 && !read.contains(&Some(false)) {
+    } else if open.is_empty() && joining == 0 && asking == 0 && !has_commands && command_read == Some(true) && !read.contains(&Some(false)) {
         list = list.child(
             div()
                 .debug_selector(|| "waiting-none".into())

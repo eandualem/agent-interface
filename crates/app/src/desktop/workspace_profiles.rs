@@ -748,6 +748,9 @@ impl Browser {
                 .iter()
                 .any(|(workspace, c)| workspace == id && c.connection_key() == *key)
         });
+        self.command_requests.retain(|id, (key, _, _)| {
+            ready.iter().any(|(workspace, c)| workspace == id && c.connection_key() == *key)
+        });
         self.site_requests.retain(|id, (key, _, _)| {
             ready
                 .iter()
@@ -757,6 +760,15 @@ impl Browser {
             self.join_requests.entry(id.clone()).or_insert_with(|| {
                 let requests = super::join_requests::Requests::shared(&connection, cx);
                 // A hidden window draws them when shown.
+                let watch = cx.observe(&requests, |browser, _, cx| {
+                    if !browser.window_hidden {
+                        cx.notify();
+                    }
+                });
+                (connection.connection_key(), requests, watch)
+            });
+            self.command_requests.entry(id.clone()).or_insert_with(|| {
+                let requests = super::command_requests::CommandRequests::shared(&connection, cx);
                 let watch = cx.observe(&requests, |browser, _, cx| {
                     if !browser.window_hidden {
                         cx.notify();

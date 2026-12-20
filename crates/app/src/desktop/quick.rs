@@ -1265,7 +1265,7 @@ impl Browser {
     }
 
     /// What the status row counts beside `kind`: the decisions, the
-    /// machines asking to join and the agents asking for a site that wait
+    /// machines asking to join and the agents asking for a site or command that wait
     /// on you, the unread responses, or what the accounts need of you.
     pub(super) fn quick_count(&self, kind: Quick, cx: &gpui::App) -> usize {
         let Some(counts) = &self.quick.counts else {
@@ -1285,7 +1285,11 @@ impl Browser {
                     .and_then(|space| self.site_requests.get(&space.id))
                     .filter(|(key, _, _)| *key == counts.owner)
                     .map_or(0, |(_, requests, _)| requests.read(cx).open.len());
-                counts.open + joining + asking
+                let commands = space
+                    .and_then(|space| self.command_requests.get(&space.id))
+                    .filter(|(key, _, _)| *key == counts.owner)
+                    .map_or(0, |(_, requests, _)| requests.read(cx).count());
+                counts.open + joining + asking + commands
             }
             Quick::Responses => counts.unread(),
             Quick::Usage => counts.attention.get(),
