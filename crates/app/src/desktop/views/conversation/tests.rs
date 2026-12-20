@@ -78,8 +78,13 @@ fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
     .unwrap();
     let mut states = HashMap::new();
     let attempt = |states: &mut HashMap<_, _>, entry| {
-        let (id, previously_unconfirmed) = Redelivery::begin(states, entry, None).unwrap();
-        assert!(Redelivery::begin(states, entry, None).is_none());
+        let outstanding = match states.get(&entry) {
+            Some(Redelivery::Unconfirmed { request, .. }) => Some(request.clone()),
+            _ => None,
+        };
+        let (id, previously_unconfirmed) =
+            Redelivery::begin(states, entry, outstanding.clone()).unwrap();
+        assert!(Redelivery::begin(states, entry, outstanding).is_none());
         let (state, _) = Redelivery::send(&client, entry, id, previously_unconfirmed);
         states.insert(entry, state);
         requests.try_recv().unwrap()
@@ -101,6 +106,25 @@ fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
     assert_ne!(attempt(&mut states, 1).0, original.0);
     assert!(matches!(states[&1], Redelivery::Queued(_)));
     server.join().unwrap();
+}
+
+#[test]
+fn a_redelivery_settled_in_another_pane_is_not_repeated() {
+    let stale = || {
+        let state = Redelivery::Unconfirmed {
+            request: "first".into(),
+            since: std::time::Instant::now(),
+            refusal: None,
+        };
+        HashMap::from([(1, state)])
+    };
+    // Another pane settled this pane's request, then lost the reply to a newer one.
+    let newer = Redelivery::begin(&mut stale(), 1, Some("second".into()));
+    assert_eq!(newer, Some(("second".into(), true)));
+    // Or every request so far is settled.
+    let (request, uncertain) = Redelivery::begin(&mut stale(), 1, None).unwrap();
+    assert_ne!(request, "first");
+    assert!(!uncertain);
 }
 
 #[test]
@@ -728,8 +752,35 @@ mod view_tests {
                 c.messages[0].recipient = Some("id-b".into());
                 c.edit(0, window, cx);
                 assert_eq!(c.recipient.as_deref(), Some("ben"));
+            })
+            .unwrap();
+        let saved_for = |id: &str| {
+            let record = drafts::get(&profile_id, &key).expect("kept draft");
+            matches!(
+                record.draft,
+                Some(DraftData::Discussion { recipient: Some(ref saved), .. }) if saved == id
+            )
+        };
+        assert!(saved_for("id-b"));
+
+        // One who can't be chosen stays saved through an edit, so the agent a
+        // reopened page starts with doesn't take its place.
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
                 c.restore_recipient(Some("id-gone".into()));
                 assert_eq!(c.recipient, None);
+                c.set_draft_for_test("Oversized note, edited", cx);
+            })
+            .unwrap();
+        assert!(saved_for("id-gone"));
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.recipient = Some("ada".into());
+                c.restore_draft(cx);
+                assert_eq!(c.recipient, None);
+                c.set_draft_for_test("Oversized note", cx);
             })
             .unwrap();
         draw_window(&mut harness.visual);

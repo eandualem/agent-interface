@@ -4093,8 +4093,10 @@ generation pinning:
   (including explicit `null` generation for home), validates completed
   `affected_revision` and `will_start`, requires explicit overlap consent when
   `possible_overlap.may_overlap` is true, rechecks automatically on `409
-  affected_agents_changed` or `409 overlap_acknowledgement_required` (reopening
-  and reconstructing selections after a page close), and keeps the exact
+  affected_agents_changed` or `409 overlap_acknowledgement_required` while its
+  page is open (an answer that comes after the page closed waits until a page
+  can show it, which restores the selections and asks for a new Check), and
+  keeps the exact
   request ID and body across page close on `504 outcome_unknown` or lost
   replies (later `503 home_unreachable`, binding, or `403` retries never clear
   an earlier unknown outcome).

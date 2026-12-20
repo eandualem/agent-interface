@@ -218,6 +218,7 @@ impl Section {
                         }
                     }
                 }
+                section.take_undelivered_replace(cx);
                 cx.notify();
             });
         })

@@ -304,6 +304,37 @@ pub(in crate::desktop) enum OutgoingPayload {
     },
 }
 
+impl OutgoingPayload {
+    /// Each note this carries, with the `edit_gen` it was sent at.
+    fn note_gens(&mut self) -> Vec<(DraftKey, &mut Option<u64>)> {
+        match self {
+            Self::DecisionBatch { answers } => answers
+                .iter_mut()
+                .map(|answer| {
+                    let decision_id = answer.decision_id.clone();
+                    (
+                        DraftKey::DecisionNote { decision_id },
+                        &mut answer.note_edit_gen,
+                    )
+                })
+                .collect(),
+            Self::ConnectionRevise {
+                generation,
+                message_id,
+                note_edit_gen,
+                ..
+            } => vec![(
+                DraftKey::ConnectionRevise {
+                    generation: generation.clone(),
+                    message_id: message_id.clone(),
+                },
+                note_edit_gen,
+            )],
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// An outgoing submission durably recorded before dispatch.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub(in crate::desktop) struct Outgoing {
@@ -493,9 +524,19 @@ struct ProfileState {
     /// Strictly monotonic per-profile generation counter so clearing and
     /// retyping a key never reuses an earlier `edit_gen`.
     next_gen: u64,
-    debounce_gen: u64,
+    /// Counts changes, so a debounced save waits for a pause and quitting
+    /// notices a change made after its last save.
+    changes: u64,
     timer_scheduled: bool,
     entries: BTreeMap<String, Record>,
+}
+
+impl ProfileState {
+    /// Note a change that still has to be saved.
+    fn touch(&mut self) {
+        self.dirty = true;
+        self.changes = self.changes.saturating_add(1);
+    }
 }
 
 struct Store {
@@ -664,8 +705,7 @@ impl Store {
         if !changed {
             return (edit_gen, false);
         }
-        state.dirty = true;
-        state.debounce_gen = state.debounce_gen.saturating_add(1);
+        state.touch();
         let needs_timer = !state.timer_scheduled;
         state.timer_scheduled = true;
         (edit_gen, needs_timer)
@@ -701,8 +741,7 @@ impl Store {
         let record = state.entries.get_mut(&storage_key)?;
         record.edit_gen = next_gen;
         record.draft = Some(draft);
-        state.dirty = true;
-        state.debounce_gen = state.debounce_gen.saturating_add(1);
+        state.touch();
         let needs_timer = !state.timer_scheduled;
         state.timer_scheduled = true;
         Some((next_gen, needs_timer))
@@ -741,8 +780,7 @@ impl Store {
         if record.is_empty() {
             state.entries.remove(&storage_key);
         }
-        state.dirty = true;
-        state.debounce_gen = state.debounce_gen.saturating_add(1);
+        state.touch();
         let needs_timer = !state.timer_scheduled;
         state.timer_scheduled = true;
         Some((next_gen, needs_timer))
@@ -784,8 +822,7 @@ impl Store {
         record.outgoing = None;
         record.prior_may_have_arrived = true;
         record.draft = draft.is_persistable().then_some(draft);
-        state.dirty = true;
-        state.debounce_gen = state.debounce_gen.saturating_add(1);
+        state.touch();
         let needs_timer = !state.timer_scheduled;
         state.timer_scheduled = true;
         Ok((next_gen, needs_timer))
@@ -854,7 +891,7 @@ impl Store {
             record.draft = None;
         }
         record.outgoing = Some(outgoing);
-        state.dirty = true;
+        state.touch();
         Ok(())
     }
 
@@ -876,7 +913,7 @@ impl Store {
             && outgoing.request_id == request_id
         {
             outgoing.payload = payload;
-            state.dirty = true;
+            state.touch();
         }
     }
 
@@ -922,7 +959,7 @@ impl Store {
                 }
             }
         }
-        state.dirty = true;
+        state.touch();
     }
 
     /// Settle an explicit refusal (`Refused` / fresh `Conflict` / upload or
@@ -964,7 +1001,7 @@ impl Store {
             {
                 outgoing.was_uncertain = false;
                 outgoing.refused_reason = Some(reason.to_owned());
-                state.dirty = true;
+                state.touch();
                 return RefusalSettlement::KeptRefusedOutgoing;
             }
             return RefusalSettlement::Cleared;
@@ -989,7 +1026,7 @@ impl Store {
             if record.is_empty() {
                 state.entries.remove(&storage_key);
             }
-            state.dirty = true;
+            state.touch();
         }
         outcome
     }
@@ -1013,7 +1050,7 @@ impl Store {
         {
             outgoing.was_uncertain = true;
             outgoing.replay_conflicted = true;
-            state.dirty = true;
+            state.touch();
         }
     }
 
@@ -1028,7 +1065,7 @@ impl Store {
             && outgoing.request_id == request_id
         {
             outgoing.was_uncertain = true;
-            state.dirty = true;
+            state.touch();
         }
     }
 
@@ -1066,7 +1103,7 @@ impl Store {
                 record.prior_may_have_arrived = true;
             }
         }
-        state.dirty = true;
+        state.touch();
     }
 
     /// Prepare a write snapshot for `profile_id` if dirty (or if `force` is
@@ -1205,6 +1242,7 @@ fn merge(
         held: Vec::new(),
         next_gen: next_gen.max(highest_gen(theirs)),
     };
+    let mut imported = Vec::new();
     let added = theirs.keys().filter(|key| !ours.contains_key(*key));
     for key in ours.keys().chain(added) {
         let of = |entries: &BTreeMap<String, Record>| entries.get(key).unwrap_or(&none).clone();
@@ -1218,16 +1256,19 @@ fn merge(
         };
         let edit_gen = if draft == ours.draft {
             ours.edit_gen
-        } else if theirs.edit_gen != ours.edit_gen {
-            theirs.edit_gen
         } else {
-            // Both copies count on their own: one number must not name two texts.
+            // Both copies count on their own, and a pane here may still hold
+            // any earlier number: the text gets one never used here.
             merged.next_gen = merged.next_gen.saturating_add(1);
             merged.next_gen
         };
+        let ours_outgoing = ours.outgoing.clone();
         let (outgoing, held) = merge_outgoing(base.outgoing, ours.outgoing, theirs.outgoing);
         if held {
             merged.held.push(key.clone());
+        }
+        if outgoing != ours_outgoing {
+            imported.push(key.clone());
         }
         let record = Record {
             edit_gen,
@@ -1243,6 +1284,27 @@ fn merge(
             merged.entries.insert(key.clone(), record);
         }
     }
+    // A submission taken from the file names its notes by the file's numbers.
+    for key in imported {
+        let Some(mut outgoing) = merged.entries.get(&key).and_then(|r| r.outgoing.clone()) else {
+            continue;
+        };
+        for (note, number) in outgoing.payload.note_gens() {
+            let there = theirs.get(&note.storage_key());
+            let here = merged.entries.get(&note.storage_key());
+            *number = match (there, here) {
+                (Some(there), Some(here))
+                    if there.draft == here.draft && *number == Some(there.edit_gen) =>
+                {
+                    Some(here.edit_gen)
+                }
+                _ => None,
+            };
+        }
+        if let Some(record) = merged.entries.get_mut(&key) {
+            record.outgoing = Some(outgoing);
+        }
+    }
     merged
 }
 
@@ -1256,9 +1318,24 @@ fn merge_outgoing(
     fn id(outgoing: &Option<Outgoing>) -> Option<&str> {
         outgoing.as_ref().map(|o| o.request_id.as_str())
     }
-    if ours == base {
+    // Each copy numbers the notes on its own, so the numbers say no change.
+    fn same(a: &Option<Outgoing>, b: &Option<Outgoing>) -> bool {
+        let plain = |outgoing: &Option<Outgoing>| {
+            let mut outgoing = outgoing.clone();
+            if let Some(outgoing) = &mut outgoing {
+                for (_, number) in outgoing.payload.note_gens() {
+                    *number = None;
+                }
+            }
+            outgoing
+        };
+        plain(a) == plain(b)
+    }
+    if same(&ours, &theirs) {
+        (ours, false)
+    } else if same(&ours, &base) {
         (theirs, false)
-    } else if theirs == base || id(&ours) == id(&theirs) {
+    } else if same(&theirs, &base) || id(&ours) == id(&theirs) {
         (ours, false)
     } else if id(&ours) == id(&base) {
         (theirs, false)
@@ -1589,12 +1666,12 @@ fn schedule_debounced_flush(profile_id: String, cx: &mut gpui::App) {
                 let before = lock_store()
                     .profiles
                     .get(&profile_id)
-                    .map_or(0, |state| state.debounce_gen);
+                    .map_or(0, |state| state.changes);
                 timer.timer(SAVE_AFTER).await;
                 let still_typing = lock_store()
                     .profiles
                     .get(&profile_id)
-                    .is_some_and(|state| state.debounce_gen != before);
+                    .is_some_and(|state| state.changes != before);
                 if still_typing {
                     continue;
                 }
@@ -1772,6 +1849,13 @@ pub(in crate::desktop) fn flush_in_background(cx: &gpui::App) {
             }
         })
         .detach();
+}
+
+/// Counts changes to any profile's drafts, so quitting notices one made after
+/// its last save.
+pub(in crate::desktop) fn edit_generation() -> u64 {
+    let store = lock_store();
+    store.profiles.values().map(|state| state.changes).sum()
 }
 
 /// Synchronously flush every dirty profile on app quit and wait for any
@@ -2263,6 +2347,96 @@ mod tests {
                 .clear_draft_if_gen("p1", &two, held)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_draft_from_another_copy_never_takes_a_number_used_here() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let [a, b] = two_copies(dir.path());
+        let one = doc_key("one");
+        let text = |text: &str| Some(doc_draft(text, "1", Vec::new()));
+        let set = |store: &Mutex<Store>, key: &DraftKey, draft| {
+            store.lock().unwrap().set_draft("p1", key, draft).0
+        };
+        let save = |store: &Mutex<Store>| flush_store_checked(store, "p1", None).expect("saved");
+
+        // A's first pane still holds the number of the text before the last.
+        let first_pane = set(&a, &one, text("first"));
+        set(&a, &one, text("second"));
+        save(&a);
+        assert_eq!(set(&b, &one, text("from B")), first_pane);
+        save(&b);
+        set(&a, &doc_key("other"), text("unrelated"));
+        save(&a);
+        assert_eq!(draft_of(&a, &one), text("from B"));
+        let cleared = a.lock().unwrap().clear_draft_if_gen("p1", &one, first_pane);
+        assert!(cleared.is_none());
+    }
+
+    #[test]
+    fn a_batch_from_another_copy_still_names_its_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let [a, b] = two_copies(dir.path());
+        let note = DraftKey::DecisionNote {
+            decision_id: "d1".into(),
+        };
+        let set = |store: &Mutex<Store>, key: &DraftKey, draft| {
+            store.lock().unwrap().set_draft("p1", key, draft).0
+        };
+        // B counted further, so the note gets another number there.
+        for n in 0..3 {
+            set(
+                &b,
+                &doc_key("b"),
+                Some(doc_draft(&n.to_string(), "1", Vec::new())),
+            );
+        }
+        let written = DraftData::DecisionNote {
+            note: "because".into(),
+            wording_revision: 1,
+            option_id: None,
+        };
+        let sent_at = set(&a, &note, Some(written));
+        let request = make_v7(1_800_000_000_000);
+        let batch = Outgoing {
+            payload: OutgoingPayload::DecisionBatch {
+                answers: vec![PersistedAnswerDraft {
+                    decision_id: "d1".into(),
+                    revision: 1,
+                    option_id: None,
+                    note: Some("because".into()),
+                    note_edit_gen: Some(sent_at),
+                }],
+            },
+            ..doc_outgoing(&request, &identity("p1", "inst-1", "life-1"), "doc", "")
+        };
+        a.lock()
+            .unwrap()
+            .mark_outgoing("p1", &DraftKey::DecisionBatch, batch.clone(), None, None)
+            .unwrap();
+        let verify = Some((&DraftKey::DecisionBatch, request.as_str(), &batch.payload));
+        flush_store_checked(&a, "p1", verify).expect("A sends");
+        let names_its_note = |store: &Mutex<Store>| {
+            let mut store = store.lock().unwrap();
+            let number = store.get("p1", &note).unwrap().edit_gen;
+            let sent = store.get("p1", &DraftKey::DecisionBatch).unwrap().outgoing;
+            let Some(OutgoingPayload::DecisionBatch { answers }) = sent.map(|o| o.payload) else {
+                panic!("no batch");
+            };
+            assert_eq!(answers[0].note_edit_gen, Some(number));
+            number
+        };
+        flush_store_checked(&b, "p1", None).unwrap();
+        assert_ne!(names_its_note(&b), sent_at);
+
+        // The file now has B's numbers. A keeps its own, and can send again.
+        set(
+            &a,
+            &doc_key("a"),
+            Some(doc_draft("unrelated", "1", Vec::new())),
+        );
+        flush_store_checked(&a, "p1", verify).expect("A sends again");
+        assert_eq!(names_its_note(&a), sent_at);
     }
 
     #[test]

@@ -263,6 +263,7 @@ impl Section {
             return;
         }
         self.apply_machines_list(machines);
+        self.take_undelivered_replace(cx);
         cx.notify();
     }
 
@@ -324,7 +325,6 @@ impl Section {
                         section.connection = Some(connection);
                         section.finish_list(machines, cx);
                         section.read_upgrade(cx);
-                        section.take_undelivered_replace(cx);
                     }
                     Err(error) => {
                         section.reload_again = false;

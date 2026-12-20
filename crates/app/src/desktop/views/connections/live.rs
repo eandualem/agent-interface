@@ -615,6 +615,13 @@ impl Notice {
     }
 }
 
+fn revise_key(message: &api::Message) -> DraftKey {
+    DraftKey::ConnectionRevise {
+        generation: message.connection.generation.clone(),
+        message_id: message.message_id.clone(),
+    }
+}
+
 struct PendingRetry {
     action: Change,
     key: String,
@@ -622,10 +629,21 @@ struct PendingRetry {
     origin: Option<Origin>,
     was_uncertain: bool,
     replay_conflicted: bool,
+    /// The saved note's `edit_gen` when the decision was made.
     captured_edit_gen: Option<u64>,
 }
 
 impl PendingRetry {
+    /// The note a Pass or a Decline leaves without its message.
+    fn dropped_note(&self) -> Option<(DraftKey, u64)> {
+        match &self.action {
+            Change::Review(message, DecisionKind::Pass | DecisionKind::Decline) => {
+                Some((revise_key(message), self.captured_edit_gen?))
+            }
+            _ => None,
+        }
+    }
+
     fn new(
         action: Change,
         key: String,
@@ -987,7 +1005,15 @@ impl Pane {
                                 !matches!(pending.action, Change::Review(_, DecisionKind::Revise(_)))
                                     && !pending.action.still_pending(&snapshot)
                             }) {
-                                live.retry = None;
+                                // Its reply was lost, but the decision is made.
+                                if let Some(pending) = live.retry.take()
+                                    && let Change::Review(message, _) = &pending.action
+                                    && connected(&message.connection.generation)
+                                    && let Some((key, edit_gen)) = pending.dropped_note()
+                                {
+                                    let profile_id = &live.connection.identity().profile_id;
+                                    drafts::clear_draft_if_gen(profile_id, &key, edit_gen, cx);
+                                }
                             }
                             // Restore any uncertain persisted Revise for a message in the shown thread.
                             if live.retry.is_none()
@@ -1185,6 +1211,12 @@ impl Pane {
                 Some(Origin::from_identity(self.live.connection.identity())),
                 Some(self.live.revise_edit_gen),
             ),
+            Change::Review(message, _) => {
+                let profile_id = &self.live.connection.identity().profile_id;
+                let note = drafts::get(profile_id, &revise_key(message))
+                    .filter(|record| record.outgoing.is_none());
+                (None, note.map(|record| record.edit_gen))
+            }
             _ => (None, None),
         };
         self.live.retry = Some(PendingRetry::new(
@@ -1519,19 +1551,12 @@ impl Pane {
         let is_revise = revise_ctx.is_some();
         // A note saved for the author goes once its message is decided
         // another way, unless it was edited since.
-        let dropped_note = match &change {
-            Change::Review(message, DecisionKind::Pass | DecisionKind::Decline) => {
-                let profile_id = self.live.connection.identity().profile_id.clone();
-                let key = DraftKey::ConnectionRevise {
-                    generation: message.connection.generation.clone(),
-                    message_id: message.message_id.clone(),
-                };
-                drafts::get(&profile_id, &key)
-                    .filter(|record| record.outgoing.is_none())
-                    .map(|record| (profile_id, key, record.edit_gen))
-            }
-            _ => None,
-        };
+        let dropped_note = self
+            .live
+            .retry
+            .as_ref()
+            .and_then(PendingRetry::dropped_note);
+        let note_profile = self.live.connection.identity().profile_id.clone();
         self.live.sending = true;
         // The connect popover stays open to show the request going.
         if invite.is_none() {
@@ -1586,9 +1611,9 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let result = operation.await;
             if result.is_ok()
-                && let Some((profile_id, key, edit_gen)) = dropped_note
+                && let Some((key, edit_gen)) = dropped_note
             {
-                cx.update(|cx| drafts::clear_draft_if_gen(&profile_id, &key, edit_gen, cx));
+                cx.update(|cx| drafts::clear_draft_if_gen(&note_profile, &key, edit_gen, cx));
             }
             let _ = this.update(cx, |pane, cx| {
                 pane.live.sending = false;
@@ -2586,9 +2611,12 @@ mod tests {
             cx: &mut gpui::TestAppContext,
         ) {
             let actions = peer_actions();
-            for (verdict, fixture) in [
-                (DecisionKind::Pass, "pass_outgoing"),
-                (DecisionKind::Decline, "decline_outgoing"),
+            // The reply to the last two is lost after Core took the decision.
+            for (verdict, fixture, lost) in [
+                (DecisionKind::Pass, "pass_outgoing", false),
+                (DecisionKind::Decline, "decline_outgoing", false),
+                (DecisionKind::Pass, "pass_outgoing", true),
+                (DecisionKind::Decline, "decline_outgoing", true),
             ] {
                 let reply = actions[fixture]["response"].clone();
                 let msg_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c60";
@@ -2599,7 +2627,12 @@ mod tests {
                 let mut harness = open_connections(
                     fixture,
                     move |core| {
-                        core.route("POST", &review_path, FakeReply::ok(reply));
+                        let reply = if lost {
+                            FakeReply::raw(503, "")
+                        } else {
+                            FakeReply::ok(reply)
+                        };
+                        core.route("POST", &review_path, reply);
                     },
                     cx,
                 );
@@ -2637,6 +2670,15 @@ mod tests {
                 });
                 harness.draw();
                 assert!(drafts::get(&profile_id, &key).is_some());
+                if lost {
+                    let mut decided = peer_history();
+                    decided["items"][0]["state"] = json!("declined");
+                    harness.core.route(
+                        "GET",
+                        &format!("/api/peer-connections/{GEN_ID}/history"),
+                        FakeReply::ok(decided),
+                    );
+                }
                 harness.update(|pane, window, cx| {
                     let conn = pane.connections.clone().unwrap();
                     conn.update(cx, |p, cx| {

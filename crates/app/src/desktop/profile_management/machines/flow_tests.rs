@@ -1397,6 +1397,16 @@ fn a_replace_answer_outlives_the_page_that_asked(cx: &mut gpui::TestAppContext) 
     };
     assert_eq!(posts(), 2);
 
+    // A page that can't list the machines can't show the answer, so it waits.
+    server.enqueue("GET", "/api/profile/machines", FakeReply::raw(503, ""));
+    let (unlisted, vcx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    vcx.run_until_parked();
+    unlisted.read_with(vcx, |s, _| {
+        assert!(s.list_unavailable());
+        assert!(!s.replace.open);
+    });
+
     for shown in [true, false] {
         let (section, vcx) =
             cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));

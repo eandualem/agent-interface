@@ -610,10 +610,11 @@ impl Section {
         .detach();
     }
 
-    /// Take the answer to a replacement whose page closed first. What it asks
-    /// for is shown; nothing is sent until the person acts.
+    /// Take the answer to a replacement whose page closed first, once this
+    /// page can show it. What it asks for is shown; nothing is sent until the
+    /// person acts.
     pub(super) fn take_undelivered_replace(&mut self, cx: &mut Context<Self>) {
-        if self.connection.is_none()
+        if self.replace_availability() != Some(true)
             || cx
                 .try_global::<UnansweredReplaces>()
                 .is_none_or(|replaces| !replaces.1.contains_key(&self.profile_id))

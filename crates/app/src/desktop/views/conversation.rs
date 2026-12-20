@@ -326,6 +326,8 @@ pub(super) struct Conversation {
     /// Who the person chose to ask when no agent is responsible, and whom
     /// they may choose from besides the conversation's participants.
     recipient: Option<String>,
+    /// Whom a kept text was written to, while that agent can't be chosen.
+    missing_recipient: Option<String>,
     candidates: Vec<String>,
     /// Message participants: captured registration ID and their role.
     interaction_roles: HashMap<String, (String, String)>,
@@ -642,17 +644,19 @@ enum Redelivery {
 
 impl Redelivery {
     /// The request to send for `entry`, and whether an earlier attempt with it
-    /// may have reached Core. `outstanding` is one another pane still waits on.
+    /// may have reached Core. `outstanding` is the one any pane still waits on;
+    /// without it, this pane's own was settled in another.
     fn begin(
         states: &mut HashMap<u64, Self>,
         entry: u64,
         outstanding: Option<String>,
     ) -> Option<(String, bool)> {
-        let request = match (states.get(&entry), outstanding) {
-            (Some(Self::Asking | Self::Queued(_)), _) => return None,
-            (Some(Self::Unconfirmed { request, .. }), _) => (request.clone(), true),
-            (_, Some(request)) => (request, true),
-            _ => (uuid::Uuid::now_v7().simple().to_string(), false),
+        if let Some(Self::Asking | Self::Queued(_)) = states.get(&entry) {
+            return None;
+        }
+        let request = match outstanding {
+            Some(request) => (request, true),
+            None => (uuid::Uuid::now_v7().simple().to_string(), false),
         };
         states.insert(entry, Self::Asking);
         Some(request)
@@ -1220,6 +1224,7 @@ impl Conversation {
             stored: None,
             active: false,
             recipient: None,
+            missing_recipient: None,
             candidates: Vec::new(),
             interaction_roles: HashMap::new(),
             read_error: None,
@@ -1557,8 +1562,12 @@ impl Conversation {
         let Some(saved) = saved else {
             return;
         };
-        self.recipient = if self.candidates.is_empty() {
-            Some(saved)
+        let interaction = self
+            .stored
+            .as_ref()
+            .is_some_and(|s| s.kind == Kind::Interaction);
+        self.recipient = if self.candidates.is_empty() && !interaction {
+            Some(saved.clone())
         } else {
             self.candidates
                 .iter()
@@ -1571,6 +1580,22 @@ impl Conversation {
                 })
                 .cloned()
         };
+        self.missing_recipient = self.recipient.is_none().then_some(saved);
+    }
+
+    /// The chosen agent as it is saved and sent: its ID where one is known. One
+    /// who can't be chosen any more stays named, so nobody else takes its place.
+    fn saved_recipient(&self) -> Option<String> {
+        match &self.recipient {
+            Some(name) => Some(self.recipient_id(name)),
+            None => self.missing_recipient.clone(),
+        }
+    }
+
+    fn recipient_id(&self, name: &str) -> String {
+        self.interaction_roles
+            .get(name)
+            .map_or_else(|| name.to_owned(), |(id, _)| id.clone())
     }
 
     fn persisted_dropped_images(&self) -> Vec<String> {
@@ -1600,7 +1625,7 @@ impl Conversation {
             text,
             revision_id,
             revision_label,
-            recipient: self.recipient.clone(),
+            recipient: self.saved_recipient(),
             dropped_images: self.persisted_dropped_images(),
         }
     }
@@ -2302,16 +2327,16 @@ impl Conversation {
             self.redraw(cx);
             return;
         }
-        let chosen = self.recipient.clone().filter(|_| self.needs_recipient());
+        let chosen = self
+            .recipient
+            .as_deref()
+            .filter(|_| self.needs_recipient())
+            .map(|name| self.recipient_id(name));
         let binding = self.draft_binding.clone();
         let message = &mut self.messages[index];
         // A retry reuses the request, so it keeps the first recipient too.
         if message.via != Some(Via::Stored) {
-            message.recipient = chosen.map(|name| {
-                self.interaction_roles
-                    .get(&name)
-                    .map_or(name.clone(), |(id, _)| id.clone())
-            });
+            message.recipient = chosen;
         }
         let recipient = message.recipient.clone();
         message.via = Some(Via::Stored);
@@ -3134,7 +3159,7 @@ impl Conversation {
             .chain(self.messages[index].uploaded_image_labels.iter())
             .cloned()
             .collect();
-        let chosen = self.recipient.clone();
+        let chosen = (self.recipient.clone(), self.missing_recipient.clone());
         self.restore_recipient(self.messages[index].recipient.clone());
         if let Some(binding) = &self.draft_binding {
             let draft_data = DraftData::Discussion {
@@ -3143,7 +3168,7 @@ impl Conversation {
                 revision_label: orig_label
                     .clone()
                     .or_else(|| binding.revision_label.clone()),
-                recipient: self.recipient.clone(),
+                recipient: self.saved_recipient(),
                 dropped_images: dropped
                     .iter()
                     .cloned()
@@ -3159,7 +3184,7 @@ impl Conversation {
             ) {
                 Ok(edit_gen) => self.draft_edit_gen = edit_gen,
                 Err(why) => {
-                    self.recipient = chosen;
+                    (self.recipient, self.missing_recipient) = chosen;
                     self.messages[index].delivery = Delivery::Unconfirmed(why.into());
                     cx.notify();
                     return;
