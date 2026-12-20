@@ -138,6 +138,16 @@ fn press_escape(harness: &mut BoundViewHarness) {
     assert!(harness.update(|pane, window, cx| pane.key(&escape, window, cx)));
 }
 
+/// How many stops the service was asked for, of any review.
+fn posted(harness: &BoundViewHarness) -> usize {
+    harness
+        .core
+        .requests()
+        .iter()
+        .filter(|request| request.method == "POST")
+        .count()
+}
+
 #[gpui::test]
 fn only_a_completed_approval_reads_as_one(cx: &mut gpui::TestAppContext) {
     let approve = || json!("approve");
@@ -482,14 +492,7 @@ fn stopping_shows_what_the_service_answered(cx: &mut gpui::TestAppContext) {
     press_review(&mut harness, 1);
 
     // Stop asks first, and sends nothing until it is confirmed.
-    let since = harness.core.request_cursor();
     press(&mut harness, "review-stop");
-    let posted = |harness: &BoundViewHarness| {
-        harness.core.requests()[since..]
-            .iter()
-            .filter(|request| request.method == "POST")
-            .count()
-    };
     assert_eq!(posted(&harness), 0);
 
     for words in [
@@ -530,31 +533,26 @@ fn each_review_keeps_its_own_stop(cx: &mut gpui::TestAppContext) {
     let (arrived, held) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     let released = std::sync::Mutex::new(released);
-    let posts = Arc::new(AtomicUsize::new(0));
-    let mut harness = {
-        let posts = posts.clone();
-        open(
-            "reviews-two-stops",
-            move |core| {
-                let both = [1, 2].map(|number| review(number, "running", Value::Null));
-                core.route("GET", LIST, page(&both, None));
-                for (review, number) in both.iter().zip(1..) {
-                    core.route(
-                        "GET",
-                        &format!("/api/reviews/{}", id(number)),
-                        FakeReply::ok(review),
-                    );
-                }
-                core.route_fn("POST", &format!("/api/reviews/{}/stop", id(1)), move |_| {
-                    posts.fetch_add(1, Ordering::SeqCst);
-                    arrived.send(()).expect("the test waits");
-                    released.lock().unwrap().recv().expect("the test releases");
-                    FakeReply::refused(409, "review_busy", "The reviewer is being set up.")
-                });
-            },
-            cx,
-        )
-    };
+    let mut harness = open(
+        "reviews-two-stops",
+        move |core| {
+            let both = [1, 2].map(|number| review(number, "running", Value::Null));
+            core.route("GET", LIST, page(&both, None));
+            for (review, number) in both.iter().zip(1..) {
+                core.route(
+                    "GET",
+                    &format!("/api/reviews/{}", id(number)),
+                    FakeReply::ok(review),
+                );
+            }
+            core.route_fn("POST", &format!("/api/reviews/{}/stop", id(1)), move |_| {
+                arrived.send(()).expect("the test waits");
+                released.lock().unwrap().recv().expect("the test releases");
+                FakeReply::refused(409, "review_busy", "The reviewer is being set up.")
+            });
+        },
+        cx,
+    );
     press_review(&mut harness, 1);
     press(&mut harness, "review-stop");
     press(&mut harness, "review-stop-confirm");
@@ -580,7 +578,7 @@ fn each_review_keeps_its_own_stop(cx: &mut gpui::TestAppContext) {
         text.contains("The review was not stopped. The reviewer is being set up."),
         "{text}"
     );
-    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    assert_eq!(posted(&harness), 1);
     harness.finish();
 }
 
@@ -642,6 +640,13 @@ fn a_review_that_ended_has_no_stop_left(cx: &mut gpui::TestAppContext) {
     press_escape(&mut harness);
     let reviews = view(&harness);
     assert!(harness.read(|_, cx| reviews.read(cx).open.is_none()));
+
+    // Its row was read before it ended, and its record cannot be read now.
+    harness.core.route("GET", &path(2), FakeReply::raw(503, ""));
+    press_review(&mut harness, 2);
+    harness.draw();
+    assert!(harness.visual.debug_bounds("review-stop").is_some());
+    assert!(harness.visual.debug_bounds("review-stop-confirm").is_none());
     harness.finish();
 }
 

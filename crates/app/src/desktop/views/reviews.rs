@@ -400,6 +400,11 @@ impl Reviews {
                 if let Some(open) = &mut view.open {
                     match detail {
                         Ok(detail) => {
+                            if !detail.review.state.active() {
+                                // Opened again from a row read before it
+                                // ended, it must not offer the stop again.
+                                view.stops.remove(open.id());
+                            }
                             open.detail = Some(detail);
                             open.error = None;
                         }
