@@ -69,9 +69,19 @@ pub struct Request {
 
 impl Request {
     fn readable(&self) -> bool {
-        [&self.id, &self.agent, &self.registration_id, &self.machine,
-            &self.machine_name, &self.task, &self.intended_sign_in, &self.stated_target,
-            &self.working_directory].iter().all(|s| !s.trim().is_empty())
+        [
+            &self.id,
+            &self.agent,
+            &self.registration_id,
+            &self.machine,
+            &self.machine_name,
+            &self.task,
+            &self.intended_sign_in,
+            &self.stated_target,
+            &self.working_directory,
+        ]
+        .iter()
+        .all(|s| !s.trim().is_empty())
             && !self.commands.is_empty()
             && self.commands.iter().all(|c| {
                 !c.executable.trim().is_empty() && !c.executable_realpath.trim().is_empty()
@@ -218,8 +228,9 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
     Some(match kind {
         b"hello" | b"resync" => Change::Read,
         b"command.request.changed" => Change::Requests,
-        b"command.run.changed" => serde_json::from_slice::<Changed>(data)
-            .map_or(Change::Read, |c| Change::Runs(c.agent)),
+        b"command.run.changed" => {
+            serde_json::from_slice::<Changed>(data).map_or(Change::Read, |c| Change::Runs(c.agent))
+        }
         _ => return None,
     })
 }
@@ -228,14 +239,20 @@ impl Connection {
     /// Read all open requests. A malformed command invalidates its whole request.
     pub fn command_requests(&self) -> Result<Vec<Option<Request>>, Error> {
         let page = self.command_page::<Request>("/api/command-requests?state=open")?;
-        Ok(page.items.into_iter().map(|item| item.filter(Request::readable)).collect())
+        Ok(page
+            .items
+            .into_iter()
+            .map(|item| item.filter(Request::readable))
+            .collect())
     }
 
     /// Approve once per owner action. A lost or mismatched receipt requires a read.
     pub fn approve_command(&self, id: &str, approval: &Approval) -> Result<Approved, Failure> {
         let body = serde_json::to_vec(approval).map_err(|_| Failure::Unconfirmed)?;
-        let response = self.command_change("POST", "command-requests", id, "/approve", Some(body))?;
-        let approved: Approved = serde_json::from_slice(&response.body).map_err(|_| Failure::Unconfirmed)?;
+        let response =
+            self.command_change("POST", "command-requests", id, "/approve", Some(body))?;
+        let approved: Approved =
+            serde_json::from_slice(&response.body).map_err(|_| Failure::Unconfirmed)?;
         if approved.request.id != id || approved.request.state != RequestState::Approved {
             return Err(Failure::Unconfirmed);
         }
@@ -244,11 +261,17 @@ impl Connection {
 
     /// Deny the whole request.
     pub fn deny_command(&self, id: &str) -> Result<(), Failure> {
-        self.command_change("DELETE", "command-requests", id, "", None).map(drop)
+        self.command_change("DELETE", "command-requests", id, "", None)
+            .map(drop)
     }
 
     /// Newest runs first for one agent or one request.
-    pub fn command_runs(&self, filter: RunFilter<'_>, before: Option<&str>, limit: usize) -> Result<Page<Run>, Error> {
+    pub fn command_runs(
+        &self,
+        filter: RunFilter<'_>,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<Run>, Error> {
         let mut path = match filter {
             RunFilter::Agent(name) => format!("/api/command-runs?agent={}", encode(name)),
             RunFilter::Request(id) => format!("/api/command-runs?request_id={}", encode(id)),
@@ -259,10 +282,13 @@ impl Connection {
         path.push_str(&format!("&limit={limit}"));
         let mut page = self.command_page::<Run>(&path)?;
         for item in &mut page.items {
-            if let Some(run) = item && (run.id.is_empty() || !match filter {
-                RunFilter::Agent(name) => run.agent == name,
-                RunFilter::Request(id) => run.request_id.as_deref() == Some(id),
-            }) {
+            if let Some(run) = item
+                && (run.id.is_empty()
+                    || !match filter {
+                        RunFilter::Agent(name) => run.agent == name,
+                        RunFilter::Request(id) => run.request_id.as_deref() == Some(id),
+                    })
+            {
                 *item = None;
             }
         }
@@ -276,17 +302,27 @@ impl Connection {
         if run.id != id {
             return Err(Failure::Unconfirmed);
         }
-        Ok(Stop { run, pending: response.status == 202 })
+        Ok(Stop {
+            run,
+            pending: response.status == 202,
+        })
     }
 
     /// Follow command changes separately so older services keep serving other streams.
-    pub fn watch_commands(&self, cancel: &StreamCancel, changed: &mut dyn FnMut(Change)) -> Result<(), Error> {
-        self.watch_frames("/api/stream?kinds=command.request.changed,command.run.changed,resync", cancel,
+    pub fn watch_commands(
+        &self,
+        cancel: &StreamCancel,
+        changed: &mut dyn FnMut(Change),
+    ) -> Result<(), Error> {
+        self.watch_frames(
+            "/api/stream?kinds=command.request.changed,command.run.changed,resync",
+            cancel,
             &mut |kind, data| {
                 if let Some(event) = change(kind, data) {
                     changed(event);
                 }
-            })
+            },
+        )
     }
 
     fn command_page<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Page<T>, Error> {
@@ -298,23 +334,45 @@ impl Connection {
         }
         let response = self.response(path, None, RESPONSE_LIMIT)?;
         if response.status == 404 {
-            return Ok(Page { items: Vec::new(), next_before: None });
+            return Ok(Page {
+                items: Vec::new(),
+                next_before: None,
+            });
         }
         successful(&response)?;
         let list: List = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
-        let items = list.items.into_iter().map(|raw| {
-            let value = raw.get();
-            value.starts_with('{').then(|| serde_json::from_str(value).ok()).flatten()
-        }).collect();
-        Ok(Page { items, next_before: list.next_before })
+        let items = list
+            .items
+            .into_iter()
+            .map(|raw| {
+                let value = raw.get();
+                value
+                    .starts_with('{')
+                    .then(|| serde_json::from_str(value).ok())
+                    .flatten()
+            })
+            .collect();
+        Ok(Page {
+            items,
+            next_before: list.next_before,
+        })
     }
 
-    fn command_change(&self, method: &'static str, collection: &str, id: &str, action: &str, body: Option<Vec<u8>>) -> Result<local::Response, Failure> {
+    fn command_change(
+        &self,
+        method: &'static str,
+        collection: &str,
+        id: &str,
+        action: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<local::Response, Failure> {
         if id.is_empty() || matches!(id, "." | "..") {
             return Err(Failure::Unconfirmed);
         }
         let path = format!("/api/{collection}/{}{action}", encode(id));
-        let response = self.write(method, &path, body, None).map_err(|_| Failure::Unconfirmed)?;
+        let response = self
+            .write(method, &path, body, None)
+            .map_err(|_| Failure::Unconfirmed)?;
         if (200..300).contains(&response.status) {
             return Ok(response);
         }
@@ -329,10 +387,15 @@ impl Connection {
         struct Body {
             detail: Refusal,
         }
-        let Body { detail } = serde_json::from_slice(&response.body).map_err(|_| Failure::Unconfirmed)?;
+        let Body { detail } =
+            serde_json::from_slice(&response.body).map_err(|_| Failure::Unconfirmed)?;
         Err(match (response.status, detail.code.as_str()) {
-            (409, "command_request_closed" | "command_executable_changed") => Failure::Closed(detail.message),
-            (400..=499, code) if code != "outcome_unknown" && code != "internal" => Failure::Refused(detail.reason, detail.message),
+            (409, "command_request_closed" | "command_executable_changed") => {
+                Failure::Closed(detail.message)
+            }
+            (400..=499, code) if code != "outcome_unknown" && code != "internal" => {
+                Failure::Refused(detail.reason, detail.message)
+            }
             _ => Failure::Unconfirmed,
         })
     }

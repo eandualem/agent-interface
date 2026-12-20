@@ -1565,7 +1565,10 @@ impl Connection {
                     sendable(grant)?;
                 }
                 BulkRevoke::All { grant_kind }
-                    if matches!(grant_kind.as_deref(), None | Some("command_set" | "tool_family")) =>
+                    if matches!(
+                        grant_kind.as_deref(),
+                        None | Some("command_set" | "tool_family")
+                    ) =>
                 {
                     return Err(Error::Invalid.into());
                 }

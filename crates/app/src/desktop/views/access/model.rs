@@ -205,7 +205,12 @@ fn preserve_safer_statuses(
 ) -> bool {
     let mut conflicted = false;
     for grant in &mut record.execution_access.grants {
-        if grant.id.is_empty() || !matches!(grant.status, GrantStatus::Active | GrantStatus::ActiveInLaunch) {
+        if grant.id.is_empty()
+            || !matches!(
+                grant.status,
+                GrantStatus::Active | GrantStatus::ActiveInLaunch
+            )
+        {
             continue;
         }
         if let Some(prev) = shown
@@ -213,8 +218,10 @@ fn preserve_safer_statuses(
             .grants
             .iter()
             .find(|g| g.id == grant.id)
-            && (matches!(prev.status, GrantStatus::Unknown | GrantStatus::ExecutableChanged)
-                || (check_revoke && prev.status == GrantStatus::RevocationPending))
+            && (matches!(
+                prev.status,
+                GrantStatus::Unknown | GrantStatus::ExecutableChanged
+            ) || (check_revoke && prev.status == GrantStatus::RevocationPending))
         {
             grant.status = prev.status;
             if grant.status_detail.is_none() {

@@ -2012,7 +2012,9 @@ pub(super) fn dropdown(id: SharedString, value: String, mono: bool) -> Stateful<
 fn status_tag(entry: &GrantEntry) -> Div {
     let tone = match entry.status {
         GrantStatus::Active | GrantStatus::ActiveInLaunch => Tone::Done,
-        GrantStatus::PathMissing | GrantStatus::RevocationPending | GrantStatus::ExecutableChanged => Tone::Attention,
+        GrantStatus::PathMissing
+        | GrantStatus::RevocationPending
+        | GrantStatus::ExecutableChanged => Tone::Attention,
         GrantStatus::Configured | GrantStatus::RecordedOnly | GrantStatus::Unknown => Tone::Quiet,
     };
     ui::tag(model::status_label(entry.status), tone).flex_shrink_0()
@@ -2301,7 +2303,9 @@ pub(super) fn fold_summary(
                             GrantStatus::RecordedOnly => Some("recorded only"),
                             GrantStatus::RevocationPending => Some("revocation pending"),
                             GrantStatus::PathMissing => Some("path missing"),
-                            GrantStatus::Unknown | GrantStatus::Active | GrantStatus::ExecutableChanged => Some("status unknown"),
+                            GrantStatus::Unknown
+                            | GrantStatus::Active
+                            | GrantStatus::ExecutableChanged => Some("status unknown"),
                         };
                         let access = match access {
                             _ if !entry.grant.readable() => None,
