@@ -30,3 +30,10 @@ Also from that crate:
   changes one, `error-outside-authority-runtime-extra.json` its refusal, and
   `profile-capabilities-sprint-ac.json` the `GET /api/profile` reply of a
   service that lists them.
+- The same default, controls and offline records show development access
+  off, waiting for restart and unavailable while saved on. Core revision
+  `ff2d3a7e29e0c7fa7bdeeab957602d81c50cf936` also supplies
+  `agent-access-development-on.json`, `agent-access-development-unavailable.json`,
+  the PUT body `agent-development-access-set.json` and the refusals
+  `error-outside-authority-development-access.json` and
+  `error-development-access-unsandboxed.json`.

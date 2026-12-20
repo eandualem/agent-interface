@@ -417,6 +417,12 @@ pub(super) fn pending_change_label(change: &PendingChange, access: &AgentAccess)
             None => "Folder or file grant".into(),
         },
         PendingChange::Docker { .. } => "Docker access".into(),
+        PendingChange::DevelopmentAccess => match &access.development_access {
+            Some(state) if !state.enabled => "Development access will turn off".into(),
+            Some(state) if state.available => "Development access will turn on".into(),
+            Some(_) => "Development access (saved on, unavailable)".into(),
+            None => "Development access".into(),
+        },
         // Only an enforced choice is sure to hold once it restarts.
         PendingChange::RuntimeExtra(extra) => {
             let label = model::extra_label(*extra);

@@ -1,0 +1,9 @@
+{
+  "detail": {
+    "code": "outside_authority",
+    "message": "enabling development access is reserved to the root owner",
+    "action": "access.development_access",
+    "root_owner_only": true,
+    "reason": "root_owner_only"
+  }
+}

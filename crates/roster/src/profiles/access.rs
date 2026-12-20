@@ -6,7 +6,7 @@
 //! `POST .../grant`, `DELETE .../grants/{id}`,
 //! `PUT .../mode` after `GET .../mode/preflight`,
 //! `PUT .../unsandboxed-skip-prompts`, `PUT .../extras/{category}`,
-//! `POST /api/access/bulk`, and the role with
+//! `PUT .../development-access`, `POST /api/access/bulk`, and the role with
 //! `GET /api/roles/{role}/defaults` and `PUT /api/agents/{name}/place`.
 //!
 //! Core judges every change and replies with the record as it holds it
@@ -76,6 +76,8 @@ pub enum PendingChange {
     },
     /// Whether one of its CLI's extras is allowed.
     RuntimeExtra(Extra),
+    /// Access to installed tools inside the sandbox.
+    DevelopmentAccess,
     /// A pending-change kind this version does not recognize, kept visible so
     /// nothing pending is silently hidden.
     Unknown {
@@ -287,6 +289,7 @@ fn parse_pending_change(value: &Value) -> Option<PendingChange> {
         "account" => PendingChange::Account,
         "folder" => PendingChange::Folder { grant_id },
         "docker" => PendingChange::Docker { grant_id },
+        "development_access" => PendingChange::DevelopmentAccess,
         // A category this version does not know stays visible as unknown.
         "runtime_extra"
             if let Some(extra) = obj
@@ -938,6 +941,23 @@ pub struct ExtraState {
     pub note: Option<String>,
 }
 
+/// Core's report for this agent and its execution machine.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct DevelopmentAccess {
+    /// Saved choice for the next start.
+    pub enabled: bool,
+    /// Active in the running sandbox, if known.
+    pub live: Option<bool>,
+    /// Whether the next start can honour this choice.
+    pub available: bool,
+    /// Reason for unavailability or a platform limit.
+    pub note: Option<String>,
+    /// Tool folders the next start would open for reading and running.
+    pub read_only: Vec<String>,
+    /// Only the writable folders this setting would add.
+    pub writable: Vec<String>,
+}
+
 /// One agent's access record, as Core holds it: the reply to reading it
 /// and to every change of it. Read from `GET /api/agents`, it has no
 /// consequence sentences and no warning. Each part is read leniently, so a
@@ -1003,6 +1023,9 @@ pub struct AgentAccess {
     /// lists `runtime_extras_v1`. One left out here is not known.
     #[serde(deserialize_with = "extras")]
     pub extras: BTreeMap<Extra, ExtraState>,
+    /// Only in the agent's own record. Missing or unreadable means unknown.
+    #[serde(deserialize_with = "crate::lenient_object")]
+    pub development_access: Option<Box<DevelopmentAccess>>,
     /// Whether every part the record needs was read, of its own type.
     #[serde(skip)]
     complete: bool,
@@ -1489,6 +1512,19 @@ impl Connection {
         self.change_access("PUT", path, Some(json!({ "enabled": enabled })))
     }
 
+    /// Set the agent's development access for its next start. Runs on an I/O worker.
+    pub fn set_development_access(
+        &self,
+        name: &str,
+        enabled: bool,
+    ) -> Result<AgentAccess, Failure> {
+        if !self.development_access_listed() {
+            return Err(Error::Unsupported.into());
+        }
+        let path = agent_path(name, "development-access")?;
+        self.change_access("PUT", path, Some(json!({ "enabled": enabled })))
+    }
+
     /// Set which agents the agent `name`'s capabilities act on. Runs on an
     /// I/O worker.
     pub fn set_scope_kind(&self, name: &str, kind: ScopeKind) -> Result<AgentAccess, Failure> {
@@ -1922,6 +1958,8 @@ fn decode_agents(body: &[u8]) -> Option<Vec<Agent>> {
                     .is_ok_and(|item| item["configured"] != Value::Bool(false));
                 let mut agent: Agent = serde_json::from_str(raw.get()).ok()?;
                 agent.access = serde_json::from_str(raw.get()).ok()?;
+                // Only a detail or change reply can report the tool folders.
+                agent.access.development_access = None;
                 (configured && crate::valid_agent(&agent.name)).then_some(agent)
             })
             .collect(),

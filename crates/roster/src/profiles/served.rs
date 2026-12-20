@@ -239,6 +239,8 @@ pub(super) struct LocalMachine {
     pub reviews_listed: bool,
     /// Whether it listed `runtime_extras_v1` there.
     pub runtime_extras_listed: bool,
+    /// Whether it listed `development_access_v1` there.
+    pub development_access_listed: bool,
     pub runtime_skills_listed: bool,
 }
 
@@ -281,6 +283,7 @@ pub(super) fn verify(
         document_streams_listed: listed("document_streams_v1"),
         reviews_listed: listed("review_runs_v1"),
         runtime_extras_listed: listed("runtime_extras_v1"),
+        development_access_listed: listed("development_access_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),
     })
 }
