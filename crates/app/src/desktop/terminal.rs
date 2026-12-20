@@ -754,6 +754,13 @@ impl LiveTerminal {
         self.view.clone()
     }
 
+    /// Whether the pane has acted on the end of its session, after which a
+    /// retry is already timed.
+    #[cfg(test)]
+    pub(super) fn end_handled(&self) -> bool {
+        self.error_is_end
+    }
+
     #[cfg(test)]
     pub(super) fn access(&self) -> Option<agent_interface_roster::profiles::terminal::Access> {
         self.access

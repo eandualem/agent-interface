@@ -1,5 +1,5 @@
 //! Unit tests and headless `--release` microbenchmarks for Performance Parity PR 2:
-//! - Off-screen culling & inline canvas rendering for `turning_arc`, `script_symbol`, `review_symbol`
+//! - Off-screen culling & inline canvas rendering for `script_symbol`, `review_symbol`
 //! - Cached `status_bar()` text widths (`MeasureCache`)
 //! - Device-pixel-snapped canvas `pane_cards::cli_mark` (1 layout node vs 45–100 nested divs)
 //! - `window_hidden` propagation to `LiveTerminal` without `ignore-size` reflows +
@@ -247,82 +247,70 @@ fn status_bar_measure_cache_hits_and_invalidates_on_theme_change() {
 }
 
 #[test]
-fn turning_arc_culls_offscreen_and_hidden_window_spinners() {
-    // 1) Visible working agents at top of #agents register the view; hiding the
-    //    window stops scheduling further ticks.
-    {
-        let mut cx = TestAppContext::single();
-        let snapshot = snapshot_with_agents(0, 3, 22);
-        let (harness, mut vcx) = BrowserHarness::start(Some("arc-vis"), true, snapshot, &mut cx);
-        harness
-            .window
-            .update(&mut vcx, |browser, _window, cx| {
-                if let Some(layout) = &mut browser.layout {
-                    layout.model_mut().show_agents = true;
-                }
-                cx.notify();
-            })
-            .unwrap();
-        super::components::cards::clear_arc_views();
-        draw_frame(&mut vcx, true);
-        assert!(
-            super::components::cards::pending_arc_view_count() >= 1,
-            "visible working agents should register with the arc clock"
-        );
+fn working_agents_ask_for_no_redraw() {
+    let mut cx = TestAppContext::single();
+    let snapshot = snapshot_with_agents(0, 3, 22);
+    let (harness, mut vcx) = BrowserHarness::start(Some("arc"), true, snapshot, &mut cx);
+    harness
+        .window
+        .update(&mut vcx, |browser, _window, cx| {
+            if let Some(layout) = &mut browser.layout {
+                layout.model_mut().show_agents = true;
+            }
+            cx.notify();
+        })
+        .unwrap();
+    super::components::cards::clear_mark_views();
+    draw_frame(&mut vcx, true);
+    assert_eq!(super::components::cards::pending_mark_view_count(), 0);
+    harness.close(&mut vcx);
+}
 
-        // With WindowVisibility::Hidden, drawing must not register any view with the arc clock.
-        super::components::cards::clear_arc_views();
-        vcx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
-        draw_frame(&mut vcx, true);
-        assert_eq!(
-            super::components::cards::pending_arc_view_count(),
-            0,
-            "hidden window must not schedule arc ticks"
-        );
-        vcx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-        draw_frame(&mut vcx, true);
-        assert!(
-            super::components::cards::pending_arc_view_count() >= 1,
-            "restoring window visibility must resume arc clock registration"
-        );
+/// A running review's mark, `top` pixels down a clipped 40-pixel box.
+struct ReviewMark {
+    top: f32,
+}
 
-        // With reduced motion enabled, drawing must not register any view with the arc clock.
-        super::components::cards::clear_arc_views();
-        cx.update(|cx| cx.set_reduce_motion(true));
-        draw_frame(&mut vcx, true);
-        assert_eq!(
-            super::components::cards::pending_arc_view_count(),
-            0,
-            "reduce_motion must prevent scheduling arc ticks"
-        );
-        cx.update(|cx| cx.set_reduce_motion(false));
-        harness.close(&mut vcx);
+impl Render for ReviewMark {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size(px(40.0))
+            .overflow_hidden()
+            .child(div().h(px(self.top)).flex_shrink_0())
+            .child(super::components::review_symbol(true))
     }
+}
 
-    // 2) Working agents pushed below the 9-row #agents viewport by 15 higher-priority
-    //    needs-you rows: zero pending arc views.
-    {
-        let mut cx = TestAppContext::single();
-        let snapshot = snapshot_with_agents(15, 3, 7);
-        let (harness, mut vcx) = BrowserHarness::start(Some("arc-off"), true, snapshot, &mut cx);
-        harness
-            .window
-            .update(&mut vcx, |browser, _window, cx| {
-                if let Some(layout) = &mut browser.layout {
-                    layout.model_mut().show_agents = true;
-                }
-                cx.notify();
-            })
-            .unwrap();
-        super::components::cards::clear_arc_views();
-        draw_frame(&mut vcx, true);
-        assert_eq!(
-            super::components::cards::pending_arc_view_count(),
-            0,
-            "off-screen working agents must not schedule 22.2 Hz arc ticks"
-        );
-        harness.close(&mut vcx);
-    }
+#[test]
+fn review_mark_redraws_only_while_it_can_be_seen() {
+    use super::components::cards::{clear_mark_views, pending_mark_view_count};
+    let mut cx = TestAppContext::single();
+    let window = cx.add_window(|_, _| ReviewMark { top: 0.0 });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), &cx);
+    let pending = |vcx: &mut gpui::VisualTestContext| {
+        clear_mark_views();
+        draw_frame(vcx, true);
+        pending_mark_view_count()
+    };
+    assert_eq!(pending(&mut vcx), 1);
+
+    vcx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    assert_eq!(pending(&mut vcx), 0, "hidden window");
+    vcx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    assert_eq!(pending(&mut vcx), 1, "shown again");
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    assert_eq!(pending(&mut vcx), 0, "reduced motion");
+    cx.update(|cx| cx.set_reduce_motion(false));
+
+    window
+        .update(&mut vcx, |mark, _, _| mark.top = 60.0)
+        .unwrap();
+    assert_eq!(pending(&mut vcx), 0, "scrolled out of sight");
+    window
+        .update(&mut vcx, |_, window, _| window.remove_window())
+        .unwrap();
+    vcx.run_until_parked();
 }
 
 #[test]
@@ -575,44 +563,6 @@ fn perf_pr2_cli_mark() {
             .update(&mut vcx, |_, window, _| window.remove_window())
             .unwrap();
         vcx.run_until_parked();
-    }
-}
-
-#[test]
-#[ignore = "microbenchmark; run explicitly with --release -- --ignored --nocapture --test-threads=1"]
-fn perf_pr2_arc_tick() {
-    for (label, needs_you, working, idle) in [
-        ("25_agents_3_working_visible", 0usize, 3usize, 22usize),
-        ("25_agents_3_working_offscreen", 15usize, 3usize, 7usize),
-    ] {
-        let mut cx = TestAppContext::single();
-        let snapshot = snapshot_with_agents(needs_you, working, idle);
-        let (harness, mut vcx) = BrowserHarness::start(Some("bench"), true, snapshot, &mut cx);
-        harness
-            .window
-            .update(&mut vcx, |browser, _window, cx| {
-                if let Some(layout) = &mut browser.layout {
-                    layout.model_mut().show_agents = true;
-                }
-                cx.notify();
-            })
-            .unwrap();
-        super::components::cards::clear_arc_views();
-        for _ in 0..3 {
-            draw_frame(&mut vcx, true);
-        }
-        let mut samples = Vec::with_capacity(60);
-        let mut notified_total = 0usize;
-        for _ in 0..60 {
-            let t0 = Instant::now();
-            let n = super::components::cards::bench_step_arc_clock(&mut vcx);
-            notified_total += n;
-            vcx.run_until_parked();
-            samples.push(t0.elapsed().as_nanos() as u64);
-        }
-        eprintln!("[perf_pr2] arc_tick/{label}: notified_views_over_60_ticks={notified_total}");
-        report(&format!("arc_tick/{label}"), &mut samples);
-        harness.close(&mut vcx);
     }
 }
 

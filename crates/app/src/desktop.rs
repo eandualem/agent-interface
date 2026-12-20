@@ -62,6 +62,7 @@ mod terminal;
 mod terms;
 mod theme_editor;
 mod themes;
+mod turning;
 mod views;
 mod window_controls;
 mod workspace;

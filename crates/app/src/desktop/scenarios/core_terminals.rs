@@ -97,7 +97,7 @@ fn remote_run_rechecks_retained_output_on_reconnect_and_stops_when_access_ends(
         wait_until(vcx, window, |browser, cx| {
             let terminal = browser.terminals[&pane].read(cx);
             assert_eq!(terminal.access(), Some(Access::Watch));
-            terminal.terminal_view().unwrap().read(cx).ended()
+            terminal.end_handled()
         });
         vcx.executor()
             .advance_clock(std::time::Duration::from_secs(4));
