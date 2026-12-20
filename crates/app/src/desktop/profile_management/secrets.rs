@@ -83,28 +83,16 @@ impl Drop for Following {
 
 impl Following {
     fn start(connection: Connection, cx: &mut Context<Section>) -> Self {
-        let live = StreamCancel::new();
-        let (sender, mut changes) = futures::channel::mpsc::unbounded();
-        let following = live.clone();
-        let started = std::thread::Builder::new()
-            .name("github identity stream".into())
-            .spawn(move || {
-                while following.is_live() {
-                    let ended =
-                        connection.watch_github_identity_with_cancel(&following, &mut |_| {
-                            let _ = sender.unbounded_send(());
-                        });
-                    if ended == Err(Error::Unsupported) {
-                        break;
-                    }
-                    if following.is_live() {
-                        std::thread::park_timeout(Duration::from_secs(2));
-                    }
-                }
-            });
-        if let Err(error) = started {
-            tracing::debug!(event = "github_identity_stream", %error, "GitHub identity stream did not start");
-        }
+        let (live, mut changes) = crate::desktop::connections::follow_stream(
+            "github identity stream",
+            "github_identity_stream",
+            Duration::from_secs(2),
+            move |following, sender| {
+                connection.watch_github_identity_with_cancel(following, &mut |_| {
+                    let _ = sender.unbounded_send(());
+                })
+            },
+        );
         let task = cx.spawn(async move |this, cx| {
             while changes.next().await.is_some() {
                 if this.update(cx, |section, cx| section.refresh(cx)).is_err() {

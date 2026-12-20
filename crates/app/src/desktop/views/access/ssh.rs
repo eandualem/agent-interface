@@ -1,6 +1,6 @@
 //! SSH sign-in for one agent and one remote account.
 
-use super::{Change, Grant, GrantStatus, Mode, Pane, Shown, agents, fold_card, github, model};
+use super::{Grant, GrantStatus, Mode, Pane, Shown, agents, fold_card, github, model};
 use crate::desktop::{
     command_requests::{core_text, line, token},
     components as ui,
@@ -124,17 +124,14 @@ impl Pane {
             } else {
                 &identity.label
             };
-            let key = format!("ssh-revoke-{}", entry.id);
             let pending = entry.status == GrantStatus::RevocationPending;
-            let switch = ui::switch(SharedString::from(key.clone()), !pending);
-            let switch = if model::revocable(agent, entry) {
-                let change = Change::Revoke(agent.name.clone(), entry.id.clone());
-                self.busy(switch.on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.send(key.clone(), change.clone(), cx);
-                })))
-            } else {
-                switch.opacity(colors().pane_dim).cursor_default()
-            };
+            let switch = self.revoke_switch(
+                format!("ssh-revoke-{}", entry.id),
+                !pending,
+                agent,
+                entry,
+                cx,
+            );
             let status = if !entry.grant.readable() {
                 ui::tag("Incomplete grant", ui::Tone::Attention)
             } else if entry.status == GrantStatus::Active {

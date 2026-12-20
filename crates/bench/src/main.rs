@@ -37,6 +37,11 @@ use std::process::ExitCode;
 
 use options::Options;
 
+/// Quotes `word` for a POSIX shell.
+pub(crate) fn shell_quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
 const USAGE: &str = "usage: agent-interface-bench gate1 --out DIR [options]
   --size BYTES        bytes of each payload (20000000)
   --seed N            payload seed (1)

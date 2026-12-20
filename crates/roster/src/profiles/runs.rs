@@ -157,7 +157,7 @@ pub fn is_view(session: &str) -> bool {
 pub(super) fn view_id(session: &str) -> Option<&str> {
     session
         .strip_prefix(VIEW)
-        .filter(|id| id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .filter(|id| crate::is_lower_hex(id, 32))
 }
 
 /// Who a review run asked, as the service wrote it.

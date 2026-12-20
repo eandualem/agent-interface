@@ -2903,28 +2903,16 @@ pub(in crate::desktop) fn follow_accounts(
     agent_interface_roster::StreamCancel,
     futures::channel::mpsc::UnboundedReceiver<Option<AccountEvent>>,
 ) {
-    let live = agent_interface_roster::StreamCancel::new();
-    let (sender, changes) = futures::channel::mpsc::unbounded::<Option<AccountEvent>>();
-    let following = live.clone();
-    let started = std::thread::Builder::new()
-        .name("runtime accounts stream".into())
-        .spawn(move || {
-            while following.is_live() {
-                let ended = connection.watch_accounts_with_cancel(&following, &mut |change| {
-                    let _ = sender.unbounded_send(change);
-                });
-                if ended == Err(Error::Unsupported) {
-                    break;
-                }
-                if following.is_live() {
-                    std::thread::park_timeout(Duration::from_secs(2));
-                }
-            }
-        });
-    if let Err(error) = started {
-        tracing::debug!(event = "runtime_accounts_stream", %error, "Accounts stream did not start");
-    }
-    (live, changes)
+    crate::desktop::connections::follow_stream(
+        "runtime accounts stream",
+        "runtime_accounts_stream",
+        Duration::from_secs(2),
+        move |following, sender| {
+            connection.watch_accounts_with_cancel(following, &mut |change| {
+                let _ = sender.unbounded_send(change);
+            })
+        },
+    )
 }
 
 impl Stream {

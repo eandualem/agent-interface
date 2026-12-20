@@ -24,7 +24,6 @@ use gpui::{
     prelude::*, px,
 };
 use std::{
-    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -362,16 +361,9 @@ impl Pane {
         gate.line =
             format!("This machine already serves a profile. Serving {name} too is part of Pro.")
                 .into();
-        let this = cx.entity().downgrade();
-        let hook = |act: fn(&mut Self, &mut Context<Self>)| -> pro::Hook {
-            let this = this.clone();
-            Rc::new(move |_, cx| {
-                let _ = this.update(cx, act);
-            })
-        };
         let actions = pro::Actions {
-            not_now: Some(hook(Self::look)),
-            resume: Some(hook(Self::resume_held)),
+            not_now: Some(pro::hook(cx, Self::look)),
+            resume: Some(pro::hook(cx, Self::resume_held)),
             ..Default::default()
         };
         let (code, _) = self.pro.as_ref()?;

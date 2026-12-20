@@ -201,13 +201,13 @@ impl Pane {
     ) -> Option<AnyElement> {
         let gate = self.connect_gate(id, self.gate.name.as_deref());
         let actions = pro::Actions {
-            not_now: Some(hook(cx, |pane, cx| {
+            not_now: Some(pro::hook(cx, |pane, cx| {
                 pane.let_go(cx);
                 pane.close_connect(cx);
             })),
             resume: Some({
                 let id = id.to_owned();
-                hook(cx, move |pane, cx| {
+                pro::hook(cx, move |pane, cx| {
                     let session = pro::session(cx);
                     pane.resume_held(id.clone(), &session, cx);
                 })
@@ -396,15 +396,4 @@ impl Pane {
         };
         pro::card(&gate, &self.gate.code, &actions, window, cx)
     }
-}
-
-/// A card button's answer, run on this pane.
-fn hook(
-    cx: &mut Context<Pane>,
-    act: impl Fn(&mut Pane, &mut Context<Pane>) + 'static,
-) -> pro::Hook {
-    let pane = cx.entity().downgrade();
-    Rc::new(move |_, cx| {
-        let _ = pane.update(cx, |pane, cx| act(pane, cx));
-    })
 }

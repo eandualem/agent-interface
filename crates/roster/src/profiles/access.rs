@@ -119,7 +119,8 @@ pub struct RestartContext {
 
 impl RestartContext {
     /// The exact raw JSON value received from Core for `restart_context`.
-    pub fn raw(&self) -> &Value {
+    #[cfg(test)]
+    pub(super) fn raw(&self) -> &Value {
         &self.raw
     }
 
@@ -152,7 +153,7 @@ impl RestartContext {
             && self
                 .runtime
                 .as_deref()
-                .is_some_and(|rt| !rt.trim().is_empty() && !rt.chars().any(char::is_control))
+                .is_some_and(super::secrets::is_value)
             && self.mode != Mode::Unknown
             && self.revocation_pending.is_some()
     }
@@ -1902,11 +1903,6 @@ pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
         return Ok(());
     }
     #[derive(Deserialize)]
-    struct Body<'a> {
-        #[serde(borrow)]
-        detail: &'a RawValue,
-    }
-    #[derive(Deserialize)]
     struct Stale<'a> {
         code: String,
         #[serde(borrow, default)]
@@ -1914,9 +1910,7 @@ pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
         #[serde(borrow, default)]
         current_policies: Option<&'a RawValue>,
     }
-    let detail = serde_json::from_slice::<Body>(&response.body)
-        .map(|body| body.detail.get())
-        .unwrap_or_default();
+    let detail = super::response_detail(response).unwrap_or_default();
     // Stale even without a readable record: an incomplete one, never
     // written.
     if let Ok(stale) = serde_json::from_str::<Stale>(detail)

@@ -1,6 +1,6 @@
 //! Command grants are effective immediately. Their runs belong to the
 //! selected registration, independently of the agent's current launch.
-use super::{Change, Grant, GrantStatus, Pane, agents, fold_card, github, model};
+use super::{Grant, GrantStatus, Pane, agents, fold_card, github, model};
 use crate::desktop::{
     command_requests::{CommandRequests, arguments, core_text, line, run_status, token},
     components as ui,
@@ -292,16 +292,13 @@ impl Pane {
         } else if entry.status == GrantStatus::ExecutableChanged {
             row = row.child(line("The agent needs to ask again.".into()));
         }
-        let key = format!("command-revoke-{}", entry.id);
-        let switch = ui::switch(SharedString::from(key.clone()), true);
-        let switch = if model::revocable(agent, entry) {
-            let change = Change::Revoke(agent.name.clone(), entry.id.clone());
-            self.busy(switch.on_click(cx.listener(move |pane, _, _, cx| {
-                pane.send(key.clone(), change.clone(), cx);
-            })))
-        } else {
-            switch.opacity(colors().pane_dim).cursor_default()
-        };
+        let switch = self.revoke_switch(
+            format!("command-revoke-{}", entry.id),
+            true,
+            agent,
+            entry,
+            cx,
+        );
         row.child(div().flex().child(switch))
     }
 }

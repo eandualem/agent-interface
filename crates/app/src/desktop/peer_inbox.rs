@@ -1,7 +1,7 @@
 //! One owner-bound overview and invalidation stream per verified profile connection.
-use agent_interface_roster::profiles::{AddError, Connection, ConnectionKey, Error, peers as api};
+use agent_interface_roster::profiles::{AddError, Connection, Error, peers as api};
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Context, Entity, Global, Task, WeakEntity};
+use gpui::{App, Context, Entity, Task};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -196,9 +196,7 @@ impl Summary {
 pub(super) struct Updated;
 impl gpui::EventEmitter<Updated> for Inbox {}
 
-#[derive(Default)]
-pub(super) struct Sources(HashMap<ConnectionKey, WeakEntity<Inbox>>);
-impl Global for Sources {}
+pub(super) type Sources = super::connections::SharedEntities<Inbox>;
 
 pub(super) struct Inbox {
     pub summary: Option<Arc<Summary>>,
@@ -239,10 +237,8 @@ impl Inbox {
     }
 
     pub fn shared(connection: &Connection, cx: &mut App) -> Entity<Self> {
-        super::connections::shared_entity::<Sources, Self>(
+        super::connections::shared_entity(
             connection.connection_key(),
-            |s| &s.0,
-            |s| &mut s.0,
             |cx| Self::new(connection.clone(), cx),
             cx,
         )
@@ -415,26 +411,20 @@ impl Inbox {
     }
 }
 
-impl Sources {
-    pub fn attention(profile: &str, cx: &App) -> Option<String> {
-        let sources = cx.try_global::<Sources>()?;
-        sources
-            .0
-            .values()
-            .filter_map(|s| s.upgrade())
-            .find_map(|e| {
-                let inbox = e.read(cx);
-                (inbox.service.identity().profile_id == profile)
-                    .then(|| {
-                        inbox
-                            .summary
-                            .as_ref()
-                            .filter(|s| s.attention())
-                            .map(|s| s.label())
-                    })
-                    .flatten()
+pub(super) fn attention(profile: &str, cx: &App) -> Option<String> {
+    let sources = cx.try_global::<Sources>()?;
+    sources.values().find_map(|e| {
+        let inbox = e.read(cx);
+        (inbox.service.identity().profile_id == profile)
+            .then(|| {
+                inbox
+                    .summary
+                    .as_ref()
+                    .filter(|s| s.attention())
+                    .map(|s| s.label())
             })
-    }
+            .flatten()
+    })
 }
 
 #[cfg(test)]

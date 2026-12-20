@@ -12,7 +12,10 @@ use gpui::Rgba;
 use serde_json::{Map, Value};
 
 use super::{Error, jsonc};
-use crate::desktop::design::{self, Design};
+use crate::desktop::{
+    components::{mix, over},
+    design::{self, Design},
+};
 
 /// The largest VS Code file read: a theme, a settings file or an
 /// extension's manifest.
@@ -229,28 +232,6 @@ fn colour(text: &str) -> Option<Rgba> {
 
 fn alpha(colour: Rgba, a: f32) -> Rgba {
     Rgba { a, ..colour }
-}
-
-/// `top` laid over `under`, as it is seen.
-fn over(top: Rgba, under: Rgba) -> Rgba {
-    let mix = |t: f32, u: f32| t * top.a + u * (1.0 - top.a);
-    Rgba {
-        r: mix(top.r, under.r),
-        g: mix(top.g, under.g),
-        b: mix(top.b, under.b),
-        a: 1.0,
-    }
-}
-
-/// `t` of the way from `from` to `to`.
-pub(super) fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {
-    let at = |a: f32, b: f32| a + (b - a) * t;
-    Rgba {
-        r: at(from.r, to.r),
-        g: at(from.g, to.g),
-        b: at(from.b, to.b),
-        a: 1.0,
-    }
 }
 
 /// The window colour for a theme that does not set one: the ground for a

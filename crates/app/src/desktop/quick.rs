@@ -27,9 +27,9 @@ use agent_interface_roster::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Entity, EntityId, FocusHandle,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Subscription, Task, Window,
-    div, point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, EntityId, FocusHandle, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Subscription, Task, Window, div, point,
+    prelude::*, px, size,
 };
 
 use super::{
@@ -1769,13 +1769,7 @@ impl Browser {
             .border(hairline)
             .border_color(c.line)
             .bg(c.surface)
-            .shadow(vec![BoxShadow {
-                color: c.shadow.into(),
-                offset: point(px(0.0), px(t.size.popover_shadow_offset)),
-                blur_radius: px(t.size.popover_shadow_blur),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .shadow(ui::popover_shadow())
             // Presses and the wheel over it are its own, never the panes'.
             .occlude()
             // A click in the view gives it the keys, unless a field in it

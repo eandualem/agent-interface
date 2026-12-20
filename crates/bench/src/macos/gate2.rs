@@ -14,7 +14,6 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -192,14 +191,7 @@ fn measure(
     run: usize,
 ) -> Result<(Duration, Window), String> {
     let fifo = work.join(format!("gate-{}-{run}", target.name()));
-    let _ = fs::remove_file(&fifo);
-    let made = Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .map_err(|error| error.to_string())?;
-    if !made.success() {
-        return Err("mkfifo failed".to_owned());
-    }
+    targets::create_fifo(&fifo)?;
     let command = format!(
         "exec sh {} {} {}",
         targets::shell_word(producer),
@@ -421,11 +413,7 @@ fn verdict(
             reasons.push(reason);
         }
     }
-    reasons.push(
-        "An acceptance result needs three independent runs of a clean build on a quiet \
-         machine; this report alone does not make one."
-            .to_owned(),
-    );
+    reasons.push(report::ACCEPTANCE_DISCLAIMER.to_owned());
     // Without vtebench, it is missing: the gate can fail but never pass.
     let mut missing = missing(settings, payload_bytes);
     missing.extend(vtebench::missing(settings.vtebench.as_ref(), vtebench_runs));

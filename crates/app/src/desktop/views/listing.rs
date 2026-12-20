@@ -1229,13 +1229,7 @@ pub(super) fn question(
                 .bg(c.field)
                 .border(px(t.size.hairline))
                 .border_color(ui::rule_strong())
-                .shadow(vec![gpui::BoxShadow {
-                    color: c.shadow.into(),
-                    offset: gpui::point(px(0.), px(t.size.popover_shadow_offset)),
-                    blur_radius: px(t.size.popover_shadow_blur),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
+                .shadow(ui::popover_shadow())
                 .child(text(div().text_color(c.text), &t.text.empty_title).child(title.into()))
                 .child(text(div().text_color(c.text_2), &t.text.row).child(body))
                 .child(

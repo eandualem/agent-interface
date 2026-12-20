@@ -6,7 +6,7 @@
 //! profile checks this machine's fingerprint; [`crate::joining`] follows it.
 
 use super::{
-    DataWire, DecodedLine, Error, LineBuffer, REQUEST_LIMIT, SCHEMA_VERSION, decode_line, hex,
+    DataWire, DecodedLine, Error, LineBuffer, REQUEST_LIMIT, SCHEMA_VERSION, decode_line_version,
     one_line, request_id_form, token, valid_id,
 };
 use serde::Deserialize;
@@ -119,7 +119,7 @@ impl Request {
                 home,
                 addresses,
             } if valid_id(profile_id)
-                && hex(home, 64)
+                && crate::is_lower_hex(home, 64)
                 && addresses.iter().all(|address| valid_id(address)) =>
             {
                 json!({"by":"headless","profile_id":profile_id,"home":home,"addresses":addresses})
@@ -381,8 +381,9 @@ impl Stream {
 
 impl Decoder {
     fn line(&mut self, bytes: &[u8]) -> Result<Event, Error> {
-        let decoded = decode_line(
+        let decoded = decode_line_version(
             bytes,
+            SCHEMA_VERSION,
             &self.request_id,
             self.sequence,
             self.result.is_some(),
@@ -479,7 +480,7 @@ impl Decoder {
                     .as_ref()
                     .is_some_and(|chosen| *chosen != data.profile_id)
                 || !fingerprint(&data.fingerprint)
-                || !hex(&data.exchange, 32)
+                || !crate::is_lower_hex(&data.exchange, 32)
                 || !valid_id(&data.expires_at)
             {
                 return Err(Error::Invalid);
@@ -501,7 +502,7 @@ impl Decoder {
                 let found: DiscoveredData = data(bytes)?;
                 let mut profiles = Vec::new();
                 for profile in found.profiles {
-                    if !valid_id(&profile.profile_id) || !hex(&profile.home, 64) {
+                    if !valid_id(&profile.profile_id) || !crate::is_lower_hex(&profile.home, 64) {
                         return Err(Error::Invalid);
                     }
                     profiles.push(Announced {

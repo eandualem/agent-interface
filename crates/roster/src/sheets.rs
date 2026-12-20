@@ -145,9 +145,10 @@ impl Client {
         if (200..300).contains(&result.status) {
             return Ok(result);
         }
-        let detail: Option<Failure> = serde_json::from_slice::<FailureEnvelope>(&result.body)
-            .ok()
-            .map(|e| e.detail);
+        let detail: Option<Failure> =
+            serde_json::from_slice::<crate::DetailBody<Failure>>(&result.body)
+                .ok()
+                .map(|e| e.detail);
         Err(match (result.status, detail) {
             (409, Some(d)) if d.code == "stale_revision" => d
                 .current_revision_id
@@ -391,10 +392,6 @@ impl Client {
             warnings,
         })
     }
-}
-#[derive(Deserialize)]
-struct FailureEnvelope {
-    detail: Failure,
 }
 #[derive(Deserialize)]
 struct Failure {

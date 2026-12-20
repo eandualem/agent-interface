@@ -387,10 +387,6 @@ fn open(
             let status = response.status();
             if status != hyper::StatusCode::SWITCHING_PROTOCOLS {
                 #[derive(Deserialize)]
-                struct Refusal {
-                    detail: Detail,
-                }
-                #[derive(Deserialize)]
                 struct Detail {
                     code: String,
                     message: String,
@@ -411,26 +407,30 @@ fn open(
                     Err(_) if unreachable => Bytes::new(),
                     Err(_) => return Err(invalid()),
                 };
-                return Err(match serde_json::from_slice::<Refusal>(&body) {
-                    Ok(r) => io::Error::new(
-                        if unreachable
-                            && super::runs::is_view(agent)
-                            && !matches!(
-                                r.detail.code.as_str(),
-                                "machine_unreachable" | "home_unreachable"
-                            )
-                        {
-                            io::ErrorKind::Other
-                        } else {
-                            kind
-                        },
-                        Refused {
-                            reason: format!("{} ({})", r.detail.message, r.detail.code),
-                            code: r.detail.code,
-                        },
-                    ),
-                    Err(_) => io::Error::new(kind, format!("Terminal service returned {status}")),
-                });
+                return Err(
+                    match serde_json::from_slice::<crate::DetailBody<Detail>>(&body) {
+                        Ok(r) => io::Error::new(
+                            if unreachable
+                                && super::runs::is_view(agent)
+                                && !matches!(
+                                    r.detail.code.as_str(),
+                                    "machine_unreachable" | "home_unreachable"
+                                )
+                            {
+                                io::ErrorKind::Other
+                            } else {
+                                kind
+                            },
+                            Refused {
+                                reason: format!("{} ({})", r.detail.message, r.detail.code),
+                                code: r.detail.code,
+                            },
+                        ),
+                        Err(_) => {
+                            io::Error::new(kind, format!("Terminal service returned {status}"))
+                        }
+                    },
+                );
             }
             if response
                 .headers()

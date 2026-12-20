@@ -76,7 +76,8 @@ fn provider_endpoint_fixtures_decode_without_losing_revision_or_delivery_identit
     assert_eq!(range.rows.len(), 5);
     assert_eq!(range.cells.len(), 24); // The completely empty fifth row remains addressable.
     let edited: Record = serde_json::from_value(fixtures["edit"]["record"].clone()).unwrap();
-    let stale: FailureEnvelope = serde_json::from_value(fixtures["stale"].clone()).unwrap();
+    let stale: crate::DetailBody<Failure> =
+        serde_json::from_value(fixtures["stale"].clone()).unwrap();
     assert_eq!(stale.detail.code, "stale_revision");
     assert_eq!(stale.detail.current_revision_id, Some(edited.revision_id));
     let feedback: FeedbackReceipt = serde_json::from_value(fixtures["feedback"].clone()).unwrap();

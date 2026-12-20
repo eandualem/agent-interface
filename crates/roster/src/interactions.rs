@@ -140,11 +140,6 @@ impl Client {
         continue_snapshot_using(self, since, until, agent, snapshot, live)
     }
 
-    /// Read one record and its evidence pages on the same captured connection.
-    pub fn detail(&self, id: &str) -> Result<Interaction, Error> {
-        self.detail_while(id, &|| true)
-    }
-
     /// Read one record and its evidence pages while `live()` remains `true`,
     /// stopping between evidence pages when the reader closes or hides.
     pub fn detail_while(
@@ -1498,7 +1493,10 @@ mod tests {
         let (_dir, connection, listener) = crate::transport::tests::served_connection();
         let server = crate::views::tests::serve_requests(listener, vec![(404, "{}".into())]);
         let client = Client::new(connection);
-        assert_eq!(client.detail("ix-missing"), Err(Error::Missing));
+        assert_eq!(
+            client.detail_while("ix-missing", &|| true),
+            Err(Error::Missing)
+        );
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].0, "GET /api/interactions/ix-missing HTTP/1.1");

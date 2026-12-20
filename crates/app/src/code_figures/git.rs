@@ -52,6 +52,17 @@ pub fn run_checked(
     limit: usize,
     until: &Until,
 ) -> Result<Vec<u8>, ReadError> {
+    run_with_input(dir, args, None, limit, until, "git output")
+}
+
+fn run_with_input(
+    dir: &Path,
+    args: &[&str],
+    stdin_bytes: Option<Vec<u8>>,
+    limit: usize,
+    until: &Until,
+    reader_name: &str,
+) -> Result<Vec<u8>, ReadError> {
     if until.is_cancelled() {
         return Err(ReadError::Unchanged);
     }
@@ -68,19 +79,31 @@ pub fn run_checked(
     if until.passed() {
         return Err(ReadError::TimedOut);
     }
-    let mut child = command(dir, args)
-        .spawn()
-        .map_err(|_| ReadError::Unchanged)?;
+    let mut cmd = command(dir, args);
+    if stdin_bytes.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = cmd.spawn().map_err(|_| ReadError::Unchanged)?;
     let stop = |child: &mut std::process::Child| {
         let _ = child.kill();
         let _ = child.wait();
     };
+    let stdin = if stdin_bytes.is_some() {
+        let Some(stdin) = child.stdin.take() else {
+            stop(&mut child);
+            return Err(ReadError::Unchanged);
+        };
+        Some(stdin)
+    } else {
+        None
+    };
     let Some(mut stdout) = child.stdout.take() else {
+        drop(stdin);
         stop(&mut child);
         return Err(ReadError::Unchanged);
     };
     let reader = thread::Builder::new()
-        .name("git output".into())
+        .name(reader_name.into())
         .spawn(move || {
             let mut out = Vec::new();
             let read = (&mut stdout).take(limit as u64 + 1).read_to_end(&mut out);
@@ -91,12 +114,32 @@ pub fn run_checked(
             }
         });
     let Ok(reader) = reader else {
+        drop(stdin);
         stop(&mut child);
         return Err(ReadError::Unchanged);
     };
+    let writer = match (stdin, stdin_bytes) {
+        (Some(mut stdin), Some(input)) => {
+            // Write stdin on a dedicated thread so a stalled child with a full pipe
+            // buffer cannot block the deadline/cancellation loop below.
+            let writer = thread::Builder::new()
+                .name(format!("{reader_name} in"))
+                .spawn(move || {
+                    let ok = stdin.write_all(&input).is_ok();
+                    drop(stdin);
+                    ok
+                });
+            let Ok(writer) = writer else {
+                stop(&mut child);
+                return Err(ReadError::Unchanged);
+            };
+            Some(writer)
+        }
+        _ => None,
+    };
     let deadline = until.at().min(Instant::now() + TIMEOUT);
     let over = || Instant::now() >= deadline || until.passed();
-    while !reader.is_finished() {
+    while !reader.is_finished() || writer.as_ref().is_some_and(|w| !w.is_finished()) {
         if over() {
             // The reader ends when the output closes; it is not waited for,
             // in case something Git started still holds the output open.
@@ -108,6 +151,12 @@ pub fn run_checked(
             });
         }
         thread::sleep(Duration::from_millis(2));
+    }
+    if let Some(writer) = writer
+        && !writer.join().ok().unwrap_or(false)
+    {
+        stop(&mut child);
+        return Err(ReadError::Unchanged);
     }
     let out = match reader.join() {
         Ok(Ok(out)) => out,
@@ -289,117 +338,26 @@ pub fn has_commits(top: &Path, commits: &[&str], until: &Until) -> Result<Vec<bo
     {
         return Err(ReadError::Unchanged);
     }
-    if until.is_cancelled() {
-        return Err(ReadError::Unchanged);
-    }
-    if until.passed() {
-        return Err(ReadError::TimedOut);
-    }
-    if !runs_git() {
-        return Err(ReadError::Unchanged);
-    }
-    let mut cmd = command(top, &["cat-file", "--batch-check=%(objecttype)"]);
-    cmd.stdin(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|_| ReadError::Unchanged)?;
-    let stop = |child: &mut std::process::Child| {
-        let _ = child.kill();
-        let _ = child.wait();
-    };
-    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        stop(&mut child);
-        return Err(ReadError::Unchanged);
-    };
     let limit = (commits.len().saturating_mul(64)).min(OUTPUT_LIMIT);
-    let reader = thread::Builder::new()
-        .name("git batch-check".into())
-        .spawn(move || {
-            let mut out = Vec::new();
-            let read = (&mut stdout).take(limit as u64 + 1).read_to_end(&mut out);
-            match read {
-                Ok(_) if out.len() <= limit => Ok(out),
-                Ok(_) => Err(ReadError::OutputLimit),
-                Err(_) => Err(ReadError::Unchanged),
-            }
-        });
-    let Ok(reader) = reader else {
-        drop(stdin);
-        stop(&mut child);
-        return Err(ReadError::Unchanged);
-    };
     let mut input = String::with_capacity(commits.len().saturating_mul(41));
     for commit in commits {
         input.push_str(commit);
         input.push('\n');
     }
-    // Write stdin on a dedicated thread so a stalled child with a full pipe
-    // buffer cannot block the deadline/cancellation loop below.
-    let writer = thread::Builder::new()
-        .name("git batch-check in".into())
-        .spawn(move || {
-            let ok = stdin.write_all(input.as_bytes()).is_ok();
-            drop(stdin);
-            ok
-        });
-    let Ok(writer) = writer else {
-        stop(&mut child);
-        return Err(ReadError::Unchanged);
-    };
-    let deadline = until.at().min(Instant::now() + TIMEOUT);
-    let over = || Instant::now() >= deadline || until.passed();
-    while !reader.is_finished() || !writer.is_finished() {
-        if over() {
-            stop(&mut child);
-            return Err(if until.is_cancelled() {
-                ReadError::Unchanged
-            } else {
-                ReadError::TimedOut
-            });
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    if !writer.join().ok().unwrap_or(false) {
-        stop(&mut child);
+    let out = run_with_input(
+        top,
+        &["cat-file", "--batch-check=%(objecttype)"],
+        Some(input.into_bytes()),
+        limit,
+        until,
+        "git batch-check",
+    )?;
+    let text = std::str::from_utf8(&out).map_err(|_| ReadError::Unchanged)?;
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() != commits.len() {
         return Err(ReadError::Unchanged);
     }
-    let out = match reader.join() {
-        Ok(Ok(out)) => out,
-        Ok(Err(error)) => {
-            stop(&mut child);
-            return Err(error);
-        }
-        Err(_) => {
-            stop(&mut child);
-            return Err(ReadError::Unchanged);
-        }
-    };
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return Err(ReadError::Unchanged);
-                }
-                let text = std::str::from_utf8(&out).map_err(|_| ReadError::Unchanged)?;
-                let lines: Vec<&str> = text.lines().collect();
-                if lines.len() != commits.len() {
-                    return Err(ReadError::Unchanged);
-                }
-                return Ok(lines.into_iter().map(|line| line == "commit").collect());
-            }
-            Ok(None) if !over() => thread::sleep(Duration::from_millis(2)),
-            Ok(None) => {
-                stop(&mut child);
-                return Err(if until.is_cancelled() {
-                    ReadError::Unchanged
-                } else {
-                    ReadError::TimedOut
-                });
-            }
-            Err(_) => {
-                stop(&mut child);
-                return Err(ReadError::Unchanged);
-            }
-        }
-    }
+    Ok(lines.into_iter().map(|line| line == "commit").collect())
 }
 
 /// One changed file.

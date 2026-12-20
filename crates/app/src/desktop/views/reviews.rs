@@ -172,33 +172,22 @@ fn unread(error: Error) -> &'static str {
 /// opening it again [`REOPEN`] after it ends. An attempt that opens nothing
 /// says nothing: the end before it did.
 fn follow(connection: Connection) -> (StreamCancel, mpsc::UnboundedReceiver<Heard>) {
-    let live = StreamCancel::new();
-    let (sender, heard) = mpsc::unbounded();
-    let following = live.clone();
-    let started = std::thread::Builder::new()
-        .name("reviews stream".into())
-        .spawn(move || {
-            while following.is_live() {
-                let mut opened = false;
-                let ended = connection.watch_reviews_with_cancel(&following, &mut |change| {
-                    opened = true;
-                    let _ = sender.unbounded_send(Heard::Changed(change));
-                });
-                if opened && following.is_live() {
-                    let _ = sender.unbounded_send(Heard::Ended);
-                }
-                if ended == Err(Error::Unsupported) {
-                    break;
-                }
-                if following.is_live() {
-                    std::thread::park_timeout(REOPEN);
-                }
+    crate::desktop::connections::follow_stream(
+        "reviews stream",
+        "reviews_stream",
+        REOPEN,
+        move |following, sender| {
+            let mut opened = false;
+            let ended = connection.watch_reviews_with_cancel(following, &mut |change| {
+                opened = true;
+                let _ = sender.unbounded_send(Heard::Changed(change));
+            });
+            if opened && following.is_live() {
+                let _ = sender.unbounded_send(Heard::Ended);
             }
-        });
-    if let Err(error) = started {
-        tracing::debug!(event = "reviews_stream", %error, "Reviews stream did not start");
-    }
-    (live, heard)
+            ended
+        },
+    )
 }
 
 impl Reviews {

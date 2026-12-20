@@ -253,18 +253,6 @@ fn path(machine_id: &str) -> String {
     format!("/api/config/machines/{}", encode(machine_id))
 }
 
-/// The `detail` of a refusal as Core wrote it; empty when it gave none.
-fn detail(response: &local::Response) -> &str {
-    #[derive(Deserialize)]
-    struct Body<'a> {
-        #[serde(borrow)]
-        detail: &'a RawValue,
-    }
-    serde_json::from_slice::<Body>(&response.body)
-        .map(|body| body.detail.get())
-        .unwrap_or_default()
-}
-
 /// Why Core did not make a change to the machine `machine_id`, from its
 /// reply.
 fn refused(response: &local::Response, machine_id: &str) -> Failure {
@@ -275,7 +263,7 @@ fn refused(response: &local::Response, machine_id: &str) -> Failure {
         #[serde(default)]
         current_settings: Option<Box<RawValue>>,
     }
-    let detail = detail(response);
+    let detail = super::response_detail(response).unwrap_or_default();
     if let Ok(stale) = serde_json::from_str::<Stale>(detail)
         && stale.code == "stale_revision"
     {
@@ -302,8 +290,10 @@ impl Connection {
     pub fn machine_settings(&self, machine_id: &str) -> Result<Settings, Unread> {
         let response = self.response(&path(machine_id), None, RESPONSE_LIMIT)?;
         if response.status == 404 {
-            let unknown = serde_json::from_str::<Refusal>(detail(&response))
-                .is_ok_and(|refusal| refusal.code == "not_found");
+            let unknown = serde_json::from_str::<Refusal>(
+                super::response_detail(&response).unwrap_or_default(),
+            )
+            .is_ok_and(|refusal| refusal.code == "not_found");
             return Err(if unknown {
                 Unread::NotMember
             } else {

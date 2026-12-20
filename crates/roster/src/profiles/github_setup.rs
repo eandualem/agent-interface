@@ -667,7 +667,7 @@ impl Connection {
 
     /// The sign-in `id` as it is now. Runs on an I/O worker.
     pub fn github_sign_in(&self, id: &str) -> Result<SignIn, Failure> {
-        if !is_canonical_id(id) {
+        if !crate::is_lower_hex(id, 32) {
             return Err(Error::Invalid.into());
         }
         let response = self.response(&format!("{SIGN_IN}/{}", encode(id)), None, RESPONSE_LIMIT)?;
@@ -692,7 +692,7 @@ impl Connection {
 }
 
 fn attempt(id: &str) -> Result<String, Error> {
-    if !is_canonical_id(id) {
+    if !crate::is_lower_hex(id, 32) {
         return Err(Error::Invalid);
     }
     Ok(format!("{SETUP}/{}", encode(id)))
@@ -714,16 +714,11 @@ fn decode_setup(body: &[u8], expected_id: Option<&str>) -> Result<Setup, Error> 
     Ok(setup)
 }
 
-fn is_canonical_id(value: &str) -> bool {
-    value.len() == 32
-        && value
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 fn decode_sign_in(body: &[u8], expected_id: Option<&str>) -> Result<SignIn, Error> {
     let sign_in: SignIn = decode(body)?;
-    if !is_canonical_id(&sign_in.id) || expected_id.is_some_and(|expected| sign_in.id != expected) {
+    if !crate::is_lower_hex(&sign_in.id, 32)
+        || expected_id.is_some_and(|expected| sign_in.id != expected)
+    {
         return Err(Error::Invalid);
     }
     if sign_in.state == SignInState::Pending
@@ -748,7 +743,7 @@ fn non_empty_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D:
 
 fn canonical_id_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let value = String::deserialize(d)?;
-    if !is_canonical_id(&value) {
+    if !crate::is_lower_hex(&value, 32) {
         return Err(serde::de::Error::custom("expected 32 lowercase hex digits"));
     }
     Ok(value)
@@ -797,14 +792,7 @@ fn refusal(response: &local::Response) -> Result<(), Failure> {
     if (200..300).contains(&response.status) {
         return Ok(());
     }
-    #[derive(Deserialize)]
-    struct Body<'a> {
-        #[serde(borrow)]
-        detail: &'a RawValue,
-    }
-    let refused = serde_json::from_slice::<Body>(&response.body)
-        .ok()
-        .and_then(|body| crate::object::<Refusal>(body.detail.get()));
+    let refused = super::response_detail(response).and_then(crate::object::<Refusal>);
     match refused {
         // One without a message still says where to go or which field: it
         // is kept for those, and worded by whoever shows it.

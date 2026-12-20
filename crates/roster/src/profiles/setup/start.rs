@@ -235,11 +235,7 @@ impl Connection {
     /// repeat with the same ID after a lost reply gets the first result. A
     /// refusal keeps the service's message. Runs on an I/O worker.
     pub fn start_first_agent(&self, start: &Start, request_id: &str) -> Result<Started, AddError> {
-        let spelled = request_id.len() == 32
-            && request_id
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if !spelled {
+        if !crate::is_lower_hex(request_id, 32) {
             return Err(Error::Invalid.into());
         }
         let body = serde_json::to_vec(start).map_err(|_| Error::Invalid)?;

@@ -1082,22 +1082,7 @@ fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failu
     let bin = File::open(&places.bin).map_err(Failure::failed)?;
     let (staged, texts) = stage(places, archive, version)?;
     let owned = matches!(marked(places, own()?)?, Some(Some((Layout::Program, _))));
-    if !owned {
-        // Verify neither licence file collides before writing the ownership marker,
-        // and record ownership before creating the first texts so an interruption
-        // mid-write remains repairable by rerunning the installer.
-        check_unmanaged_texts(places)?;
-        create_core_root(places)?;
-        let _ = File::open(&places.share).map_err(Failure::failed)?;
-        write_marker(places, version, Layout::Program)?;
-        if let Err((failure, cleaned)) = write_texts(places, &texts, false) {
-            rollback_first_install(places, cleaned);
-            return Err(failure);
-        }
-    } else {
-        write_texts(places, &texts, true).map_err(|(failure, _)| failure)?;
-        write_marker(places, version, Layout::Program)?;
-    }
+    stage_marker_and_texts(places, version, &texts, Layout::Program, owned)?;
     // The file that ran, from a folder only this account can change.
     if let Err(error) = fs::rename(staged.path().join(PROGRAM), places.program()) {
         if !owned {
@@ -1106,6 +1091,36 @@ fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failu
         return Err(Failure::failed(error));
     }
     bin.sync_all().map_err(Failure::failed)
+}
+
+/// Writes the ownership marker and licence texts in the layout-specific order
+/// for a first installation (refusing unmanaged texts and marking ownership
+/// before creating texts, rolling back on failure) or an owned upgrade
+/// (replacing texts before updating the marker).
+fn stage_marker_and_texts(
+    places: &Places,
+    version: &Version,
+    texts: &Texts,
+    layout: Layout,
+    owned: bool,
+) -> Result<(), Failure> {
+    if !owned {
+        // Verify neither licence file collides before writing the ownership marker,
+        // and record ownership before creating the first texts so an interruption
+        // mid-write remains repairable by rerunning the installer.
+        check_unmanaged_texts(places)?;
+        create_core_root(places)?;
+        let _ = File::open(&places.share).map_err(Failure::failed)?;
+        write_marker(places, version, layout)?;
+        if let Err((failure, cleaned)) = write_texts(places, texts, false) {
+            rollback_first_install(places, cleaned);
+            return Err(failure);
+        }
+    } else {
+        write_texts(places, texts, true).map_err(|(failure, _)| failure)?;
+        write_marker(places, version, layout)?;
+    }
+    Ok(())
 }
 
 /// Unpacks `agent-interface` from `archive` as `agent-interface` in a new
@@ -1162,25 +1177,29 @@ fn yours(folder: &Path, own: u32, layout: Layout) -> Result<(), Failure> {
     Ok(())
 }
 
+fn archive_refused(why: String) -> Failure {
+    Failure::Refused(format!(
+        "Agent Interface Core's archive was refused: {why}."
+    ))
+}
+
+fn archive_unreadable(error: io::Error) -> Failure {
+    archive_refused(format!("it cannot be read: {error}"))
+}
+
 /// Copies `agent-interface` from `archive` to `out`, and returns the
 /// [`TEXTS`]. The archive holds exactly `agent-interface` and the texts, as
 /// regular files with no folder above them; anything else is refused.
 fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
-    let refused = |why: String| {
-        Failure::Refused(format!(
-            "Agent Interface Core's archive was refused: {why}."
-        ))
-    };
-    let unreadable = |error: io::Error| refused(format!("it cannot be read: {error}"));
     let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let mut program = false;
     let mut texts: [Option<Vec<u8>>; 2] = Default::default();
-    for entry in entries.entries().map_err(unreadable)? {
-        let mut entry = entry.map_err(unreadable)?;
+    for entry in entries.entries().map_err(archive_unreadable)? {
+        let mut entry = entry.map_err(archive_unreadable)?;
         let path = entry.path_bytes().into_owned();
         let name = String::from_utf8_lossy(&path).into_owned();
         if !entry.header().entry_type().is_file() {
-            return Err(refused(format!("{name:?} is not a regular file")));
+            return Err(archive_refused(format!("{name:?} is not a regular file")));
         }
         let text = TEXTS.iter().position(|text| text.as_bytes() == path);
         match (&path[..], text) {
@@ -1192,7 +1211,7 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
                 texts[index] = Some(read_text(&mut entry)?);
             }
             _ => {
-                return Err(refused(format!(
+                return Err(archive_refused(format!(
                     "it holds {name:?}, which is not one of its three files"
                 )));
             }
@@ -1200,7 +1219,7 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
     }
     match (program, texts) {
         (true, [Some(license), Some(notices)]) => Ok([license, notices]),
-        _ => Err(refused(format!(
+        _ => Err(archive_refused(format!(
             "it does not hold all of {PROGRAM}, LICENSE and THIRD-PARTY-NOTICES"
         ))),
     }
@@ -1248,19 +1267,7 @@ fn place_bundle(
     let owned = matches!(marked(places, own)?, Some(Some((Layout::Launcher, _))));
     let (link, bundle) = (places.program(), places.bundle());
     let replaced = exists(&bundle)?.is_some();
-    if !owned {
-        check_unmanaged_texts(places)?;
-        create_core_root(places)?;
-        let _ = File::open(&places.share).map_err(Failure::failed)?;
-        write_marker(places, version, Layout::Launcher)?;
-        if let Err((failure, cleaned)) = write_texts(places, &texts, false) {
-            rollback_first_install(places, cleaned);
-            return Err(failure);
-        }
-    } else {
-        write_texts(places, &texts, true).map_err(|(failure, _)| failure)?;
-        write_marker(places, version, Layout::Launcher)?;
-    }
+    stage_marker_and_texts(places, version, &texts, Layout::Launcher, owned)?;
     if let Err(error) = program.persist(places.launcher_program()) {
         if !owned {
             rollback_first_install(places, remove_texts(places));
@@ -1548,24 +1555,18 @@ fn sweep(applications: &Path, own: &Path) -> Result<(), Failure> {
 /// permissions, without setuid, setgid or sticky bits. The texts are read,
 /// not written into `directory`.
 fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<Texts, Failure> {
-    let refused = |why: String| {
-        Failure::Refused(format!(
-            "Agent Interface Core's archive was refused: {why}."
-        ))
-    };
-    let unreadable = |error: io::Error| refused(format!("it cannot be read: {error}"));
     let launcher_path = format!("{BUNDLE}/{LAUNCHER}");
     let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let (mut seen, mut beside_program, mut launcher) = (HashSet::new(), false, false);
     let (mut described, mut signed) = (false, false);
     let mut texts: [Option<Vec<u8>>; 2] = Default::default();
-    for entry in entries.entries().map_err(unreadable)? {
-        let mut entry = entry.map_err(unreadable)?;
+    for entry in entries.entries().map_err(archive_unreadable)? {
+        let mut entry = entry.map_err(archive_unreadable)?;
         let path = entry.path_bytes().into_owned();
         let name = String::from_utf8_lossy(&path).into_owned();
         let kind = entry.header().entry_type();
         if !kind.is_file() && !kind.is_dir() {
-            return Err(refused(format!(
+            return Err(archive_refused(format!(
                 "{name:?} is not a folder or a regular file"
             )));
         }
@@ -1584,12 +1585,12 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<Texts, Failure> {
             .filter(|_| kind.is_file());
         let beside = parts == [PROGRAM.as_bytes()] && kind.is_file();
         if !plain || !(inside || text.is_some() || beside) {
-            return Err(refused(format!(
+            return Err(archive_refused(format!(
                 "it holds {name:?}, which is not {PROGRAM}, LICENSE, THIRD-PARTY-NOTICES or inside {BUNDLE}"
             )));
         }
         if !seen.insert(relative.to_vec()) {
-            return Err(refused(format!("it holds {name:?} more than once")));
+            return Err(archive_refused(format!("it holds {name:?} more than once")));
         }
         if let Some(index) = text {
             texts[index] = Some(read_text(&mut entry)?);
@@ -1603,7 +1604,7 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<Texts, Failure> {
                 error.kind(),
                 io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory
             ) {
-                refused(format!("{name:?} conflicts with another of its entries"))
+                archive_refused(format!("{name:?} conflicts with another of its entries"))
             } else {
                 Failure::failed(error)
             }
@@ -1624,7 +1625,7 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<Texts, Failure> {
         if let Some(parent) = out.parent() {
             folder(parent)?;
         }
-        let mode = entry.header().mode().map_err(unreadable)? & 0o755;
+        let mode = entry.header().mode().map_err(archive_unreadable)? & 0o755;
         let mut file = File::options()
             .write(true)
             .create_new(true)
@@ -1643,13 +1644,13 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<Texts, Failure> {
         beside_program |= beside;
     }
     if !(beside_program && launcher && described && signed) {
-        return Err(refused(format!(
+        return Err(archive_refused(format!(
             "it does not hold {PROGRAM} with an executable {launcher_path}, Info.plist and its signature"
         )));
     }
     match texts {
         [Some(license), Some(notices)] => Ok([license, notices]),
-        _ => Err(refused(
+        _ => Err(archive_refused(
             "it does not hold both LICENSE and THIRD-PARTY-NOTICES".into(),
         )),
     }
@@ -1658,11 +1659,7 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<Texts, Failure> {
 /// Reads one of the [`TEXTS`] from an archive's entry.
 fn read_text(entry: &mut impl Read) -> Result<Vec<u8>, Failure> {
     let mut text = Vec::new();
-    entry.read_to_end(&mut text).map_err(|error| {
-        Failure::Refused(format!(
-            "Agent Interface Core's archive was refused: it cannot be read: {error}."
-        ))
-    })?;
+    entry.read_to_end(&mut text).map_err(archive_unreadable)?;
     Ok(text)
 }
 

@@ -263,11 +263,9 @@ impl Artifact {
                 _ => SaveError::Unknown,
             })?;
         if !(200..300).contains(&response.status) {
-            #[derive(Deserialize)]
-            struct Body {
-                detail: access::Refusal,
-            }
-            let reason = object::<Body>(&response.body).ok().map(|body| body.detail);
+            let reason = object::<crate::DetailBody<access::Refusal>>(&response.body)
+                .ok()
+                .map(|body| body.detail);
             return Err(match (response.status, reason) {
                 (_, Some(reason))
                     if matches!(reason.code.as_str(), "outcome_unknown" | "internal") =>

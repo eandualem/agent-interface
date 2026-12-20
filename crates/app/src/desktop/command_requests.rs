@@ -5,21 +5,15 @@ use super::{
     design::{colors, tokens},
 };
 use agent_interface_roster::profiles::{
-    Connection, ConnectionKey, Error,
+    Connection, Error,
     commands::{Approval, Change, Command, Failure, Request, RequestState, Run, RunState},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{
-    App, Context, Div, Entity, Global, SharedString, Task, WeakEntity, div, prelude::*, px,
-};
+use gpui::{App, Context, Div, Entity, SharedString, Task, div, prelude::*, px};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 const READ_AGAIN: Duration = Duration::from_secs(5);
 const CHECKING: &str = "We don't know whether Core received your answer. Checking again.";
-
-#[derive(Default)]
-struct Sources(HashMap<ConnectionKey, WeakEntity<CommandRequests>>);
-impl Global for Sources {}
 
 enum Note {
     Sending,
@@ -52,10 +46,8 @@ impl Drop for CommandRequests {
 
 impl CommandRequests {
     pub fn shared(connection: &Connection, cx: &mut App) -> Entity<Self> {
-        shared_entity::<Sources, Self>(
+        shared_entity(
             connection.connection_key(),
-            |s| &s.0,
-            |s| &mut s.0,
             |cx| Self::new(connection.clone(), cx),
             cx,
         )

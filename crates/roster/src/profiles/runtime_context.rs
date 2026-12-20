@@ -65,7 +65,7 @@ pub fn inspect(
     let metadata: Registered = serde_json::from_slice(&body).map_err(|_| Error::Invalid)?;
     let registration: Option<String> =
         serde_json::from_str(metadata.registration_id.get()).map_err(|_| Error::Invalid)?;
-    if metadata.name != name || !label(&metadata.runtime) {
+    if metadata.name != name || !super::secrets::is_value(&metadata.runtime) {
         return Err(Error::Invalid);
     }
     if expected_registration.is_some_and(|id| registration.as_deref() != Some(id)) {
@@ -113,14 +113,10 @@ fn get(connection: &Connection, path: &str) -> Result<Vec<u8>, Error> {
         .map_err(Error::Connection)?;
     if response.status == 409 {
         #[derive(Deserialize)]
-        struct Refusal {
-            detail: Code,
-        }
-        #[derive(Deserialize)]
         struct Code {
             code: String,
         }
-        if serde_json::from_slice::<Refusal>(&response.body)
+        if serde_json::from_slice::<crate::DetailBody<Code>>(&response.body)
             .is_ok_and(|error| error.detail.code == "registration_changed")
         {
             return Err(Error::RegistrationChanged);
@@ -136,14 +132,7 @@ fn get(connection: &Connection, path: &str) -> Result<Vec<u8>, Error> {
 }
 
 pub(super) fn valid_registration(value: &str) -> bool {
-    value.len() == 32
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn label(value: &str) -> bool {
-    !value.trim().is_empty() && !value.chars().any(char::is_control)
+    crate::is_lower_hex(value, 32)
 }
 
 #[cfg(test)]

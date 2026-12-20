@@ -5,38 +5,77 @@ use super::{
     workspace_profiles::Route,
 };
 use agent_interface_model::{Layout, View, ViewKind, Workspace};
-use agent_interface_roster::profiles::ConnectionKey;
+use agent_interface_roster::{
+    StreamCancel,
+    profiles::{ConnectionKey, Error},
+};
+use futures::channel::mpsc;
 use gpui::{App, AppContext, Context, Entity, Global, WeakEntity, Window};
 use std::{collections::HashMap, time::Duration};
 
-/// Return the live entity cached in global `G` for `key`, or construct, prune
-/// dead entries, and store a new one.
-pub(super) fn shared_entity<G, T>(
+/// Live per-connection entities of type `T`, stored as a GPUI global.
+pub(super) struct SharedEntities<T>(HashMap<ConnectionKey, WeakEntity<T>>);
+impl<T: 'static> Global for SharedEntities<T> {}
+
+impl<T: 'static> SharedEntities<T> {
+    /// Live entities currently cached for `T`.
+    pub(super) fn values(&self) -> impl Iterator<Item = Entity<T>> + '_ {
+        self.0.values().filter_map(WeakEntity::upgrade)
+    }
+}
+
+/// Return the live entity cached for `key`, or construct, prune dead entries,
+/// and store a new one.
+pub(super) fn shared_entity<T: 'static>(
     key: ConnectionKey,
-    map: impl Fn(&G) -> &HashMap<ConnectionKey, WeakEntity<T>>,
-    map_mut: impl Fn(&mut G) -> &mut HashMap<ConnectionKey, WeakEntity<T>>,
     build: impl FnOnce(&mut Context<T>) -> T,
     cx: &mut App,
-) -> Entity<T>
-where
-    G: Global + Default,
-    T: 'static,
-{
+) -> Entity<T> {
     if let Some(existing) = cx
-        .try_global::<G>()
-        .and_then(|sources| map(sources).get(&key))
+        .try_global::<SharedEntities<T>>()
+        .and_then(|sources| sources.0.get(&key))
         .and_then(|entity| entity.upgrade())
     {
         return existing;
     }
     let entity = cx.new(build);
-    if !cx.has_global::<G>() {
-        cx.set_global(G::default());
+    if !cx.has_global::<SharedEntities<T>>() {
+        cx.set_global(SharedEntities::<T>(HashMap::new()));
     }
-    let entries = map_mut(cx.global_mut::<G>());
+    let entries = &mut cx.global_mut::<SharedEntities<T>>().0;
     entries.retain(|_, existing| existing.upgrade().is_some());
     entries.insert(key, entity.downgrade());
     entity
+}
+
+/// Follow a Core event stream on a dedicated thread until the returned token
+/// is stopped, reopening after `reopen` unless Core reports unsupported.
+pub(super) fn follow_stream<T: Send + 'static>(
+    thread_name: &'static str,
+    event_name: &'static str,
+    reopen: Duration,
+    watch: impl Fn(&StreamCancel, &mpsc::UnboundedSender<T>) -> Result<(), Error> + Send + 'static,
+) -> (StreamCancel, mpsc::UnboundedReceiver<T>) {
+    let live = StreamCancel::new();
+    let (sender, changes) = mpsc::unbounded();
+    let following = live.clone();
+    let started = std::thread::Builder::new()
+        .name(thread_name.into())
+        .spawn(move || {
+            while following.is_live() {
+                let ended = watch(&following, &sender);
+                if ended == Err(Error::Unsupported) {
+                    break;
+                }
+                if following.is_live() {
+                    std::thread::park_timeout(reopen);
+                }
+            }
+        });
+    if let Err(error) = started {
+        tracing::debug!(event = event_name, %error, "{thread_name} did not start");
+    }
+    (live, changes)
 }
 
 /// Sleep for `wait` quarter-seconds in 250 ms steps while `running` stays live,

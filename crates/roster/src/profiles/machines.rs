@@ -69,7 +69,9 @@ pub fn decode_machines_with_membership(bytes: &[u8]) -> Option<Vec<MachineEntry>
         if generations.contains_key(&id) {
             continue;
         }
-        let generation = raw.membership_generation.filter(|g| valid_generation(g));
+        let generation = raw
+            .membership_generation
+            .filter(|g| super::secrets::is_value(g));
         generations.insert(id, generation);
     }
     Some(
@@ -675,7 +677,7 @@ impl Connection {
         request_id: &str,
     ) -> Result<MachineRemoved, ActionError> {
         if !valid_segment(machine_id)
-            || !valid_generation(expected_membership_generation)
+            || !super::secrets::is_value(expected_membership_generation)
             || !crate::is_uuid(request_id)
         {
             return Err(ActionError::Invalid);
@@ -828,7 +830,7 @@ impl Machine {
                 serde_json::from_slice(&response.body).map_err(|_| ActionError::Invalid)?;
             if reply.profile_id != profile_id
                 || reply.machine_id.is_empty()
-                || !valid_generation(&reply.membership_generation)
+                || !super::secrets::is_value(&reply.membership_generation)
             {
                 return Err(ActionError::Invalid);
             }
@@ -847,7 +849,7 @@ impl Machine {
         operation_id: &str,
     ) -> Result<LeaveResult, ActionError> {
         if !valid_segment(profile_id)
-            || !valid_generation(expected_membership_generation)
+            || !super::secrets::is_value(expected_membership_generation)
             || !crate::is_uuid(operation_id)
         {
             return Err(ActionError::Invalid);
@@ -903,7 +905,7 @@ impl Machine {
             if detail.operation_id != operation_id
                 || detail.profile_id.is_empty()
                 || detail.machine_id.is_empty()
-                || !valid_generation(&detail.membership_generation)
+                || !super::secrets::is_value(&detail.membership_generation)
             {
                 return Err(ActionError::Invalid);
             }
@@ -940,7 +942,7 @@ impl Machine {
         request_id: &str,
     ) -> Result<OfflineStatus, ActionError> {
         if !valid_segment(profile_id)
-            || !valid_generation(expected_membership_generation)
+            || !super::secrets::is_value(expected_membership_generation)
             || !crate::is_uuid(request_id)
         {
             return Err(ActionError::Invalid);
@@ -1008,11 +1010,6 @@ fn service_post(
 }
 
 #[derive(Deserialize)]
-struct ErrorEnvelope {
-    detail: ErrorDetail,
-}
-
-#[derive(Deserialize)]
 struct ErrorDetail {
     #[serde(default)]
     code: String,
@@ -1036,7 +1033,7 @@ fn valid_affected_agents(reply: &ReplaceReply, agent: &str) -> bool {
 }
 
 fn classify_refusal(status: u16, body: &[u8], is_write: bool) -> ActionError {
-    let (code, reason, message) = serde_json::from_slice::<ErrorEnvelope>(body)
+    let (code, reason, message) = serde_json::from_slice::<crate::DetailBody<ErrorDetail>>(body)
         .map(|env| (env.detail.code, env.detail.reason, env.detail.message))
         .unwrap_or_default();
     if status == 503 && code == "home_unreachable" {
@@ -1090,10 +1087,6 @@ fn valid_segment(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-}
-
-fn valid_generation(value: &str) -> bool {
-    !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
 #[cfg(test)]

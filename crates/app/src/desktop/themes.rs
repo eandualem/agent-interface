@@ -626,7 +626,7 @@ mod tests {
         }
         for (id, design) in designs {
             let c = &design.colors;
-            let foot = vscode::mix(c.chrome, c.accent, c.chrome_fade);
+            let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
             for (name, colour, floor) in [
                 ("text", c.text, 4.5),
                 ("text_2", c.text_2, 4.5),

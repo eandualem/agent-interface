@@ -279,14 +279,7 @@ pub fn measure(
     fs::write(&script, SCRIPT).map_err(|error| error.to_string())?;
     let name = format!("vtebench-{}-{run}", target.name());
     let fifo = work.join(&name);
-    let _ = fs::remove_file(&fifo);
-    let made = Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .map_err(|error| error.to_string())?;
-    if !made.success() {
-        return Err("mkfifo failed".to_owned());
-    }
+    targets::create_fifo(&fifo)?;
     let dat = work.join(format!("{name}.dat"));
     // A run of the same name, with a target listed twice, must not leave its
     // samples for this one.
