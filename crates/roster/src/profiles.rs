@@ -32,6 +32,7 @@ pub mod secrets;
 mod served;
 pub mod setup;
 pub mod sharing;
+pub mod ssh;
 pub(crate) mod stream;
 pub mod terminal;
 pub mod workspace;

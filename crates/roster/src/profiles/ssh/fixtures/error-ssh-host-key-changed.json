@@ -1,0 +1,6 @@
+{
+  "detail": {
+    "code": "ssh_host_key_changed",
+    "message": "The key of server.example.com is not the one in your known hosts. Find out why before you go on."
+  }
+}

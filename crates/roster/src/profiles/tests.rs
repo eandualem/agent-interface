@@ -278,6 +278,7 @@ mod browsers;
 mod commands;
 mod peer_shares;
 mod peers;
+mod ssh;
 
 #[test]
 fn connection_agent_controls_reject_invalid_name_and_registration_without_requests() {

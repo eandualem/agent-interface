@@ -1,0 +1,23 @@
+{
+  "machine": "5f2c9e0d1b7a4e38",
+  "machine_name": "laptop",
+  "requested": "server-2",
+  "host": "server-2.example.com",
+  "port": 22,
+  "user": "deploy",
+  "known_host": "new",
+  "host_keys": [
+    {
+      "type": "ssh-ed25519",
+      "fingerprint": "SHA256:EXAMPLEHOSTKEY1"
+    },
+    {
+      "type": "ecdsa-sha2-nistp256",
+      "fingerprint": "SHA256:EXAMPLEHOSTKEY2"
+    }
+  ],
+  "profile_machine": {
+    "id": "7a1c4d9e2f3b5068",
+    "name": "server-2"
+  }
+}

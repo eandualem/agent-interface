@@ -1,0 +1,6 @@
+{
+  "detail": {
+    "code": "ssh_destination_unreachable",
+    "message": "laptop can't reach server.example.com on port 22."
+  }
+}

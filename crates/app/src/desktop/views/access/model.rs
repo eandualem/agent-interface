@@ -456,6 +456,9 @@ pub(super) fn scope_note(kind: ScopeKind) -> &'static str {
 /// A grant's status as its badge says it.
 pub(super) fn status_label(status: GrantStatus) -> &'static str {
     match status {
+        GrantStatus::KeyNotLoaded => "Key not loaded",
+        GrantStatus::SshAgentUnavailable => "SSH agent unavailable",
+        GrantStatus::ClientUnsupported => "Client unsupported",
         GrantStatus::Active => "Active",
         GrantStatus::ExecutableChanged => "Executable changed",
         GrantStatus::ActiveInLaunch => "Active in launch",

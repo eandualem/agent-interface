@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "ssh_destination_refused",
+    "reason": "this_machine",
+    "message": "This is the machine the agent runs on. Signing in to it would leave the sandbox."
+  }
+}

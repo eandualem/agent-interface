@@ -579,6 +579,8 @@ pub enum Grant {
         /// Tool name.
         label: String,
     },
+    /// One sign-in checked and confirmed in the SSH form.
+    SshDestination(Box<super::ssh::Destination>),
     /// Control of Docker.
     Docker {
         /// The machine Docker runs on, by ID.
@@ -606,6 +608,9 @@ impl Grant {
     /// entry or access level it does not know, nor a file that is not only
     /// read.
     pub fn readable(&self) -> bool {
+        if let Self::SshDestination(destination) = self {
+            return destination.readable();
+        }
         !matches!(
             self,
             Self::Unknown
@@ -634,7 +639,13 @@ impl Grant {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantStatus {
-    /// Command approval is effective immediately.
+    /// The selected key is no longer loaded.
+    KeyNotLoaded,
+    /// Core cannot reach the owner's SSH agent.
+    SshAgentUnavailable,
+    /// The local SSH client cannot bind the session.
+    ClientUnsupported,
+    /// The grant is effective immediately.
     Active,
     /// The approved executable changed. A new request is needed.
     ExecutableChanged,
@@ -885,6 +896,9 @@ pub struct AgentAccess {
     /// What it reaches when it runs.
     #[serde(deserialize_with = "or_default")]
     pub execution_access: ExecutionAccess,
+    /// The latest SSH sign-in refusal, when reported.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub ssh_last_refusal: Option<super::ssh::LastRefusal>,
     /// The agents its capabilities act on.
     #[serde(deserialize_with = "or_default")]
     pub target_scope: TargetScope,
@@ -1575,7 +1589,7 @@ impl Connection {
                 BulkRevoke::All { grant_kind }
                     if matches!(
                         grant_kind.as_deref(),
-                        None | Some("command_set" | "tool_family")
+                        None | Some("command_set" | "tool_family" | "ssh_destination")
                     ) =>
                 {
                     return Err(Error::Invalid.into());
@@ -1675,7 +1689,7 @@ impl Connection {
     }
 }
 
-fn agent_path(name: &str, action: &str) -> Result<String, Error> {
+pub(super) fn agent_path(name: &str, action: &str) -> Result<String, Error> {
     if !crate::valid_agent(name) {
         return Err(Error::Invalid);
     }
@@ -1686,7 +1700,7 @@ fn agent_path(name: &str, action: &str) -> Result<String, Error> {
 /// with an access level it does not know, is never sent, as it would not be
 /// the same grant.
 fn sendable(grant: &Grant) -> Result<Value, Error> {
-    if grant.is_command() || !grant.readable() {
+    if grant.is_command() || matches!(grant, Grant::SshDestination(_)) || !grant.readable() {
         return Err(Error::Invalid);
     }
     serde_json::to_value(grant).map_err(|_| Error::Invalid)

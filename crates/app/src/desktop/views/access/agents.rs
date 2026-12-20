@@ -2017,6 +2017,9 @@ pub(super) fn status_tag(entry: &GrantEntry) -> Div {
         GrantStatus::Active | GrantStatus::ActiveInLaunch => Tone::Done,
         GrantStatus::PathMissing
         | GrantStatus::RevocationPending
+        | GrantStatus::KeyNotLoaded
+        | GrantStatus::SshAgentUnavailable
+        | GrantStatus::ClientUnsupported
         | GrantStatus::ExecutableChanged => Tone::Attention,
         GrantStatus::Configured | GrantStatus::RecordedOnly | GrantStatus::Unknown => Tone::Quiet,
     };
@@ -2310,6 +2313,9 @@ pub(super) fn fold_summary(
                             GrantStatus::RevocationPending => Some("revocation pending"),
                             GrantStatus::PathMissing => Some("path missing"),
                             GrantStatus::Unknown
+                            | GrantStatus::KeyNotLoaded
+                            | GrantStatus::SshAgentUnavailable
+                            | GrantStatus::ClientUnsupported
                             | GrantStatus::Active
                             | GrantStatus::ExecutableChanged => Some("status unknown"),
                         };

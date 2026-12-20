@@ -1,0 +1,15 @@
+{
+  "machine": "5f2c9e0d1b7a4e38",
+  "machine_name": "laptop",
+  "platform": "macos",
+  "client_version": "OpenSSH_10.6p1",
+  "client_supported": true,
+  "agent": "ready",
+  "identities": [
+    {
+      "fingerprint": "SHA256:EXAMPLEKEY1",
+      "type": "ssh-ed25519",
+      "label": "work-laptop"
+    }
+  ]
+}

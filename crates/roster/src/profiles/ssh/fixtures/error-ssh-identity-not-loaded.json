@@ -1,0 +1,6 @@
+{
+  "detail": {
+    "code": "ssh_identity_not_loaded",
+    "message": "The key work-laptop is no longer loaded on laptop."
+  }
+}

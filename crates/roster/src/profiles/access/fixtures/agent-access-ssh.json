@@ -1,0 +1,208 @@
+{
+  "schema_version": 2,
+  "name": "deployer",
+  "revision": 14,
+  "mode": "sandboxed",
+  "live_mode": "sandboxed",
+  "mode_pending_until_restart": false,
+  "unsandboxed_skip_prompts": false,
+  "live_unsandboxed_skip_prompts": false,
+  "skip_prompts_pending_until_restart": false,
+  "execution_access": {
+    "grants": [
+      {
+        "id": "019c0000000070008000000000000051",
+        "grant": {
+          "kind": "ssh_destination",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "host": "server.example.com",
+          "port": 22,
+          "user": "deploy",
+          "host_keys": [
+            {
+              "type": "ssh-ed25519",
+              "fingerprint": "SHA256:EXAMPLEHOSTKEY1"
+            },
+            {
+              "type": "ecdsa-sha2-nistp256",
+              "fingerprint": "SHA256:EXAMPLEHOSTKEY2"
+            }
+          ],
+          "identity": {
+            "fingerprint": "SHA256:EXAMPLEKEY1",
+            "type": "ssh-ed25519",
+            "label": "work-laptop"
+          }
+        },
+        "status": "active",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-12-20T09:01:00Z",
+        "granted_by": null,
+        "status_detail": null
+      },
+      {
+        "id": "019c0000000070008000000000000052",
+        "grant": {
+          "kind": "ssh_destination",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "host": "server.example.com",
+          "port": 22,
+          "user": "backup",
+          "host_keys": [
+            {
+              "type": "ssh-ed25519",
+              "fingerprint": "SHA256:EXAMPLEHOSTKEY1"
+            },
+            {
+              "type": "ecdsa-sha2-nistp256",
+              "fingerprint": "SHA256:EXAMPLEHOSTKEY2"
+            }
+          ],
+          "identity": {
+            "fingerprint": "SHA256:EXAMPLEKEY1",
+            "type": "ssh-ed25519",
+            "label": "work-laptop"
+          }
+        },
+        "status": "key_not_loaded",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-12-20T09:01:00Z",
+        "granted_by": null,
+        "status_detail": "The key work-laptop is not loaded in the SSH agent on laptop."
+      },
+      {
+        "id": "019c0000000070008000000000000053",
+        "grant": {
+          "kind": "ssh_destination",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "host": "server.example.com",
+          "port": 22,
+          "user": "logs",
+          "host_keys": [
+            {
+              "type": "ssh-ed25519",
+              "fingerprint": "SHA256:EXAMPLEHOSTKEY1"
+            },
+            {
+              "type": "ecdsa-sha2-nistp256",
+              "fingerprint": "SHA256:EXAMPLEHOSTKEY2"
+            }
+          ],
+          "identity": {
+            "fingerprint": "SHA256:EXAMPLEKEY1",
+            "type": "ssh-ed25519",
+            "label": "work-laptop"
+          }
+        },
+        "status": "revocation_pending",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-12-20T09:01:00Z",
+        "granted_by": null,
+        "status_detail": "A connection that was already open may still be in use."
+      },
+      {
+        "id": "019c0000000070008000000000000054",
+        "grant": {
+          "kind": "ssh_destination",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "host": "metrics.example.com",
+          "port": 2222,
+          "user": "reader",
+          "host_keys": [
+            {
+              "type": "ssh-ed25519",
+              "fingerprint": "SHA256:EXAMPLEHOSTKEY3"
+            }
+          ],
+          "identity": {
+            "fingerprint": "SHA256:EXAMPLEKEY1",
+            "type": "ssh-ed25519",
+            "label": "work-laptop"
+          }
+        },
+        "status": "ssh_agent_unavailable",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-12-20T09:02:00Z",
+        "granted_by": null,
+        "status_detail": "Core can't find an SSH agent on laptop."
+      },
+      {
+        "id": "019c0000000070008000000000000055",
+        "grant": {
+          "kind": "ssh_destination",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "host": "legacy.example.com",
+          "port": 22,
+          "user": "ops",
+          "host_keys": [
+            {
+              "type": "ssh-ed25519",
+              "fingerprint": "SHA256:EXAMPLEHOSTKEY4"
+            }
+          ],
+          "identity": {
+            "fingerprint": "SHA256:EXAMPLEKEY1",
+            "type": "ssh-ed25519",
+            "label": "work-laptop"
+          }
+        },
+        "status": "client_unsupported",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-12-20T09:03:00Z",
+        "granted_by": null,
+        "status_detail": "laptop has OpenSSH 8.4. Signing in this way needs 8.9 or later."
+      }
+    ],
+    "reach": {
+      "kind": "repositories",
+      "items": []
+    }
+  },
+  "target_scope": {
+    "kind": "none",
+    "agents": []
+  },
+  "capabilities": {
+    "folders": false,
+    "repos": false,
+    "agents": false,
+    "revoke": false,
+    "profile_settings": false,
+    "named_browsers": false,
+    "docker": false,
+    "unsandbox_subordinates": false,
+    "unsandboxed_prompts": false,
+    "machines": false
+  },
+  "consequences": {
+    "agents": "Can create, configure, place, start, stop, and restart subordinate agents within its target scope.",
+    "docker": "Can grant Docker socket access to agents within its target scope (full host privilege where Docker runs).",
+    "folders": "Can grant read or write access to folders inside the profile workspace root to agents within its target scope.",
+    "machines": "Can manage profile machines and approve or deny headless machine join requests.",
+    "named_browsers": "Can grant signed-in named browser access to agents within its target scope.",
+    "profile_settings": "Can change routine profile settings, policies, skills, and templates (excludes root-owner-only security settings such as agents.toolchains and agents.writable_dirs).",
+    "repos": "Can grant GitHub repository access to agents within its target scope.",
+    "revoke": "Can revoke grants and tighten agents to sandboxed mode within its target scope.",
+    "unsandbox_subordinates": "Can switch agents within its target scope to unsandboxed mode (removing OS sandbox confinement).",
+    "unsandboxed_prompts": "Can approve or deny interactive CLI permission prompts on unsandboxed agents within its target scope."
+  },
+  "warning": null,
+  "ssh_last_refusal": {
+    "code": "user_not_granted",
+    "grant_id": "019c0000000070008000000000000051",
+    "user": "root",
+    "host_key_fingerprint": "SHA256:EXAMPLEHOSTKEY1",
+    "at": "2026-12-20T09:05:00Z",
+    "message": "deployer tried to sign in to server.example.com as root. It may sign in as deploy."
+  }
+}
