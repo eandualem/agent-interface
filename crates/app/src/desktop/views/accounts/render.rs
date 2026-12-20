@@ -29,6 +29,15 @@ impl Render for Pane {
         if self.visible.get() {
             self.unseen = false;
         }
+        let key = self
+            .selected_account()
+            .map(|account| (self.chosen.clone(), account.id.clone()));
+        if self.detail_scroll.0 != key {
+            self.detail_scroll = (key, gpui::ScrollHandle::new());
+        }
+        if std::mem::take(&mut self.scroll_remove_notice) && self.remove_notice_inline().is_some() {
+            self.detail_scroll.1.scroll_to_bottom();
+        }
         let entity = cx.entity().downgrade();
         // A new width draws once more, in the layout it calls for: a view
         // notified while the window draws gets no next frame of its own.
@@ -79,11 +88,29 @@ impl Render for Pane {
 }
 
 impl Pane {
+    /// The refusal text when it belongs to the account detail currently drawn,
+    /// so it renders inline at the footer instead of the top strip.
+    fn remove_notice_inline(&self) -> Option<&str> {
+        let (machine, account) = self.notice_remove.as_ref()?;
+        let shown = self.tab == Tab::Accounts
+            && *machine == self.chosen
+            && !self.offline(&self.chosen)
+            && self
+                .selected_account()
+                .is_some_and(|shown| shown.id == *account)
+            && (!self.narrow || self.account_opened());
+        self.notice.as_deref().filter(|_| shown)
+    }
+
     fn content(&self, cx: &mut Context<Self>) -> Div {
         let c = colors();
         // What a change came to stays in view when the read after it fails,
         // and a refusal stays beside restarts that failed.
-        let notice = [self.notice.clone()]
+        let top_notice = self
+            .notice
+            .clone()
+            .filter(|_| self.remove_notice_inline().is_none());
+        let notice = [top_notice]
             .into_iter()
             .flatten()
             .chain(self.failures.iter().cloned())
@@ -1457,6 +1484,7 @@ impl Pane {
         });
         div()
             .id(SharedString::from(format!("account-detail-{}", account.id)))
+            .track_scroll(&self.detail_scroll.1)
             .when(self.narrow, |el| el.w_full())
             .flex_1()
             .min_w_0()
@@ -1490,6 +1518,18 @@ impl Pane {
             )
             .child(self.used_by(account, snapshot, cx))
             .child(div().flex_1().min_h(px(t.space.s18)))
+            .children(self.remove_notice_inline().map(|text| {
+                div()
+                    .id("account-remove-notice")
+                    .debug_selector(|| "account-remove-notice".into())
+                    .flex_shrink_0()
+                    .mb(px(t.space.s10))
+                    .child(ui::notice_with(
+                        "triangle-alert",
+                        selection::text(self, text, cx),
+                        None,
+                    ))
+            }))
             .child(self.footer(account, snapshot, cx))
     }
 
@@ -1555,6 +1595,7 @@ impl Pane {
         let local = snapshot.machine == self.local();
         let row = ui::text(
             div()
+                .debug_selector(|| "account-footer".into())
                 .flex()
                 .flex_wrap()
                 .flex_shrink_0()
@@ -1592,11 +1633,11 @@ impl Pane {
                     ),
                 )
                 .child(
-                    ui::button("account-remove-confirm", "Remove", Button::Danger).on_click(
-                        cx.listener(move |pane, _, _, cx| {
+                    ui::button("account-remove-confirm", "Remove", Button::Danger)
+                        .debug_selector(|| "account-remove-confirm".into())
+                        .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.send(on.clone(), Change::Remove(id.clone()), cx)
-                        }),
-                    ),
+                        })),
                 );
         }
         let id = account.id.clone();
@@ -1626,6 +1667,7 @@ impl Pane {
         .child(
             div()
                 .id("account-remove")
+                .debug_selector(|| "account-remove".into())
                 .text_color(c.attention_text)
                 .when(!writable, |el| el.opacity(c.pane_dim))
                 .when(writable, |el| {

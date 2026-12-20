@@ -5445,3 +5445,136 @@ fn shared_revision_races_cli_invalidation_and_unknown_outcomes(cx: &mut gpui::Te
     });
     harness.finish();
 }
+
+/// Confirming Remove in the footer of a long, scrolled account detail when Core
+/// refuses with 409 renders the refusal inline adjacent to the footer inside
+/// the visible viewport rather than in the top strip, and falls back to the top
+/// strip if the person navigated away while the removal was in flight.
+#[gpui::test]
+fn a_remove_refusal_after_scrolling_to_the_footer_is_visible_where_acted(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use gpui::{point, px, size};
+    use serde_json::json;
+
+    let machine = "machine-usage-remove-refusal";
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = machine.into();
+    let usage = fixture["runtimes"][0]["items"][1]["usage_by_agent"]
+        .as_array_mut()
+        .unwrap();
+    for i in 0..25 {
+        usage.push(json!({
+            "agent": format!("worker-{i:02}"),
+            "registration_id": format!("reg-{i:02}"),
+            "mode": "sandboxed",
+            "share_pct": 1.0,
+        }));
+    }
+    let in_use: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/error-account-in-use.json"
+    ))
+    .unwrap();
+    let read_path = format!("/api/runtime-accounts?machine={machine}");
+    let delete_path = format!("/api/runtime-accounts/b?machine={machine}&expected_revision=42");
+
+    let mut harness = BoundViewHarness::open(
+        "usage-remove-refusal",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", &read_path, FakeReply::ok(&fixture));
+            core.route("DELETE", &delete_path, FakeReply::json(409, &in_use));
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| accounts.read(cx).writable_here());
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.select("b".into(), cx)));
+
+    let viewport = Rect::new(point(px(0.), px(0.)), size(px(1100.), px(500.)));
+    harness.visual.simulate_resize(viewport.size);
+    harness.draw();
+    harness.update(|_, window, cx| window.simulate_next_frame(cx));
+    harness.draw();
+    assert!(
+        harness
+            .visual
+            .debug_bounds("account-footer")
+            .unwrap()
+            .bottom()
+            > viewport.bottom()
+    );
+
+    harness.visual.simulate_event(gpui::ScrollWheelEvent {
+        position: point(px(825.), px(300.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+        ..Default::default()
+    });
+    harness.draw();
+    let remove = harness.visual.debug_bounds("account-remove").unwrap();
+    harness
+        .visual
+        .simulate_click(remove.center(), gpui::Modifiers::none());
+    harness.draw();
+    let confirm = harness
+        .visual
+        .debug_bounds("account-remove-confirm")
+        .unwrap();
+    let since = harness.core.requests().len();
+    harness
+        .visual
+        .simulate_click(confirm.center(), gpui::Modifiers::none());
+    harness.drive_until_request(since, "DELETE", &delete_path);
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none() && pane.notice.is_some()
+    });
+    harness.draw();
+
+    assert_eq!(
+        harness.read(|_, cx| accounts.read(cx).notice.clone()).as_deref(),
+        Some("Move pinned agents before removal. Still used by: editor.")
+    );
+    assert!(harness.visual.debug_bounds("accounts-notice").is_none());
+    let notice = harness
+        .visual
+        .debug_bounds("account-remove-notice")
+        .expect("account-remove-notice rendered");
+    let footer = harness
+        .visual
+        .debug_bounds("account-footer")
+        .expect("account-footer rendered");
+    assert!(notice.top() >= viewport.top() && notice.bottom() <= viewport.bottom());
+    assert!(footer.top() >= viewport.top() && footer.bottom() <= viewport.bottom());
+    assert!(footer.top() >= notice.bottom() && footer.top() - notice.bottom() <= px(32.));
+
+    // Fallback: switching tabs while DELETE is in flight surfaces the 409 in
+    // the top strip so the refusal is not lost.
+    let since = harness.core.requests().len();
+    harness.update(|pane, _, cx| {
+        accounts.update(cx, |a, cx| {
+            a.send(machine.into(), super::Change::Remove("b".into()), cx);
+        });
+        pane.show_usage_tab(super::Tab::Agents, cx);
+    });
+    harness.drive_until_request(since, "DELETE", &delete_path);
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none() && pane.notice.is_some()
+    });
+    harness.draw();
+    assert!(harness.visual.debug_bounds("account-remove-notice").is_none());
+    let fallback = harness
+        .visual
+        .debug_bounds("accounts-notice")
+        .expect("fallback accounts-notice on Agents tab");
+    assert!(fallback.top() >= viewport.top() && fallback.bottom() <= viewport.bottom());
+
+    harness.finish();
+}
