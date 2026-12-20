@@ -442,7 +442,21 @@ those given to no one, and last the base brief every agent's policies are placed
 in, when it has words of its own. An amendment is not a policy: it is a short text added after
 the policies to the brief of every agent started in one runtime or with one
 model, and its row says which; set one with `agent-interface templates amend`.
-Opening a policy or an amendment reads its text. An opened policy of your own
+Open **Policies** → **Core roles** → **role-reviewer** to read the built-in
+review policy. It goes only to reviewers, including independent reviews and
+persistent agents with the reviewer role. Choose **reviewer** under **given to**
+to see what reviewers receive. Edits apply to reviews and reviewer sessions
+started afterwards.
+
+Opening a policy or an amendment reads its text. To change a policy, choose
+**Edit**, change its text and choose **Save**. If someone else changed it,
+**Compare current text** shows their version alongside your draft. Save again
+to replace that version, or cancel and confirm that you want to discard the
+draft. If Core cannot confirm a save, the app checks the current text. It
+keeps your draft open unless the saved text matches.
+
+**Versions** lists changes newest first. Choose a version to read it, then
+**Back to current** to return. An opened policy of your own
 has **Delete**: once you confirm, it is given to no one and leaves the list,
 and its earlier versions stay readable. A built-in policy whose text you
 changed has **Restore default** instead, which brings back Agent Interface Core's

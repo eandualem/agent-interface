@@ -643,6 +643,7 @@ impl PolicyLibrary {
             }
             sources.push(Source {
                 artifact_id: entry.artifact.map(|artifact| artifact.id().to_owned()),
+                latest_revision_id: entry.latest_revision_id,
                 built_in: entry.built_in,
                 has_default: entry.has_default,
                 name: entry.name.into(),

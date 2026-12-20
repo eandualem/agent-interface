@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(
             summary(&limited, false),
             (
-                "Hosted connectors · not fully supported · a change waits for the next start"
+                "Hosted connectors, Account-synced skills · not fully supported · a change waits for the next start"
                     .into(),
                 Summary::Warm
             )
@@ -346,7 +346,7 @@ mod tests {
         // The launch a change waited on may be gone.
         assert_eq!(
             summary(&limited, true).0,
-            "Hosted connectors · not fully supported"
+            "Hosted connectors, Account-synced skills · not fully supported"
         );
     }
 }

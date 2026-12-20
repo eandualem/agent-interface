@@ -1134,11 +1134,15 @@ connection; opening it selects a version and fetches that exact revision,
 checking the revision ID and SHA-256 digest before exposing text. Source paths are
 display metadata and never authorize local file reads. Cancellation and binding
 refusals stop the chain. Repository and runtime-local skills are excluded, and
-native library navigation remains separate from this reader. The one write is
+native library navigation remains separate from this reader. Catalog policy
+rows retain `latest_revision_id` and open that exact revision when supplied.
+`Artifact::save_policy` sends `PUT /api/policies/{artifact_id}` with the draft
+text and the displayed revision as `replaces`. A matching policy response
+identifies the snapshot to read for text and discussion.
 `Artifact::delete_policy`, `DELETE /api/policies/{artifact_id}` on the captured
 identity: it retires one of the owner's policies (answered with JSON `null`,
 closing the reader) or restores an edited built-in one (answered with the
-default `text`, shown in place while re-reading its latest snapshot to anchor
+default `text`, shown in place while reading the returned revision to anchor
 discussion), while an unreadable success reply surfaces as `outcome_unknown`.
 The catalog's `built_in` hides both actions for an unedited built-in default,
 and `has_default` selects between **Restore default** and **Delete**.
@@ -1334,7 +1338,7 @@ ordinary `ViewPane` bound to the shown workspace's profile with `quick` set;
 it is never saved in the layout. Opened views are kept per profile connection, so reopening one keeps its place.
 When the shown workspace's profile changes, views without unfinished work are
 dropped, while non-Access views holding unfinished user work (unsent Decisions
-answers or unconfirmed retry batches, unsent conversation drafts, unconfirmed
+answers or unconfirmed retry batches, policy edits, unsent conversation drafts, unconfirmed
 sends/redeliveries, or pane-local messages) are parked hidden in
 `QuickViews::parked` keyed by their `ConnectionKey` so returning to that
 workspace restores them cleanly; parked entries are pruned once their unfinished
@@ -3547,6 +3551,16 @@ sending failed as the connection broke: the page keeps a button pressed
 across the client's connections until it hears one.
 
 ### Bound native Policies
+
+The Policies quick view uses the catalog's `role:reviewer` audience for the
+review policy. `policies::manage` gives an edit or version history the whole
+reader. Drafts stay in the native multiline field in memory. Catalog polling
+cannot change the revision an edit replaces. A conflict or unconfirmed save
+reads the captured artifact's catalog metadata and exact snapshot again.
+Matching text resolves an unconfirmed save. Otherwise the person must compare
+the current text before another Save can replace it. History reads one page
+at a time by exclusive cursor, displaying the author and date. Selecting a
+revision reads its verified text in isolation from the current discussion.
 
 Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief (and setup brief when present) remain provider-owned read-only previews; amendments are listed from `GET /api/amendments` and fetched on demand from `GET /api/amendments/{name}`. None of those carry artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
