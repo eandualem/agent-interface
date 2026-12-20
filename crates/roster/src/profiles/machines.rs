@@ -69,9 +69,7 @@ pub fn decode_machines_with_membership(bytes: &[u8]) -> Option<Vec<MachineEntry>
         if generations.contains_key(&id) {
             continue;
         }
-        let generation = raw
-            .membership_generation
-            .filter(|g| super::secrets::is_value(g));
+        let generation = raw.membership_generation.filter(|g| crate::is_one_line(g));
         generations.insert(id, generation);
     }
     Some(
@@ -677,7 +675,7 @@ impl Connection {
         request_id: &str,
     ) -> Result<MachineRemoved, ActionError> {
         if !valid_segment(machine_id)
-            || !super::secrets::is_value(expected_membership_generation)
+            || !crate::is_one_line(expected_membership_generation)
             || !crate::is_uuid(request_id)
         {
             return Err(ActionError::Invalid);
@@ -830,7 +828,7 @@ impl Machine {
                 serde_json::from_slice(&response.body).map_err(|_| ActionError::Invalid)?;
             if reply.profile_id != profile_id
                 || reply.machine_id.is_empty()
-                || !super::secrets::is_value(&reply.membership_generation)
+                || !crate::is_one_line(&reply.membership_generation)
             {
                 return Err(ActionError::Invalid);
             }
@@ -849,7 +847,7 @@ impl Machine {
         operation_id: &str,
     ) -> Result<LeaveResult, ActionError> {
         if !valid_segment(profile_id)
-            || !super::secrets::is_value(expected_membership_generation)
+            || !crate::is_one_line(expected_membership_generation)
             || !crate::is_uuid(operation_id)
         {
             return Err(ActionError::Invalid);
@@ -905,7 +903,7 @@ impl Machine {
             if detail.operation_id != operation_id
                 || detail.profile_id.is_empty()
                 || detail.machine_id.is_empty()
-                || !super::secrets::is_value(&detail.membership_generation)
+                || !crate::is_one_line(&detail.membership_generation)
             {
                 return Err(ActionError::Invalid);
             }
@@ -942,7 +940,7 @@ impl Machine {
         request_id: &str,
     ) -> Result<OfflineStatus, ActionError> {
         if !valid_segment(profile_id)
-            || !super::secrets::is_value(expected_membership_generation)
+            || !crate::is_one_line(expected_membership_generation)
             || !crate::is_uuid(request_id)
         {
             return Err(ActionError::Invalid);

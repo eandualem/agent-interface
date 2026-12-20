@@ -43,6 +43,12 @@ pub(crate) fn is_lower_hex(value: &str, length: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// Whether `value` is one line of text, with no control character, that is not
+/// only space.
+pub(crate) fn is_one_line(value: &str) -> bool {
+    !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
 /// Whether `value` is a lowercase UUID as Core writes one: 32 hex digits,
 /// or the same digits hyphenated 8-4-4-4-12.
 pub(crate) fn is_uuid(value: &str) -> bool {

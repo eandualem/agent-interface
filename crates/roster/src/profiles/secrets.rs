@@ -73,7 +73,7 @@ fn is_name(name: &str) -> bool {
 /// with no control character, that is not only space. Space around it is
 /// not kept.
 pub fn is_value(value: &str) -> bool {
-    !value.trim().is_empty() && !value.chars().any(char::is_control)
+    crate::is_one_line(value)
 }
 
 impl Connection {

@@ -150,10 +150,7 @@ impl RestartContext {
             && self.guard_shape_valid
             && super::runtime_context::valid_registration(&self.registration_id)
             && self.access_revision.is_some()
-            && self
-                .runtime
-                .as_deref()
-                .is_some_and(super::secrets::is_value)
+            && self.runtime.as_deref().is_some_and(crate::is_one_line)
             && self.mode != Mode::Unknown
             && self.revocation_pending.is_some()
     }

@@ -65,7 +65,7 @@ pub fn inspect(
     let metadata: Registered = serde_json::from_slice(&body).map_err(|_| Error::Invalid)?;
     let registration: Option<String> =
         serde_json::from_str(metadata.registration_id.get()).map_err(|_| Error::Invalid)?;
-    if metadata.name != name || !super::secrets::is_value(&metadata.runtime) {
+    if metadata.name != name || !crate::is_one_line(&metadata.runtime) {
         return Err(Error::Invalid);
     }
     if expected_registration.is_some_and(|id| registration.as_deref() != Some(id)) {
