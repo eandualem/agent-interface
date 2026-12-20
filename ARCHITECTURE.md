@@ -436,6 +436,16 @@ the adapter supports it. The scene is a
 pure function of time, redrawn every frame, ending on the app icon. Its clock starts on the second painted
 frame, so a slow first frame cannot eat the laugh.
 
+A working agent's arc (`desktop::turning`) turns without its window being
+rendered. GPUI renders from the window's root whichever view is notified, and
+replaying a cached root would leave out its accessibility nodes. So the arc is
+painted once with a tagged transformation, and the platform window wrapper
+(`desktop::zoom`) presents the last frame again at each of the turn's 24
+positions, from a copy of the scene with the tagged sprites turned. The arc
+keeps its clipping and its layer, and a hidden window gets no frames. A
+script's cursor and a running review's pulse still redraw the view that shows
+them.
+
 Once Terms are accepted, first run checks this computer. tmux uses the terminal pane's
 `tmux_binary` resolver and version check: one older than 3.4 counts as missing, and the
 screen says which version it found. Git and the Agent Interface Core CLI are looked up after the user's

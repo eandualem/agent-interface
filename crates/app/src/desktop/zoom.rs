@@ -40,6 +40,8 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 
+use super::turning::Turning;
+
 /// Interface sizes the settings accept, in percent.
 pub const SIZES: [u32; 6] = [75, 100, 125, 150, 175, 200];
 
@@ -369,7 +371,7 @@ impl Platform for Zoomed {
                 ));
             }
         }
-        Ok(Box::new(Window(window)))
+        Ok(Box::new(Window(window, Rc::default())))
     }
     fn window_appearance(&self) -> WindowAppearance {
         self.0.window_appearance()
@@ -584,7 +586,8 @@ impl PlatformDisplay for Display {
     }
 }
 
-struct Window(Box<dyn PlatformWindow>);
+/// A platform window, and the marks turning in it.
+struct Window(Box<dyn PlatformWindow>, Rc<Turning>);
 
 impl HasWindowHandle for Window {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
@@ -699,8 +702,14 @@ impl PlatformWindow for Window {
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
         self.0.frame_waker()
     }
-    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
-        self.0.on_request_frame(callback)
+    // The platform asks for a frame at every display refresh while the window
+    // is visible. One that must only be presented is not rendered again.
+    fn on_request_frame(&self, mut callback: Box<dyn FnMut(RequestFrameOptions)>) {
+        let turning = self.1.clone();
+        self.0.on_request_frame(Box::new(move |mut options| {
+            options.require_presentation |= turning.due();
+            callback(options)
+        }))
     }
     fn on_input(&self, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
         let mut files = 0;
@@ -762,7 +771,7 @@ impl PlatformWindow for Window {
         self.0.on_button_layout_changed(callback)
     }
     fn draw(&self, scene: &Scene) {
-        self.0.draw(scene)
+        self.1.draw(scene, |scene| self.0.draw(scene))
     }
     fn schedule_frame(&self) {
         self.0.schedule_frame()
