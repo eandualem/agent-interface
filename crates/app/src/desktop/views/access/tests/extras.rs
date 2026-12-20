@@ -441,6 +441,10 @@ fn a_failed_read_leaves_no_switch_until_the_next_good_one(cx: &mut gpui::TestApp
     assert!(!h.drawn("access-extra-hosted_connectors"));
     reading(&mut h, false);
 
+    // Known again, so that it is the failed read that drops them.
+    h.read_worker();
+    assert!(h.drawn("access-extra-hosted_connectors"));
+    assert_eq!(h.lines(LACKS), 4);
     h.core.route("GET", RECORD, FakeReply::raw(500, "{}"));
     h.read_worker();
     assert!(!h.drawn("access-extra-hosted_connectors"));

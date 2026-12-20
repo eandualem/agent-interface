@@ -1444,15 +1444,16 @@ switch off each of them.
 Each switch holds the saved choice. The line under it says what is known of the
 running session, which can differ: a choice reaches the agent when it next
 starts, and the row says **The saved choice applies at the next start** while
-one waits. Where a badge limits the choice, it says **The next start uses the
-saved choice, but it may not hold** instead. Switching one changes only that
-one.
+one waits or the agent is stopped. Where a badge limits the choice, it says
+**The next start uses the saved choice, but it may not hold** instead. Switching
+one changes only that one.
 
 How far a choice holds depends on the CLI and its version. A badge and a note
 from Agent Interface Core say so:
 
-- No badge: Core reports that the choice is enforced. Only then can the row say
-  that the running session does not have them.
+- No badge: Core reports that the choice is enforced, or the row says **This CLI
+  has none of them** and there is nothing to limit. Only where the choice is
+  enforced can the row say that the running session does not have them.
 - **Partly supported**: the choice holds in part, and the note says which part
   doesn't.
 - **Not supported**: this CLI version offers no way to hold it to the choice.
@@ -1460,9 +1461,8 @@ from Agent Interface Core say so:
   version.
 
 With any of these badges, a switch that is off does not mean that the agent
-lacks them: the row says **Not confirmed** unless it knows that the running
-session has them. **This CLI has none of them** means that there is nothing to
-limit.
+lacks them. While the agent is not stopped, the row says that the running
+session has them, that this is **Not confirmed**, or that it is not known.
 
 These are the CLI versions checked on 20 December 2026, and how far each offers
 a way to limit what it brings along. **None** means that the CLI has none of
