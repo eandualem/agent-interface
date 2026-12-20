@@ -780,13 +780,24 @@ folder grant's `entry` says whether it names a folder or one file, which is
 only ever read; a grant whose entry is unknown or missing, or a file to write,
 is shown and never sent. The adapter also
 sends the Access pane's changes on the same binding, each through its own
-route: a grant, a revocation by grant ID, a capability, the target scope,
+route: a grant, a revocation by grant ID, a capability, one of the CLI's
+extras (`PUT /api/agents/{name}/extras/{category}`), the target scope,
 confinement and its skip-prompts flag, placement, and a bulk edit of several
 agents (`POST /api/access/bulk`, answered per agent). The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Core's sentence for each capability, the mode's warning, and
 `restart_context` alongside nullable `live_unsandboxed_skip_prompts` and
 `skip_prompts_pending_until_restart` (`null` means unknown, never "no change").
+From a Core that lists `runtime_extras_v1` in `GET /api/profile`'s
+`capabilities`, it also carries `extras`: for hosted connectors, account-synced
+skills, built-in skills and plugin tools, the saved choice (`enabled`), what
+runs (`live`) and how far Core can hold the CLI to the choice (`control`, with
+its `note`). These limits come from Core for each CLI version: the app holds no
+table of its own, and the [guide](docs/GUIDE.md#allow-or-limit-cli-extras) lists
+the versions checked. Each is read on its own, and one that is missing or
+unreadable is not known: it gets no switch. Only an `enforced` control with `live: false` in
+a launch known to run is shown as missing from the session. Without the token
+the pane shows no **CLI extras** row and sends nothing for it.
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
@@ -870,6 +881,16 @@ with an SSH grant or a recent refusal, the same poll refreshes the agent's
 detail. A refusal can change without a revision increase. An overview that
 omits it preserves the last report for that registration until a detail or
 change reply clears it, and so for SSH grants, which the overview never lists.
+With `runtime_extras_v1`, what runs of the CLI's extras changes without a
+revision increase too. The pane then also reads the selected agent's record on an
+`agent.access` event at the revision shown, when the overview changes its live
+mode, pending mode or machine, when its machine goes offline or comes back in
+the roster's machine list, when **CLI extras** is opened, and once after a change
+that left the record without them. An event during a read leads to one more read
+after it. The overview never carries the extras, so it never clears them; a
+failed read and choosing another agent do, until the next good read. A CLI
+upgraded while its agent is idle and its machine online sends no event until
+Core's next probe or launch; choosing the agent or opening the row reads it.
 Switching mode first reads
 its preflight, and choosing a role first reads that role's defaults. Access-record
 writes return the agent's record, which the pane applies unless the one it
@@ -881,7 +902,7 @@ merged as incomplete directly (retaining the max revision) and never written.
 For a single-agent record read (`GET /api/agents/{name}/access`), an unreadable
 success reply (`Error::Invalid`) or wrong-agent reply calls `apply_for` to mark
 that agent incomplete (read-only at its highest seen revision), while other
-read errors leave the shown record as it is. For access-record mutations and
+read errors leave the shown record as it is, apart from its CLI's extras. For access-record mutations and
 bulk edits (`record_for` targets, not role/place, GitHub identity or browser
 lifecycle writes), an unreadable success reply, wrong-agent reply, structured
 `outcome_unknown` or `internal` refusal, or an omitted bulk-edit result
@@ -951,7 +972,7 @@ polling and explicit Refresh still forces a fresh body read; an open workbook
 draws what it already has until refreshed. A pane's view source starts paused and reads
 first in the frame that places the pane, so a pane made in a hidden window
 reads nothing until it shows. A Reports view's source also pauses while Sheets,
-Plans or Interactions draws over its record feed. The feed reads at once when a
+Plans, Interactions or Reviews draws over its record feed. The feed reads at once when a
 feed section is chosen again. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
 that way keeps its panes' Document pages. A pane the layout hides keeps its
@@ -1278,13 +1299,15 @@ when the view closes. Deliveries are ticks and
 each agent's state now sits beside its lane. When history fails to load, the
 timeline still shows deliveries and current states, and the legend says so.
 Quick views (`quick.rs`) are Decisions, Responses, Notes, Plans, Activity,
-Interactions, Usage, Team, Access, Skills and Policies, opened from the status
+Interactions, Reviews, Usage, Team, Access, Skills and Policies, opened from the status
 row as one panel lifted over the panes; apart from Notes, these views open
 nowhere else (`Layout::show_view` refuses them in a pane). Which of
 them the row shows, in what order, which groups are folded, and whether it shows
 the presence is `[status_row]` in `settings.toml` (`order`, `off` and `fold`);
 a view the file does not name shows after those it does, so a new
-view appears without a migration. Each but Notes (below) is an
+view appears without a migration. `Quick::offered` says whether the shown
+workspace's connection can back a view at all, for the row, for opening it and
+for keeping it open: Reviews needs a service that lists `review_runs_v1`. Each but Notes (below) is an
 ordinary `ViewPane` bound to the shown workspace's profile with `quick` set;
 it is never saved in the layout. Opened views are kept per profile connection, so reopening one keeps its place.
 When the shown workspace's profile changes, views without unfinished work are
@@ -1675,7 +1698,7 @@ applying an update. Document revision navigation retains the same pane origin.
 Bound seen-state and discussion keys include the profile and machine IDs,
 so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
-Sheets and Interactions), Usage, Activity, Skills, Policies, Team,
+Sheets, Interactions and Reviews), Usage, Activity, Skills, Policies, Team,
 Connections, Access and registration-pinned Agent views (requiring matching
 live-status ownership). Activity refreshes share the bound content worker, including generation checks, hidden-pane cancellation and
 the original connection. Only name-only Agent cards and name-only terminal
@@ -2950,6 +2973,45 @@ is selected, otherwise an explicit choice is required. A retry retains the chose
 registration ID. A changed connection cannot silently redirect it. These discussions never fall back to unanchored feedback,
 edit the original, or infer an explanation for its send. No additional process,
 web renderer or third-party dependency is introduced.
+
+### Reviews
+
+`roster::profiles::reviews` is the client for the independent reviews the
+service keeps: the paged list, one review with its findings, the stop of a
+queued or running one, and the change stream. `Connection::reviews_listed` is
+read from the profile's capabilities when the connection is verified, and
+without it nothing asks for reviews. A list or record that does not decode is an
+error, never a row left out, as a missing review would read as one that did not
+happen. Values this version does not know (a state, verdict, severity or
+verification mode) decode as unknown. A stop counts as refused only on a client
+error in the service's own words; any other reply that does not carry that
+review's record is unconfirmed.
+
+`desktop::views::reviews` owns what was read, and reads only while shown. It
+does not poll: it reads on show and when the stream opens, names a changed
+review, may have missed some, or ends. The stream runs on an I/O thread of its
+own and stays open while the view is hidden; only the reads wait for it to show.
+It is opened again two seconds after it ends, where attempts that open nothing
+cause no reads, and is not tried again on a service without it (404). Every read
+and stop runs on a short-lived thread, since each waits on the service.
+
+**Show older** appends the next page. A refresh reads the list from the top, as
+many rows as are shown, and replaces it whole. That costs a few pages once older
+ones are shown, and in return a change to a row on an older page is never missed
+and nothing is merged. One read of the list runs at a time, and whatever asks
+meanwhile gets a single one after it. The open review has its own reads,
+numbered, so one begun before another review was opened or a stop was answered is
+dropped. After any reply to a stop, everything is read again. How far a stop has
+come is kept by review ID, and counts only while that review's record says it
+has not ended. A failed read keeps what was read before and says that it may be
+out of date.
+
+`render::outcome` alone decides the words and tone of a review, in the list and
+in full. Only one that completed and approves gets the tone of an approval; a
+verdict on a review that did not complete counts for nothing, and unknown values
+are named as such. The service marks a result it took from the reviewer's last
+message as `captured`. Its list of findings is empty whatever the summary says,
+so the view says where the result came from in place of the findings.
 
 ### Linux HTML document host
 

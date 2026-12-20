@@ -24,6 +24,7 @@ pub mod machine_settings;
 pub mod machines;
 pub mod peers;
 pub mod presence;
+pub mod reviews;
 pub mod runs;
 pub mod runtime_accounts;
 pub mod runtime_catalog;
@@ -390,6 +391,20 @@ impl Connection {
     /// answer until it reconnects, and [`Self::verify`] leaves it unchanged.
     pub fn document_streams_listed(&self) -> bool {
         self.local_machine.document_streams_listed
+    }
+
+    /// Whether the connected Core listed `review_runs_v1`, so that it keeps
+    /// [`reviews`]; without it they are never asked for. Set and kept as
+    /// [`Self::document_streams_listed`] is.
+    pub fn reviews_listed(&self) -> bool {
+        self.local_machine.reviews_listed
+    }
+
+    /// Whether the connected Core listed `runtime_extras_v1`, read and kept
+    /// as [`Self::document_streams_listed`] is. Without it a record carries no
+    /// [`access::AgentAccess::extras`] and none can be changed.
+    pub fn runtime_extras_listed(&self) -> bool {
+        self.local_machine.runtime_extras_listed
     }
 
     pub(crate) fn runtime_skills_listed(&self) -> bool {

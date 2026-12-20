@@ -239,7 +239,7 @@ pub enum ViewKind {
     Agent,
     /// The layers a brief is built from, team-wide.
     Policies,
-    /// Waiting on You, Responses, Plans and Interactions as quick views;
+    /// Waiting on You, Responses, Plans, Interactions and Reviews as quick views;
     /// Documents and Sheets as a pane too.
     Reports,
     /// Conversations with other Core profiles.
@@ -284,7 +284,8 @@ impl ViewKind {
 }
 
 /// The feeds of the Reports view family: Documents and Sheets open in panes;
-/// Waiting, Responses, Plans and Interactions open only as status-row quick views.
+/// Waiting, Responses, Plans, Interactions and Reviews open only as status-row
+/// quick views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feed {
     /// Decisions waiting for the person's answer.
@@ -299,17 +300,20 @@ pub enum Feed {
     Sheets,
     /// Conversations with each agent.
     Interactions,
+    /// Independent reviews, with what each found.
+    Reviews,
 }
 
 impl Feed {
     /// Every feed, in order.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Waiting,
         Self::Responses,
         Self::Plans,
         Self::Documents,
         Self::Sheets,
         Self::Interactions,
+        Self::Reviews,
     ];
 
     /// The saved name.
@@ -321,6 +325,7 @@ impl Feed {
             Self::Documents => "documents",
             Self::Sheets => "sheets",
             Self::Interactions => "interactions",
+            Self::Reviews => "reviews",
         }
     }
 

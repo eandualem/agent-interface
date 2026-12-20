@@ -1399,6 +1399,7 @@ mod tests {
                 (Quick::Plans, true),
                 (Quick::Activity, true),
                 (Quick::Interactions, true),
+                (Quick::Reviews, true),
                 (Quick::Team, true),
                 (Quick::Access, true),
                 (Quick::Skills, true),

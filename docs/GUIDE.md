@@ -192,7 +192,8 @@ In a workspace with a profile, the status row also opens quick views over the
 panes, in groups. After your presence at the left, **For you** holds
 **Decisions**, **Responses** and **Notes** (which shows without a profile
 too); at the right, **Fleet** holds
-**Plans**, **Activity**, **Interactions** and **Usage** (and **Team** once you
+**Plans**, **Activity**, **Interactions**, **Reviews** (where Agent Interface
+Core keeps them) and **Usage** (and **Team** once you
 switch it on), and **Setup** holds **Access**, **Skills** and **Policies**. A group starts at a divider: click it to fold the group to its
 name, with the sum of its counts, and click the divider or the name to unfold
 it; drag a divider toward its group to fold it, or away to unfold it. While a
@@ -662,7 +663,8 @@ each read, and Skills and Policies after 30; Usage reads its accounts every
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook
-when opened or refreshed. An empty pane in a profile's workspace reads the
+when opened or refreshed. Reviews are read when shown and when Agent Interface
+Core reports a change. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
 find them as you type. Access is read every three seconds while shown,
 except while an agent's own record is still being read.
@@ -840,7 +842,7 @@ choose the numbered rows. **AGENTS** lists every agent that needs you or is
 working, then three of the others: first one whose swarm member needs you or
 works, or that runs a review, then those you went to last, from an empty pane
 or the panel; typing a name finds the rest. Nothing else opens in a pane:
-Decisions, Responses, Plans, Interactions, Activity, Usage, Team, Access,
+Decisions, Responses, Plans, Interactions, Reviews, Activity, Usage, Team, Access,
 Skills and Policies open from the status row, and Settings from the panel. The app keeps the
 last 64 agents you went to in `recent-agents.json` beside `settings.toml`; it
 never leaves your machine. Each agent shows with
@@ -1290,7 +1292,7 @@ so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **and N
 more**. Choose an agent to see its access as one row per kind: **Runs**,
 **GitHub**, **Folders and files**, **Browsers**, **Docker and SSH**, **Approved commands**,
-**Other** (only when it holds grants this version can't change),
+**CLI extras** (only when your Agent Interface Core reports them), **Other** (only when it holds grants this version can't change),
 **Manages** and **Role**, each saying
 what it holds in one line. Click a row to open its controls in place, closing
 the one open before. Role and **Answers to**
@@ -1303,7 +1305,7 @@ than assuming the local host.
 first shows what an agent of that role manages and the capabilities it starts
 with; **Make it ROLE** confirms it.
 
-The rows from **Runs** through **Approved commands** show the agent's own access.
+The rows from **Runs** through **CLI extras** show the agent's own access.
 
 - **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
@@ -1340,6 +1342,9 @@ The rows from **Runs** through **Approved commands** show the agent's own access
   grant by switching it off. You can grant command access only by
   [answering a request](#answer-a-command-request). Bulk edits leave these
   grants alone.
+- **CLI extras** are things an agent's CLI brings along by itself: **Hosted
+  connectors**, **Account-synced skills**, **Built-in skills** and **Plugin
+  tools**. See [Allow or limit CLI extras](#allow-or-limit-cli-extras).
 
 Under **Approved commands**, **Recent runs** shows the newest runs first.
 Choose **Show older** to read further back. An exit code of zero means success.
@@ -1376,7 +1381,7 @@ can end open connections. The card names each affected server. If Core
 cannot confirm the outcome, the pane shows **Revocation not confirmed yet**.
 
 When saved changes need a restart on a running agent (such as execution mode,
-**Skip prompts**, account selection, or launch-carried grants), **Access**
+**Skip prompts**, account selection, CLI extras, or launch-carried grants), **Access**
 lists all pending changes together above the agent's rows and offers three
 choices. **Apply on next restart** keeps the saved settings and sends no
 restart request. **Ask agent to restart** sends a message to the running agent
@@ -1439,6 +1444,64 @@ want to.
 whether to keep them on its sites, and **Save browser**. **Discard** signs out
 and deletes that Chrome, and a browser left signing in offers **Finish signing
 in** on its card later.
+
+### Allow or limit CLI extras
+
+An agent's CLI can bring things along by itself, beside what you grant:
+**Hosted connectors** (connectors that come with the CLI's account),
+**Account-synced skills**, **Built-in skills** and **Plugin tools**. In
+**Access → Agents**, choose the agent and open **CLI extras** to allow or
+switch off each of them.
+
+Each switch holds the saved choice. The line under it says what is known of the
+running session, which can differ: a choice reaches the agent when it next
+starts, and the row says **The saved choice applies at the next start** while
+one waits or the agent is stopped. Where a badge limits the choice, it says
+**The next start uses the saved choice, but it may not hold** instead. Switching
+one changes only that one.
+
+How far a choice holds depends on the CLI and its version. A badge and a note
+from Agent Interface Core say so:
+
+- No badge: Core reports that the choice is enforced, or the row says **This CLI
+  has none of them** and there is nothing to limit. Only where the choice is
+  enforced can the row say that the running session does not have them.
+- **Partly supported**: the choice holds in part, and the note says which part
+  doesn't.
+- **Not supported**: this CLI version offers no way to hold it to the choice.
+- **Not verified**: Core has not confirmed that the choice holds for this CLI
+  version.
+
+With any of these badges, a switch that is off does not mean that the agent
+lacks them. While the agent is not stopped, the row says that the running
+session has them, that this is **Not confirmed**, or that it is not known.
+
+These are the CLI versions checked on 20 December 2026, and how far each offers
+a way to limit what it brings along. **None** means that the CLI has none of
+them:
+
+| CLI | Hosted connectors | Account-synced skills | Built-in skills | Plugin tools |
+|---|---|---|---|---|
+| Codex 0.177.1 | No badge | No badge, with the exception below | No badge | No badge |
+| Claude Code 2.1.353 | No badge | No badge | No badge | Partly supported |
+| Antigravity 1.6.1 | None | None | Not supported | Not supported |
+| OpenCode 2.5.1 | None | None | No badge | No badge |
+
+- **Codex**: its account-synced skills come through its plugins feature, so
+  they stay off while **Plugin tools** is off, and allowing them then shows
+  **Partly supported**; **Plugin tools** can be on without them.
+- **Claude Code**: no single user setting stops the hooks and scripts of local
+  third-party plugins, while their MCP servers are stopped.
+
+Limits change with CLI versions. The badge and note in the app are what holds
+for the agent you are looking at.
+
+The closed row names what is allowed, or **None allowed** when all four are
+known to be off. It adds a short warning when a limit applies, some of them are
+not known or a change waits for the next start. When Core can't be read or
+doesn't say, it shows **Not known**, and what is not known has no switch. If
+Core reserves a change for the profile's owner, it refuses it and **Access**
+says so.
 
 ### Give an agent SSH access
 
@@ -2238,6 +2301,42 @@ A chosen message opens in the third column, and **Chat** opens the
 conversation in its place. In a narrow frame the agents step aside while a
 message is open. Escape closes the open message, then the view. Narrower
 still, the agents and one agent's messages take turns.
+
+## Reviews
+
+**Reviews**, in the status row, lists the independent reviews that Agent
+Interface Core keeps for the profile, newest first. It is there only when your
+version of Agent Interface Core keeps reviews. Each row shows the repository,
+how the review stands, when it was asked for, the commits, who asked and which
+CLI and model reviewed. **Show older** adds the next ones.
+
+Only a review that ran to its end and approves reads **Approved**, with the
+number of findings if it has any. The others say what they are:
+
+| It reads | What it means |
+| --- | --- |
+| **Changes requested** | The reviewer wants changes first |
+| **Completed, no verdict** | It ran to its end without a verdict, which is not an approval: read its summary |
+| **Queued**, **Running** | It has not ended |
+| **Failed** | It ended with an error, which the open review gives |
+| **Stopped** | Someone stopped it |
+| **Lost** | It ended without Agent Interface Core recording how |
+
+Choose a review to read it in full: its summary, each finding with its severity
+and place in the code, the instructions the reviewer was given, the version of
+the review policy it followed, whether it could run tests and type checks, and
+the tokens it used. Some results are taken from the reviewer's last message
+because the reviewer submitted none. The review then says that its findings were
+not recorded separately: read the summary for them.
+
+To stop a queued or running review, open it, choose **Stop**, then **Stop
+review**; **Keep** leaves it running. If Agent Interface Core refuses, or no
+answer confirms the stop, the review says so. Escape goes back to the list,
+then closes the view.
+
+The list follows changes by itself while shown. When it cannot be read, it says
+so, keeps what it read before and offers **Try again**. Reviews are started by
+agents or from the command line, not here.
 
 ## Sheets
 

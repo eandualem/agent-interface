@@ -1,0 +1,81 @@
+{
+  "schema_version": 2,
+  "name": "remote-worker",
+  "revision": 3,
+  "mode": "sandboxed",
+  "live_mode": null,
+  "mode_pending_until_restart": false,
+  "unsandboxed_skip_prompts": false,
+  "live_unsandboxed_skip_prompts": null,
+  "skip_prompts_pending_until_restart": null,
+  "restart_context": {
+    "registration_id": "019c0000000070008000000000000103",
+    "access_revision": 3,
+    "launch_id": null,
+    "runtime": "codex",
+    "mode": "sandboxed",
+    "next_account_id": null,
+    "pending_changes": [],
+    "revocation_pending": false,
+    "launch_state": "stopped"
+  },
+  "execution_access": {
+    "grants": [],
+    "reach": {
+      "kind": "repositories",
+      "items": []
+    }
+  },
+  "target_scope": {
+    "kind": "none",
+    "agents": []
+  },
+  "capabilities": {
+    "folders": false,
+    "repos": false,
+    "agents": false,
+    "revoke": false,
+    "profile_settings": false,
+    "named_browsers": false,
+    "docker": false,
+    "unsandbox_subordinates": false,
+    "unsandboxed_prompts": false,
+    "machines": false
+  },
+  "consequences": {},
+  "warning": null,
+  "extras": {
+    "hosted_connectors": {
+      "enabled": false,
+      "live": null,
+      "control": "unverified",
+      "note": "Machine 'build-box' is offline, so runtime enforcement cannot be checked right now."
+    },
+    "synced_skills": {
+      "enabled": false,
+      "live": null,
+      "control": "unverified",
+      "note": "Machine 'build-box' is offline, so runtime enforcement cannot be checked right now."
+    },
+    "builtin_skills": {
+      "enabled": false,
+      "live": null,
+      "control": "unverified",
+      "note": "Machine 'build-box' is offline, so runtime enforcement cannot be checked right now."
+    },
+    "plugin_tools": {
+      "enabled": false,
+      "live": null,
+      "control": "unverified",
+      "note": "Machine 'build-box' is offline, so runtime enforcement cannot be checked right now."
+    }
+  },
+  "development_access": {
+    "enabled": true,
+    "live": null,
+    "available": false,
+    "note": "Machine 'build-box' is offline, so available development toolchain paths cannot be verified right now.",
+    "read_only": [],
+    "writable": []
+  }
+}

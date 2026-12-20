@@ -155,22 +155,14 @@ impl BoundViewHarness {
         ),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
-        Self::open_connected(
-            label,
-            view,
-            |core| {
-                setup(core);
-                core.connection()
-            },
-            configure,
-            cx,
-        )
+        Self::open_on(FakeCore::start(label), view, setup, configure, cx)
     }
 
-    fn open_connected(
-        label: &str,
+    /// [`Self::open_configured`] on a fake Core already started.
+    fn open_on(
+        core: FakeCore,
         view: View,
-        setup: impl FnOnce(&FakeCore) -> agent_interface_roster::profiles::Connection,
+        setup: impl FnOnce(&FakeCore),
         configure: impl FnOnce(
             &mut super::ViewPane,
             &mut gpui::Window,
@@ -178,7 +170,6 @@ impl BoundViewHarness {
         ),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
-        let core = FakeCore::start(label);
         core.route(
             "GET",
             "/api/agents",
@@ -201,7 +192,8 @@ impl BoundViewHarness {
             "/api/runtime-accounts/strategies",
             FakeReply::ok(serde_json::json!({ "revision": 1, "strategies": [] })),
         );
-        let connection = setup(&core);
+        setup(&core);
+        let connection = core.connection();
         let agents_slot: Rc<RefCell<Option<LiveAgents>>> = Rc::new(RefCell::new(None));
         let agents_out = agents_slot.clone();
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -261,8 +253,9 @@ impl BoundViewHarness {
         cx: &mut gpui::TestAppContext,
     ) -> Self {
         let quick = !view.opens_in_pane();
-        Self::open_connected(
-            "runtime-skills",
+        let capabilities: &[&str] = if modern { &["runtime_skills_v1"] } else { &[] };
+        Self::open_on(
+            FakeCore::start_listing("runtime-skills", capabilities),
             view,
             |core| {
                 let mut preview = serde_json::from_str(include_str!(
@@ -276,13 +269,6 @@ impl BoundViewHarness {
                     "/api/skills",
                     FakeReply::ok(serde_json::json!({"items":[]})),
                 );
-                if !modern {
-                    return core.connection();
-                }
-                let mut profile = core.identity_json();
-                profile["capabilities"] = serde_json::json!(["runtime_skills_v1"]);
-                core.route("GET", "/api/profile", FakeReply::ok(profile));
-                core.profile().connect().unwrap()
             },
             move |pane, _, cx| {
                 if quick {
@@ -323,8 +309,18 @@ impl BoundViewHarness {
         setup: impl FnOnce(&FakeCore),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
-        Self::open_configured(
-            label,
+        Self::open_section_on(FakeCore::start(label), section, setup, cx)
+    }
+
+    /// [`Self::open_section`] on a fake Core already started.
+    pub fn open_section_on(
+        core: FakeCore,
+        section: super::Section,
+        setup: impl FnOnce(&FakeCore),
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
+        Self::open_on(
+            core,
             View::of(agent_interface_model::ViewKind::Reports),
             setup,
             move |pane, window, cx| {

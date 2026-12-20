@@ -1,0 +1,19 @@
+{
+  "protocol_version": 2,
+  "core_version": "0.5.2",
+  "profile_id": "0190c3a2b4d87e1fa2b3c4d5e6f70812",
+  "display_name": "Work",
+  "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+  "machine": {
+    "id": "5f2c9e0d1b7a4e38",
+    "name": "laptop"
+  },
+  "home": true,
+  "capabilities": [
+    "document_streams_v1",
+    "conversation_body_refs_v1",
+    "runtime_extras_v1",
+    "development_access_v1",
+    "review_runs_v1"
+  ]
+}
