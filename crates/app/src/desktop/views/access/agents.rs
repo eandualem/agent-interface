@@ -2381,13 +2381,11 @@ pub(super) fn fold_summary(
                 ("None".into(), Summary::Quiet)
             }
         }
-        Fold::Commands => {
-            match grants.iter().filter(|g| g.grant.is_command()).count() {
-                0 => ("Recent runs".into(), Summary::Quiet),
-                1 => ("1 grant · Recent runs".into(), Summary::Warm),
-                count => (format!("{count} grants · Recent runs"), Summary::Warm),
-            }
-        }
+        Fold::Commands => match grants.iter().filter(|g| g.grant.is_command()).count() {
+            0 => ("Recent runs".into(), Summary::Quiet),
+            1 => ("1 grant · Recent runs".into(), Summary::Warm),
+            count => (format!("{count} grants · Recent runs"), Summary::Warm),
+        },
         Fold::Other => {
             let entries = other_access_entries(agent, model);
             let n = entries.len();

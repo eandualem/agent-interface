@@ -2,7 +2,7 @@
 //! selected registration, independently of the agent's current launch.
 use super::{Change, Grant, GrantStatus, Pane, agents, fold_card, model};
 use crate::desktop::{
-    command_requests::{CommandRequests, arguments, line, core_text, run_status, token},
+    command_requests::{CommandRequests, arguments, core_text, line, run_status, token},
     components as ui,
     design::{colors, tokens},
 };
@@ -35,11 +35,14 @@ pub(super) struct History {
 impl History {
     fn new(agent: &Agent, service: Connection, cx: &mut Context<Self>) -> Self {
         let source = CommandRequests::shared(&service, cx);
-        let events = cx.subscribe(&source, |history, _, event: &Invalidation, cx| match event {
-            Invalidation::Read => history.read(false, cx),
-            Invalidation::Runs(agent) if agent == &history.agent => history.read(false, cx),
-            _ => {}
-        });
+        let events = cx.subscribe(
+            &source,
+            |history, _, event: &Invalidation, cx| match event {
+                Invalidation::Read => history.read(false, cx),
+                Invalidation::Runs(agent) if agent == &history.agent => history.read(false, cx),
+                _ => {}
+            },
+        );
         let mut history = Self {
             agent: agent.name.clone(),
             registration: agent.registration_id.clone(),
@@ -86,7 +89,8 @@ impl History {
         let read = cx.background_executor().spawn(async move {
             let mut items = Vec::new();
             for _ in 0..pages {
-                let page = service.command_runs(RunFilter::Agent(&name), cursor.as_deref(), PAGE)?;
+                let page =
+                    service.command_runs(RunFilter::Agent(&name), cursor.as_deref(), PAGE)?;
                 items.extend(page.items);
                 cursor = page.next_before;
                 if cursor.is_none() {
@@ -122,12 +126,16 @@ impl History {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
     fn running(&self, id: &str) -> bool {
-        self.runs.iter().flatten().any(|r| r.id == id && r.state == RunState::Running)
+        self.runs
+            .iter()
+            .flatten()
+            .any(|r| r.id == id && r.state == RunState::Running)
     }
 
     fn stop(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -137,7 +145,9 @@ impl History {
         self.stopping = Some(id.to_owned());
         self.stop_note = None;
         let (service, id) = (self.service.clone(), id.to_owned());
-        let sent = cx.background_executor().spawn(async move { service.cancel_command(&id) });
+        let sent = cx
+            .background_executor()
+            .spawn(async move { service.cancel_command(&id) });
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             let _ = this.update(cx, |history, cx| {
@@ -148,9 +158,12 @@ impl History {
                         if let Some(run) = history.runs.iter_mut().flatten().find(|r| r.id == id) {
                             *run = stop.run;
                         }
-                        stop.pending.then(|| "Stop pending. The machine is offline.".to_owned())
+                        stop.pending
+                            .then(|| "Stop pending. The machine is offline.".to_owned())
                     }
-                    Err(Failure::Refused(_, message) | Failure::Closed(message)) => Some(core_text(&message)),
+                    Err(Failure::Refused(_, message) | Failure::Closed(message)) => {
+                        Some(core_text(&message))
+                    }
                     _ => {
                         history.dirty = true;
                         Some("Couldn't confirm the stop. Checking again.".into())
@@ -162,7 +175,8 @@ impl History {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -171,12 +185,17 @@ impl Pane {
     /// Dropping the row's entity also drops its subscription. A late reply
     /// for a previous selection can never update a new registration.
     pub(super) fn sync_commands(&mut self, cx: &mut Context<Self>) {
-        let selected = self.selected.as_deref().and_then(|name| self.model.as_ref()?.agent(name));
+        let selected = self
+            .selected
+            .as_deref()
+            .and_then(|name| self.model.as_ref()?.agent(name));
         let Some(agent) = selected.filter(|_| self.fold == Some(agents::Fold::Commands)) else {
             self.commands = None;
             return;
         };
-        if let Some((history, _)) = &self.commands && history.read(cx).belongs_to(agent) {
+        if let Some((history, _)) = &self.commands
+            && history.read(cx).belongs_to(agent)
+        {
             if history.read(cx).failed {
                 history.update(cx, |history, cx| history.read(false, cx));
             }
@@ -190,13 +209,19 @@ impl Pane {
 
     pub(super) fn approved_commands(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let mut section = fold_card().gap(px(tokens().space.s8));
-        let mut grants = model::grants(agent).iter().filter(|g| g.grant.is_command()).peekable();
+        let mut grants = model::grants(agent)
+            .iter()
+            .filter(|g| g.grant.is_command())
+            .peekable();
         if grants.peek().is_none() {
             section = section.child(line("No standing command approvals.".into()));
         } else {
-            section = section.child(line("Switch off a grant to revoke it and stop commands using it.".into()));
+            section = section.child(line(
+                "Switch off a grant to revoke it and stop commands using it.".into(),
+            ));
         }
-        section = section.children(grants.map(|g| self.command_grant(agent, g, cx)))
+        section = section
+            .children(grants.map(|g| self.command_grant(agent, g, cx)))
             .child(line("Recent runs".into()));
         let Some((entity, _)) = &self.commands else {
             return section;
@@ -218,8 +243,11 @@ impl Pane {
         }));
         if history.next.is_some() && !history.reading && history.stopping.is_none() {
             let entity = entity.clone();
-            section = section.child(ui::button("command-older", "Show older", ui::Button::Secondary)
-                .on_click(move |_, _, cx| entity.update(cx, |history, cx| history.read(true, cx))));
+            section = section.child(
+                ui::button("command-older", "Show older", ui::Button::Secondary).on_click(
+                    move |_, _, cx| entity.update(cx, |history, cx| history.read(true, cx)),
+                ),
+            );
         }
         section
     }
@@ -227,22 +255,44 @@ impl Pane {
     fn command_grant(&self, agent: &Agent, entry: &GrantEntry, cx: &mut Context<Self>) -> Div {
         let mut row = ui::info_card();
         let (machine, name, folder) = match &entry.grant {
-            Grant::CommandSet { machine, machine_name, working_directory, entries } => {
+            Grant::CommandSet {
+                machine,
+                machine_name,
+                working_directory,
+                entries,
+            } => {
                 for cmd in entries {
-                    let prefix = cmd.subcommand.iter().map(|s| token(s)).collect::<Vec<_>>().join(" ");
-                    row = row.child(line(format!("{} {prefix} · Any trailing arguments", token(&cmd.label))))
+                    let prefix = cmd
+                        .subcommand
+                        .iter()
+                        .map(|s| token(s))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    row = row
+                        .child(line(format!(
+                            "{} {prefix} · Any trailing arguments",
+                            token(&cmd.label)
+                        )))
                         .child(line(token(&cmd.executable_realpath)));
                 }
                 (machine, machine_name, working_directory)
             }
-            Grant::ToolFamily { machine, machine_name, working_directory, executable_realpath, label } => {
-                row = row.child(line(format!("Any {} command", token(label))))
+            Grant::ToolFamily {
+                machine,
+                machine_name,
+                working_directory,
+                executable_realpath,
+                label,
+            } => {
+                row = row
+                    .child(line(format!("Any {} command", token(label))))
                     .child(line(token(executable_realpath)));
                 (machine, machine_name, working_directory)
             }
             _ => unreachable!(),
         };
-        row = row.child(line(location(name.as_deref(), machine.as_deref(), folder)))
+        row = row
+            .child(line(location(name.as_deref(), machine.as_deref(), folder)))
             .child(agents::status_tag(entry));
         if let Some(detail) = &entry.status_detail {
             row = row.child(line(core_text(detail)));
@@ -276,8 +326,16 @@ fn location(name: Option<&str>, id: Option<&str>, folder: &str) -> String {
 
 fn run_row(entity: &Entity<History>, history: &History, run: &Run) -> Div {
     let mut row = ui::info_card()
-        .child(line(format!("{}  {}", token(&run.executable_realpath), arguments(&run.argv))))
-        .child(line(location(run.machine_name.as_deref(), Some(&run.machine), &run.working_directory)))
+        .child(line(format!(
+            "{}  {}",
+            token(&run.executable_realpath),
+            arguments(&run.argv)
+        )))
+        .child(line(location(
+            run.machine_name.as_deref(),
+            Some(&run.machine),
+            &run.working_directory,
+        )))
         .child(line(run_status(run)));
     if let Some(started) = &run.started_at {
         row = row.child(line(token(started)));
@@ -285,12 +343,18 @@ fn run_row(entity: &Entity<History>, history: &History, run: &Run) -> Div {
     if let Some(detail) = &run.detail {
         row = row.child(line(core_text(detail)));
     }
-    if let Some((id, note)) = &history.stop_note && id == &run.id {
+    if let Some((id, note)) = &history.stop_note
+        && id == &run.id
+    {
         row = row.child(line(note.clone()));
     }
     if run.state == RunState::Running {
         let id = run.id.clone();
-        let button = ui::button(SharedString::from(format!("command-stop-{id}")), "Stop", ui::Button::Secondary);
+        let button = ui::button(
+            SharedString::from(format!("command-stop-{id}")),
+            "Stop",
+            ui::Button::Secondary,
+        );
         let entity = entity.clone();
         row = row.child(if history.stopping.is_none() {
             button.on_click(move |_, _, cx| entity.update(cx, |h, cx| h.stop(&id, cx)))
@@ -317,10 +381,12 @@ mod tests {
     fn stopping_commands_leave_restart_choices_unless_core_holds_the_launch() {
         let access: AgentAccess = serde_json::from_str(include_str!(
             "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let commands: AgentAccess = serde_json::from_str(include_str!(
             "../../../../../roster/src/profiles/access/fixtures/agent-access-commands.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let mut agent = Agent {
             name: access.name.clone(),
             registration_id: Some("019c0000000070008000000000000101".into()),
@@ -329,13 +395,24 @@ mod tests {
         };
         for mut grant in commands.execution_access.grants {
             assert!(grant.grant.is_command());
-            assert_eq!(model::changeable(&agent, &grant), grant.status != GrantStatus::RevocationPending);
+            assert_eq!(
+                model::changeable(&agent, &grant),
+                grant.status != GrantStatus::RevocationPending
+            );
             grant.status = GrantStatus::RevocationPending;
             agent.access.execution_access.grants.push(grant);
             assert_eq!(classify(&agent, None, false, false), CardKind::Choices);
         }
-        agent.access.restart_context.as_mut().unwrap().revocation_pending = Some(true);
-        assert_eq!(classify(&agent, None, false, false), CardKind::RevocationPending);
+        agent
+            .access
+            .restart_context
+            .as_mut()
+            .unwrap()
+            .revocation_pending = Some(true);
+        assert_eq!(
+            classify(&agent, None, false, false),
+            CardKind::RevocationPending
+        );
     }
 
     fn wait(cx: &mut TestAppContext, history: &Entity<History>, ready: impl Fn(&History) -> bool) {
@@ -356,18 +433,30 @@ mod tests {
         let core = FakeCore::start("command-history");
         let runs: Value = serde_json::from_str(include_str!(
             "../../../../../roster/src/profiles/commands/fixtures/command-runs.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let running = &runs["items"][0];
         let id = running["id"].as_str().unwrap();
-        core.route("GET", &format!("/api/command-runs?agent=deployer&limit={PAGE}"),
-            FakeReply::ok(json!({"items":[runs["items"][1]], "next_before":"cursor"})));
-        core.route("GET", &format!("/api/command-runs?agent=deployer&before=cursor&limit={PAGE}"),
-            FakeReply::ok(json!({"items":[running], "next_before":null})));
-        let agent = Agent { name: "deployer".into(), ..Default::default() };
+        core.route(
+            "GET",
+            &format!("/api/command-runs?agent=deployer&limit={PAGE}"),
+            FakeReply::ok(json!({"items":[runs["items"][1]], "next_before":"cursor"})),
+        );
+        core.route(
+            "GET",
+            &format!("/api/command-runs?agent=deployer&before=cursor&limit={PAGE}"),
+            FakeReply::ok(json!({"items":[running], "next_before":null})),
+        );
+        let agent = Agent {
+            name: "deployer".into(),
+            ..Default::default()
+        };
         let history = cx.update(|cx| cx.new(|cx| History::new(&agent, core.connection(), cx)));
         wait(cx, &history, |h| h.next.is_some());
         history.update(cx, |h, cx| h.read(true, cx));
-        wait(cx, &history, |h| h.runs.len() == 2 && h.next.is_none() && h.running(id));
+        wait(cx, &history, |h| {
+            h.runs.len() == 2 && h.next.is_none() && h.running(id)
+        });
         let path = format!("/api/command-runs/{id}/cancel");
         core.enqueue("POST", &path, FakeReply::json(202, running));
         history.update(cx, |h, cx| h.stop(id, cx));
