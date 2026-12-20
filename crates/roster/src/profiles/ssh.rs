@@ -223,8 +223,7 @@ fn decode<T: DeserializeOwned>(response: local::Response) -> Result<T, Failure> 
     #[derive(Deserialize)]
     struct Detail {
         code: String,
-        #[serde(default)]
-        reason: Reason,
+        reason: Option<Reason>,
         message: String,
     }
     if let Err(error) = super::successful(&response) {
@@ -237,7 +236,7 @@ fn decode<T: DeserializeOwned>(response: local::Response) -> Result<T, Failure> 
         {
             return Err(Failure::Refused {
                 code: detail.code,
-                reason: detail.reason,
+                reason: detail.reason.unwrap_or_default(),
                 message: detail.message,
             });
         }

@@ -1,5 +1,5 @@
 //! The input, the reviewed server and the result of one explicit submission.
-use super::super::{AgentAccess, Connection, NameEvent, NameField, Notice, Shown, inline_error};
+use super::super::{AgentAccess, Connection, NameEvent, NameField, Notice, inline_error};
 use super::*;
 use crate::desktop::views::connections::hinted;
 use agent_interface_roster::profiles::{
@@ -228,8 +228,7 @@ impl Pane {
 
     fn ssh_writable(&self) -> bool {
         self.sending.is_none()
-            && self.shown == Shown::Agents
-            && self.fold == Some(agents::Fold::Docker)
+            && self.ssh_section_open()
             && self.model.as_ref().is_some_and(|model| {
                 model.overview_fresh
                     && self
@@ -327,10 +326,7 @@ impl Pane {
                             pane.ssh.platforms.insert(keys.machine, platform);
                         }
                         form.edit();
-                        if pane.fold == Some(agents::Fold::Docker)
-                            && pane.shown == Shown::Agents
-                            && pane.visible.get()
-                        {
+                        if pane.ssh_section_open() && pane.visible.get() {
                             pane.enter_field(field.read(cx).focus.clone(), window, cx);
                         }
                     }
@@ -466,6 +462,7 @@ impl Pane {
         outcome: Outcome,
         cx: &mut Context<Self>,
     ) {
+        let section_open = self.ssh_section_open();
         let Some(model) = self.model.as_mut() else {
             return;
         };
@@ -510,13 +507,7 @@ impl Pane {
                 text
             }
         };
-        if let Some(form) = form {
-            form.seq = started;
-            form.error = Some(explanation);
-            let locked = matches!(form.step, Step::RetryRead(_));
-            form.field
-                .update(cx, |field, _| field.set_read_only(locked));
-        } else {
+        if form.is_none() || !section_open {
             self.notice = Some(Notice {
                 text: format!(
                     "{} · {} · {explanation}",
@@ -525,6 +516,13 @@ impl Pane {
                 ),
                 refused: true,
             });
+        }
+        if let Some(form) = form {
+            form.seq = started;
+            form.error = Some(explanation);
+            let locked = matches!(form.step, Step::RetryRead(_));
+            form.field
+                .update(cx, |field, _| field.set_read_only(locked));
         }
     }
 

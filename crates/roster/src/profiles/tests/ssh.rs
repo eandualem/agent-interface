@@ -160,6 +160,11 @@ fn ssh_check_preserves_refusals_and_rejects_a_different_destination() {
             Reason::Unknown,
         ),
         (
+            404,
+            json!({"detail":{"code":"ssh_destination_refused","reason":null,"message":"Refused"}}),
+            Reason::Unknown,
+        ),
+        (
             502,
             fixture!("error-ssh-destination-unreachable"),
             Reason::Unknown,

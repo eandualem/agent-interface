@@ -1280,9 +1280,7 @@ impl Pane {
                 n == &agent.name && agent.registration_id.as_deref() == Some(reg.as_str())
             });
             let pending_rev = model.has_pending_revocation(agent);
-            let refresh_ssh = self.shown == Shown::Agents
-                && self.bulk.is_none()
-                && self.fold == Some(agents::Fold::Docker)
+            let refresh_ssh = self.ssh_section_open()
                 && (agent.access.ssh_last_refusal.is_some()
                     || model::grants(agent)
                         .iter()
@@ -2430,10 +2428,7 @@ impl Pane {
                 cx.notify();
                 return true;
             }
-            if self.shown == Shown::Agents
-                && self.fold == Some(agents::Fold::Docker)
-                && self.ssh_field().is_some()
-            {
+            if self.ssh_section_open() && self.ssh_field().is_some() {
                 self.close_ssh(window, cx);
                 return true;
             }

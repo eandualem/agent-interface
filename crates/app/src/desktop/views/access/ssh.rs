@@ -1,6 +1,6 @@
 //! SSH sign-in for one agent and one remote account.
 
-use super::{Change, Grant, GrantStatus, Mode, Pane, agents, fold_card, model};
+use super::{Change, Grant, GrantStatus, Mode, Pane, Shown, agents, fold_card, model};
 use crate::desktop::{
     command_requests::{core_text, line, token},
     components as ui,
@@ -58,6 +58,12 @@ fn refusal_line(refusal: &LastRefusal) -> String {
 }
 
 impl Pane {
+    pub(super) fn ssh_section_open(&self) -> bool {
+        self.shown == Shown::Agents
+            && self.bulk.is_none()
+            && self.fold == Some(agents::Fold::Docker)
+    }
+
     /// Only ask about the owner's SSH agent on expansion if a missing key
     /// needs platform-specific instructions. Keep no identities from this read.
     pub(super) fn read_ssh_platforms(&mut self, cx: &mut Context<Self>) {
@@ -102,7 +108,7 @@ impl Pane {
         let mut section = fold_card()
             .p(px(tokens().space.s8))
             .gap(px(tokens().space.s8));
-        let refusal = agent.access.ssh_last_refusal.as_deref();
+        let mut refusal = agent.access.ssh_last_refusal.as_deref();
         for entry in model::grants(agent) {
             let Grant::SshDestination(destination) = &entry.grant else {
                 continue;
@@ -162,12 +168,12 @@ impl Pane {
             if pending {
                 row = row.child(line(pending_message(&agent.name)));
             }
-            if let Some(last) = refusal.filter(|last| last.grant_id.as_ref() == Some(&entry.id)) {
+            if let Some(last) = refusal.take_if(|last| last.grant_id.as_ref() == Some(&entry.id)) {
                 row = row.child(line(refusal_line(last)));
             }
             section = section.child(row);
         }
-        if let Some(last) = refusal.filter(|last| last.grant_id.is_none()) {
+        if let Some(last) = refusal {
             section = section.child(line(refusal_line(last)));
         }
         section.child(self.ssh_form(agent, cx))
