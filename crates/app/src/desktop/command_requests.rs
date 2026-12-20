@@ -161,10 +161,18 @@ impl CommandRequests {
             let mut open = match service.command_requests() {
                 Ok(open) => open,
                 Err(Error::Unsupported | Error::Refused(403 | 404)) => {
-                    let results = checking.into_iter().map(|(id, agent)| {
-                        let name = token(&agent);
-                        (id, Ok(Note::Ended(format!("Couldn't confirm your answer for {name}."))))
-                    }).collect();
+                    let results = checking
+                        .into_iter()
+                        .map(|(id, agent)| {
+                            let name = token(&agent);
+                            (
+                                id,
+                                Ok(Note::Ended(format!(
+                                    "Couldn't confirm your answer for {name}."
+                                ))),
+                            )
+                        })
+                        .collect();
                     return Ok((Vec::new(), results));
                 }
                 Err(error) => return Err(error),
@@ -181,7 +189,10 @@ impl CommandRequests {
                         .flatten()
                         .any(|r| r.id == id && r.state == RequestState::Pending)
                     {
-                        Ok(Note::Retry("Core still shows this request as open. You can answer it again.".into()))
+                        Ok(Note::Retry(
+                            "Core still shows this request as open. You can answer it again."
+                                .into(),
+                        ))
                     } else {
                         recover(&service, &id, &agent).map(Note::Ended)
                     };
@@ -292,13 +303,7 @@ fn recover(service: &Connection, id: &str, agent: &str) -> Result<String, Error>
         .iter()
         .flatten()
         .filter(|r| r.agent == agent)
-        .map(|run| {
-            format!(
-                "{} · {}",
-                token(&run.executable_realpath),
-                run_status(run)
-            )
-        })
+        .map(|run| format!("{} · {}", token(&run.executable_realpath), run_status(run)))
         .collect();
     let name = token(agent);
     if runs.is_empty() {
