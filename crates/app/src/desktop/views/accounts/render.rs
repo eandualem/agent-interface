@@ -2298,7 +2298,6 @@ struct StrategyMenu<'a> {
     trigger: Trigger,
     grace_seconds: u32,
     valid_targets: &'a [ValidTarget],
-    allow_stop: bool,
     allow_switch: bool,
     allow_timing: bool,
     clear_label: Option<&'static str>,
@@ -2405,7 +2404,6 @@ impl Pane {
                             trigger: entry.trigger,
                             grace_seconds: entry.grace_seconds,
                             valid_targets: &entry.valid_targets,
-                            allow_stop: false,
                             allow_switch: switchable,
                             allow_timing: switchable
                                 && super::valid_cli_target(entry, &entry.strategy),
@@ -2558,7 +2556,6 @@ impl Pane {
                     trigger: entry.trigger,
                     grace_seconds: entry.grace_seconds,
                     valid_targets: &entry.valid_targets,
-                    allow_stop: true,
                     allow_switch: true,
                     allow_timing: entry.strategy != Strategy::NotifyOnly,
                     clear_label,
@@ -2596,13 +2593,6 @@ impl Pane {
             "Only tell me".into(),
             Strategy::NotifyOnly,
         )];
-        if spec.allow_stop {
-            items.push(kind(
-                "strategy-stop".into(),
-                "Stop and wait".into(),
-                Strategy::StopAndWait,
-            ));
-        }
         if spec.allow_switch {
             for target in spec.valid_targets {
                 if target.runtime == spec.source_runtime {

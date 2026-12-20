@@ -1223,7 +1223,7 @@ impl Pane {
         let (clear, choice) = match edit {
             Plan::Clear => (true, notify_only_choice()),
             Plan::Kind(Strategy::NotifyOnly) => (false, notify_only_choice()),
-            // Stop and wait is never offered or accepted on a CLI row.
+            // Retired, and never valid on a CLI row.
             Plan::Kind(Strategy::StopAndWait) => return,
             other => {
                 if !switchable {

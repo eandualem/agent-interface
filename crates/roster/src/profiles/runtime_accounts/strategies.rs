@@ -1,6 +1,6 @@
 //! What each agent or CLI does when an account runs low, runs out or is
-//! signed out: only tell the owner, stop and wait (agents only), or move to
-//! another account or CLI. Read for the whole profile with
+//! signed out: only tell the owner, or move to another account or CLI. Older
+//! versions could also stop it and wait, which is read but no longer offered. Read for the whole profile with
 //! `GET /api/runtime-accounts/strategies`; the owner sets one agent's with
 //! `PUT /api/agents/{name}/account-strategy` and clears its override with
 //! `DELETE`, or sets one CLI's per machine with
@@ -126,7 +126,8 @@ pub struct CliStrategyChanged {
 pub enum Strategy {
     /// Tell the owner, and go on.
     NotifyOnly,
-    /// Stop until the owner starts it again.
+    /// Stop until the owner starts it again. Retired: read from an older Core,
+    /// never offered.
     StopAndWait,
     /// Start again on another account of its CLI.
     SwitchAccount {
