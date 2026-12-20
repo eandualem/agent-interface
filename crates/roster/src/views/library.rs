@@ -4,12 +4,14 @@
 //!
 //! Core serves skills and briefs per agent, so a library is gathered
 //! from up to [`PREVIEW_LIMIT`] agents' reads within [`BUDGET`] and merged by
-//! file path. For skills, a refresh where every such read fails is an error,
-//! so the view keeps its last data and says it is stale; the policies are the
+//! file path or by runtime source, CLI and name. For skills, a refresh where
+//! every such read fails is an error, so the view keeps its last data and
+//! says it is stale; the policies are the
 //! service's catalog, listed whether or not any brief could be read.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -60,10 +62,58 @@ pub struct LocalSkill {
     pub error: Option<String>,
 }
 
-/// The skills one agent's CLI loads at its next launch.
+/// Where the CLI gets a skill outside the file-based lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeOrigin {
+    /// Shipped with the CLI.
+    Builtin,
+    /// Supplied by the signed-in account.
+    AccountSynced,
+    /// Provided by a plugin.
+    Plugin,
+    /// A source this client does not recognize.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A preview entry without a file or a catalog artifact.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct RuntimeSkill {
+    /// Skill name.
+    pub name: String,
+    /// When to use it.
+    #[serde(default, deserialize_with = "crate::lenient_string")]
+    pub description: String,
+    /// Source reported by the CLI.
+    pub origin: RuntimeOrigin,
+    /// Suppression at the next start, if known.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub suppressed: Option<bool>,
+}
+
+/// What the connected Core can report about runtime skills.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum RuntimePreview {
+    /// The connection did not advertise runtime skills.
+    #[default]
+    Unsupported,
+    /// The advertised list was missing or unreadable.
+    Unknown,
+    /// Entries Core could list, possibly accompanied by preview notices.
+    Listed(Vec<RuntimeSkill>),
+}
+
+/// The skills previewed for one agent's next launch.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Loadout {
+    /// CLI named by the preview, when provided.
+    #[serde(deserialize_with = "crate::lenient_string")]
+    pub runtime: String,
+    /// Runtime entries, gated by the connection rather than the preview alone.
+    #[serde(skip)]
+    pub runtime_skills: RuntimePreview,
     /// The agent's tags.
     pub tags: Vec<String>,
     /// The shared store's directory.
@@ -81,9 +131,28 @@ pub struct Loadout {
 }
 
 impl Loadout {
-    pub(super) fn decode(body: &[u8]) -> Result<Self, &'static str> {
-        document(body)?;
+    pub(super) fn read(api: &Api<'_>, name: &str) -> Result<Self, &'static str> {
+        let body = api.get(&format!("/api/skills/preview/{name}"))?;
+        Self::decode(&body, api.connection().runtime_skills_listed())
+    }
+
+    fn decode(body: &[u8], runtime_skills: bool) -> Result<Self, &'static str> {
+        let preview = document(body)?;
         let mut loadout: Self = serde_json::from_slice(body).map_err(|_| super::UNREADABLE)?;
+        if runtime_skills {
+            let rows = preview
+                .get("runtime_skills")
+                .and_then(|raw| super::stream_lenient_objects::<RuntimeSkill>(raw.get()));
+            if !super::bounded_groups(
+                rows.iter()
+                    .flatten()
+                    .map(|skill| (1, skill.name.len() + skill.description.len()))
+                    .chain(loadout.notices.iter().map(|note| (1, note.len()))),
+            ) {
+                return Err(super::UNREADABLE);
+            }
+            loadout.runtime_skills = rows.map_or(RuntimePreview::Unknown, RuntimePreview::Listed);
+        }
         // The Rust service keeps store skills without folders: such a skill
         // carries its name where the path was, so skills stay told apart.
         for skill in &mut loadout.skills {
@@ -190,6 +259,17 @@ impl Place {
     }
 }
 
+/// Read-only team summary; suppression belongs only to an individual preview.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuntimeLibrary {
+    /// Name to description within each source and CLI.
+    pub groups: BTreeMap<(RuntimeOrigin, Arc<str>), BTreeMap<String, String>>,
+    /// At least one preview did not provide the advertised list.
+    pub incomplete: bool,
+    /// Preview notices, not attributed to any particular source.
+    pub notices: BTreeSet<String>,
+}
+
 /// Every skill an agent can load, by where it lives.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SkillLibrary {
@@ -199,6 +279,8 @@ pub struct SkillLibrary {
     pub repositories: Vec<Place>,
     /// User-level skills, by CLI directory.
     pub user: Vec<Place>,
+    /// Runtime sources, only on a connection that advertises them.
+    pub runtime: Option<RuntimeLibrary>,
     /// The configured agents, to answer which of them gets a skill.
     pub agents: Vec<Member>,
     /// How many agents' previews were read; fewer than `agents` past the
@@ -212,18 +294,19 @@ impl SkillLibrary {
         let agents = agents(api)?;
         let mut library = Self {
             store,
+            runtime: api
+                .connection()
+                .runtime_skills_listed()
+                .then(RuntimeLibrary::default),
             ..Self::default()
         };
         let mut failure = None;
         for agent in sampled(api, &agents) {
             // One agent's preview failing leaves the rest of the library.
-            match api
-                .get(&format!("/api/skills/preview/{}", agent.name))
-                .and_then(|body| Loadout::decode(&body))
-            {
+            match Loadout::read(api, &agent.name) {
                 Ok(loadout) => {
                     library.previewed += 1;
-                    library.merge(agent, &loadout);
+                    library.merge(agent, loadout)?;
                 }
                 Err(error) => failure = Some(error),
             }
@@ -235,7 +318,7 @@ impl SkillLibrary {
         Ok(library)
     }
 
-    fn merge(&mut self, agent: &Member, loadout: &Loadout) {
+    fn merge(&mut self, agent: &Member, loadout: Loadout) -> Result<(), &'static str> {
         let mut repositories = Place::index(&self.repositories);
         let mut user = Place::index(&self.user);
         for skill in &loadout.repository {
@@ -262,6 +345,37 @@ impl SkillLibrary {
                 .unwrap_or_else(|| parent(&skill.path));
             Place::add(&mut self.user, &mut user, &agent.runtime, &directory, skill);
         }
+        if let Some(runtime) = &mut self.runtime {
+            runtime.notices.extend(loadout.notices);
+            if let RuntimePreview::Listed(skills) = loadout.runtime_skills {
+                let cli: Arc<str> = if loadout.runtime.is_empty() {
+                    agent.runtime.as_str().into()
+                } else {
+                    loadout.runtime.into()
+                };
+                for skill in skills {
+                    runtime
+                        .groups
+                        .entry((skill.origin, cli.clone()))
+                        .or_default()
+                        .entry(skill.name)
+                        .or_insert(skill.description);
+                }
+            } else {
+                runtime.incomplete = true;
+            }
+            let rows = runtime.groups.iter().flat_map(|((_, cli), skills)| {
+                skills
+                    .iter()
+                    .map(move |(name, description)| (1, cli.len() + name.len() + description.len()))
+            });
+            if !super::bounded_groups(
+                rows.chain(runtime.notices.iter().map(|note| (1, note.len()))),
+            ) {
+                return Err(super::UNREADABLE);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -967,6 +1081,66 @@ mod tests {
     }
 
     #[test]
+    fn runtime_skills_follow_the_connection_and_keep_preview_sources_distinct() {
+        let fixture = include_bytes!("fixtures/skills-preview-runtime-skills.json");
+        let mut preview = Loadout::decode(fixture, true).unwrap();
+        assert_eq!(preview.skills[0].path, "page-layout");
+        assert_eq!(preview.repository[0].name, "release-notes");
+        assert_eq!(preview.user[0].name, "personal-notes");
+        let RuntimePreview::Listed(entries) = &preview.runtime_skills else {
+            panic!()
+        };
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.origin, entry.suppressed))
+                .collect::<Vec<_>>(),
+            [
+                (RuntimeOrigin::Builtin, Some(true)),
+                (RuntimeOrigin::AccountSynced, Some(false)),
+                (RuntimeOrigin::Plugin, None),
+            ]
+        );
+        assert_eq!(
+            preview.notices,
+            ["remote plugin skills could not be listed while the machine is offline"]
+        );
+        preview.runtime_skills = RuntimePreview::Unsupported;
+        assert_eq!(Loadout::decode(fixture, false).unwrap(), preview);
+        assert_eq!(
+            Loadout::decode(b"{}", true).unwrap().runtime_skills,
+            RuntimePreview::Unknown
+        );
+    }
+
+    #[test]
+    fn runtime_library_deduplicates_by_source_cli_and_name_without_losing_notices() {
+        let mut library = SkillLibrary {
+            runtime: Some(RuntimeLibrary::default()),
+            ..SkillLibrary::default()
+        };
+        let preview = Loadout::decode(br#"{"runtime_skills":[{"name":"same","origin":"future"},{"name":"same","origin":"plugin"}],"notices":["partial"]}"#, true).unwrap();
+        for cli in ["claude", "codex", "claude"] {
+            let member = Member {
+                runtime: cli.into(),
+                ..Member::default()
+            };
+            library.merge(&member, preview.clone()).unwrap();
+        }
+        library
+            .merge(&Member::default(), Loadout::decode(b"{}", true).unwrap())
+            .unwrap();
+        let runtime = library.runtime.unwrap();
+        assert!(runtime.incomplete);
+        assert_eq!(runtime.notices.len(), 1);
+        assert_eq!(runtime.groups.len(), 4);
+        assert_eq!(
+            runtime.groups[&(RuntimeOrigin::Unknown, "codex".into())].len(),
+            1
+        );
+    }
+
+    #[test]
     fn scope_category_and_reason_classify_policies_and_skills_deterministically() {
         // Category rules: empty -> None; All/Persistent -> Universal; Tag (without All/Persistent) -> Domain;
         // swarm-only -> Swarm; single role (+ optional swarm) -> Roles; multiple roles -> Universal.
@@ -1011,6 +1185,7 @@ mod tests {
         // Loadout::decode fills empty store skill path with skill name so skills stay distinguishable.
         let decoded = Loadout::decode(
             br#"{"skills":[{"name":"lint","path":""},{"name":"fmt","path":"/store/fmt"}]}"#,
+            false,
         )
         .unwrap();
         assert_eq!(decoded.skills[0].path, "lint");

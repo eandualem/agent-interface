@@ -37,7 +37,8 @@ pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
     Category, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyCategory, PolicyLibrary,
-    Reason, Scope, SkillLibrary, amendment_text, tag_carriers,
+    Reason, RuntimeLibrary, RuntimeOrigin, RuntimePreview, RuntimeSkill, Scope, SkillLibrary,
+    amendment_text, tag_carriers,
 };
 
 const VIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -267,12 +268,7 @@ fn read_using(api: &Api<'_>, request: &bound::Request) -> Result<Data, &'static 
 fn read_part(api: &Api<'_>, name: &str, part: &Part, agent: &mut Agent) {
     match part {
         Part::Card => {}
-        Part::Skills => {
-            agent.skills = Some(
-                api.get(&format!("/api/skills/preview/{name}"))
-                    .and_then(|body| Loadout::decode(&body)),
-            );
-        }
+        Part::Skills => agent.skills = Some(Loadout::read(api, name)),
         Part::Policies => agent.brief = Some(instructions(api, name)),
         Part::Usage => {
             agent.usage = Some(

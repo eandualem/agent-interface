@@ -455,13 +455,23 @@ that agent receives at its next start, in order, with each text's size; an
 amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `agent-interface templates give POLICY SCOPE`.
 
-**Skills**, in the status row, lists every skill an agent can load beside
-the skill you open, under **Shared**, **Repository** and **User-level** in its
-header: shared skills from the skill catalog, and repository and user-level
-skills sampled from agent previews (up to 32 agents; plugin skills are not
-listed). Each skill's tags group the shared list, an open skill says which
-agents it reaches, and **Find a skill** searches the list; **Add skill…**
-adds one.
+Open **Skills** in the status row to browse the team’s skills. **Shared**
+groups the skill catalog by tag. Open a shared skill to see which agents it
+reaches. **Repository** lists skills kept in projects, and **User-level**
+lists those in the user’s own CLI folders. **Find a skill** searches the
+list. **Add skill…** adds one to the shared store.
+
+When Agent Interface Core supports it, **Runtime** groups read-only skills
+by CLI and source. It lists skills built into the CLI, synced from the
+signed-in account or supplied by plugins. Like **Repository** and **User-level**,
+it samples previews from up to 32 agents. A notice explains when Core can’t list a
+source. A missing group doesn’t mean the source has no skills.
+
+Open **Skills** on an agent’s card to preview its **next start**. The preview
+can’t tell you what the current session has loaded.
+**Will load** means the CLI expects to load that skill.
+**Suppressed** means it will skip it for this agent. **Not known** means
+the preview can’t tell you, or the app doesn’t recognize the source.
 
 Other quick views in the status row show the rest of a profile's state:
 **Team** groups agents by folder, tag, swarm or (on multi-machine

@@ -392,6 +392,10 @@ impl Connection {
         self.local_machine.document_streams_listed
     }
 
+    pub(crate) fn runtime_skills_listed(&self) -> bool {
+        self.local_machine.runtime_skills_listed
+    }
+
     /// The tmux socket the service's entry names for this profile.
     pub fn tmux_socket(&self) -> &Path {
         &self.tmux.socket_path

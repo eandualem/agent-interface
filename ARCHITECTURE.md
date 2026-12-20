@@ -1219,8 +1219,19 @@ seconds; these reads do not supply live status. Activity's historical spans
 remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
-agents per refresh, merged by file path so no row names an agent. Skill paths and
-tag membership use indexed lookup. The policies themselves are the provider's
+agents per refresh. File-based skills merge by path. Skill paths and tag
+membership use indexed lookup. The connection captures `runtime_skills_v1`
+from `GET /api/profile` at the same handshake as `document_streams_v1`.
+Only then does `Loadout` read `runtime_skills` from those same previews.
+An absent list leaves runtime skills unknown. Preview notices stay separate from
+source groups because Core does not identify the source of each notice.
+The team’s read-only Runtime shelf merges by origin, CLI and name and
+deduplicates notices. Only the agent card shows `suppressed` for the next
+start. `true` means suppressed and `false` means will load. A null value or
+an unrecognized origin leaves the state unknown. Runtime entries have no file
+path, reader target or artifact identity.
+
+The policies themselves are the provider's
 catalog, `GET /api/policies`: every policy with its scope words (`all`,
 `persistent`, `role:NAME`, `swarm`, `swarm-member`, `swarm-role:NAME`, any
 other word a tag), each listed once in one `Category` with all its scopes on

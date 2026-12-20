@@ -155,6 +155,29 @@ impl BoundViewHarness {
         ),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
+        Self::open_connected(
+            label,
+            view,
+            |core| {
+                setup(core);
+                core.connection()
+            },
+            configure,
+            cx,
+        )
+    }
+
+    fn open_connected(
+        label: &str,
+        view: View,
+        setup: impl FnOnce(&FakeCore) -> agent_interface_roster::profiles::Connection,
+        configure: impl FnOnce(
+            &mut super::ViewPane,
+            &mut gpui::Window,
+            &mut gpui::Context<super::ViewPane>,
+        ),
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
         let core = FakeCore::start(label);
         core.route(
             "GET",
@@ -178,8 +201,7 @@ impl BoundViewHarness {
             "/api/runtime-accounts/strategies",
             FakeReply::ok(serde_json::json!({ "revision": 1, "strategies": [] })),
         );
-        setup(&core);
-        let connection = core.connection();
+        let connection = setup(&core);
         let agents_slot: Rc<RefCell<Option<LiveAgents>>> = Rc::new(RefCell::new(None));
         let agents_out = agents_slot.clone();
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -229,6 +251,46 @@ impl BoundViewHarness {
             visual,
             events,
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_skills(
+        view: View,
+        modern: bool,
+        setup: impl FnOnce(&FakeCore, &mut serde_json::Value),
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
+        let quick = !view.opens_in_pane();
+        Self::open_connected(
+            "runtime-skills",
+            view,
+            |core| {
+                let mut preview = serde_json::from_str(include_str!(
+                    "../../../../roster/src/views/fixtures/skills-preview-runtime-skills.json"
+                ))
+                .unwrap();
+                setup(core, &mut preview);
+                core.route("GET", "/api/skills/preview/builder", FakeReply::ok(preview));
+                core.route(
+                    "GET",
+                    "/api/skills",
+                    FakeReply::ok(serde_json::json!({"items":[]})),
+                );
+                if !modern {
+                    return core.connection();
+                }
+                let mut profile = core.identity_json();
+                profile["capabilities"] = serde_json::json!(["runtime_skills_v1"]);
+                core.route("GET", "/api/profile", FakeReply::ok(profile));
+                core.profile().connect().unwrap()
+            },
+            move |pane, _, cx| {
+                if quick {
+                    pane.make_quick(cx);
+                }
+            },
+            cx,
+        )
     }
 
     /// Start a fake Core with `setup` routes, open a bound [`super::ViewPane`] for `view`,
