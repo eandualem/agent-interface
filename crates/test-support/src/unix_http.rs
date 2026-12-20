@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Upper bound on HTTP request headers read by test fixtures.
-const MAX_HEADER_BYTES: usize = 8192;
+pub const MAX_HEADER_BYTES: usize = 8192;
 
 /// Marks `directory` private (`0o700`) and binds a `0o600` Unix listener at
 /// `directory.join(name)`.
