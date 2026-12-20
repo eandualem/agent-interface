@@ -1038,7 +1038,7 @@ mod view_tests {
             Outgoing {
                 request_id: req_id,
                 origin: Origin::from_identity(core.connection().identity()),
-                was_uncertain: true,
+                was_uncertain: false,
                 replay_conflicted: false,
                 refused_reason: None,
                 payload: OutgoingPayload::StoredConversation {

@@ -1002,7 +1002,7 @@ mod view_tests {
             crate::desktop::drafts::Outgoing {
                 request_id: expired_batch_id.clone(),
                 origin: crate::desktop::drafts::Origin::from_identity(&identity),
-                was_uncertain: true,
+                was_uncertain: false,
                 replay_conflicted: false,
                 refused_reason: None,
                 payload: crate::desktop::drafts::OutgoingPayload::DecisionBatch {
@@ -1088,6 +1088,7 @@ mod view_tests {
         let builds_review = super::submitted_summary(
             state.submitted_answer(DECISION_BUILDS).unwrap(),
             Some(builds_card),
+            true,
         );
         assert!(builds_review.contains("rev 1"));
         assert!(builds_review.contains(builds_opt_label.as_str()));
@@ -1096,12 +1097,22 @@ mod view_tests {
         let nightly_review = super::submitted_summary(
             state.submitted_answer(DECISION_NIGHTLY).unwrap(),
             Some(nightly_card),
+            true,
         );
         assert!(nightly_review.contains("rev 1"));
         assert!(nightly_review.contains(nightly_opt_label.as_str()));
-        let gone_review =
-            super::submitted_summary(state.submitted_answer(DECISION_NIGHTLY).unwrap(), None);
+        let gone_review = super::submitted_summary(
+            state.submitted_answer(DECISION_NIGHTLY).unwrap(),
+            None,
+            true,
+        );
         assert!(gone_review.contains("no longer in open queue"));
+        let unread = super::submitted_summary(
+            state.submitted_answer(DECISION_NIGHTLY).unwrap(),
+            None,
+            false,
+        );
+        assert!(!unread.contains("no longer"));
 
         // Releasing unconfirmed keeps newer local draft + prior_may_have_arrived across restart.
         cx.update(|cx| {
@@ -1139,5 +1150,61 @@ mod view_tests {
                 Some("Mention breaking API change")
             );
         });
+    }
+
+    #[gpui::test]
+    fn a_batch_another_window_settled_is_not_sent_again(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::drafts::{self, DraftKey};
+        let mut h = WaitingHarness::open(cx, "dec-two-windows");
+        let identity = h.core.connection().identity().clone();
+        let profile_id = identity.profile_id.clone();
+        // The other window, open since before anything was sent.
+        let mut other = super::State::default();
+        other.ensure_restored(Some(&identity), None);
+
+        h.pick_option(DECISION_BUILDS, 2, OPTION_RESUME);
+        h.core.enqueue(
+            "POST",
+            "/api/decisions/answers",
+            FakeReply::json(500, json!({ "detail": { "message": "temporary outage" } })),
+        );
+        h.window
+            .update(&mut h.visual, |pane, _, cx| super::submit(pane, cx))
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            !pane.reports.waiting.sending && pane.reports.waiting.unconfirmed.is_some()
+        });
+
+        // It learns of the batch, then releases it.
+        assert!(other.ensure_restored(Some(&identity), None));
+        let request = other.unconfirmed.as_ref().unwrap().request_id.clone();
+        assert!(other.in_flight.contains(DECISION_BUILDS));
+        h.visual.update(|_, cx| {
+            drafts::clear_outgoing(&profile_id, &DraftKey::DecisionBatch, Some(&request), cx);
+        });
+
+        // Submit again here, before this window was drawn again, sends nothing.
+        let cursor = h.core.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                super::submit(pane, cx);
+                assert!(!pane.reports.waiting.sending);
+                assert!(pane.reports.waiting.failure.is_some());
+            })
+            .unwrap();
+        assert!(drafts::get(&profile_id, &DraftKey::DecisionBatch).is_none());
+        draw_window(&mut h.visual);
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                assert!(pane.reports.waiting.unconfirmed.is_none());
+                assert!(pane.reports.waiting.in_flight.is_empty());
+            })
+            .unwrap();
+        assert!(
+            !h.core.requests()[cursor..]
+                .iter()
+                .any(|request| request.method == "POST")
+        );
+        h.finish();
     }
 }

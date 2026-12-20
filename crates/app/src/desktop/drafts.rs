@@ -795,6 +795,8 @@ impl Store {
     /// Record an outgoing submission before network dispatch. Refuses to
     /// overwrite an existing in-flight, uncertain, or unresolved refused
     /// submission with a different request ID (including from another window).
+    /// An uncertain retry requires its own entry to still be there, so one
+    /// settled or released elsewhere is never sent again.
     /// Allows an exact retry of the same `request_id`, or — when
     /// `replace_refused_id` is `Some(id)` — atomically replacing ONLY an
     /// existing refused outgoing slot whose `request_id == id` (rejecting
@@ -844,6 +846,8 @@ impl Store {
                 );
             }
             outgoing.was_uncertain |= existing.was_uncertain;
+        } else if outgoing.was_uncertain {
+            return Err("That unconfirmed submission was already settled in another window.");
         }
         let record = state.entries.entry(storage_key).or_default();
         outgoing.refused_reason = None;
@@ -2032,7 +2036,7 @@ mod tests {
                 Outgoing {
                     request_id: batch_req.clone(),
                     origin: Origin::from_identity(&origin),
-                    was_uncertain: true,
+                    was_uncertain: false,
                     replay_conflicted: false,
                     refused_reason: None,
                     payload: OutgoingPayload::DecisionBatch {

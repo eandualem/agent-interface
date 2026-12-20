@@ -2934,7 +2934,7 @@ mod tests {
                 Outgoing {
                     request_id: req_id.clone(),
                     origin: Origin::from_identity(&identity),
-                    was_uncertain: true,
+                    was_uncertain: false,
                     replay_conflicted: false,
                     refused_reason: None,
                     payload: OutgoingPayload::SheetFeedback {

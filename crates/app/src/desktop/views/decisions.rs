@@ -154,22 +154,32 @@ impl State {
         }
     }
 
-    /// Hydrate persisted decision notes and any unconfirmed batch once per
-    /// profile without deleting on missing cards.
+    /// Hydrate persisted decision notes once per profile without deleting on
+    /// missing cards, and follow the profile's unconfirmed batch. Whether the
+    /// answers that are locked changed.
     pub(super) fn ensure_restored(
         &mut self,
         identity: Option<&Identity>,
         page: Option<&DecisionPage>,
-    ) {
+    ) -> bool {
         let Some(identity) = identity else {
-            return;
+            return false;
         };
-        if self.restored_profile.as_deref() == Some(identity.profile_id.as_str()) {
-            return;
+        let followed = self.follow_unconfirmed(&identity.profile_id);
+        let mut hydrated = followed;
+        if self.restored_profile.as_deref() != Some(identity.profile_id.as_str()) {
+            self.restored_profile = Some(identity.profile_id.clone());
+            hydrated |= self.restore_notes(&identity.profile_id);
         }
-        self.restored_profile = Some(identity.profile_id.clone());
+        if hydrated && let Some(page) = page {
+            self.observe(page);
+        }
+        followed
+    }
+
+    fn restore_notes(&mut self, profile_id: &str) -> bool {
         let mut hydrated = false;
-        for (decision_id, record) in drafts::decision_notes(&identity.profile_id) {
+        for (decision_id, record) in drafts::decision_notes(profile_id) {
             if let Some(DraftData::DecisionNote {
                 note,
                 wording_revision,
@@ -191,10 +201,30 @@ impl State {
                 hydrated = true;
             }
         }
-        if self.unconfirmed.is_none()
-            && let Some(record) = drafts::get(&identity.profile_id, &DraftKey::DecisionBatch)
-            && let Some(outgoing) = record.outgoing
-            && outgoing.was_uncertain
+        hydrated
+    }
+
+    /// Match the profile's one unconfirmed batch, which another window can
+    /// send, settle or release. Whether it changed here.
+    fn follow_unconfirmed(&mut self, profile_id: &str) -> bool {
+        if self.sending || profile_id.is_empty() {
+            return false;
+        }
+        let stored = drafts::get(profile_id, &DraftKey::DecisionBatch)
+            .and_then(|record| record.outgoing)
+            .filter(|outgoing| outgoing.was_uncertain);
+        if stored.as_ref().map(|outgoing| &outgoing.request_id)
+            == self.unconfirmed.as_ref().map(|batch| &batch.request_id)
+        {
+            return false;
+        }
+        self.release();
+        for (decision_id, record) in drafts::decision_notes(profile_id) {
+            if record.prior_may_have_arrived {
+                self.prior_may_have_arrived.insert(decision_id);
+            }
+        }
+        if let Some(outgoing) = stored
             && let OutgoingPayload::DecisionBatch { answers } = outgoing.payload
         {
             let restored: Vec<AnswerDraft> = answers
@@ -210,11 +240,8 @@ impl State {
                 note_gens,
             });
             self.unconfirmed_origin = Some(outgoing.origin);
-            hydrated = true;
         }
-        if hydrated && let Some(page) = page {
-            self.observe(page);
-        }
+        true
     }
 
     /// Keep only what still applies to the queue just read: answers for
@@ -462,8 +489,13 @@ impl State {
 
 /// Review text for one answer inside an unconfirmed batch, showing the exact
 /// submitted option (including option-only siblings), wording revision, and
-/// note text that `Submit again` will send without storing question text.
-pub(super) fn submitted_summary(answer: &AnswerDraft, decision: Option<&Decision>) -> String {
+/// note text that `Submit again` will send without storing question text. `read`
+/// is whether the open queue was read, so a missing `decision` has left it.
+pub(super) fn submitted_summary(
+    answer: &AnswerDraft,
+    decision: Option<&Decision>,
+    read: bool,
+) -> String {
     let mut parts = Vec::new();
     if let Some(option_id) = &answer.option_id {
         let label = decision
@@ -491,8 +523,14 @@ pub(super) fn submitted_summary(answer: &AnswerDraft, decision: Option<&Decision
     match decision {
         Some(_) => format!("Pending submission (rev {}): {body}", answer.revision),
         None => format!(
-            "Pending submission for decision {} (no longer in open queue, rev {}): {body}",
-            answer.decision_id, answer.revision
+            "Pending submission for decision {} ({}rev {}): {body}",
+            answer.decision_id,
+            if read {
+                "no longer in open queue, "
+            } else {
+                ""
+            },
+            answer.revision
         ),
     }
 }
@@ -1306,7 +1344,7 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                     None,
                 );
                 return Err(SubmitError::Refused(
-                    "Could not save recovery state before sending. Nothing was sent.".into(),
+                    "The recovery copy could not be saved.".into(),
                 ));
             }
             let result = decisions::submit(&connection, &answers, &request_id);

@@ -1535,9 +1535,7 @@ impl Pane {
                     Some(restore_draft.clone()),
                     None,
                 );
-                return Err(AddError::Refused(
-                    "Could not save recovery state before sending. Nothing was sent.".into(),
-                ));
+                return Err(AddError::Refused(drafts::not_saved(was_uncertain).into()));
             }
             let result = change.send(&service, &key);
             if let Some((profile_id, draft_key, _, restore_draft, edit_gen)) = &revise_ctx {
@@ -3266,7 +3264,7 @@ mod tests {
                 Outgoing {
                     request_id: expired_id,
                     origin: Origin::from_identity(&identity),
-                    was_uncertain: true,
+                    was_uncertain: false,
                     replay_conflicted: false,
                     refused_reason: None,
                     payload: OutgoingPayload::ConnectionRevise {
