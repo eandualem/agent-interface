@@ -82,9 +82,9 @@ downloads, Windows 11 / WSL setup, updates and removal.
    Ctrl+Shift+E on Linux).
 3. In a workspace with an Agent Interface Core profile (see
    [Connect Agent Interface Core](docs/INSTALL.md#connect-agent-interface-core)), open
-   **documents**, **sheets**, an agent or **All connections** from an empty pane,
-   or click **Decisions**, **Responses**, **Plans**, **Team** and the other
-   quick views in the status row.
+   **documents**, **sheets**, an agent or (by typing `connections`)
+   **all connections** from an empty pane, or click **Decisions**, **Responses**,
+   **Plans** and the other quick views in the status row.
 4. In a workspace with a profile, once an agent's session is in a tab, click the
    agent in the sidebar to go there.
 

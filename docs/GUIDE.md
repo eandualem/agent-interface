@@ -754,7 +754,8 @@ left over one listing. Enter alone opens a terminal, the
 first row, which shows the folder it starts in and that folder's branch.
 Type to search everything the pane can open at once: an agent, a
 connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
-the best match first and at most five rows of a kind (the heading says so,
+the best match first and at most five matches of a kind — five top-level
+agents, with their matching nested rows, for **AGENTS** (the heading says so,
 as `5 of 12`; sessions are all listed). Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
 (Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
@@ -871,20 +872,21 @@ pane, opens a browser's view, opens a swarm's members together as a tab, or
 shows a run's read-only output when the service provides a view. A review
 without a view cannot be chosen. Connections and the tmux sessions that
 belong to no agent are answers to a search: type a connection's name, or
-`connections`, for a row per connection of the profile and **All
-connections**, each opening Connections in the pane. The number keys choose
+`connections`, for **all connections** and matching connections (up to five
+rows in all), each opening Connections in the pane. The number keys choose
 top-level rows only.
 
-Once their lists are read, **Documents** and **Sheets** show how many they
+Once their lists are read, **documents** and **sheets** show how many they
 hold. The letters of a row's name that match what you typed are drawn in the
 accent colour. Typing also finds documents and sheets, by title or by their author's name,
-under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` for the newest
-five of that kind, the heading counting them all. Choosing one opens the Workspace view in the pane with that
-document or workbook open. Press Tab on **Documents** or **Sheets**, or click
-its chevron, to search inside it: the prompt shows the group as a chip, the
-list shows its newest 50, text filters them by title or author, and the last
-row, **Open the Documents view** or **Open the Sheets view**, opens the whole
-table. Escape, or Backspace in an empty prompt, goes back to everything.
+under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` for up to five
+matches of that kind (title matches first, then newest first), the heading
+counting them all. Choosing one opens the Workspace view in the pane with that
+document or workbook open. Press Tab on **documents** or **sheets** to search
+inside it: the prompt shows the group as a chip, the list shows its newest 50,
+text filters them by title or author, and the last row, **all documents** or
+**all sheets**, opens the whole table. Escape clears typed text first; with an
+empty prompt, Escape or Backspace goes back to everything.
 
 Attached sessions reconnect automatically when the saved session returns on its
 source server. A pane tries at once, then less often after each failure, until it
@@ -1254,7 +1256,7 @@ when a new picture arrives. When the browser closes the view says
 
 **Connections** shows a profile's links with other Agent Interface Core profiles. Open
 it from the sidebar's **CONNECTIONS** section, from Jump, or in an empty pane
-by typing `connections` and choosing **All connections**; a workspace has one Connections pane. The
+by typing `connections` and choosing **all connections**; a workspace has one Connections pane. The
 section lists connections and requests by name with what waits on you.
 When a profile is connected, earlier ended requests and connections for
 the same ID stay in the pane under **Ended**. Pending requests and reviews
