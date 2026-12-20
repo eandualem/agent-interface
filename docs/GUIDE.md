@@ -907,13 +907,19 @@ scales to fit when the shared grid is larger. An agent tile reflows at its own w
 ### What a clean session starts with
 
 **Start new** opens a fresh CLI conversation. **Resume** asks the CLI to
-continue the saved one. By default a fresh session gets the agent's current
-Core brief, including the policies that apply to it. A swarm member also gets
-its saved handoff, if any. The agent can still use its skills and read its
-workspace files, including notes left there. Core doesn't add earlier
-conversations to the brief.
+continue the saved one. By default, Core supplies a fresh session with the
+agent's current brief, including applicable policies and any saved swarm
+handoff. Core leaves earlier conversations out of the brief. Core now
+sends the brief through a startup hook in Codex and an instructions file
+in OpenCode. Live verification of these changes is still pending.
 
-Even when two agents use the same login, Core gives each its own CLI home.
+The agent can still read workspace files, including notes left there.
+Core links shared skills for all four CLIs. Claude Code, Codex and OpenCode
+load the project's `AGENTS.md` at startup. Whether Antigravity CLI loads
+that file or discovers the linked skills on its own is unverified.
+
+Core keeps a separate working home for each combination of agent, CLI
+account and execution mode, even when two agents share a login.
 In a sandbox, the agent can read its own session files. Another agent's
 private home is outside that sandbox. An [unsandboxed agent](#access-and-named-browsers)
 has your account's access to files on that machine. For all four CLIs below,
@@ -925,12 +931,13 @@ results and thinking.
 Seeing the screen requires permission to watch that agent's terminal.
 
 The CLI's own memory is separate from workspace notes, policies and skills.
-To turn it on, change the settings the agent uses on the machine where it
-runs, then start or resume the agent.
+To turn it on through a configuration file, edit the copy in the agent's
+working home on the machine where it runs. After changing a file or the
+agent's environment, start or resume the agent.
 
 | CLI | Session records and memory |
 |---|---|
-| Codex 0.177.1 | Conversations stay in the agent's Codex home. Memories are off by default. Set `memories = true` under `[features]` in `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`). |
+| Codex 0.177.1 | Conversations stay in the agent's Codex home. Memories are off by default. Set `memories = true` under `[features]` in the agent's `$CODEX_HOME/config.toml`. |
 | Claude Code 2.1.353 | Project conversations are under the agent's `CLAUDE_CONFIG_DIR`. Core turns auto memory off by default. Set `CLAUDE_CODE_DISABLE_AUTO_MEMORY` to `"0"` in the agent's `env` (keep its other variables) or in the `env` object in its `settings.json`. |
 | OpenCode 2.5.1 | Each agent has its own database. Home memory defaults to off in release builds and on in local and development builds. Merge `{"experimental":{"home_memory":true}}` into the active `opencode.json`. Memory maintenance can then read recent conversations across projects in the same data home. |
 | Antigravity CLI 1.6.1 | Transcripts are in the agent's own home. Core sets no memory override. No memory switch is documented, and what the CLI recalls across sessions is unverified. |
