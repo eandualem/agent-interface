@@ -1288,7 +1288,8 @@ agents per refresh. File-based skills merge by path. Skill paths and tag
 membership use indexed lookup. The connection captures `runtime_skills_v1`
 from `GET /api/profile` at the same handshake as `document_streams_v1`.
 Only then does `Loadout` read `runtime_skills` from those same previews.
-An absent list leaves runtime skills unknown. Preview notices stay separate from
+An omitted `runtime_skills` field decodes as an empty list; an explicit null or
+non-array value leaves runtime skills unknown. Preview notices stay separate from
 source groups because Core does not identify the source of each notice.
 The team’s read-only Runtime shelf merges by origin, CLI and name and
 deduplicates notices. Only the agent card shows `suppressed` for the next

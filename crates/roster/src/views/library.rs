@@ -140,9 +140,12 @@ impl Loadout {
         let preview = document(body)?;
         let mut loadout: Self = serde_json::from_slice(body).map_err(|_| super::UNREADABLE)?;
         if runtime_skills {
-            let rows = preview
-                .get("runtime_skills")
-                .and_then(|raw| super::stream_lenient_objects::<RuntimeSkill>(raw.get()));
+            // Core omits `runtime_skills` when the list is empty; an explicit
+            // `null` or non-array value remains unreadable (`Unknown`).
+            let rows = match preview.get("runtime_skills") {
+                None => Some(Vec::new()),
+                Some(raw) => super::stream_lenient_objects::<RuntimeSkill>(raw.get()),
+            };
             if !super::bounded_groups(
                 rows.iter()
                     .flatten()
@@ -1110,8 +1113,67 @@ mod tests {
         assert_eq!(Loadout::decode(fixture, false).unwrap(), preview);
         assert_eq!(
             Loadout::decode(b"{}", true).unwrap().runtime_skills,
+            RuntimePreview::Listed(Vec::new())
+        );
+        assert_eq!(
+            Loadout::decode(br#"{"runtime_skills":null}"#, true)
+                .unwrap()
+                .runtime_skills,
             RuntimePreview::Unknown
         );
+    }
+
+    #[test]
+    fn omitted_runtime_skills_on_v1_core_is_empty_listed_while_null_or_non_array_is_unknown() {
+        let omitted = br#"{
+            "name": "builder",
+            "runtime": "claude",
+            "tags": ["web"],
+            "directories": [".claude/skills"],
+            "skills": [
+                {
+                    "name": "page-layout",
+                    "tags": ["web"],
+                    "description": "Lay out a page from its sections.",
+                    "links": {".claude/skills": "will link"}
+                }
+            ],
+            "repository": [],
+            "user_directories": [],
+            "user": [],
+            "notices": []
+        }"#;
+        let loadout = Loadout::decode(omitted, true).unwrap();
+        assert_eq!(loadout.runtime_skills, RuntimePreview::Listed(Vec::new()));
+
+        let mut library = SkillLibrary {
+            runtime: Some(RuntimeLibrary::default()),
+            ..SkillLibrary::default()
+        };
+        library
+            .merge(
+                &Member {
+                    runtime: "claude".into(),
+                    ..Member::default()
+                },
+                loadout,
+            )
+            .unwrap();
+        assert!(!library.runtime.as_ref().unwrap().incomplete);
+
+        for bad in [
+            br#"{"runtime_skills":null}"#.as_slice(),
+            br#"{"runtime_skills":"bad"}"#.as_slice(),
+        ] {
+            let bad_loadout = Loadout::decode(bad, true).unwrap();
+            assert_eq!(bad_loadout.runtime_skills, RuntimePreview::Unknown);
+            let mut bad_library = SkillLibrary {
+                runtime: Some(RuntimeLibrary::default()),
+                ..SkillLibrary::default()
+            };
+            bad_library.merge(&Member::default(), bad_loadout).unwrap();
+            assert!(bad_library.runtime.unwrap().incomplete);
+        }
     }
 
     #[test]
@@ -1129,7 +1191,10 @@ mod tests {
             library.merge(&member, preview.clone()).unwrap();
         }
         library
-            .merge(&Member::default(), Loadout::decode(b"{}", true).unwrap())
+            .merge(
+                &Member::default(),
+                Loadout::decode(br#"{"runtime_skills":null}"#, true).unwrap(),
+            )
             .unwrap();
         let runtime = library.runtime.unwrap();
         assert!(runtime.incomplete);
