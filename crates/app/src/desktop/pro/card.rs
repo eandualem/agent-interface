@@ -139,7 +139,15 @@ pub(in crate::desktop) fn card(
             ));
         }
         Load::Absent => return Some(bare(absent(gate), actions)),
-        Load::Failed(reason) => return Some(bare(unreachable(reason, gate, mine), actions)),
+        Load::Failed {
+            reason,
+            unreachable: is_unreachable,
+        } => {
+            return Some(bare(
+                unreachable(reason, *is_unreachable, gate, mine),
+                actions,
+            ));
+        }
         Load::Ready(status) => status,
     };
     let body = match &session.step {
@@ -517,10 +525,10 @@ fn absent(_gate: &Gate) -> Div {
 }
 
 /// 11: the plan could not be read: a real failure, coral icon only.
-fn unreachable(reason: &str, gate: &Gate, mine: bool) -> Div {
+fn unreachable(reason: &str, is_unreachable: bool, gate: &Gate, mine: bool) -> Div {
     let c = colors();
     let kept = gate.kept.clone().filter(|_| mine);
-    let title = if reason.starts_with("Can't reach Agent Interface Core") {
+    let title = if is_unreachable {
         "Can't reach Agent Interface Core"
     } else {
         "Couldn't read the Pro plan"

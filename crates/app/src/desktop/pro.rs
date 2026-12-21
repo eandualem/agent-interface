@@ -49,8 +49,11 @@ pub(super) enum Load {
     Loading,
     /// Agent Interface Core is not installed: no `agent-interface` command was found.
     Absent,
-    /// The plan could not be read: why.
-    Failed(SharedString),
+    /// The plan could not be read: why, and whether Core could not be reached.
+    Failed {
+        reason: SharedString,
+        unreachable: bool,
+    },
     Ready(Status),
 }
 
@@ -351,7 +354,12 @@ impl Session {
                             Err(failure) if matches!(session.load, Load::Ready(_)) => {
                                 session.stale = Some(copy::unread(&failure));
                             }
-                            Err(failure) => session.load = Load::Failed(copy::unread(&failure)),
+                            Err(failure) => {
+                                session.load = Load::Failed {
+                                    reason: copy::unread(&failure),
+                                    unreachable: matches!(failure, ProFailure::Unreachable),
+                                };
+                            }
                         }
                     }
                 }

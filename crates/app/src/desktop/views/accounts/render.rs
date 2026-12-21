@@ -1919,7 +1919,6 @@ impl Pane {
             .clone()
             .filter(|_| super::restartable(snapshot, binding))
             .map(|next_account_id| Change::Restart {
-                agent: binding.agent.clone(),
                 selection: Selection {
                     registration_id: binding.registration_id.clone(),
                     runtime: binding.runtime.clone(),

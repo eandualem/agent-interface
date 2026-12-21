@@ -393,17 +393,6 @@ fn a_founding_trial_in_force_offers_to_keep_pro() {
 
 #[gpui::test]
 fn a_refused_status_read_surfaces_cores_refusal_message(cx: &mut TestAppContext) {
-    let refusal = Refusal {
-        code: Code::Other("invalid_request".into()),
-        feature: None,
-        message: Some("cannot read pro.json: mode 0644".into()),
-    };
-    let direct = copy::unread(&ProFailure::Refused(refusal));
-    assert!(
-        direct.contains("cannot read pro.json"),
-        "expected copy::unread to preserve Core refusal message, got: {direct}"
-    );
-
     allow_external_wakes(cx);
     let dir = tempfile::tempdir().unwrap();
     let body = r#"#!/bin/sh
@@ -419,12 +408,17 @@ exit 1
     let session = cx.new(|cx| Session::new(Some(client), cx));
     cx.run_until_parked();
     session.read_with(cx, |s, _| {
-        let Load::Failed(why) = &s.load else {
+        let Load::Failed {
+            reason,
+            unreachable,
+        } = &s.load
+        else {
             panic!("expected Load::Failed for refused pro status");
         };
+        assert!(!unreachable);
         assert!(
-            why.contains("cannot read pro.json"),
-            "expected Load::Failed to preserve Core refusal message, got: {why}"
+            reason.contains("cannot read pro.json"),
+            "expected Load::Failed to preserve Core refusal message, got: {reason}"
         );
     });
 }

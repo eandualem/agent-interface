@@ -83,10 +83,7 @@ enum Change {
     },
     /// Restart the agent now, so it starts on its next account; Core
     /// restarts it only while its binding is still the one shown.
-    Restart {
-        agent: String,
-        selection: Selection,
-    },
+    Restart { selection: Selection },
     /// Give the account a new name.
     Rename {
         account: String,
@@ -2615,8 +2612,7 @@ impl Pane {
                         id,
                     )
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
-                Change::Restart { agent, selection } => {
-                    drop(agent);
+                Change::Restart { selection } => {
                     // Older Core peers do not check whether the agent is still running
                     // at guarded admission; recheck the live snapshot before posting
                     // `start: true` so intentionally stopped work is never restarted.

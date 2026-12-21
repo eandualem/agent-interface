@@ -143,6 +143,7 @@ fn page<'a>(pane: &'a ViewPane, agent: &'a Agent) -> Option<reader::Page<'a>> {
 }
 
 /// How a skill reaches the agent, as its row's pill says.
+#[derive(Debug, PartialEq, Eq)]
 enum Why {
     Store(Option<Reason>),
     Plain(String),
@@ -1545,13 +1546,8 @@ mod tests {
         };
         let groups = skill_rows(&loadout, "worker", "claude");
         let store_rows = &groups[0].1;
-        let label = |row: &SkillRow<'_>| match &row.why {
-            Why::Store(Some(reason)) => reason.label(),
-            Why::Store(None) => "linked".to_owned(),
-            Why::Plain(text) => text.clone(),
-        };
-        assert_eq!(label(&store_rows[0]), "tag web");
-        assert_eq!(label(&store_rows[1]), "all");
-        assert_eq!(label(&store_rows[2]), "direct");
+        assert_eq!(store_rows[0].why, Why::Store(Some(Reason::Tag("web".into()))));
+        assert_eq!(store_rows[1].why, Why::Store(Some(Reason::All)));
+        assert_eq!(store_rows[2].why, Why::Store(Some(Reason::Direct)));
     }
 }
