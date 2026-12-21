@@ -235,3 +235,30 @@ fn missing_machine_labels_and_null_prefixes_keep_commands_readable() {
     );
     server.join().unwrap();
 }
+
+#[test]
+fn command_requests_follows_next_before_pagination() {
+    let (dir, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(dir.path(), &socket);
+    let mut first = fixture!("command-requests");
+    let first_id = first["items"][0]["id"].as_str().unwrap().to_owned();
+    first["next_before"] = json!(first_id);
+    let mut second = fixture!("command-requests");
+    let second_id = "019c0000000070008000000000000002";
+    second["items"][0]["id"] = json!(second_id);
+    second["next_before"] = Value::Null;
+    let server = serve(listener, vec![(200, identity), (200, first), (200, second)]);
+    let c = profile.connect().unwrap();
+    let requests = c.command_requests().unwrap();
+    let ids: Vec<&str> = requests
+        .iter()
+        .flatten()
+        .map(|request| request.id.as_str())
+        .collect();
+    assert_eq!(ids, vec![first_id.as_str(), second_id]);
+    let sent = server.join().unwrap();
+    assert!(sent[1].starts_with("get /api/command-requests?state=open "));
+    assert!(sent[2].starts_with(&format!(
+        "get /api/command-requests?state=open&before={first_id} "
+    )));
+}
