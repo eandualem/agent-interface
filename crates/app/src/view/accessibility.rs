@@ -450,7 +450,6 @@ mod tests {
             hold_size: false,
             paint_cache: GridPaintCache::default(),
             a11y_cache: A11yCache::default(),
-            paint_count: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 

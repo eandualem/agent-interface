@@ -56,7 +56,8 @@ def notices(destination, target, native, env):
     (destination / "RUST-LICENSES.txt").write_text("\n\n".join(rust) + "\n")
     chunks = ["Native and embedded components\n==============================\n",
               (ROOT / "packaging/extra-notices.txt").read_text()]
-    for source in json.loads((ROOT / "packaging/native-licenses.json").read_text()):
+    sources = json.loads((ROOT / "packaging/native-licenses.json").read_text())
+    for source in sources:
         with urllib.request.urlopen(source["url"], timeout=60) as response:
             data = response.read()
         if hashlib.sha256(data).hexdigest() != source["sha256"]:

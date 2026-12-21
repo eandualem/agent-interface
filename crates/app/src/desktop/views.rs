@@ -92,19 +92,6 @@ mod team;
 mod test_core;
 mod usage;
 
-#[cfg(test)]
-pub(super) use conversation::bench as conversation_bench;
-#[cfg(test)]
-pub(super) use listing::{
-    Entry as BenchListingEntry, Filter as BenchListingFilter, show as bench_listing_show,
-};
-#[cfg(test)]
-pub(super) use plans::bench as plans_bench;
-#[cfg(test)]
-pub(super) use sheets::bench_catalog_clone_ms as sheets_bench_catalog_clone_ms;
-#[cfg(test)]
-pub(super) use team::bench_warm_draw_ms as team_bench_warm_draw_ms;
-
 /// How many of the newest responses on `page`, read through `identity`'s
 /// profile, the Responses inbox shows as unread.
 pub(super) fn unread_responses(

@@ -20,7 +20,7 @@ use crate::desktop::{
 
 /// A column the table can be sorted by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::desktop) enum Column {
+pub(super) enum Column {
     /// The title, A to Z first.
     Title,
     /// Who wrote or keeps it, A to Z first.
@@ -45,7 +45,7 @@ impl Column {
 
 /// One document or workbook as the list shows it.
 #[derive(Clone, Debug)]
-pub(in crate::desktop) struct Entry {
+pub(super) struct Entry {
     /// Its stable identity: a document ID or a sheet ID.
     pub key: String,
     pub title: String,
@@ -71,7 +71,7 @@ pub(in crate::desktop) struct Entry {
 
 /// What the person chose to see.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(in crate::desktop) struct Filter {
+pub(super) struct Filter {
     pub query: String,
     /// One author's items only.
     pub agent: Option<Agent>,
@@ -90,7 +90,7 @@ pub(in crate::desktop) struct Filter {
 
 /// An author in the toolbar: its stable ID, and the name its chip shows.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::desktop) struct Agent {
+pub(super) struct Agent {
     pub name: String,
     pub id: String,
 }
@@ -135,7 +135,7 @@ impl Filter {
 
 /// Which entries go where, by index into the entries.
 #[derive(Debug, Default, PartialEq)]
-pub(in crate::desktop) struct Shown {
+pub(super) struct Shown {
     /// Cards, in the table's order. None in the archived view.
     pub pinned: Vec<usize>,
     /// Table rows, filtered and sorted.
@@ -154,7 +154,7 @@ pub(in crate::desktop) struct Shown {
 
 /// Place `entries` under `filter`: pinned ones as cards, the rest in the
 /// table, and archived ones only in the archived view.
-pub(in crate::desktop) fn show(entries: &[Entry], filter: &Filter) -> Shown {
+pub(super) fn show(entries: &[Entry], filter: &Filter) -> Shown {
     let mut order: Vec<usize> = (0..entries.len())
         .filter(|&i| entries[i].archived == filter.archived)
         .collect();
@@ -1394,5 +1394,38 @@ mod tests {
         assert_eq!(step(&order, Some("a"), -5).as_deref(), Some("a"));
         assert_eq!(step(&order, Some("b"), 1).as_deref(), Some("c"));
         assert_eq!(step(&order, Some("c"), 5).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn show_counts_authors_keeping_first_seen_name_and_sorted_order() {
+        let entries = vec![
+            entry("k1", "Older rename", "alice-old", "a1", 100.0, false, false),
+            entry("k2", "Newer rename", "alice-new", "a1", 300.0, false, false),
+            entry("k3", "Same name later", "dana", "d2", 250.0, false, false),
+            entry("k4", "Same name earlier", "dana", "d1", 200.0, false, false),
+            entry("k5", "Bob one", "bob", "b1", 150.0, false, false),
+            entry("k6", "Bob two", "bob", "b1", 175.0, false, false),
+            entry("k7", "Pinned other", "zoe", "z1", 500.0, true, false),
+            entry("k8", "Pinned same", "alice-pinned", "a1", 600.0, true, false),
+            entry("k9", "Archived", "yara", "y1", 700.0, false, true),
+        ];
+
+        let shown = show(&entries, &Filter::default());
+        let agent = |name: &str, id: &str| Agent {
+            name: name.into(),
+            id: id.into(),
+        };
+        assert_eq!(shown.total, 6);
+        assert_eq!(shown.pinned.len(), 2);
+        assert_eq!(shown.archived, 1);
+        assert_eq!(
+            shown.agents,
+            vec![
+                (agent("alice-new", "a1"), 2),
+                (agent("bob", "b1"), 2),
+                (agent("dana", "d1"), 1),
+                (agent("dana", "d2"), 1),
+            ]
+        );
     }
 }
