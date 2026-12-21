@@ -146,6 +146,16 @@ pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
                 (Direction::Incoming, "pending") => ("request".to_owned(), Badge::Waiting),
                 (Direction::Outgoing, "pending") => ("pending".to_owned(), Badge::Quiet),
                 (Direction::Outgoing, "declined") => ("declined".to_owned(), Badge::Failed),
+                (_, "expired") => match r.ended.as_ref().map(|e| e.reason) {
+                    None | Some(api::RequestEndReason::Lapsed) => {
+                        ("expired".to_owned(), Badge::Quiet)
+                    }
+                    Some(api::RequestEndReason::Superseded) => {
+                        ("replaced".to_owned(), Badge::Quiet)
+                    }
+                    Some(api::RequestEndReason::Refused) => ("refused".to_owned(), Badge::Failed),
+                    Some(api::RequestEndReason::Unknown) => ("ended".to_owned(), Badge::Quiet),
+                },
                 (_, state) => (state.replace('_', " "), Badge::Quiet),
             };
             Entry {
@@ -311,6 +321,7 @@ mod tests {
             direction,
             expires_at: "2026-01-01T00:00:00Z".into(),
             state: state.into(),
+            ended: None,
             generation: None,
             requested_at: None,
             answered_at: None,

@@ -39,7 +39,8 @@ On Ubuntu 24.04, the basic runtime packages are:
 
 ```sh
 sudo apt install curl git tmux fonts-dejavu-core libfontconfig1 libfreetype6 libxcb1 libxkbcommon0 \
-  libxkbcommon-x11-0 libwayland-client0 libvulkan1 libegl1 libwebkit2gtk-4.1-0 xwayland xdg-desktop-portal
+  libxkbcommon-x11-0 libwayland-client0 libvulkan1 libegl1 libwebkit2gtk-4.1-0 xwayland \
+  xdg-desktop-portal xdg-desktop-portal-gtk
 ```
 
 On Arch Linux:

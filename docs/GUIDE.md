@@ -1325,7 +1325,7 @@ puts it under **Ended**. Nothing reconnects by itself. **Connect again…** open
 Messages that never reached the relay say **Not sent**, and those that may
 have reached it **Delivery outcome unknown**.
 
-A request that was declined, expired or withdrawn, and a connection once it
+A request that was declined, expired, replaced, refused, withdrawn, or that otherwise ended, and a connection once it
 shows **Disconnected** or **Ended**, can be taken off the list with **Remove
 from list…**, which asks first. A connection goes with its messages and history; Documents and Sheets you kept
 from it stay. Nothing changes for the other profile.
