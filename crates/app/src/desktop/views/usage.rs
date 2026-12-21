@@ -10,7 +10,8 @@ use crate::desktop::{
     design::{colors, tokens},
 };
 
-/// The header, with the Accounts and Agents tabs.
+/// The header: the machine shown, what can be done on it, and the Accounts
+/// and Agents tabs.
 pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
     let mut tabs = ui::segments();
     for tab in Tab::ALL {
@@ -23,39 +24,28 @@ pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div 
             .on_click(cx.listener(move |pane, _, _, cx| pane.show_usage_tab(tab, cx))),
         );
     }
-    // Give up the description first, then wrap the tabs as a unit.
+    // The machine and the actions are the accounts pane's own, drawn here
+    // so the header stays one row.
+    let (machine, actions) = pane.accounts.as_ref().map_or_else(
+        || (None, Vec::new()),
+        |accounts| {
+            accounts.update(cx, |accounts, cx| {
+                (
+                    Some(accounts.machine_select(cx)),
+                    accounts.header_actions(cx),
+                )
+            })
+        },
+    );
+    // Narrow, the controls wrap under the title as a unit.
     ui::quick_header("Usage")
         .flex_wrap()
         .h_auto()
         .min_h(px(tokens().size.quick_header))
         .py(px(tokens().space.s4))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(pane.usage_tab.line()),
-        )
-        .when(
-            pane.usage_tab == Tab::Accounts
-                && pane
-                    .accounts
-                    .as_ref()
-                    .is_some_and(|accounts| accounts.read(cx).can_sign_in()),
-            |el| {
-                el.child(
-                    ui::button("usage-add-account", "Add account", ui::Button::Secondary).on_click(
-                        cx.listener(|pane, _, window, cx| {
-                            if let Some(accounts) = &pane.accounts {
-                                accounts.update(cx, |accounts, cx| {
-                                    accounts.add_account(None, window, cx)
-                                });
-                            }
-                        }),
-                    ),
-                )
-            },
-        )
+        .children(machine)
+        .child(div().flex_1())
+        .children(actions)
         .child(div().flex_shrink_0().child(tabs))
 }
 

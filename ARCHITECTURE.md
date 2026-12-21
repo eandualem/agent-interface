@@ -3643,12 +3643,12 @@ transferring the default badge. The binding write names
 a registration and runtime. A null account follows the default, while an
 explicit ID stays fixed even if it currently matches the default. That both
 execution modes share the same list is a claim the Agents tab makes only on
-evidence: every listed machine has a snapshot, and on each every runtime with
+evidence: the machine shown has a snapshot in which every runtime with
 agents reports `capabilities.managed` with both `sandboxed` and `unsandboxed`
 in `managed_modes`; a machine that never answered withholds it. A binding's
 `mode` is the one its agent starts in next. `live_mode` and
 `mode_pending_until_restart` are optional there: a Core that sends neither
-leaves the MODE column showing `mode` alone, which in that Core is the
+leaves the agent's row saying `mode` alone, which in that Core is the
 running session's. Where sent, `live_mode` is the
 running session's (null while it does not run; any other value this version
 can't read is a mode not known, never a session that does not run), and
@@ -3657,7 +3657,7 @@ running mode is not known is shown as that, with a plain shield, rather than
 as the mode set. Core carries the same three on each `GET /api/agents` item,
 the agent's card and its access record, and `profiles::access::Confinement`
 reads them one way for the pane header's shield, the card's Mode fact, the
-Runs row and the Agents tab's MODE column. What an agent's running session
+Runs row and the tooltip of an agent's row on the Agents tab. What an agent's running session
 can reach, such as whether a dropped file is uploaded or read in place, goes
 by `Confinement::for_files()`, not by the mode it starts in next: the running
 mode, and sandboxed whenever that is not known for sure (a `live_mode` this
@@ -3667,8 +3667,10 @@ independently of launch support. A running account comes from the verified
 binding, never from its next selection.
 The local machine (`installation_id`) is always listed. Failed reads of
 `GET /api/profile/machines` leave the last list and selection in place with
-a retry action. Accounts follows the selected machine and Agents follows
-all online machines. Usage reads every 10 seconds while shown and
+a retry action. One machine is shown at a time, chosen in the Usage header
+(`Pane::machine_select`, drawn by `views::usage`'s toolbar), and both tabs
+follow it; every online machine is still read, for the menu's counts and the
+alerts. Usage reads every 10 seconds while shown and
 again on each `account.changed` event from `GET /api/stream`, which says
 only that the machine's accounts changed. The same stream
 (`kinds=account.changed,account.alert,account.strategy,account.cli_strategy,resync`,
@@ -3727,9 +3729,14 @@ came from beside its machine; a signed-out account that can't be signed in
 to again leads with `renew.reason`; and under a CLI's accounts,
 `pool_notes` follows Core's reason with what `confinement_reason`,
 `opencode_unconfined` and `caveats` say of running it there. A caveat this
-version does not know says nothing. An account's headline (figure, bar,
-**Low**, the pane badge) reads its `default` quota group, or without one the
-first group that isn't low; another group that is low is a line of its own
+version does not know says nothing. The Accounts tab draws every quota group
+of an account as a line (`words::lines`): the group's window under a day in
+the session column, its longer one in the week column, and the date the line
+works again, which is none while a spent window has no reset or the provider
+has stopped the account with nothing spent on that line. Whether an account
+needs attention, and what a pane's badge says, reads one window
+(`words::tightest`): its `default` quota group, or without one the
+first group that isn't low; another group that is low is said apart there
 (`words::scoped`), and an alert's `group_id` is named from the machine's
 snapshot. Core counts usage by registration and mode; `words::shares` sums
 the modes, so an agent is listed once. Above those notes Usage says what a

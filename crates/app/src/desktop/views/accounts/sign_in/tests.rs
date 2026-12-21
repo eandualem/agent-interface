@@ -1211,7 +1211,7 @@ fn older_peers_never_start_sign_in_or_fall_back_to_local(cx: &mut gpui::TestAppC
     harness.wait_until(|pane, cx| {
         pane.accounts.as_ref().is_some_and(|accounts| {
             let pane = accounts.read(cx);
-            pane.several() && pane.snapshot().is_some()
+            pane.listed().len() > 1 && pane.snapshot().is_some()
         })
     });
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
@@ -2580,6 +2580,7 @@ fn remote_renewal(
                 .snapshot()
                 .is_some_and(|s| s.machine == PEER)
     });
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.select("acc-1".into(), cx)));
     harness.draw();
     assert!(
         harness

@@ -1323,7 +1323,8 @@ impl ViewPane {
         // So does Usage, through its accounts.
         if pane.view.kind == ViewKind::Usage {
             let visible = pane.visible.clone();
-            let accounts = cx.new(|cx| accounts::Pane::new(connection, visible, cx));
+            let agents = pane.agents.clone();
+            let accounts = cx.new(|cx| accounts::Pane::new(connection, visible, agents, cx));
             pane._search.push(
                 cx.subscribe(&accounts, |pane, _, show: &accounts::ShowTab, cx| {
                     pane.show_usage_tab(show.0, cx)

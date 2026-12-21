@@ -504,28 +504,42 @@ were running. A row opens to what the agent ran in that time, under
 it with your sign-ins), failed ones in the attention colour; closed, the row
 counts them. Point at any mark to read what it is and when. With more than
 one machine the agents stand under their machines; and
-**Usage** shows the accounts each CLI is signed in to on the profile's
-machines. Check the profile and machine above the accounts before signing
-in. To see a different profile, choose **Switch profile…**, then **Open Usage**
-on that profile in **Settings → Profiles**. If the machine list fails to load,
-**Retry** asks Core for it again. Until then, Usage keeps the last list or
-shows just this machine if it has no list yet.
+**Usage** shows the accounts each CLI is signed in to on one of the
+profile's machines at a time. The machine shown is named beside **Usage** in
+the header; choose it to list the profile's machines, each with how many
+accounts it keeps and how many need you, and pick another. Both tabs follow
+that machine. The same menu names the profile: check it and the machine
+before signing in. To see a different profile, choose **Switch profile…**,
+then **Open Usage** on that profile in **Settings → Profiles**. If the machine
+list fails to load, **Retry** asks Core for it again. Until then, Usage keeps
+the last list or shows just this machine if it has no list yet.
 
-The **Accounts** tab lists accounts by CLI with how much of the session and
-the week is left and which agents use each one. **Last known** shows an
-older reading. Select the account to see its login as the CLI reports it (or
-**Signed in** or **Signed out** when Core has no name for it and knows which)
-and when Core checked it. When a provider limits some models apart from the rest, an
-account is **Low** only when its overall allowance is, or, where it has
-none, when every group of models is. A single model's limit that is low or
-used up gets its own line under the account. Core raises an alert for it,
-naming the model when known and the agents set to use it, only while an agent is set to
-use those models; the line is highlighted while that alert stands. **Refresh** asks Core to
-check this machine's accounts with their providers. Core may reuse recent
-readings. **Rename** changes the account's name: Agent Interface Core names a new
-account after its CLI, and you can rename it at any time. **Not reported** means
-the provider has no reading for that window. Core may still be able to show
-each agent's share of usage. Several agents can use the same account.
+The **Accounts** tab lists the machine's accounts under each CLI, one line
+each: what is left of the session, what is left of the week, and when it
+resets. A figure turns to the accent colour when little is left and to the
+attention colour when nothing is; a faded one is an older reading. Point at a
+figure or a reset to read the whole of it, the exact time included. When a
+provider limits some models apart from the rest, each group of models has a
+line of its own under the account, named as the provider names it. Core
+raises an alert for a group that is low or used up, naming the model when
+known and the agents set to use it, only while an agent is set to use those
+models; the group's name is in the attention colour while that alert stands.
+An account with nothing to show says why in a few words (**No limits
+reported**, **Not read yet**, **Not read**, **Signed out**), with the rest in
+its tooltip. In a narrow pane the figures are written under the name instead.
+
+Click an account to open it in place: its login as the CLI reports it (or
+**Signed in** or **Signed out** when Core has no name for it and knows which),
+what to do when it is signed out, when Core checked it, and each agent's
+share of its use this week. Several agents can use the same account, and Core
+may show their shares where the provider reports no limit. Click it again, or
+press Escape, to close it. The **⋯** at the end of an account's line holds
+what you can do with it: **Make default**, **Rename** (Agent Interface Core
+names a new account after its CLI, and you can rename it at any time),
+**Renew login** or **Sign in again**, and **Remove**, which asks once more
+under the account's line before anything is deleted. **Refresh**, the arrows
+in the header, asks Core to check this machine's accounts with their
+providers. Core may reuse recent readings.
 Agent Interface Core doesn't take over a login a CLI already had on a
 machine. Where a CLI's agents have no account Core keeps yet, the CLI's
 accounts say **Sign in to … once** on that machine and whether its agents
@@ -565,20 +579,28 @@ an agent with no default and no account of its own shows **No managed account
 selected**, and one running before Core has confirmed its account shows
 **Current account unknown**.
 
-On the Agents tab, above each machine's agents, **By CLI · When an account
-gives out** lists any per-CLI settings Agent Interface Core has for that
-machine. Click a CLI's line to choose what its agents do when an account gives
-out (**Only tell me**, or **Move to** another account of the same CLI or
-another CLI and model) or **Clear setting** to remove the CLI's saved rule.
-Moving automatically is offered only for CLIs whose accounts Core manages on
-that machine (OpenCode and unmanaged CLIs allow only **Only tell me** and
-**Clear setting**). Offline machines show their CLI settings read-only and say why. Any notices
-from Core about updated saved strategies appear once above all machines.
+The **Agents** tab lists the machine's agents under each CLI. Beside a CLI's
+name, **when it runs out** says in a few words what its agents do when an
+account gives out; choose it to change that (**Only tell me**, or **Move to**
+another account of the same CLI or another CLI and model) or **Clear
+setting** to remove the CLI's saved rule. Moving automatically is offered
+only for CLIs whose accounts Core manages on that machine (OpenCode and
+unmanaged CLIs allow only **Only tell me** and **Clear setting**). An offline
+machine shows its CLI settings read-only and says why. Any notices from Core
+about updated saved strategies appear once at the top. Under **ACCOUNT**, on
+the CLI's line, is its default account: choose it to make another one the
+default.
 
-Under each agent's account, the Agents tab says what the agent does when
-its account gives out and, when Core reports it, whether that setting is set
-for this agent, inherited from its CLI setting, or the default. Click the line
-to change it: **Only tell me**, or **Move to** another account of its CLI or
+Each agent's row has its symbol and name, the account it is kept on when
+that is not the default, and its share of the week's use. An agent that
+follows the CLI in everything shows only a small arrow under **ACCOUNT**;
+choose it to give the agent an account of its own or, under **When it runs
+out…**, a rule of its own. A rule set for the agent alone is then shown
+beside its name. Point at a row to read the agent's mode, what is left on
+the account it runs on, and where it moves at its next start. Agents that
+used nothing this week and have nothing of their own set are folded into
+one line at the foot of the CLI; click it to list them. In the rule's menu
+choose **Only tell me**, or **Move to** another account of its CLI or
 to another CLI and model, from the accounts Agent Interface Core says it can
 move to. An agent still set to stop and wait by an older version of Core says
 so on its line until you choose again. When Core supports per-CLI settings,
@@ -596,16 +618,18 @@ saved as you make it. If Core refuses one, the notice above the tabs says why,
 and the line shows the strategy as Core has it.
 
 Each CLI has one **Default** per profile and machine. The first account you
-add becomes the default. On **Accounts**, choose another account and
-**Make default** to change it. You can also remove the account. A
-temporary substitute leaves the default in place.
+add becomes the default. On **Accounts**, open another account's **⋯** menu
+and choose **Make default** to change it, or choose it as the CLI's default
+on **Agents**. **Remove** is in the same menu. A temporary substitute leaves
+the default in place.
 
 To reuse a login, open **Agents** or choose **Assign accounts** in the
-profile’s settings. Find the agent under its machine and CLI. Where Core
-manages a CLI's accounts in both modes, sandboxed and unsandboxed agents
-choose from the same list; the tab says so only once every listed machine
-has answered and that holds on each, and otherwise each agent's own line
-says what applies to it.
+profile’s settings. Choose the agent's machine in the header and find the
+agent under its CLI. Where Core manages a CLI's accounts in both modes,
+sandboxed and unsandboxed agents choose from the same list; the tooltip of
+**ACCOUNT** says so only when that holds for every CLI with agents on the
+machine shown, and otherwise each agent's own tooltip says what applies to
+it.
 
 - **Use default** shows the default’s name. Choose it to clear an assignment
   and follow future changes.
@@ -613,17 +637,18 @@ says what applies to it.
   today’s default and the default changes later.
 
 Neither choice requires signing in again. Changes apply at the next start.
-When the running account differs, the row shows both accounts, and **Left
-now** shows what is left on the account the agent runs on now (or starts on
-next when stopped). If Core
-cannot verify the current account, the row says so. **Restart now**, when
-available, starts a fresh session. Leave the agent running to keep its
-current session. While a change to the agent's mode also waits for a restart,
+When the running account differs, the row marks the chosen account **after
+restart**, and its tooltip names both accounts and what is left on the one
+the agent runs on now (or starts on next when stopped). If Core
+cannot verify the current account, the tooltip says so. **Restart now**, in
+the same menu when available, starts a fresh session. Leave the agent running
+to keep its current session. While a change to the agent's mode also waits for a restart,
 **Restart now** isn't offered: choose **Restart** in the agent's own menu to
 apply both, or undo the mode change.
 
-Only use **Add account** for a new login. Where supported, choose which
-machine keeps the login, then the CLI. The app opens the provider's
+Only use **Add account** for a new login: the button in the header, or the
+**+** beside a CLI's name on **Accounts**, which starts with that CLI already
+chosen. Where supported, choose which machine keeps the login, then the CLI. The app opens the provider's
 sign-in page in your browser. The new account is named after its CLI:
 use **Rename** in Usage afterwards to change it. An account added from the
 terminal or from an agent's pane appears in Usage by itself and says where
@@ -637,8 +662,9 @@ either entering a device code on the provider's page, or pasting the code or
 callback address the provider's page gives back and choosing **Send code**
 (if it isn't accepted, the code stays in the field to correct). Remote
 sign-in never reads the clipboard automatically. To renew an existing
-account, open Usage and select its machine. If the CLI reports renewal
-support there, choose **Renew login** or, if signed out, **Sign in again**;
+account, open Usage and choose its machine. If the CLI reports renewal
+support there, open the account's **⋯** menu and choose **Renew login** or,
+if signed out, **Sign in again**;
 you do not need to stop running agents first. You can renew remotely when
 that machine supports remote sign-in for the CLI; otherwise sign in on that
 machine itself. If renewal is unavailable (for example, when the machine

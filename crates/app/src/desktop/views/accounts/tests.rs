@@ -1,8 +1,44 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    AlertKind, BindingKind, Pool, Quota, QuotaState, Snapshot,
+    Account, AlertKind, BindingKind, Pool, Quota, QuotaState, Snapshot,
 };
 use chrono::{TimeZone, Utc};
+
+/// An account's lines on the Accounts tab at `now`, each as "group |
+/// session | week | resets", a cell that is not plain with its level.
+fn drawn(account: &Account, now: chrono::DateTime<Utc>) -> Vec<String> {
+    let cell = |reading: &Option<words::Reading>| match reading {
+        None => "-".to_owned(),
+        Some(reading) => match reading.level {
+            words::Level::Fine | words::Level::Off => reading.figure.clone(),
+            words::Level::Low => format!("{} low", reading.figure),
+            words::Level::Out => format!("{} out", reading.figure),
+            words::Level::Stale => format!("{} stale", reading.figure),
+        },
+    };
+    words::lines(account, now)
+        .iter()
+        .map(|line| {
+            format!(
+                "{} | {} | {} | {}",
+                line.group,
+                cell(&line.session),
+                cell(&line.week),
+                line.resets
+            )
+        })
+        .collect()
+}
+
+/// Press the Usage header's machine select, which opens its menu of the
+/// profile's machines or closes it, and draw.
+fn press_machines(harness: &mut super::super::test_core::BoundViewHarness) {
+    let at = harness.visual.debug_bounds("usage-machine").unwrap();
+    harness
+        .visual
+        .simulate_click(at.center(), gpui::Modifiers::none());
+    harness.draw();
+}
 
 fn snapshot() -> Snapshot {
     serde_json::from_str(include_str!(
@@ -76,33 +112,18 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
         account(&snapshot, "r2").unwrap().tip,
         "Runs on Work Max · 5% left this session"
     );
-    // Its row reads the same window beside the warning, the week after it.
-    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
     let work = snapshot.account("b").unwrap();
-    let caption = words::caption(work, now);
-    assert_eq!(
-        (
-            words::state_tag(&work.quota),
-            words::row_figure(&work.quota).as_str(),
-            caption.session.as_deref(),
-        ),
-        (Some("Low"), "5% left", Some("week 78% left"))
-    );
-    assert!(caption.text.starts_with("session resets "), "{caption:?}");
+    assert_eq!(words::state_tag(&work.quota), Some("Low"));
     // A session alone is still a reading.
     let mut alone = work.quota.clone();
     (alone.week_used_pct, alone.week_resets_at) = (None, None);
-    assert_eq!(words::row_figure(&alone), "5% left");
+    assert_eq!(words::state_tag(&alone), Some("Low"));
     // Nothing low: the pane reads the week as the row does, not whichever
     // window has less left.
     snapshot.runtimes[0].items[1].quota.session_used_pct = Some(40.0);
     assert_eq!(
         account(&snapshot, "r2").unwrap().tip,
         "Runs on Work Max · 78% left this week"
-    );
-    assert_eq!(
-        words::row_figure(&snapshot.account("b").unwrap().quota),
-        "78% left"
     );
     // Limited marks both windows low: the one used up is named.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
@@ -167,15 +188,40 @@ fn a_pane_offers_sign_in_for_a_signed_out_account_or_a_first_one_where_core_can(
 }
 
 #[test]
-fn resets_read_as_a_countdown_for_the_session_and_a_date_for_the_week() {
-    let snapshot = snapshot();
-    let quota = &snapshot.account("a").unwrap().quota;
+fn a_line_says_the_week_by_its_date_and_a_spent_session_by_its_countdown() {
+    let mut snapshot = snapshot();
     let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 20, 0).unwrap();
-    assert_eq!(words::session_reset(quota, now), "resets in 1 h 40 min");
+    let line = |snapshot: &Snapshot, now| words::lines(snapshot.account("a").unwrap(), now);
+    assert_eq!(
+        drawn(snapshot.account("a").unwrap(), now),
+        [" | 66% | 9% low | Mon 21 Dec"]
+    );
+    let read = line(&snapshot, now).remove(0);
+    assert_eq!(
+        read.session.unwrap().tip,
+        "This session \u{b7} 66% left \u{b7} resets in 1 h 40 min"
+    );
+    assert_eq!(
+        read.resets_tip,
+        "Week resets Mon 21 Dec, 00:00 UTC \u{b7} Session resets Mon 14 Dec, 12:00 UTC"
+    );
     // A reset already past is an old reading: it says nothing.
     let later = now + chrono::Duration::hours(3);
-    assert_eq!(words::session_reset(quota, later), "");
-    assert_eq!(words::week_reset(quota), "resets Mon 21 Dec, 00:00 UTC");
+    let read = line(&snapshot, later).remove(0);
+    assert_eq!(read.session.unwrap().tip, "This session \u{b7} 66% left");
+    assert_eq!(read.resets_tip, "Week resets Mon 21 Dec, 00:00 UTC");
+    // The session spent, the line works again when it resets.
+    snapshot.runtimes[0].items[0].quota.session_used_pct = Some(100.0);
+    assert_eq!(
+        drawn(snapshot.account("a").unwrap(), now),
+        [" | 0% out | 9% low | in 1 h 40 min"]
+    );
+    // Both spent: when the later of the two does.
+    snapshot.runtimes[0].items[0].quota.week_used_pct = Some(100.0);
+    assert_eq!(
+        drawn(snapshot.account("a").unwrap(), now),
+        [" | 0% out | 0% out | Mon 21 Dec"]
+    );
 }
 
 #[test]
@@ -319,11 +365,6 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     let mut nowhere = editor.clone();
     nowhere.next_account_id = None;
     assert!(!super::restartable(&snapshot, &nowhere));
-    // The group names its CLI's default.
-    assert_eq!(
-        words::default_note(&snapshot.runtimes[0], &snapshot),
-        "Default · Personal"
-    );
 }
 
 #[test]
@@ -352,8 +393,42 @@ fn a_limited_account_keeps_each_windows_reading_and_unknown_resets_say_nothing()
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/quota-unknown.json"
     ))
     .unwrap();
-    assert_eq!(words::session_reset(&unknown, Utc::now()), "");
-    assert_eq!(words::week_reset(&unknown), "");
+    snapshot.runtimes[0].items[1].quota = unknown;
+    assert_eq!(
+        drawn(snapshot.account("b").unwrap(), Utc::now()),
+        ["Not read yet | - | - | "]
+    );
+}
+
+/// A select says what happens when an account runs out in a few words; the
+/// full sentence is its tooltip.
+#[test]
+fn a_strategy_reads_in_a_few_words_for_its_select() {
+    use agent_interface_roster::profiles::runtime_accounts::{Strategy, Target};
+    let short = words::strategy_short;
+    assert_eq!(short(&Strategy::NotifyOnly, None), "Tell me");
+    assert_eq!(short(&Strategy::StopAndWait, None), "Stop and wait");
+    let target = Target {
+        runtime: "codex".into(),
+        account_id: "b".into(),
+        label: "Work Max".into(),
+        model: Some("gpt-example".into()),
+    };
+    let account = Strategy::SwitchAccount {
+        target_account_id: "b".into(),
+    };
+    assert_eq!(short(&account, Some(&target)), "Move to Work Max");
+    // An account Core no longer names is still said to be one.
+    assert_eq!(short(&account, None), "Move to another account");
+    let cli = Strategy::SwitchCli {
+        runtime: "codex".into(),
+        model: "gpt-example".into(),
+        target_account_id: "b".into(),
+    };
+    assert_eq!(
+        short(&cli, Some(&target)),
+        "Move to Codex \u{b7} Work Max (gpt-example)"
+    );
 }
 
 /// A CLI that isn't on a machine, or is too old there, is named with the
@@ -475,21 +550,13 @@ fn shared_modes_claim_no_more_than_holds() {
         pool.capabilities.managed_modes = vec!["sandboxed".into(), "unsandboxed".into()];
     }
     assert_eq!(
-        words::agents_lead([Some(&snapshot)], false),
+        words::agents_lead(Some(&snapshot)),
         format!("Both modes use the same accounts. {REST}")
     );
-    assert_eq!(
-        words::agents_lead([Some(&snapshot)], true),
-        format!("On each machine, both modes use the same accounts. {REST}")
-    );
-    // A machine that never answered, or none at all, is no evidence.
-    assert_eq!(words::agents_lead([Some(&snapshot), None], true), REST);
-    assert_eq!(
-        words::agents_lead([Some(&snapshot)].into_iter().take(0), false),
-        REST
-    );
+    // A machine that never answered is no evidence.
+    assert_eq!(words::agents_lead(None), REST);
     snapshot.runtimes[with_agents].capabilities.managed_modes = vec!["sandboxed".into()];
-    assert_eq!(words::agents_lead([Some(&snapshot)], true), REST);
+    assert_eq!(words::agents_lead(Some(&snapshot)), REST);
 }
 
 /// A read under way or failed is said under the windows still drawn, with
@@ -785,7 +852,8 @@ fn a_spent_model_limit_is_said_apart_from_the_account() {
     let now = Utc.with_ymd_and_hms(2026, 12, 18, 12, 0, 30).unwrap();
     let mut quota = capped_model();
     assert_eq!(words::state_tag(&quota), None);
-    assert_eq!(words::row_figure(&quota), "25% left");
+    let figure = |quota: &Quota| words::week_left(&words::tightest(quota).quota).text;
+    assert_eq!(figure(&quota), "25% left");
     let fable = "Fable 0% left · week resets Sun 20 Dec";
     assert_eq!(words::scoped(&quota, now), [fable]);
     let mut snapshot = snapshot();
@@ -802,7 +870,7 @@ fn a_spent_model_limit_is_said_apart_from_the_account() {
     // The account's own week low is the account's warning, not Fable's.
     quota.groups.as_mut().unwrap()[0].windows[1].used_pct = Some(92.0);
     assert_eq!(words::state_tag(&quota), Some("Low"));
-    assert_eq!(words::row_figure(&quota), "8% left");
+    assert_eq!(figure(&quota), "8% left");
     // Stopped by the provider, it waits for its own reset, though
     // another limit resets first.
     quota.state = QuotaState::Limited;
@@ -2718,12 +2786,15 @@ fn usage_names_its_profile_and_local_machine_and_retries_only_discovery(
             format!("{} (laptop)", words::this_machine())
         );
     });
+    // The way to another profile is in the machine menu.
+    press_machines(&mut harness);
     assert!(
         harness
             .visual
             .debug_bounds("usage-switch-profile")
             .is_some()
     );
+    press_machines(&mut harness);
     let retry = harness
         .visual
         .debug_bounds("accounts-retry-machines")
@@ -2747,6 +2818,7 @@ fn usage_names_its_profile_and_local_machine_and_retries_only_discovery(
             .debug_bounds("accounts-retry-machines")
             .is_none()
     );
+    press_machines(&mut harness);
     assert!(
         harness
             .visual
@@ -2759,7 +2831,7 @@ fn usage_names_its_profile_and_local_machine_and_retries_only_discovery(
             pane.machine_scope(),
             format!("{} (studio)", words::this_machine())
         );
-        assert!(!pane.several());
+        assert_eq!(pane.listed().len(), 1);
     });
     let requests = harness.core.requests();
     assert_eq!(
@@ -2778,7 +2850,7 @@ fn usage_names_its_profile_and_local_machine_and_retries_only_discovery(
 }
 
 #[gpui::test]
-fn several_machines_list_beside_the_accounts_and_one_that_cant_be_read_says_so(
+fn several_machines_list_in_the_header_menu_and_one_that_cant_be_read_says_so(
     cx: &mut gpui::TestAppContext,
 ) {
     use super::super::test_core::BoundViewHarness;
@@ -2822,12 +2894,12 @@ fn several_machines_list_beside_the_accounts_and_one_that_cant_be_read_says_so(
     harness.wait_until(|pane, cx| {
         pane.accounts.as_ref().is_some_and(|accounts| {
             let pane = accounts.read(cx);
-            pane.several() && pane.snapshot().is_some() && pane.held_of(devbox).unreadable
+            pane.listed().len() > 1 && pane.snapshot().is_some() && pane.held_of(devbox).unreadable
         })
     });
     let accounts = accounts(&harness).unwrap();
     harness.draw();
-    // This machine heads the column whatever Core's order; the offline one
+    // This machine heads the menu whatever Core's order; the offline one
     // is listed but never read.
     let order: Vec<String> = harness.read(|_, cx| {
         accounts
@@ -2845,15 +2917,17 @@ fn several_machines_list_beside_the_accounts_and_one_that_cant_be_read_says_so(
             .iter()
             .any(|request| request.path.contains(buildbox))
     );
+    press_machines(&mut harness);
     for machine in [local, devbox, buildbox] {
         assert!(
             harness
                 .visual
                 .debug_bounds(format!("accounts-machine-{machine}").leak())
                 .is_some(),
-            "{machine} in the column"
+            "{machine} in the menu"
         );
     }
+    press_machines(&mut harness);
     assert!(harness.visual.debug_bounds("accounts-add").is_some());
 
     // Choosing devbox shows why its accounts aren't there, with Try again.
@@ -2865,13 +2939,15 @@ fn several_machines_list_beside_the_accounts_and_one_that_cant_be_read_says_so(
             .simulate_click(at.center(), gpui::Modifiers::none());
         harness.draw();
     };
+    press_machines(&mut harness);
     click(&mut harness, format!("accounts-machine-{devbox}"));
     assert_eq!(
         harness.read(|_, cx| accounts.read(cx).chosen.clone()),
         devbox
     );
     assert!(harness.visual.debug_bounds("accounts-try-again").is_some());
-    assert!(harness.visual.debug_bounds("accounts-add").is_none());
+    // Add account stays in the header: its picker names each machine.
+    assert!(harness.visual.debug_bounds("accounts-add").is_some());
     let since = harness.core.requests().len();
     click(&mut harness, "accounts-try-again".into());
     harness.drive_until_request(
@@ -2882,6 +2958,7 @@ fn several_machines_list_beside_the_accounts_and_one_that_cant_be_read_says_so(
 
     // The offline machine says so, and is not read.
     let since = harness.core.requests().len();
+    press_machines(&mut harness);
     click(&mut harness, format!("accounts-machine-{buildbox}"));
     assert!(harness.visual.debug_bounds("accounts-try-again").is_some());
     assert!(
@@ -2953,7 +3030,7 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
     harness.wait_until(|_, cx| accounts.read(cx).machines.error.is_some());
     harness.read(|_, cx| {
         let pane = accounts.read(cx);
-        assert!(pane.several());
+        assert!(pane.listed().len() > 1);
         assert_eq!(pane.chosen, devbox);
         assert_eq!(pane.machine_scope(), "devbox");
         // Nor end a sign-in there: it was online when last read.
@@ -2976,80 +3053,42 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
     harness.finish();
 }
 
-#[test]
-fn the_default_badge_survives_low_quota() {
-    let mut snapshot = snapshot();
-    let tag = |snapshot: &Snapshot, id: &str| {
-        words::row_tag(snapshot.account(id).unwrap(), &snapshot.runtimes[0])
-    };
-    // Personal is in use and under 20% left.
-    assert_eq!(tag(&snapshot, "a"), Some(("Default", true)));
-    assert_eq!(tag(&snapshot, "b"), None);
-    snapshot.runtimes[0].items[0].quota.week_used_pct = Some(40.0);
-    assert_eq!(tag(&snapshot, "a"), Some(("Default", false)));
-    snapshot.runtimes[0].items[1].quota.state = QuotaState::Limited;
-    assert_eq!(tag(&snapshot, "b"), Some(("Waiting for reset", true)));
-    snapshot.runtimes[0].items[1].quota.state = QuotaState::SignedOut;
-    assert_eq!(tag(&snapshot, "b"), Some(("Signed out", true)));
-}
-
 /// Limited by the provider with no spent window to wait out: no reset is
 /// given as when the account works again, with a figure or without one.
 #[test]
 fn a_limited_account_with_no_spent_window_names_no_reset() {
     let mut snapshot = snapshot();
     let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
-    let said = |snapshot: &Snapshot| {
-        let account = snapshot.account("b").unwrap();
-        format!(
-            "{} | {}",
-            words::row_figure(&account.quota),
-            words::caption(account, now).text
-        )
-    };
+    let said = |snapshot: &Snapshot| drawn(snapshot.account("b").unwrap(), now);
     snapshot.runtimes[0].items[1].quota.state = QuotaState::Limited;
-    assert_eq!(said(&snapshot), "78% left | this week");
+    assert_eq!(said(&snapshot), ["Waiting for reset | 88% | 78% | "]);
     let quota = &mut snapshot.runtimes[0].items[1].quota;
     (quota.week_used_pct, quota.session_used_pct) = (None, None);
     assert!(quota.week_resets_at.is_some());
-    assert_eq!(
-        said(&snapshot),
-        "Not reported | Codex doesn't say what is left"
-    );
+    assert_eq!(said(&snapshot), ["Waiting for reset |  |  | "]);
 }
 
 #[test]
-fn a_caption_names_a_session_only_when_the_subscription_has_one() {
+fn a_line_has_a_session_only_when_the_subscription_has_one() {
     let mut snapshot = snapshot();
     let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
-    let caption = |snapshot: &Snapshot| words::caption(snapshot.account("b").unwrap(), now);
-    assert_eq!(
-        caption(&snapshot),
-        words::Caption {
-            text: "week resets Mon 21 Dec".into(),
-            session: Some("session 88% left".into()),
-            session_low: false,
-        }
-    );
+    let said = |snapshot: &Snapshot| drawn(snapshot.account("b").unwrap(), now);
+    assert_eq!(said(&snapshot), [" | 88% | 78% | Mon 21 Dec"]);
     // Only the week reported: no session anywhere, and the detail says so.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
     (quota.session_used_pct, quota.session_resets_at) = (None, None);
     assert!(words::week_only_reported(quota));
-    assert_eq!(caption(&snapshot).session, None);
-    // A reading that isn't fresh says when it was taken, once.
+    assert_eq!(said(&snapshot), [" | - | 78% | Mon 21 Dec"]);
+    // A reading that isn't fresh is drawn as one, and its tooltip says so.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
     (quota.fresh, quota.session_used_pct) = (false, Some(9.0));
     assert!(!words::week_only_reported(quota));
-    let stale = caption(&snapshot);
-    assert_eq!(stale.text, "last known 1 h ago");
-    assert_eq!(stale.session.as_deref(), Some("session 91% left"));
+    assert_eq!(said(&snapshot), [" | 91% stale | 78% stale | Mon 21 Dec"]);
+    let line = words::lines(snapshot.account("b").unwrap(), now).remove(0);
     assert_eq!(
-        words::row_figure(&snapshot.account("b").unwrap().quota),
-        "78% left"
+        line.week.unwrap().tip,
+        "This week \u{b7} Last known 78% left \u{b7} resets Mon 21 Dec, 00:00 UTC"
     );
-    // So does a session read alone.
-    snapshot.runtimes[0].items[1].quota.week_used_pct = None;
-    assert_eq!(caption(&snapshot).text, "last known 1 h ago");
     // Nothing reported: no bar, no figure that reads as 0%.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
     (
@@ -3057,11 +3096,11 @@ fn a_caption_names_a_session_only_when_the_subscription_has_one() {
         quota.week_resets_at,
         quota.session_used_pct,
     ) = (None, None, None);
-    assert_eq!(words::row_figure(quota), "Not reported");
-    assert_eq!(caption(&snapshot).text, "Codex doesn't say what is left");
-    snapshot.runtimes[0].items[1].quota.state = QuotaState::SignedOut;
-    assert_eq!(words::row_figure(&snapshot.runtimes[0].items[1].quota), "");
-    assert_eq!(caption(&snapshot).text, "login ended");
+    assert_eq!(said(&snapshot), ["No limits reported | - | - | "]);
+    // Signed out, the week as last known stays, faded.
+    let quota = &mut snapshot.runtimes[0].items[1].quota;
+    (quota.state, quota.week_used_pct) = (QuotaState::SignedOut, Some(22.0));
+    assert_eq!(said(&snapshot), ["Signed out | - | 78% stale | "]);
 }
 
 #[test]
@@ -3108,10 +3147,6 @@ fn zero_or_one_account_preserves_the_choice_in_either_mode() {
     let pool = &mut data.runtimes[0];
     pool.items.clear();
     pool.default_account_id = None;
-    assert_eq!(
-        words::default_note(&data.runtimes[0], &data),
-        "No managed accounts"
-    );
     for agent in &data.agents {
         let mut agent = agent.clone();
         agent.binding = BindingKind::Stopped;
@@ -3154,7 +3189,7 @@ impl super::Pane {
 }
 
 #[gpui::test]
-fn narrow_claude_names_have_their_own_line_and_make_default_keeps_the_machine(
+fn claude_names_fit_wide_and_narrow_and_make_default_keeps_the_machine(
     cx: &mut gpui::TestAppContext,
 ) {
     use super::super::test_core::BoundViewHarness;
@@ -3210,8 +3245,10 @@ fn narrow_claude_names_have_their_own_line_and_make_default_keeps_the_machine(
             cx.notify();
         })
     });
-    // Both the fixed sidebar and a stacked view at the sidebar's width.
+    // Wide, with each line's meters beside the name, and at the sidebar's
+    // width, with the figures under it.
     for width in [1100., 288.] {
+        let narrow = width < tokens().size.accounts_narrow;
         harness
             .visual
             .simulate_resize(gpui::size(px(width), px(900.)));
@@ -3223,7 +3260,7 @@ fn narrow_claude_names_have_their_own_line_and_make_default_keeps_the_machine(
         harness.draw();
         let frame = harness.read(|_, cx| {
             let pane = accounts.read(cx);
-            assert_eq!(pane.narrow, width < 640.);
+            assert_eq!(pane.narrow, narrow);
             pane.geometry.as_ref().unwrap().borrow().clone()
         });
         let rect = |key: String| {
@@ -3239,7 +3276,7 @@ fn narrow_claude_names_have_their_own_line_and_make_default_keeps_the_machine(
             let key = format!("{machine}-claude-{id}");
             let row = rect(format!("{key}-row"));
             let bounds = rect(format!("{key}-name"));
-            let below = rect(format!("{key}-status"));
+            let below = narrow.then(|| rect(format!("{key}-status")));
             let contains = |outer: Rect, inner: Rect| {
                 outer.left() <= inner.left()
                     && outer.top() <= inner.top()
@@ -3247,7 +3284,9 @@ fn narrow_claude_names_have_their_own_line_and_make_default_keeps_the_machine(
                     && outer.bottom() >= inner.bottom()
             };
             assert!(
-                contains(list, row) && contains(row, bounds) && contains(row, below),
+                contains(list, row)
+                    && contains(row, bounds)
+                    && below.is_none_or(|below| contains(row, below)),
                 "{key} at {width} in {frame:?}"
             );
             let needed = harness.update(|_, window, _| {
@@ -3273,11 +3312,7 @@ fn narrow_claude_names_have_their_own_line_and_make_default_keeps_the_machine(
                 bounds.size.width >= needed,
                 "{label} must fit without ellipsis at {width}"
             );
-            assert!(bounds.bottom() <= below.top());
-            assert!(
-                bounds.right() <= px(width),
-                "{label} at {width}, name {bounds:?}, list {list:?}, status {below:?}"
-            );
+            assert!(below.is_none_or(|below| bounds.bottom() <= below.top()));
             assert!(
                 list.right() <= px(width)
                     && bounds.left() >= list.left()
@@ -3286,7 +3321,8 @@ fn narrow_claude_names_have_their_own_line_and_make_default_keeps_the_machine(
             );
         }
     }
-    for selector in ["account-row-b", "account-make-default"] {
+    // Make default is in the row's menu.
+    for selector in ["account-more-b", "account-make-default"] {
         let target = harness.visual.debug_bounds(selector).expect(selector);
         harness
             .visual
@@ -3476,6 +3512,9 @@ fn signed_out_account_offers_add_account_recovery_when_not_renewable(
             .as_ref()
             .is_some_and(|accounts| accounts.read(cx).snapshot().is_some())
     });
+    // Its row says Signed out; opened, it says what to do.
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.select("a".into(), cx)));
     harness.draw();
     assert!(
         harness
@@ -3489,7 +3528,6 @@ fn signed_out_account_offers_add_account_recovery_when_not_renewable(
             .debug_bounds("account-callout-add-account")
             .is_some()
     );
-    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
     harness.update(|_, window, cx| {
         accounts.update(cx, |pane, cx| {
             pane.add_account(Some("codex".into()), window, cx)
@@ -3531,60 +3569,38 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
         ]
     }))
     .unwrap();
-    let groups = words::groups(&quota, now).unwrap();
-    assert_eq!(groups.len(), 2);
-    assert_eq!(groups[0].label.as_deref(), Some("Gemini Models"));
-    let said: Vec<_> = groups
-        .iter()
-        .flat_map(|group| &group.tiles)
-        .map(|tile| {
-            (
-                tile.label.as_str(),
-                tile.left.text.as_str(),
-                tile.reset.as_str(),
-            )
-        })
-        .collect();
+    let lines = |quota: &Quota| {
+        let mut snapshot = snapshot();
+        snapshot.runtimes[0].items[1].quota = quota.clone();
+        drawn(&snapshot.runtimes[0].items[1], now)
+    };
+    // A second long window of a group takes a line of its own, named.
     assert_eq!(
-        said,
+        lines(&quota),
         [
-            ("This session", "60% left", "resets in 1 h 40 min"),
-            ("This week", "78% left", "resets Wed 16 Dec, 16:00 UTC"),
-            ("This session", "95% left", ""),
-            ("This week", "Switched off", ""),
-            ("14 days", "8% left", ""),
+            "Gemini Models | 60% | 78% | Wed 16 Dec",
+            "Claude and GPT models | 95% | Off | ",
+            "14 days | - | 8% low | ",
         ]
     );
     // Only some models' window is low: the account works on the others, so
-    // its row reads those and the low one is said apart.
-    let account = |quota: &Quota| {
-        let mut snapshot = snapshot();
-        snapshot.runtimes[0].items[1].quota = quota.clone();
-        let account = snapshot.runtimes[0].items[1].clone();
-        (
-            words::state_tag(quota),
-            words::row_figure(quota),
-            words::caption(&account, now).text,
+    // it is judged by those and the low one is said apart.
+    let said = |quota: &Quota| {
+        format!(
+            "{} | {}",
+            words::state_tag(quota).unwrap_or("-"),
+            words::week_left(&words::tightest(quota).quota).text
         )
     };
-    let said = |quota: &Quota| {
-        let (tag, figure, caption) = account(quota);
-        format!("{} | {figure} | {caption}", tag.unwrap_or("-"))
-    };
-    assert_eq!(
-        said(&quota),
-        "- | 78% left | Gemini Models · week resets Wed 16 Dec"
-    );
+    assert_eq!(said(&quota), "- | 78% left");
     assert_eq!(
         words::scoped(&quota, now),
         ["Claude and GPT models 8% left · 14 days"]
     );
     // Nothing low: the first group's week, its session beside it.
     quota.groups.as_mut().unwrap()[1].windows.truncate(1);
-    assert_eq!(
-        said(&quota),
-        "- | 78% left | Gemini Models · week resets Wed 16 Dec"
-    );
+    assert_eq!(said(&quota), "- | 78% left");
+    assert_eq!(lines(&quota)[1], "Claude and GPT models | 95% | - | ");
     let read = words::tightest(&quota);
     assert_eq!(read.group, Some("Gemini Models"));
     assert_eq!(words::session_left(&read.quota).text, "60% left");
@@ -3598,42 +3614,48 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
         }))
         .unwrap()
     };
-    assert_eq!(
-        said(&windows(serde_json::json!([
-            {"id": "session", "minutes": 300, "used_pct": 95.0,
-             "resets_at": "2026-12-14T11:40:00Z"},
-            {"id": "week", "minutes": 10080, "used_pct": 22.0}]))),
-        "Low | 5% left | session resets in 1 h 40 min"
-    );
-    // A month alone, and a length with no name.
-    assert_eq!(
-        said(&windows(serde_json::json!([
-            {"id": "month", "minutes": 43200, "used_pct": 95.0}]))),
-        "Low | 5% left | this month"
-    );
+    let session = windows(serde_json::json!([
+        {"id": "session", "minutes": 300, "used_pct": 95.0,
+         "resets_at": "2026-12-14T11:40:00Z"},
+        {"id": "week", "minutes": 10080, "used_pct": 22.0}]));
+    assert_eq!(said(&session), "Low | 5% left");
+    assert_eq!(lines(&session), [" | 5% low | 78% | "]);
+    // A month alone, and a length with no name: a long window that is not
+    // a week is named, since the column over it says week.
+    let month = windows(serde_json::json!([
+        {"id": "month", "minutes": 43200, "used_pct": 95.0}]));
+    assert_eq!(said(&month), "Low | 5% left");
+    assert_eq!(lines(&month), ["month | - | 5% low | "]);
     let odd = windows(serde_json::json!([
         {"id": "burst", "minutes": 90, "used_pct": 10.0},
         {"id": "long", "minutes": 2160, "used_pct": 10.0},
         {"id": "day", "minutes": 1440, "used_pct": 10.0}]));
-    let labels: Vec<_> = words::groups(&odd, now).unwrap()[0]
-        .tiles
-        .iter()
-        .map(|tile| tile.label.clone())
-        .collect();
-    assert_eq!(labels, ["90 minutes", "36 hours", "1 day"]);
-    assert_eq!(said(&odd), "- | 90% left | 36 hours");
+    assert_eq!(
+        lines(&odd),
+        ["36 hours | 90% | 90% | ", "1 day | - | 90% | "]
+    );
+    let burst = words::lines(
+        &Account {
+            quota: odd.clone(),
+            ..snapshot().runtimes[0].items[1].clone()
+        },
+        now,
+    )
+    .remove(0)
+    .session
+    .unwrap();
+    assert_eq!(burst.tip, "90 minutes \u{b7} 90% left");
+    assert_eq!(said(&odd), "- | 90% left");
     // Every window switched off: nothing is in force, so no figure and
     // no warning.
     let off = windows(serde_json::json!([
         {"id": "week", "minutes": 10080, "used_pct": 99.0, "disabled": true}]));
-    assert_eq!(said(&off), "- | Switched off | no limit in force");
+    assert_eq!(words::state_tag(&off), None);
+    assert_eq!(lines(&off), [" | - | Off | "]);
     // Which is not a provider that reports no window at all.
     let mut none = off.clone();
     none.groups = Some(Vec::new());
-    assert_eq!(
-        said(&none),
-        "- | Not reported | Codex doesn't say what is left"
-    );
+    assert_eq!(lines(&none), ["No limits reported | - | - | "]);
     // Low is Core's line: 90 used or more, in a window just read.
     let week = |used: f64| {
         windows(serde_json::json!([{"id": "week", "minutes": 10080, "used_pct": used}]))
@@ -3648,7 +3670,7 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
     // An older Core sends no groups: the week and the session as before,
     // and a session running low alone is said too.
     quota.groups = None;
-    assert_eq!(words::groups(&quota, now), None);
+    assert_eq!(lines(&quota), [" | - | 78% | "]);
     assert_eq!(words::state_tag(&quota), None);
     quota.session_used_pct = Some(95.0);
     assert_eq!(words::state_tag(&quota), Some("Low"));
@@ -3687,8 +3709,7 @@ fn a_reading_that_could_not_be_had_says_why() {
         account.quota = serde_json::from_value(quota).unwrap();
         let account = account.clone();
         (
-            words::row_figure(&account.quota),
-            words::caption(&account, now).text,
+            drawn(&account, now).join(" / "),
             words::nothing_reported(&account),
         )
     };
@@ -3698,16 +3719,12 @@ fn a_reading_that_could_not_be_had_says_why() {
             "unavailable_reason": "provider_error"})
         ),
         (
-            "Not read".into(),
-            "couldn’t be read".into(),
+            "Not read | - | - | ".into(),
             "Codex didn’t answer when asked what is left.".into()
         )
     );
-    let (figure, caption, _) = row(serde_json::json!({"state": "unknown", "checking": true}));
-    assert_eq!(
-        (figure.as_str(), caption.as_str()),
-        ("Not read yet", "checking what is left…")
-    );
+    let (line, _) = row(serde_json::json!({"state": "unknown", "checking": true}));
+    assert_eq!(line, "Checking\u{2026} | - | - | ");
 }
 
 /// Showing Usage has Core read every online machine's accounts from their
@@ -3874,8 +3891,8 @@ fn each_machine_is_asked_once_and_a_read_behind_the_answer_reads_again(
     harness.finish();
 }
 
-/// An account's tag, figure, caption and why it has no reading, as its
-/// row says them of `quota` at `now`.
+/// An account's tag, its lines and why it has no reading, as said of
+/// `quota` at `now`.
 fn row_said(now: chrono::DateTime<Utc>, runtime: &str, quota: serde_json::Value) -> String {
     let mut snapshot = snapshot();
     let account = &mut snapshot.runtimes[0].items[1];
@@ -3883,10 +3900,9 @@ fn row_said(now: chrono::DateTime<Utc>, runtime: &str, quota: serde_json::Value)
     account.quota = serde_json::from_value(quota).unwrap();
     let account = account.clone();
     format!(
-        "{} | {} | {} | {}",
+        "{} | {} | {}",
         words::state_tag(&account.quota).unwrap_or("-"),
-        words::row_figure(&account.quota),
-        words::caption(&account, now).text,
+        drawn(&account, now).join(" / "),
         words::unavailable(&account).unwrap_or_default()
     )
 }
@@ -3912,8 +3928,14 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
              "resets_at":"2026-12-19T04:20:37Z","disabled":false}]}],
         "week_used_pct":50.0,"week_resets_at":"2026-12-19T21:51:46Z",
         "session_used_pct":25.0,"session_resets_at":"2026-12-18T14:05:02Z"});
-    let usable = "- | 50% left | Gemini Models · week resets Sat 19 Dec | ";
-    assert_eq!(said("antigravity", antigravity.clone()), usable);
+    let (gemini, others) = (
+        "Gemini Models | 75% | 50% | Sat 19 Dec",
+        "Claude and GPT models | Off | 0% out | Sat 19 Dec",
+    );
+    assert_eq!(
+        said("antigravity", antigravity.clone()),
+        format!("- | {gemini} / {others} | ")
+    );
     let apart = |quota: &serde_json::Value| {
         words::scoped(&serde_json::from_value(quota.clone()).unwrap(), now)
     };
@@ -3922,10 +3944,13 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
     // Whichever group comes first in the list, the usable one is read.
     let mut turned = antigravity.clone();
     turned["groups"].as_array_mut().unwrap().reverse();
-    assert_eq!(said("antigravity", turned.clone()), usable);
+    assert_eq!(
+        said("antigravity", turned.clone()),
+        format!("- | {others} / {gemini} | ")
+    );
     assert_eq!(apart(&turned), [spent_group]);
-    // Neither group low: the first is the headline, and every window of
-    // both is drawn, a full one with no reset included.
+    // Neither group low: every window of both is drawn, a full one with
+    // no reset included.
     let mut both = antigravity.clone();
     both["groups"][0]["windows"][0]["used_pct"] = 27.49.into();
     both["groups"][0]["windows"][1]["used_pct"] = 58.27.into();
@@ -3936,63 +3961,53 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
     }
     assert_eq!(
         said("antigravity", both.clone()),
-        "- | 42% left | Gemini Models · week resets Sat 19 Dec | "
+        "- | Gemini Models | 73% | 42% | Sat 19 Dec / \
+         Claude and GPT models | 100% | 100% |  | "
     );
     assert!(apart(&both).is_empty());
-    let drawn: Vec<_> = words::groups(&serde_json::from_value(both).unwrap(), now)
-        .unwrap()
-        .into_iter()
-        .flat_map(|group| group.tiles)
-        .map(|tile| (tile.label, tile.left.text, tile.left.low))
-        .collect();
-    let tile = |label: &str, left: &str| (label.to_owned(), left.to_owned(), false);
-    assert_eq!(
-        drawn,
-        [
-            tile("This session", "73% left"),
-            tile("This week", "42% left"),
-            tile("This session", "100% left"),
-            tile("This week", "100% left"),
-        ]
-    );
     // Every group low: the account is, by the one with the most left.
     let mut low = antigravity.clone();
     low["groups"][0]["windows"][1]["used_pct"] = 95.0.into();
     assert_eq!(
         said("antigravity", low.clone()),
-        "Low | 5% left | Gemini Models · week resets Sat 19 Dec | "
+        format!("Low | Gemini Models | 75% | 5% low | Sat 19 Dec / {others} | ")
     );
     assert_eq!(apart(&low), [spent_group]);
-    // Every group spent: the account waits for the reset that comes first.
+    // Every group spent: each line says when it works again.
     let mut spent = antigravity.clone();
     spent["state"] = "limited".into();
     spent["groups"][0]["windows"][1]["used_pct"] = 100.0.into();
     assert_eq!(
         said("antigravity", spent.clone()),
-        "Waiting for reset | Used up | Claude and GPT models · week resets Sat 19 Dec, 04:20 UTC | "
+        format!("Waiting for reset | Gemini Models | 75% | 0% out | Sat 19 Dec / {others} | ")
     );
     // A spent window with no reset known may hold its group longest, so
-    // the group whose every spent window has one is the one waited for,
-    // whichever comes first in the list.
+    // that group's line names no date, whichever comes first in the list.
     let mut mixed = spent;
     mixed["groups"][0]["windows"][0]["used_pct"] = 100.0.into();
     mixed["groups"][0]["windows"][0]["resets_at"] = serde_json::Value::Null;
     mixed["groups"][0]["windows"][1]["resets_at"] = "2026-12-19T03:00:00Z".into();
-    let waits = "Waiting for reset | Used up | \
-                 Claude and GPT models · week resets Sat 19 Dec, 04:20 UTC | ";
-    assert_eq!(said("antigravity", mixed.clone()), waits);
+    let unknown = "Gemini Models | 0% out | 0% out | ";
+    assert_eq!(
+        said("antigravity", mixed.clone()),
+        format!("Waiting for reset | {unknown} / {others} | ")
+    );
     let mut reversed = mixed.clone();
     reversed["groups"].as_array_mut().unwrap().reverse();
-    assert_eq!(said("antigravity", reversed), waits);
-    // No group with every reset known: no time is given, though the
-    // window read has one.
+    assert_eq!(
+        said("antigravity", reversed),
+        format!("Waiting for reset | {others} / {unknown} | ")
+    );
+    // No group with every reset known: no date is given, though one
+    // spent window has one.
     let mut unknown = mixed;
     unknown["groups"][0]["windows"][0]["resets_at"] = "2026-12-18T14:05:02Z".into();
     unknown["groups"][0]["windows"][1]["resets_at"] = serde_json::Value::Null;
     unknown["groups"][1]["windows"][1]["resets_at"] = serde_json::Value::Null;
     assert_eq!(
         said("antigravity", unknown),
-        "Waiting for reset | Used up | Gemini Models · this session | "
+        "Waiting for reset | Gemini Models | 0% out | 0% out |  / \
+         Claude and GPT models | Off | 0% out |  | "
     );
     let mut eased = antigravity;
     eased["groups"][1]["windows"][1]["used_pct"] = 10.0.into();
@@ -4000,7 +4015,7 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
     assert_eq!(read.state, QuotaState::Healthy);
     assert_eq!(
         said("antigravity", eased),
-        "- | 50% left | Gemini Models · week resets Sat 19 Dec | "
+        format!("- | {gemini} / Claude and GPT models | Off | 90% | Sat 19 Dec | ")
     );
     assert_eq!(
         said(
@@ -4010,7 +4025,7 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
             "source":null,"groups":[],"week_used_pct":null,"week_resets_at":null,
             "session_used_pct":null,"session_resets_at":null})
         ),
-        "Signed out |  | login ended | "
+        "Signed out | Signed out | - | - |  | "
     );
     // OpenCode reports nothing, on any machine: no reading is still to come.
     assert_eq!(
@@ -4021,7 +4036,7 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
             "next_check_after":null,"source":null,"groups":[],"week_used_pct":null,
             "week_resets_at":null,"session_used_pct":null,"session_resets_at":null})
         ),
-        "- | Not reported | OpenCode doesn't say what is left | \
+        "- | No limits reported | - | - |  | \
          OpenCode doesn’t say what is left on this account."
     );
 }
@@ -4044,10 +4059,10 @@ fn cores_readings_on_demand_read_as_they_should() {
              "resets_at":"2026-12-23T16:00:00Z","disabled":false}]}],
         "week_used_pct":71.0,"week_resets_at":"2026-12-23T16:00:00Z",
         "session_used_pct":42.0,"session_resets_at":"2026-12-18T18:00:00Z"});
-    // The Opus week is low; the account's own, which the row reads, isn't.
+    // The Opus week is low; the account's own, which it is judged by, isn't.
     assert_eq!(
         said("claude", claude.clone()),
-        "- | 29% left | week resets Wed 23 Dec | "
+        "- |  | 58% | 29% | Wed 23 Dec / Opus | - | 7% low | Wed 23 Dec | "
     );
     // The reading kept when a later one fails: not acted on, and why.
     let mut failed = claude;
@@ -4057,7 +4072,7 @@ fn cores_readings_on_demand_read_as_they_should() {
     failed["next_check_after"] = "2026-12-18T15:12:00.500Z".into();
     assert_eq!(
         said("claude", failed),
-        "- | 29% left | last known just now | \
+        "- |  | 58% stale | 29% stale | Wed 23 Dec / Opus | - | 7% stale | Wed 23 Dec | \
          Claude Code didn’t answer when asked what is left. \
          It isn’t asked again before Fri 18 Dec, 15:12 UTC."
     );
@@ -4079,7 +4094,7 @@ fn cores_readings_on_demand_read_as_they_should() {
             "week_used_pct":55.0,"week_resets_at":"2026-12-24T00:00:00Z",
             "session_used_pct":12.0,"session_resets_at":"2026-12-18T19:30:00Z"})
         ),
-        "- | 45% left | week resets Thu 24 Dec | "
+        "- |  | 88% | 45% | Thu 24 Dec / Other model \u{b7} month | - |  | Fri 1 Jan | "
     );
     // Signed out, never read: the tag says it.
     let signed_out = serde_json::json!({"state":"signed_out","fresh":false,"observed_at":null,
@@ -4087,7 +4102,10 @@ fn cores_readings_on_demand_read_as_they_should() {
         "next_check_after":"2026-12-18T15:01:00.120Z","source":null,"groups":[],
         "week_used_pct":null,"week_resets_at":null,
         "session_used_pct":null,"session_resets_at":null});
-    assert_eq!(said("codex", signed_out), "Signed out |  | login ended | ");
+    assert_eq!(
+        said("codex", signed_out),
+        "Signed out | Signed out | - | - |  | "
+    );
     // From a Core that gives the reason alone: no figure is made of
     // nothing, and why.
     assert_eq!(
@@ -4099,7 +4117,7 @@ fn cores_readings_on_demand_read_as_they_should() {
             "week_used_pct":null,"week_resets_at":null,
             "session_used_pct":null,"session_resets_at":null})
         ),
-        "- | Not read | signed out | \
+        "- | Not read | - | - |  | \
          This account is signed out of Codex, so what is left can’t be read."
     );
 }
@@ -4706,7 +4724,6 @@ fn cli_strategy_eligibility_pair_isolation_offline_and_disappearance(
         "cli-strategy-machine-cli-rows-codex",
         "cli-strategy-machine-cli-rows-opencode",
         "cli-strategy-machine-cli-rows-antigravity",
-        "cli-strategy-peer-offline-claude",
     ] {
         assert!(
             harness.visual.debug_bounds(selector).is_some(),
@@ -5924,12 +5941,12 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
     );
 }
 
-/// Confirming Remove in the footer of a long, scrolled account detail when Core
-/// refuses with 409 renders the refusal inline adjacent to the footer inside
-/// the visible viewport rather than in the top strip, and falls back to the top
-/// strip if the person navigated away while the removal was in flight.
+/// Remove, chosen from the menu of an account many agents use, is confirmed
+/// right under its row, and a 409 from Core is said there too, inside the
+/// visible viewport rather than in the top strip; the top strip takes it if
+/// the person navigated away while the removal was in flight.
 #[gpui::test]
-fn a_remove_refusal_after_scrolling_to_the_footer_is_visible_where_acted(
+fn a_remove_is_confirmed_and_refused_under_the_row_it_was_asked_from(
     cx: &mut gpui::TestAppContext,
 ) {
     use super::super::test_core::BoundViewHarness;
@@ -5973,37 +5990,24 @@ fn a_remove_refusal_after_scrolling_to_the_footer_is_visible_where_acted(
     );
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
     harness.wait_until(|_, cx| accounts.read(cx).writable_here());
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.select("b".into(), cx)));
 
     let viewport = Rect::new(point(px(0.), px(0.)), size(px(1100.), px(500.)));
     harness.visual.simulate_resize(viewport.size);
     harness.draw();
     harness.update(|_, window, cx| window.simulate_next_frame(cx));
     harness.draw();
-    assert!(
+    for selector in ["account-more-b", "account-remove"] {
+        let at = harness.visual.debug_bounds(selector).expect(selector);
         harness
             .visual
-            .debug_bounds("account-footer")
-            .unwrap()
-            .bottom()
-            > viewport.bottom()
-    );
-
-    harness.visual.simulate_event(gpui::ScrollWheelEvent {
-        position: point(px(825.), px(300.)),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-4000.))),
-        ..Default::default()
-    });
-    harness.draw();
-    let remove = harness.visual.debug_bounds("account-remove").unwrap();
-    harness
-        .visual
-        .simulate_click(remove.center(), gpui::Modifiers::none());
-    harness.draw();
+            .simulate_click(at.center(), gpui::Modifiers::none());
+        harness.draw();
+    }
     let confirm = harness
         .visual
         .debug_bounds("account-remove-confirm")
         .unwrap();
+    assert!(confirm.bottom() <= viewport.bottom());
     let since = harness.core.requests().len();
     harness
         .visual
@@ -6026,13 +6030,7 @@ fn a_remove_refusal_after_scrolling_to_the_footer_is_visible_where_acted(
         .visual
         .debug_bounds("account-remove-notice")
         .expect("account-remove-notice rendered");
-    let footer = harness
-        .visual
-        .debug_bounds("account-footer")
-        .expect("account-footer rendered");
     assert!(notice.top() >= viewport.top() && notice.bottom() <= viewport.bottom());
-    assert!(footer.top() >= viewport.top() && footer.bottom() <= viewport.bottom());
-    assert!(footer.top() >= notice.bottom() && footer.top() - notice.bottom() <= px(32.));
 
     // Fallback: switching tabs while DELETE is in flight surfaces the 409 in
     // the top strip so the refusal is not lost.
