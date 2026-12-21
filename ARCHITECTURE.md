@@ -1338,14 +1338,22 @@ rows and 16 MiB of display work; policy sources are bounded while decoding for
 both team and agent views, and a brief past that limit ends the read. Excessive responses leave the last view stale. They poll
 every 30 seconds, as do an agent view's Skills and Policies sections. An agent
 view reads only the part its shown section needs.
-The Activity timeline draws the last hour from `/api/agents/states`, the
-states Agent Interface Core observed. It reads from six hours before the hour, so a state
-that began within those six hours is drawn from the hour's start; an older
-one is not known. It follows the `before_id` cursor for up to four pages of
-500, says so when that limit leaves the oldest observations unread, and stops
-when the view closes. Deliveries are ticks and
-each agent's state now sits beside its lane. When history fails to load, the
-timeline still shows deliveries and current states, and the legend says so.
+Activity (`roster::views::activity`) draws each standing agent's line over
+the last hour, the local day or seven days from `/api/agents/states`, the
+states Agent Interface Core observed. It reads from six hours before the span, so a state
+that began within those six hours is drawn from the span's start; an older
+one is not known. A whole read follows the `before_id` cursor for up to 4, 16
+or 96 pages of 500 by span, says so when that limit leaves the oldest
+observations unread, and stops when the view closes. The next read of the
+same span keeps a complete history and asks only for the states after its
+newest, reading whole again when those fill more than four pages. What the
+agents ran comes from `/api/agents`, `/api/swarms`, `/api/reviews`,
+`/api/command-runs` and each browser's `/api/browsers/{id}/sessions`, the
+paged lists followed back for at most three pages; a Core that does not
+serve command runs or browsers has none. Each part fails by itself: the
+view draws the rest and its foot names what could not be read. The app
+supplies the local midnight and asks again when the day rolls; it reads
+every ten seconds while shown.
 Quick views (`quick.rs`) are Decisions, Responses, Notes, Plans, Activity,
 Interactions, Reviews, Usage, Team, Access, Skills and Policies, opened from the status
 row as one panel lifted over the panes; apart from Notes, these views open

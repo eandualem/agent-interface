@@ -235,15 +235,6 @@ impl TeamAgentAction {
     }
 }
 
-/// Which records the activity view lists.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Records {
-    All,
-    Deliveries,
-    GitHub,
-    Held,
-}
-
 /// Which kind of Workspace section a pane shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shown {
@@ -359,8 +350,9 @@ pub(super) struct ViewPane {
     grouping: Grouping,
     team_notice: Option<String>,
     team_actions_in_flight: HashSet<String>,
-    records: Records,
-    /// The width the Activity timeline's axis was last drawn at.
+    /// The Activity view's span and open rows.
+    activity: activity::State,
+    /// The width the Activity view's clock row was last drawn at.
     axis: listing::Width,
     /// The shown section of an agent's view.
     section: AgentSection,
@@ -1148,7 +1140,7 @@ impl ViewPane {
             grouping: Grouping::Folder,
             team_notice: None,
             team_actions_in_flight: HashSet::new(),
-            records: Records::All,
+            activity: activity::State::default(),
             axis: listing::Width::default(),
             // The agent card's Opened event sets the section its reader lists.
             section: AgentSection::default(),
@@ -1399,6 +1391,8 @@ impl ViewPane {
         // everything else is live.
         let every = Duration::from_secs(match pane.view.kind {
             ViewKind::Skills | ViewKind::Policies => 30,
+            // Its lines move a pixel in no less.
+            ViewKind::Activity => 10,
             _ => 3,
         });
         let (wake, mut woken) = mpsc::unbounded();
@@ -1413,6 +1407,13 @@ impl ViewPane {
         pane._updates = Some(cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
                 let updated = this.update(cx, |pane, cx| {
+                    // "Today" starts at a new midnight: ask for that day.
+                    if pane.view.kind == ViewKind::Activity
+                        && pane.activity.day_rolled()
+                        && let Some(source) = &pane.source
+                    {
+                        source.set_request(pane.request());
+                    }
                     if let Some((request, update)) =
                         pane.source.as_ref().and_then(Source::take_update)
                     {
@@ -1421,6 +1422,7 @@ impl ViewPane {
                         if request != pane.request() {
                             return;
                         }
+                        let landed = update.is_ok() && pane.activity.landed();
                         let mut served = false;
                         let mut update = update;
                         if let Ok(Data::Document(document)) = &mut update {
@@ -1478,7 +1480,7 @@ impl ViewPane {
                         // pane's feed, which is kept and drawn on return.
                         let drawn = pane.feeds_drawn();
                         // A read that lands while hidden is kept and drawn on show.
-                        if (served || changed) && drawn && pane.visible.get() {
+                        if (served || changed || landed) && drawn && pane.visible.get() {
                             cx.notify();
                         }
                         if pane.visible.get()
@@ -1508,7 +1510,7 @@ impl ViewPane {
     fn request(&self) -> Request {
         match self.view.kind {
             ViewKind::Team => Request::Team,
-            ViewKind::Activity => Request::Activity,
+            ViewKind::Activity => Request::Activity(self.activity.span()),
             ViewKind::Skills => Request::Skills,
             ViewKind::Policies => Request::Policies,
             ViewKind::Reports => reports_request(
@@ -3077,9 +3079,7 @@ impl ViewPane {
                             .into_any_element()
                     }
                     Some(Data::Team(data)) => team::body(self, data, cx),
-                    Some(Data::Activity(data)) => {
-                        activity::body(self, data, f32::from(window.viewport_size().width), cx)
-                    }
+                    Some(Data::Activity(data)) => activity::body(self, data, cx),
                     Some(Data::Skills(data)) => skills::body(self, data, cx),
                     Some(Data::Agent(data)) => agent::body(self, data, cx),
                     Some(Data::Policies(data)) => policies::body(self, data, cx),

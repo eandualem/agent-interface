@@ -111,7 +111,7 @@ other windows open. Command-O (Ctrl+Shift+O on Linux), or **Open another** in
 Settings, chooses another folder containing `layouts.db`.
 
 You can select and copy text in decisions, including expanded details and
-history, account dialogs, usage figures, agent details and activity records.
+history, account dialogs, usage figures and agent details.
 Text in these views, skills, policies and record readers supports drag selection,
 double-click word selection, and Command-C to copy (Control-C on Linux).
 Command-A selects the document text (Control-A on Linux). **Copy Markdown** in
@@ -495,8 +495,15 @@ profiles) machine, where an offline row offers **Resume** and **Start** while
 other states offer **Restart** and **Stop**, and Option-click (Alt-click on
 Linux) opens a registered agent's card in a pane, with its status,
 background runs, connections, skills, next-start policies and usage;
-**Activity** shows a timeline of the last hour above recent deliveries and
-events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
+**Activity** draws one line for each standing agent over **Last hour**,
+**Today** (since midnight) or **7 days**: where it worked and where it waited
+on you, with a thin strip under the line while swarms or reviews it started
+were running. A row opens to what the agent ran in that time, under
+**Swarms** (each opens to its members while it runs), **Reviews**,
+**Browser** (the signed-in browsers it held) and **Runs** (commands run for
+it with your sign-ins), failed ones in the attention colour; closed, the row
+counts them. Point at any mark to read what it is and when. With more than
+one machine the agents stand under their machines; and
 **Usage** shows the accounts each CLI is signed in to on the profile's
 machines. Check the profile and machine above the accounts before signing
 in. To see a different profile, choose **Switch profile…**, then **Open Usage**
@@ -671,9 +678,9 @@ ends; if the same trouble begins again, it is a new alert.
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Interface Core's push stream is connected or no
-workspace window can be seen. Team, Activity
+workspace window can be seen. Team
 and the answer and document lists are read again three seconds after
-each read, and Skills and Policies after 30; Usage reads its accounts every
+each read, Activity after ten, and Skills and Policies after 30; Usage reads its accounts every
 10 seconds while shown, and at once when Agent Interface Core reports a change; an
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20

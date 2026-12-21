@@ -627,7 +627,7 @@ pub fn review_symbol(running: bool) -> Div {
 }
 
 /// The still review mark in an agent's glance counts: a ring with a dot.
-fn review_mark(color: Rgba) -> Div {
+pub fn review_mark(color: Rgba) -> Div {
     let t = tokens();
     let size = t.size.glance_icon;
     div()
