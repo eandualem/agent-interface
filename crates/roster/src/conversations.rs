@@ -193,8 +193,12 @@ pub struct Changed {
     pub sheet: SheetAnchor,
 }
 
-/// The most a response may hold; the provider caps a page at 1 MiB.
+/// The most a write or upload response may hold.
 const LIMIT: usize = 1024 * 1024 + 64 * 1024;
+
+/// Core caps inline conversation page hydration at 32 MiB (`conversations.md`
+/// and `api.md`); allow 32 MiB plus JSON envelope overhead for page reads.
+const READ_LIMIT: usize = 32 * 1024 * 1024 + 64 * 1024;
 
 impl Kind {
     /// The path segment the API uses.
@@ -473,9 +477,11 @@ fn show_using(
     page: &Page,
 ) -> Result<Conversation, Error> {
     let path = show_path(kind, id, page).ok_or(Error::Unreadable)?;
-    let response = exchange(connection, &path, None)?;
+    let response = connection
+        .response(&path, None, READ_LIMIT)
+        .map_err(Error::Connection)?;
     match response.status {
-        200 => parse(&response.body),
+        200 => parse_within(&response.body, READ_LIMIT),
         404 => Err(missing(&response.body)),
         401 | 403 => Err(Error::Forbidden),
         _ => Err(Error::Unavailable),
@@ -580,7 +586,11 @@ fn post(
 }
 
 fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
-    if body.len() > LIMIT {
+    parse_within(body, LIMIT)
+}
+
+fn parse_within<T: serde::de::DeserializeOwned>(body: &[u8], limit: usize) -> Result<T, Error> {
+    if body.len() > limit {
         return Err(Error::Unreadable);
     }
     serde_json::from_slice(body).map_err(|_| Error::Unreadable)
@@ -889,6 +899,48 @@ mod tests {
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
         assert_eq!(client.show(&Page::Newest), Err(Error::UnknownArtifact));
         assert_eq!(client.show(&Page::Newest), Err(Error::Unavailable));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn show_accepts_large_valid_conversation_page_over_1_mib() {
+        let message_text = "a".repeat(60_000);
+        let entries: Vec<serde_json::Value> = (1..=25)
+            .map(|id| {
+                serde_json::json!({
+                    "id": id,
+                    "kind": "message",
+                    "created_at": "2026-11-10T12:10:00Z",
+                    "author": {"type": "owner", "agent_id": null, "name": "owner"},
+                    "text": message_text,
+                    "anchor": null
+                })
+            })
+            .collect();
+        let large_page = serde_json::json!({
+            "kind": "document",
+            "artifact_id": "doc-1",
+            "title": "Large",
+            "latest_revision_id": "1",
+            "responsible": {"agent_id": "a1", "name": "writer", "status": "active"},
+            "participants": [],
+            "total": 25,
+            "unread": 0,
+            "read_through": 25,
+            "entries": entries,
+            "older": null,
+            "newer": null
+        })
+        .to_string();
+        assert!(large_page.len() > LIMIT);
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(listener, vec![(200, large_page)]);
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let large = client
+            .show(&Page::Newest)
+            .expect("valid ~1.5 MiB conversation page should not fail LIMIT");
+        assert_eq!(large.entries.len(), 25);
         server.join().unwrap();
     }
 }
