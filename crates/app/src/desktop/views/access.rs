@@ -3207,6 +3207,7 @@ impl Pane {
                 // A list read begun before this shows the browser as it was,
                 // its hold too: that read is dropped for the one that follows.
                 self.browsers_changed += 1;
+                self.end_watch_of_a_hold_ended();
             }
             // Only a newer record is read, and the chosen agent's
             // at the same revision too, as its launch settings

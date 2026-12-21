@@ -81,6 +81,11 @@ pub(super) struct Browsing {
     /// Browsers, an edit to a draft, a change sent. Only the latest press
     /// is answered, and only while none of those came after it.
     pub watch_asked: u64,
+    /// The hold the Watch being read is of, `(browser_id, since)`. Once a
+    /// read or a pushed change shows that hold ended, the Watch is ended
+    /// too, for good: an older answer showing the hold again, as a change's
+    /// reply can, does not bring it back.
+    pub watching: Option<(String, String)>,
     /// The hold Take it back was pressed on, `(browser_id, since)`, while
     /// that is sent: the next hold can be shown before the reply.
     pub pending_take_back: Option<(String, String)>,
@@ -309,6 +314,7 @@ impl Pane {
     /// first. Never switches while a new-browser sheet is open so a partial
     /// browser list cannot clear the draft's detail.
     pub(super) fn keep_browser(&mut self) {
+        self.end_watch_of_a_hold_ended();
         let Some(model) = &self.model else { return };
         let items = &model.browsers.items;
         // Taken back once the hold taken back is no longer shown, even if
@@ -1093,6 +1099,22 @@ impl Pane {
         );
     }
 
+    /// End the Watch being read once the list, just read or pushed, no
+    /// longer shows the hold it is of.
+    pub(super) fn end_watch_of_a_hold_ended(&mut self) {
+        let Some(model) = &self.model else { return };
+        if let Some((id, since)) = &self.browsing.watching
+            && !model
+                .browsers
+                .items
+                .iter()
+                .any(|b| &b.id == id && b.holder.as_ref().is_some_and(|h| &h.since == since))
+        {
+            self.browsing.watching = None;
+            self.browsing.watch_asked += 1;
+        }
+    }
+
     /// End a Watch still being read, which then opens nothing: the person
     /// went on to something else, in Access or, told by the window, beside it.
     pub(in crate::desktop) fn end_watch(&mut self) {
@@ -1116,8 +1138,15 @@ impl Pane {
     /// hold says why beside Watch. Nothing is watched of another hold, or of
     /// a browser that is not this one on this machine.
     pub(super) fn watch_browser(&mut self, id: &str, since: &str, cx: &mut Context<Self>) {
-        let connection = self.connection.clone();
         let (id, since) = (id.to_owned(), since.to_owned());
+        // Not of a hold being taken back, or taken back and still listed:
+        // it is ended, whatever its endpoint still answers.
+        let hold = Some((id.clone(), since.clone()));
+        if self.browsing.pending_take_back == hold || self.browsing.taking_back == hold {
+            return;
+        }
+        let connection = self.connection.clone();
+        self.browsing.watching = hold;
         self.browsing.watch_asked += 1;
         let press = self.browsing.watch_asked;
         let asked = id.clone();
@@ -1132,6 +1161,7 @@ impl Pane {
                 if pane.browsing.watch_asked != press {
                     return;
                 }
+                pane.browsing.watching = None;
                 // The list as it stands, pushed changes included, no longer
                 // shows that hold, the owner's own or an agent's.
                 let listed =
