@@ -488,8 +488,12 @@ pub fn agent_status_text(status: &super::agent_status::Status) -> Div {
 
 /// An agent's state symbol: shape first, colour second.
 pub fn agent_symbol(state: AgentState) -> Div {
+    agent_symbol_in(state, tokens().size.agent_symbol)
+}
+
+/// [`agent_symbol`], `size` wide, such as beside a line smaller than a row.
+pub fn agent_symbol_in(state: AgentState, size: f32) -> Div {
     let (t, c) = (tokens(), colors());
-    let size = t.size.agent_symbol;
     let frame = div()
         .flex_shrink_0()
         .size(px(size))
@@ -499,6 +503,7 @@ pub fn agent_symbol(state: AgentState) -> Div {
         .justify_center();
     let mark = |glyph: &'static str, color: Rgba| {
         text(div().text_color(color), &t.text.key)
+            .text_size(px(t.text.key.size * size / t.size.agent_symbol))
             .font_weight(gpui::FontWeight::BOLD)
             .child(glyph)
     };
@@ -626,10 +631,10 @@ pub fn review_symbol(running: bool) -> Div {
     }
 }
 
-/// The still review mark in an agent's glance counts: a ring with a dot.
-pub fn review_mark(color: Rgba) -> Div {
+/// The still review mark, such as in an agent's glance counts: a ring with
+/// a dot, `size` wide.
+pub fn review_mark(color: Rgba, size: f32) -> Div {
     let t = tokens();
-    let size = t.size.glance_icon;
     div()
         .flex_shrink_0()
         .size(px(size))
@@ -726,7 +731,7 @@ pub fn glance_counts(
                 Tone::Attention => c.attention_text,
             };
             let mark = match glance {
-                Glance::Reviews => review_mark(color).into_any_element(),
+                Glance::Reviews => review_mark(color, size).into_any_element(),
                 Glance::Members => icon("users", size, color).into_any_element(),
                 Glance::Running => icon("agent-play", size, color).into_any_element(),
                 Glance::Queued => icon("clock", size, color).into_any_element(),

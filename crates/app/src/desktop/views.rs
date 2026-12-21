@@ -354,7 +354,7 @@ pub(super) struct ViewPane {
     team_menu: Option<SharedString>,
     team_menu_dismissed: Option<(SharedString, std::time::Instant)>,
     team_actions_in_flight: HashSet<String>,
-    /// The Activity view's span and open rows.
+    /// The Activity view's span and turned rows.
     activity: activity::State,
     /// The width the Activity view's clock row was last drawn at.
     axis: listing::Width,
@@ -1415,13 +1415,6 @@ impl ViewPane {
         pane._updates = Some(cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
                 let updated = this.update(cx, |pane, cx| {
-                    // "Today" starts at a new midnight: ask for that day.
-                    if pane.view.kind == ViewKind::Activity
-                        && pane.activity.day_rolled()
-                        && let Some(source) = &pane.source
-                    {
-                        source.set_request(pane.request());
-                    }
                     if let Some((request, update)) =
                         pane.source.as_ref().and_then(Source::take_update)
                     {
@@ -3092,7 +3085,9 @@ impl ViewPane {
                             .into_any_element()
                     }
                     Some(Data::Team(data)) => team::body(self, data, cx),
-                    Some(Data::Activity(data)) => activity::body(self, data, cx),
+                    Some(Data::Activity(data)) => {
+                        activity::body(self, data, window.scale_factor(), cx)
+                    }
                     Some(Data::Skills(data)) => skills::body(self, data, cx),
                     Some(Data::Agent(data)) => agent::body(self, data, cx),
                     Some(Data::Policies(data)) => policies::body(self, data, cx),

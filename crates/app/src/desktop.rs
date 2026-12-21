@@ -32,6 +32,7 @@ mod icons;
 mod join_requests;
 mod jump;
 mod menus;
+mod model_name;
 mod navigation_origin;
 mod onboarding;
 mod pane_cards;

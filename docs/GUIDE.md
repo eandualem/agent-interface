@@ -503,15 +503,18 @@ card**, **Start a new session** for a stopped agent, and **Restart** and
 **Stop** for a running one. Option-click (Alt-click on
 Linux) also opens a registered agent's card in a pane, with its status,
 background runs, connections, skills, next-start policies and usage;
-**Activity** draws one line for each standing agent over **Last hour**,
-**Today** (since midnight) or **7 days**: where it worked and where it waited
-on you, with a thin strip under the line while swarms or reviews it started
-were running. A row opens to what the agent ran in that time, under
-**Swarms** (each opens to its members while it runs), **Reviews**,
-**Browser** (the signed-in browsers it held) and **Runs** (commands run for
-it with your sign-ins), failed ones in the attention colour; closed, the row
-counts them. Point at any mark to read what it is and when. With more than
-one machine the agents stand under their machines; and
+**Activity** shows which agents worked over **Last hour**, **Today** or
+**7 days**, and when. Agents that need you come first, then those working,
+then the rest by who worked last; an agent that did nothing in that time is
+not listed, and one on another machine names it. **Today** starts with the
+first work after the last long break, not at midnight, and covers a day at
+most. Each agent's line shows where it worked and where it waited on you,
+with a thin strip under it while agents it started were working. A row that
+ran something counts it under the agent's name and opens to it: its swarms by
+name (a running one lists its agents, and older finished ones fold into one
+line), **Reviews**, **Browser** (the signed-in browsers it held) and **Runs**
+(commands run for it with your sign-ins), failed ones in the attention
+colour. Point at any bar to read when it was and how long it took; and
 **Usage** shows the accounts each CLI is signed in to on one of the
 profile's machines at a time. The machine shown is named beside **Usage** in
 the header; choose it to list the profile's machines, each with how many
