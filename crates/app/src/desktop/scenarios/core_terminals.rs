@@ -9,11 +9,12 @@
 
 use std::time::Instant;
 
+use agent_interface_model::{Attachment, Direction, Tab};
 use agent_interface_roster::profiles::terminal::Access;
 use agent_interface_test_support::TmuxServer;
 use gpui::{
     ClipboardItem, Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TestAppContext,
-    TouchPhase, point,
+    TouchPhase, VisualTestContext, WindowHandle, point,
 };
 use serde_json::{Value, json};
 
@@ -24,6 +25,7 @@ use super::{
     wait_for_terminal_ready, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
+    Browser,
     agent_status::AgentState,
     tests::{FakeCore, FakeReply},
 };
@@ -682,6 +684,109 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
     drop(dir);
 }
 
+/// Search for the running swarm `name` in the selected empty pane's chooser and
+/// press Enter (emits real NewPaneEvent::Swarm -> Browser::open_swarm_tab).
+fn choose_swarm(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, name: &str) {
+    let pane = window
+        .read_with(vcx, |browser, _| {
+            let model = browser.layout.as_ref().unwrap().model();
+            model.pane().unwrap().id.clone()
+        })
+        .expect("empty pane id");
+    // Wait for real roster poll to load the running swarm and mount the empty-pane chooser.
+    wait_until(vcx, window, |browser, _| {
+        browser
+            .active_agents()
+            .is_some_and(|agents| agents.swarms().iter().any(|s| s.name == name))
+            && browser.new_panes.contains_key(&pane)
+    });
+    let chooser = window
+        .read_with(vcx, |browser, _| browser.new_panes[&pane].0.clone())
+        .expect("empty pane chooser entity");
+    chooser.update_in(vcx, |chooser, window, cx| {
+        chooser.focus_search_for_test(window, cx);
+    });
+    vcx.refresh().expect("draw focused chooser");
+    vcx.simulate_input(name);
+    wait_until(vcx, window, |_, cx| chooser.read(cx).offers_swarm(name));
+    vcx.simulate_keystrokes("enter");
+    wait_for_save(window, vcx);
+}
+
+/// Serve the running `research` swarm, its agents and `worker` outside it.
+/// Those in `remote` are on another machine and stream `<name>_LIVE`.
+fn route_research_swarm(core: &FakeCore, remote: &[&str]) {
+    let fixture: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents fixture");
+    let agents = [
+        "builder",
+        "research-coordinator",
+        "research-coder",
+        "worker",
+    ]
+    .map(|name| {
+        let mut entry = fixture["items"][0].clone();
+        entry["name"] = json!(name);
+        entry["session"] = json!(name);
+        entry["state"] = json!("busy");
+        entry["machine"]["id"] = if remote.contains(&name) {
+            core.enable_remote_terminal(name, "watch", 80, 24, format!("{name}_LIVE").into());
+            json!("other-machine")
+        } else {
+            json!(core.connection().identity().installation_id)
+        };
+        entry
+    });
+    core.route(
+        "GET",
+        "/api/agents",
+        FakeReply::ok(json!({ "items": agents })),
+    );
+    core.route("GET", "/api/swarms", FakeReply::raw(200, SWARMS_FIXTURE));
+}
+
+fn saved_research_tabs(dir: &std::path::Path) -> Vec<Tab> {
+    let mut tabs = reload_layout(dir).workspace().unwrap().tabs.clone();
+    tabs.retain(|tab| tab.name == "research");
+    tabs
+}
+
+fn local_attachment(session: &str, socket: &std::path::Path) -> Attachment {
+    Attachment {
+        remote_profile: None,
+        session: session.into(),
+        source_socket: Some(socket.to_str().unwrap().into()),
+    }
+}
+
+fn remote_attachment(session: &str, core: &FakeCore) -> Attachment {
+    Attachment {
+        remote_profile: Some(core.profile_id().into()),
+        session: session.into(),
+        source_socket: None,
+    }
+}
+
+/// Wait until each of the swarm's panes in `tab` shows its own agent's output,
+/// all of them at the same time.
+fn wait_for_swarm_output(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, tab: &Tab) {
+    let panes: Vec<(String, String)> = tab
+        .tree
+        .leaves()
+        .into_iter()
+        .map(|leaf| (leaf.id.clone(), &leaf.attachment.as_ref().unwrap().session))
+        .filter(|(_, session)| *session != "worker")
+        .map(|(pane, session)| (pane, format!("{session}_LIVE")))
+        .collect();
+    assert_eq!(panes.len(), 3);
+    for (pane, text) in &panes {
+        wait_for_terminal_text(window, vcx, pane, text);
+    }
+    for (pane, text) in &panes {
+        let shown = terminal_screen_text(window, vcx, pane);
+        assert!(shown.contains(text), "{text} is gone from {shown:?}");
+    }
+}
+
 /// Scenario 9:
 /// Choose a running swarm from the empty-pane chooser (`NewPaneEvent::Swarm`) ->
 /// Browser tiles initiator and members on real tmux in a saved tab (persisted to
@@ -731,44 +836,7 @@ fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &m
 
     let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
-    // Wait for real roster poll to load the running swarm and mount the empty-pane chooser.
-    let empty_pane_id = window
-        .read_with(&vcx, |browser, _| {
-            browser
-                .layout
-                .as_ref()
-                .unwrap()
-                .model()
-                .pane()
-                .unwrap()
-                .id
-                .clone()
-        })
-        .expect("empty pane id");
-    wait_until(&mut vcx, window, |browser, _| {
-        browser
-            .active_agents()
-            .is_some_and(|agents| agents.swarms().iter().any(|s| s.name == swarm_name))
-            && browser.new_panes.contains_key(&empty_pane_id)
-    });
-
-    // Search for the running swarm in the empty-pane chooser and press Enter
-    // (emits real NewPaneEvent::Swarm -> Browser::open_swarm_tab).
-    let chooser = window
-        .read_with(&vcx, |browser, _| {
-            browser.new_panes[&empty_pane_id].0.clone()
-        })
-        .expect("empty pane chooser entity");
-    chooser.update_in(&mut vcx, |pane, window, cx| {
-        pane.focus_search_for_test(window, cx);
-    });
-    vcx.refresh().expect("draw focused chooser");
-    vcx.simulate_input(&swarm_name);
-    wait_until(&mut vcx, window, |_, cx| {
-        chooser.read(cx).offers_swarm(&swarm_name)
-    });
-    vcx.simulate_keystrokes("enter");
-    wait_for_save(window, &mut vcx);
+    choose_swarm(window, &mut vcx, &swarm_name);
 
     // Verify saved tab persisted to layouts.db with initiator + all members tiled.
     let saved = reload_layout(dir.path());
@@ -848,6 +916,162 @@ fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &m
     drop(core);
     drop(tmux);
     drop(dir);
+}
+
+/// A swarm whose members run on another machine opens each pane through its own
+/// agent's machine, and its tab closes when the swarm finishes. A tab of that
+/// name showing the same session names on an unrelated tmux server stays.
+#[gpui::test]
+fn swarm_on_another_machine_streams_every_pane_then_auto_closes(cx: &mut TestAppContext) {
+    let tmux = TmuxServer::start().expect("start tmux server for initiator");
+    start_tmux_session(&tmux, "builder", "builder_LIVE");
+    let tmux_socket = tmux.socket().expect("tmux socket");
+    let core = FakeCore::start_with_tmux("bt-swarm-far", Some(tmux_socket.clone()));
+    route_default_core(&core);
+    route_research_swarm(&core, &["research-coordinator", "research-coder"]);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    choose_swarm(window, &mut vcx, "research");
+
+    let tabs = saved_research_tabs(dir.path());
+    assert_eq!(tabs.len(), 1);
+    let attachments: Vec<Attachment> = tabs[0]
+        .tree
+        .leaves()
+        .into_iter()
+        .map(|leaf| leaf.attachment.clone().unwrap())
+        .collect();
+    assert_eq!(
+        attachments,
+        [
+            local_attachment("builder", &tmux_socket),
+            remote_attachment("research-coordinator", &core),
+            remote_attachment("research-coder", &core),
+        ],
+        "each pane opens through its own agent's machine"
+    );
+    wait_for_swarm_output(window, &mut vcx, &tabs[0]);
+
+    // Added only now, so the click above could not have shown it instead.
+    let unrelated = dir.path().join("unrelated.sock");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            assert!(proposed.add_group_tab(
+                "research".into(),
+                local_attachment("builder", &unrelated),
+                vec![
+                    local_attachment("research-coordinator", &unrelated),
+                    local_attachment("research-coder", &unrelated),
+                ],
+                "/".into(),
+            ));
+            browser.save_edit((base, proposed), window, cx);
+        })
+        .expect("add the unrelated tab");
+    wait_for_save(window, &mut vcx);
+    let mut tabs = saved_research_tabs(dir.path());
+    assert_eq!(tabs.len(), 2);
+
+    core.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+    let finished = tabs.remove(0).id;
+    wait_until(&mut vcx, window, |browser, _| {
+        let model = browser.layout.as_ref().unwrap().model();
+        let mut tabs = model.workspace().unwrap().tabs.iter();
+        !browser.saving && tabs.all(|tab| tab.id != finished)
+    });
+    assert_eq!(saved_research_tabs(dir.path()), tabs);
+
+    close_browser(window, &mut vcx);
+}
+
+/// Clicking a swarm whose saved tab holds its remote agents as local sessions
+/// repairs those panes in place, and leaves a pane the person added alone.
+#[gpui::test]
+fn choosing_a_swarm_repairs_its_saved_tabs_local_panes(cx: &mut TestAppContext) {
+    let core = FakeCore::start("bt-swarm-repair");
+    route_default_core(&core);
+    route_research_swarm(
+        &core,
+        &[
+            "builder",
+            "research-coordinator",
+            "research-coder",
+            "worker",
+        ],
+    );
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let connection = core.connection();
+    let local = |session: &str| local_attachment(session, connection.tmux_socket());
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            assert!(proposed.add_group_tab(
+                "research".into(),
+                local("builder"),
+                vec![
+                    local("research-coordinator"),
+                    // As saved with no server named: the workspace's own.
+                    Attachment {
+                        source_socket: None,
+                        ..local("research-coder")
+                    },
+                ],
+                "/".into(),
+            ));
+            assert!(proposed.split(Direction::Below, "/".into(), true));
+            assert!(proposed.attach(Some(local("worker"))));
+            let tab = proposed.tab().unwrap().id.clone();
+            assert!(proposed.set_tab_pinned(&tab, true));
+            browser.save_edit((base, proposed), window, cx);
+        })
+        .expect("save the wrong tab");
+    wait_for_save(window, &mut vcx);
+    let before = saved_research_tabs(dir.path()).remove(0);
+    let focus = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |browser, _| {
+                let space = browser.layout.as_ref().unwrap().model().workspace();
+                let mut tabs = space.unwrap().tabs.iter();
+                let tab = tabs.find(|tab| tab.id == before.id).unwrap();
+                tab.focus.clone()
+            })
+            .unwrap()
+    };
+    let focused = focus(&vcx);
+
+    choose_swarm(window, &mut vcx, "research");
+
+    let tabs = saved_research_tabs(dir.path());
+    assert_eq!(tabs.len(), 1);
+    assert_eq!((&tabs[0].id, tabs[0].pinned), (&before.id, true));
+    let panes = |tab: &Tab| -> Vec<(String, Attachment)> {
+        tab.tree
+            .leaves()
+            .into_iter()
+            .map(|leaf| (leaf.id.clone(), leaf.attachment.clone().unwrap()))
+            .collect()
+    };
+    let mut expected = panes(&before);
+    for (_, attachment) in &mut expected {
+        if attachment.session != "worker" {
+            *attachment = remote_attachment(&attachment.session, &core);
+        }
+    }
+    assert_eq!(
+        panes(&tabs[0]),
+        expected,
+        "the swarm's panes are repaired in place and the added one is kept"
+    );
+    assert_eq!(focus(&vcx), focused);
+    window
+        .read_with(&vcx, |browser, _| {
+            let model = browser.layout.as_ref().unwrap().model();
+            assert_eq!(model.tab().unwrap().id, before.id);
+        })
+        .unwrap();
+    wait_for_swarm_output(window, &mut vcx, &tabs[0]);
+
+    close_browser(window, &mut vcx);
 }
 
 /// A local agent's sidebar row opens its session in a new tab named after it
