@@ -6170,6 +6170,63 @@ fn a_watch_opens_nothing_of_a_hold_taken_back_or_seen_ended(cx: &mut gpui::TestA
     h.finish();
 }
 
+/// A take-back that Core refused leaves the hold as it was, still listed:
+/// it can be watched again.
+#[gpui::test]
+fn a_hold_whose_take_back_was_refused_can_be_watched_again(cx: &mut gpui::TestAppContext) {
+    let core = FakeCore::start("browser-watch-refused-take-back");
+    let machine = core.connection().identity().installation_id.clone();
+    let mut here: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    let watched = Rc::new(Cell::new(0));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |_, _, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, _: &crate::desktop::views::WatchBrowser, _| sink.set(sink.get() + 1),
+            )
+            .detach();
+        })
+        .unwrap();
+    h.settle();
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::refused(409, "machine_unreachable", "Machine offline."),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.take_back("instagram", &since, cx)
+        })
+        .unwrap();
+    h.settle();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let holder = pane.model.as_ref().unwrap().browsers.items[0]
+                .holder
+                .as_ref();
+            assert_eq!(holder.map(|holder| &holder.since), Some(&since));
+            pane.watch_browser("instagram", &since, cx);
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(watched.get(), 1);
+    h.finish();
+}
+
 #[test]
 fn a_watch_that_could_not_be_read_says_so_over_an_older_detail_without_an_endpoint() {
     use browsers::{NOTHING_TO_WATCH, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};

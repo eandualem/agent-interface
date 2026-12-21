@@ -2139,6 +2139,13 @@ impl Pane {
                 let deleted_id = (key == "access-browser-delete")
                     .then(|| pane.browsing.pending_browser_delete.take())
                     .flatten();
+                // A take-back that was refused, or whose reply was lost, is
+                // sent no longer: the list says whether its hold still
+                // stands, and that hold can be watched again.
+                if key == "access-browser-take-back" && !matches!(result, Ok(Applied::Released(..)))
+                {
+                    pane.browsing.pending_take_back = None;
+                }
                 // Done or Cancel ended its request, as Core confirmed, even
                 // if the next read of the requests fails.
                 if matches!(result, Ok(Applied::Browser(_) | Applied::Settled))
