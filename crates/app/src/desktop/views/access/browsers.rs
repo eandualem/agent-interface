@@ -824,7 +824,7 @@ impl Pane {
         if let Some(model) = self.model.as_mut() {
             model.remove_browser(id);
         }
-        self.sites_forgotten += 1;
+        self.browsers_changed += 1;
         self.browsing.deleting.remove(id);
         self.browsing.user_add_error.remove(id);
         self.browsing.giver_add_error.remove(id);
@@ -1091,6 +1091,24 @@ impl Pane {
             Change::Browser(BrowserChange::TakeBack(id.to_owned())),
             cx,
         );
+    }
+
+    /// End a Watch still being read, which then opens nothing: the person
+    /// went on to something else, in Access or, told by the window, beside it.
+    pub(in crate::desktop) fn end_watch(&mut self) {
+        self.browsing.watch_asked += 1;
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn watch_for_test(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let held = self.model.as_ref().and_then(|model| {
+            let browser = model.browsers.items.iter().find(|b| b.id == id)?;
+            Some(browser.holder.as_ref()?.since.clone())
+        });
+        if let Some(since) = &held {
+            self.watch_browser(id, since, cx);
+        }
+        held.is_some()
     }
 
     /// Watch the browser `id`, held since `since`. Its endpoint is read at
