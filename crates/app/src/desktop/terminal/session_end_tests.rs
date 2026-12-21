@@ -1,0 +1,261 @@
+//! What a pane does when its client is detached, tmux is slow to answer, or
+//! its session is gone.
+
+use super::*;
+use crate::desktop::tests::{FakeCore, FakeReply, allow_external_wakes};
+use agent_interface_model::Attachment;
+use agent_interface_test_support::{TmuxServer, short_temp_dir};
+use gpui::TestAppContext;
+use std::{
+    cell::Cell,
+    os::unix::net::{UnixListener, UnixStream},
+    path::Path,
+    rc::Rc,
+    time::Duration,
+};
+
+const RUN_VIEW: &str = "run-0123456789abcdef0123456789abcdef";
+const SIGN_IN: &str = "sign-in-fixture";
+const WAITING: &str = "Waiting for this session. Reconnecting automatically.";
+/// The reconnect task's tick.
+const TICK: Duration = Duration::from_secs(2);
+/// Waits for work already under way: no retry can come due.
+const NO_TICK: Duration = Duration::ZERO;
+
+struct Pane {
+    core: FakeCore,
+    terminal: Entity<LiveTerminal>,
+    /// How often it said its sign-in ended.
+    ended: Rc<Cell<usize>>,
+}
+
+/// A pane of the bound profile whose tmux server listens at `socket`.
+fn open(session: &str, socket: &Path, cx: &mut TestAppContext) -> Pane {
+    let core = FakeCore::start_with_tmux("session-end", Some(socket.to_owned()));
+    // Routed, so that every attempt to attach is recorded.
+    core.route("GET", "/api/profile", FakeReply::ok(core.identity_json()));
+    show(core, session, None, cx)
+}
+
+fn show(
+    core: FakeCore,
+    session: &str,
+    remote_profile: Option<String>,
+    cx: &mut TestAppContext,
+) -> Pane {
+    allow_external_wakes(cx);
+    let target = Target {
+        connection: Some(core.connection()),
+        leaf: Leaf {
+            id: "123456abcdef".into(),
+            cwd: None,
+            empty: false,
+            view: None,
+            attachment: Some(Attachment {
+                remote_profile,
+                session: session.into(),
+                source_socket: None,
+            }),
+        },
+        directory: None,
+        source: Err("bound to a profile".into()),
+    };
+    let terminal = cx.new(|cx| LiveTerminal::new(target, None, None, cx));
+    let ended = Rc::new(Cell::new(0));
+    let counted = ended.clone();
+    cx.update(|cx| {
+        cx.subscribe(&terminal, move |_, _: &SignInEnded, _| {
+            counted.set(counted.get() + 1);
+        })
+        .detach();
+    });
+    Pane {
+        core,
+        terminal,
+        ended,
+    }
+}
+
+fn attached(terminal: &LiveTerminal, cx: &gpui::App) -> bool {
+    terminal.view.is_some()
+        && !terminal.connecting
+        && terminal.error.is_none()
+        && !terminal.client_gone(cx)
+}
+
+/// Attached through another view than `first`.
+fn attached_again(first: Option<gpui::EntityId>) -> impl Fn(&LiveTerminal, &gpui::App) -> bool {
+    move |terminal, cx| {
+        attached(terminal, cx) && terminal.view.as_ref().map(|view| view.entity_id()) != first
+    }
+}
+
+impl Pane {
+    /// The message under its last output.
+    fn says(&self, cx: &TestAppContext) -> Option<String> {
+        self.terminal.read_with(cx, |terminal, cx| {
+            drawn(
+                &terminal.restarts,
+                terminal.error.as_deref(),
+                terminal.error_is_end,
+                terminal.view.is_some() && !terminal.client_gone(cx),
+                None,
+                true,
+                terminal.error.as_deref() == Some(SIGN_IN_ENDED),
+            )
+            .ended
+            .map(|ended| ended.message)
+        })
+    }
+
+    fn view(&self, cx: &TestAppContext) -> Option<gpui::EntityId> {
+        self.terminal.read_with(cx, |terminal, _| {
+            terminal.view.as_ref().map(|view| view.entity_id())
+        })
+    }
+
+    /// Wait until `check` holds, moving the app's clock by `tick` each turn.
+    #[track_caller]
+    fn wait(
+        &self,
+        what: &str,
+        tick: Duration,
+        cx: &mut TestAppContext,
+        check: impl Fn(&LiveTerminal, &gpui::App) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if self.terminal.read_with(cx, &check) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no {what}; the pane says {:?}, with error {:?}",
+                self.says(cx),
+                self.terminal.read_with(cx, |pane, _| pane.error.clone())
+            );
+            if !tick.is_zero() {
+                cx.executor().advance_clock(tick);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// It ends once and is not tried again.
+    #[track_caller]
+    fn ends(&self, session: &str, tick: Duration, cx: &mut TestAppContext) {
+        if session == SIGN_IN {
+            // Its browser closes the pane, so nothing is retried after this.
+            self.wait("end of the sign-in", tick, cx, |_, _| self.ended.get() > 0);
+            assert_eq!(self.ended.get(), 1);
+            return;
+        }
+        self.wait("end of the run view", tick, cx, |terminal, _| {
+            terminal.error.as_deref() == Some(RUN_VIEW_ENDED)
+        });
+        let asked = self.core.requests().len();
+        for _ in 0..5 {
+            cx.executor().advance_clock(Duration::from_secs(60));
+            cx.run_until_parked();
+        }
+        assert_eq!(self.core.requests().len(), asked, "an ended view was tried");
+    }
+}
+
+fn session_on(server: &TmuxServer, session: &str) {
+    server
+        .run(&["new-session", "-d", "-s", session, "cat"])
+        .unwrap();
+}
+
+/// The client is detached, as by `tmux attach -d` elsewhere, and the session
+/// lives on.
+fn attaches_again_after_a_detach(session: &str, cx: &mut TestAppContext) {
+    let server = TmuxServer::start().unwrap();
+    session_on(&server, session);
+    let pane = open(session, &server.socket().unwrap(), cx);
+    pane.wait("first attach", NO_TICK, cx, attached);
+    let first = pane.view(cx);
+    server
+        .run(&["detach-client", "-s", &format!("={session}")])
+        .unwrap();
+    pane.wait("attach after the detach", TICK, cx, attached_again(first));
+    assert_eq!(pane.ended.get(), 0, "a live sign-in was said to have ended");
+}
+
+#[gpui::test]
+fn a_run_view_attaches_again_after_a_detach(cx: &mut TestAppContext) {
+    attaches_again_after_a_detach(RUN_VIEW, cx);
+}
+
+#[gpui::test]
+fn a_sign_in_attaches_again_after_a_detach(cx: &mut TestAppContext) {
+    attaches_again_after_a_detach(SIGN_IN, cx);
+}
+
+/// The first attempt gets no answer in time, and a later one does.
+fn attaches_once_tmux_answers(session: &str, cx: &mut TestAppContext) {
+    let server = TmuxServer::start().unwrap();
+    session_on(&server, session);
+    let dir = tempfile::tempdir_in(short_temp_dir()).unwrap();
+    let socket = dir.path().join("tmux.sock");
+    // It takes connections and never answers, as a stalled server does, and
+    // needs no process to be stopped.
+    let silent = UnixListener::bind(&socket).unwrap();
+    let pane = open(session, &socket, cx);
+    pane.wait("failed attempt", NO_TICK, cx, |terminal, _| {
+        !terminal.connecting && terminal.error.is_some()
+    });
+    assert_eq!(
+        (pane.says(cx).as_deref(), pane.ended.get()),
+        (Some(WAITING), 0)
+    );
+    // Replaced in one step: a socket that is missing or refuses means that no
+    // server is there.
+    let answering = dir.path().join("answering.sock");
+    std::os::unix::fs::symlink(server.socket().unwrap(), &answering).unwrap();
+    std::fs::rename(&answering, &socket).unwrap();
+    drop(silent);
+    pane.wait("attach once tmux answers", TICK, cx, attached);
+    assert_eq!(pane.ended.get(), 0);
+}
+
+#[gpui::test]
+fn a_run_view_attaches_once_a_slow_tmux_answers(cx: &mut TestAppContext) {
+    attaches_once_tmux_answers(RUN_VIEW, cx);
+}
+
+#[gpui::test]
+fn a_sign_in_attaches_once_a_slow_tmux_answers(cx: &mut TestAppContext) {
+    attaches_once_tmux_answers(SIGN_IN, cx);
+}
+
+#[gpui::test]
+fn a_session_that_is_gone_ends_its_pane(cx: &mut TestAppContext) {
+    for session in [RUN_VIEW, SIGN_IN] {
+        for whole_server in [false, true] {
+            let server = TmuxServer::start().unwrap();
+            session_on(&server, session);
+            let socket = server.socket().unwrap();
+            let pane = open(session, &socket, cx);
+            pane.wait("first attach", NO_TICK, cx, attached);
+            if whole_server {
+                server.run(&["kill-server"]).unwrap();
+            } else {
+                server
+                    .run(&["kill-session", "-t", &format!("={session}")])
+                    .unwrap();
+            }
+            // A server that was killed may still be exiting when it is asked.
+            pane.ends(session, if whole_server { TICK } else { NO_TICK }, cx);
+            // So does a saved pane opened afterwards.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while whole_server && UnixStream::connect(&socket).is_ok() {
+                assert!(Instant::now() < deadline, "the server did not exit");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            open(session, &socket, cx).ends(session, NO_TICK, cx);
+        }
+    }
+}

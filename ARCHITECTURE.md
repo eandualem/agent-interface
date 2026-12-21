@@ -196,7 +196,10 @@ per tick): at once, then half as often after each failure, up to every 30
 seconds while shown and every two minutes while hidden. Showing the pane, or a
 change in its agent or restart state, resets the backoff. Retries never create
 a session, and ended run views or non-transient remote refusals do not arm the
-reconnect task. On reader EOF (`Shared::close`) or worker termination, the
+reconnect task. A local run view or sign-in has ended only when tmux says that
+its session is gone: its server lists its sessions without it, or nothing
+listens at its socket. It is asked as soon as the client is lost, and any other
+loss, such as a detached client or a query that timed out, is retried. On reader EOF (`Shared::close`) or worker termination, the
 backend emits an unconditional wake after releasing its lock so hidden views
 drain any waiting pre-hide update slot, receive their final frame, and emit
 `Disconnected` once without waiting for a draw or timer. Showing a hidden local pane sets aside any stale pre-hide update slot and
