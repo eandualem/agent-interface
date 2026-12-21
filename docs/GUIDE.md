@@ -221,9 +221,13 @@ by an edge or corner to size it; it stays where you put it until you quit.
 
 **Notes** opens the notes pad, in any workspace, with or without a profile.
 Notes are kept on this computer as you type, beside the settings, and the
-newest edited comes first. Search the list, start a note with **+** (or, when
-no note matches, press Enter in the search to start one named as you typed),
-and delete one with the bin; **Undo** brings it back for a few seconds. The panel button beside
+newest edited comes first. The list shows each note's name. Search the list,
+start a note with **New note** (or, when no note matches, press Enter in the
+search to start one named as you typed), and delete one with the bin beside
+its name, which shows on the open note and on any other under the pointer;
+**Undo** brings it back for a few seconds. A long note scrolls under its name,
+which stays in place: a line under the name and a fade mark text above, a fade
+at the foot marks text below, and a thumb at the edge shows where you are. The panel button beside
 **Notes** hides the list, leaving the open note's name as a chip to drag. To
 send a note to an agent, drag it from the list (or the chip) onto the agent in
 the Agents section: it goes through Agent Interface Core as a message from the app,

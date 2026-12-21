@@ -12,7 +12,6 @@ use std::{
 };
 
 use agent_interface_roster::feedback::Outcome;
-use chrono::{Datelike, Local, TimeZone};
 use gpui::{
     App, Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task, WeakEntity,
     Window, div, prelude::*, px,
@@ -154,27 +153,6 @@ impl Note {
                 .unwrap_or("New note")
                 .to_owned(),
             title => title.to_owned(),
-        }
-    }
-
-    /// What the list shows under its name: the text after what names it.
-    fn preview(&self) -> String {
-        let untitled = self.title.trim().is_empty();
-        let rest = if untitled {
-            self.body
-                .trim()
-                .lines()
-                .skip(1)
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            self.body.clone()
-        };
-        let rest = rest.split_whitespace().collect::<Vec<_>>().join(" ");
-        match (rest.is_empty(), untitled) {
-            (false, _) => rest,
-            (true, true) => "no name yet".into(),
-            (true, false) => "No text yet".into(),
         }
     }
 
@@ -943,31 +921,6 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// When a note was edited, as the list says it: "now", "12m", "2h",
-/// "yesterday", "Mon" or "7 Dec".
-fn when(edited: i64, now: i64) -> String {
-    let age = (now - edited).max(0);
-    if age < 60 {
-        return "now".into();
-    }
-    if age < 3_600 {
-        return format!("{}m", age / 60);
-    }
-    let (Some(then), Some(today)) = (
-        Local.timestamp_opt(edited, 0).single(),
-        Local.timestamp_opt(now, 0).single(),
-    ) else {
-        return String::new();
-    };
-    let days = today.date_naive().num_days_from_ce() - then.date_naive().num_days_from_ce();
-    match days {
-        0 => format!("{}h", age / 3_600),
-        1 => "yesterday".into(),
-        2..=6 => then.format("%a").to_string(),
-        _ => then.format("%-d %b").to_string(),
-    }
-}
-
 /// A note being dragged onto an agent, or into an input to paste it.
 #[derive(Clone)]
 pub(super) struct NoteDrag {
@@ -1177,6 +1130,8 @@ impl NotesPad {
             }),
             // Another window's pad changed a note.
             cx.observe_global_in::<Changed>(window, |pad, window, cx| pad.follow(window, cx)),
+            // The pad draws where the body is scrolled to.
+            cx.observe(&body, |_, _, cx| cx.notify()),
         ];
         let mut pad = Self {
             browser,
@@ -1482,22 +1437,22 @@ impl NotesPad {
         self.focus_body(window, cx);
     }
 
-    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else {
-            return;
-        };
+    /// Delete the note `id` names; the open one gives way to its neighbour.
+    fn delete(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some((at, note)) = book().remove(id) else {
             return;
         };
         changed(Some(cx.entity_id()), cx);
-        let next = {
-            let shown = self.shown();
-            shown
-                .get(at.min(shown.len().saturating_sub(1)))
-                .map(|note| note.id)
-        };
-        self.selected = None;
-        self.select(next, window, cx);
+        if self.selected == Some(id) {
+            let next = {
+                let shown = self.shown();
+                shown
+                    .get(at.min(shown.len().saturating_sub(1)))
+                    .map(|note| note.id)
+            };
+            self.selected = None;
+            self.select(next, window, cx);
+        }
         let undo = (!note.is_empty()).then_some((at, note));
         self.say("Note deleted".into(), false, undo, cx);
     }
@@ -1623,7 +1578,6 @@ impl Render for NotesPad {
         let (t, c) = (tokens(), colors());
         let shown = self.shown();
         let open = self.selected.and_then(note);
-        let now = now();
         let chip = open.as_ref().filter(|_| !self.list).map(|note| {
             let name = note.name();
             ui::text(
@@ -1715,8 +1669,8 @@ impl Render for NotesPad {
             )
         })
         .child(
-            ui::icon_button("notes-new", "plus")
-                .tooltip(tip("New note"))
+            ui::icon_label_button("notes-new", "plus", "New note", ui::Button::Quiet)
+                .mx(px(t.space.s4))
                 .on_click(cx.listener(|pad, _, window, cx| pad.add("", window, cx))),
         )
         .child(
@@ -1769,18 +1723,28 @@ impl Render for NotesPad {
             let id = note.id;
             let selected = Some(id) == self.selected;
             let name = note.name();
-            let (under, under_ink) = match &note.sent {
-                Some(agent) => (format!("sent to {agent}"), c.accent_text),
-                None => (note.preview(), c.muted),
-            };
+            let group = SharedString::from(format!("note-row-{id}"));
+            // Beside the name: there on the open note, under the pointer on
+            // the others.
+            let delete =
+                ui::icon_button(SharedString::from(format!("note-delete-{id}")), "trash-2")
+                    .tooltip(tip("Delete this note"))
+                    .when(!selected, |el| {
+                        el.invisible()
+                            .group_hover(group.clone(), |style| style.visible())
+                    })
+                    .on_click(cx.listener(move |pad, _, window, cx| {
+                        cx.stop_propagation();
+                        pad.delete(id, window, cx);
+                    }));
             div()
                 .id(SharedString::from(format!("note-{id}")))
+                .group(group)
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
-                .gap(px(t.space.s2))
-                .px(px(t.space.s10))
-                .py(px(t.space.s8))
+                .pl(px(t.space.s10))
+                .pr(px(t.space.s4))
                 .rounded(px(t.radius.row))
                 .cursor_pointer()
                 .when(selected, |row| row.bg(c.selected))
@@ -1788,8 +1752,9 @@ impl Render for NotesPad {
                 .child(
                     div()
                         .flex()
-                        .items_baseline()
-                        .gap(px(t.space.s8))
+                        .items_center()
+                        .gap(px(t.space.s4))
+                        .min_h(px(t.size.icon_button + t.space.s4))
                         .child(
                             ui::text(
                                 div()
@@ -1798,31 +1763,30 @@ impl Render for NotesPad {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .text_color(if note.title.trim().is_empty() {
-                                        c.text_2
-                                    } else {
-                                        c.text
-                                    }),
-                                &t.text.row_selected,
+                                    .text_color(if selected { c.text } else { c.text_2 }),
+                                if selected {
+                                    &t.text.row_selected
+                                } else {
+                                    &t.text.row
+                                },
                             )
                             .child(name.clone()),
                         )
-                        .child(
-                            ui::text(div().flex_shrink_0().text_color(c.faint), &t.text.meta)
-                                .child(when(note.edited, now)),
-                        ),
+                        .child(delete),
                 )
-                .child(
+                // Whom it was sent to; nothing else stands under a name.
+                .children(note.sent.as_ref().map(|agent| {
                     ui::text(
                         div()
+                            .pb(px(t.space.s6))
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_color(under_ink),
+                            .text_color(c.accent_text),
                         &t.text.meta,
                     )
-                    .child(under),
-                )
+                    .child(format!("sent to {agent}"))
+                }))
                 .tooltip(tip("Drag onto an agent to send it, or into an input"))
                 .on_click(cx.listener(move |pad, _, window, cx| {
                     pad.select(Some(id), window, cx);
@@ -1948,88 +1912,112 @@ impl Render for NotesPad {
                     )
                 }))
         });
-        let editor = div()
-            .flex_1()
-            .min_w_0()
-            .relative()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .pt(px(t.space.s16))
-                    .px(px(t.space.s24))
-                    .pb(px(t.space.s8))
-                    .child(
-                        ui::text(
-                            div()
-                                .flex()
-                                .flex_shrink_0()
-                                .pr(px(t.size.icon_button + t.space.s8)),
-                            &t.text.page_title,
-                        )
-                        .child(views::peer_rows::hinted(
-                            &self.title,
-                            "Name this note",
-                            cx,
-                        )),
-                    )
-                    .child(
-                        ui::text(
-                            div()
-                                .relative()
-                                .mt(px(t.space.s10))
-                                .flex_1()
-                                .min_h_0()
-                                .flex()
-                                .flex_col()
-                                .child(self.body.clone())
-                                // Image files let go here go in where the caret is.
-                                .on_drop(cx.listener(
-                                    |pad, paths: &gpui::ExternalPaths, window, cx| {
-                                        let sources = paths
-                                            .paths()
-                                            .iter()
-                                            .take(IMAGES_AT_ONCE + 1)
-                                            .cloned()
-                                            .map(views::ImageSource::File)
-                                            .collect();
-                                        pad.add_images(sources, cx);
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                    },
-                                )),
-                            &t.text.doc_body,
-                        )
-                        .when(body_empty, |body| {
-                            body.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .text_color(c.muted)
-                                    .child("Write it down. It is kept as you type."),
-                            )
-                        }),
-                    )
-                    .children(strip),
-            )
-            .when(open.is_some(), |editor| {
-                editor.child(
+        // Where the open note's text is scrolled to: a rule under its name
+        // and a fade once text has gone above, a fade while more is below,
+        // and a thumb while it does not all fit.
+        let cues = self
+            .body
+            .read(cx)
+            .scrolled()
+            .filter(|(_, shown, all)| all > shown)
+            .map(|(at, shown, all)| {
+                let clear = gpui::Rgba { a: 0., ..c.surface };
+                let fade = |down: bool| {
+                    let (from, to) = if down {
+                        (c.surface, clear)
+                    } else {
+                        (clear, c.surface)
+                    };
                     div()
                         .absolute()
-                        .top(px(t.space.s12))
-                        .right(px(t.space.s10))
-                        .child(
-                            ui::icon_button("notes-delete", "trash-2")
-                                .tooltip(tip("Delete this note"))
-                                .on_click(cx.listener(|pad, _, window, cx| pad.delete(window, cx))),
-                        ),
+                        .left_0()
+                        .right(px(t.space.s8))
+                        .h(px(t.space.s28))
+                        .bg(gpui::linear_gradient(
+                            180.,
+                            gpui::linear_color_stop(from, 0.),
+                            gpui::linear_color_stop(to, 1.),
+                        ))
+                };
+                let above = (at > 1.).then(|| {
+                    [
+                        fade(true).top_0(),
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(t.size.hairline))
+                            .bg(c.line_strong),
+                    ]
+                });
+                let below = (at + shown < all - 1.).then(|| fade(false).bottom_0());
+                let thumb = div()
+                    .absolute()
+                    .right_0()
+                    .top(px(shown * at / all))
+                    .w(px(t.space.s2 + 1.))
+                    .h(px((shown * shown / all).max(t.space.s16)))
+                    .rounded_full()
+                    .bg(c.faint);
+                above.into_iter().flatten().chain(below).chain([thumb])
+            })
+            .into_iter()
+            .flatten();
+        let editor = div().flex_1().min_w_0().relative().flex().flex_col().child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .pt(px(t.space.s16))
+                .px(px(t.space.s24))
+                .pb(px(t.space.s8))
+                .child(
+                    ui::text(div().flex().flex_shrink_0(), &t.text.page_title)
+                        .child(views::peer_rows::hinted(&self.title, "Name this note", cx)),
                 )
-            });
+                .child(
+                    ui::text(
+                        div()
+                            .relative()
+                            .mt(px(t.space.s10))
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.body.clone())
+                            // Image files let go here go in where the caret is.
+                            .on_drop(cx.listener(
+                                |pad, paths: &gpui::ExternalPaths, window, cx| {
+                                    let sources = paths
+                                        .paths()
+                                        .iter()
+                                        .take(IMAGES_AT_ONCE + 1)
+                                        .cloned()
+                                        .map(views::ImageSource::File)
+                                        .collect();
+                                    pad.add_images(sources, cx);
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                },
+                            )),
+                        &t.text.doc_body,
+                    )
+                    .when(body_empty, |body| {
+                        body.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .text_color(c.muted)
+                                .child("Write it down. It is kept as you type."),
+                        )
+                    })
+                    .children(cues),
+                )
+                .children(strip),
+        );
         let (list, editor) = match list {
             Some(list) => (Some(list.child(hint)), editor),
             None => (None, editor.child(hint)),
@@ -2138,14 +2126,13 @@ mod tests {
     }
 
     #[test]
-    fn a_note_is_named_shown_and_sent_by_its_title_else_its_first_line() {
+    fn a_note_is_named_and_sent_by_its_title_else_its_first_line() {
         let titled = Note {
             title: " P3 follow-ups ".into(),
             body: "Ask leo.\n\nThe cheap ones together.\n".into(),
             ..Note::default()
         };
         assert_eq!(titled.name(), "P3 follow-ups");
-        assert_eq!(titled.preview(), "Ask leo. The cheap ones together.");
         assert_eq!(
             titled.message(),
             "Note: P3 follow-ups\n\nAsk leo.\n\nThe cheap ones together."
@@ -2155,24 +2142,8 @@ mod tests {
             ..Note::default()
         };
         assert_eq!(untitled.name(), "Ask alice about the release");
-        assert_eq!(untitled.preview(), "no name yet");
         assert_eq!(untitled.message(), "Ask alice about the release");
         assert!(untitled.matches("ALICE") && !untitled.matches("leo"));
-    }
-
-    #[test]
-    fn the_list_says_when_a_note_was_edited_in_the_fewest_words() {
-        let now = Local
-            .with_ymd_and_hms(2026, 12, 11, 15, 0, 0)
-            .single()
-            .unwrap()
-            .timestamp();
-        assert_eq!(when(now - 20, now), "now");
-        assert_eq!(when(now - 12 * 60, now), "12m");
-        assert_eq!(when(now - 2 * 3_600, now), "2h");
-        assert_eq!(when(now - 24 * 3_600, now), "yesterday");
-        assert_eq!(when(now - 3 * 86_400, now), "Tue");
-        assert_eq!(when(now - 9 * 86_400, now), "2 Dec");
     }
 
     #[test]
@@ -2417,7 +2388,10 @@ mod tests {
 
         // The other pad deletes it: this one opens the note left, with
         // that note's own text, so typing on goes into that note alone.
-        other.update_in(vcx, |pad, window, cx| pad.delete(window, cx));
+        other.update_in(vcx, |pad, window, cx| {
+            let open = pad.selected.unwrap();
+            pad.delete(open, window, cx);
+        });
         vcx.run_until_parked();
         mine.read_with(vcx, |pad, cx| {
             assert_eq!(pad.selected.and_then(note).unwrap().body, "Ship release");

@@ -159,7 +159,11 @@ extending an existing component to drawing a similar one in a view.
   (`reader::list_column`, `quick_list` or `notes_list` wide) beside the open
   item once the frame is `quick_split` wide, the first item open; narrower,
   list and reader take turns. Plans groups the agents by how they are, a card
-  a group and one row each, and opens an agent in its place. Interactions is three
+  a group and one row each, and opens an agent in its place. Notes lists its
+  notes by name alone, the bin beside the name (there on the open note, under
+  the pointer on the others); the open note's name stays put while its text
+  scrolls, with a rule and a fade under the name once text is above, a fade
+  at the foot while more is below, and a thumb at the edge. Interactions is three
   columns (below). Reviews opens one in place of its list (below). A link
   chosen in a quick view opens an answer in Responses, a plan item in Plans or a
   document or sheet in a pane; Decide always opens Decisions. A view switched
