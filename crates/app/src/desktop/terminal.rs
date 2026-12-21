@@ -1166,6 +1166,9 @@ impl LiveTerminal {
                                 cx,
                             )
                         });
+                        if let Some(lost) = &terminal.view {
+                            view.update(cx, |view, cx| view.keep_unsent(lost.read(cx)));
+                        }
                         if terminal.hold_size {
                             view.update(cx, |view, cx| view.hold_size(true, cx));
                         }

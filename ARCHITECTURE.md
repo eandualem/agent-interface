@@ -201,7 +201,8 @@ a session, and ended run views or non-transient remote refusals do not arm the
 reconnect task. A local run view or sign-in has ended only when tmux says that
 its session is gone: its server lists its sessions without it, or nothing
 listens at its socket. It is asked as soon as the client is lost, and any other
-loss, such as a detached client or a query that timed out, is retried. On reader EOF (`Shared::close`) or worker termination, the
+loss, such as a detached client or a query that timed out, is retried. On reader
+EOF (`Shared::close`) or worker termination, the
 backend emits an unconditional wake after releasing its lock so hidden views
 drain any waiting pre-hide update slot, receive their final frame, and emit
 `Disconnected` once without waiting for a draw or timer. Showing a hidden local pane sets aside any stale pre-hide update slot and
@@ -322,7 +323,8 @@ worker holds the one input the view is sending until then; the rest waits in
 the view's queue. If the stream ends first, or the repaint of a hidden view
 outlasts its timeout, that input and any after it in the same repaint are
 refused as not sent. Input whose write fails part way is said to have perhaps
-arrived in part. No input is carried over to a later connection.
+arrived in part. No input is carried over to a later connection, but the pane
+goes on saying either of these after it reconnects, until it is clicked.
 Each view admits at most 64 outstanding input operations (plus a reserved slot
 and 64 bytes for a mouse release) and 8 MiB of normal payload; one separately
 tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots

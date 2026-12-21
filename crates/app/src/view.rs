@@ -591,6 +591,16 @@ impl TerminalView {
         }
     }
 
+    /// Go on saying what the `lost` view this one replaces said of input that
+    /// was not sent, or only in part, until the terminal is clicked.
+    pub(crate) fn keep_unsent(&mut self, lost: &Self) {
+        let shown = [&lost.input_rejection, &lost.input_error];
+        self.input_rejection = [remote::SENT_IN_PART, remote::NOT_SENT]
+            .into_iter()
+            .find(|said| shown.iter().any(|shown| shown.as_deref() == Some(*said)))
+            .map(str::to_owned);
+    }
+
     /// Use another font or colours. A new font size changes the cell size, so
     /// the session's size is declared again on the next frame.
     pub(crate) fn set_appearance(&mut self, appearance: &Appearance, cx: &mut Context<Self>) {

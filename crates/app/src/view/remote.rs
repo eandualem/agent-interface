@@ -67,10 +67,7 @@ pub(crate) const ACCESS_ENDED: &str = "Remote terminal access ended";
 
 /// The error of input that never reached the connection.
 fn not_sent() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NotConnected,
-        "The terminal was not ready, so this input was not sent.",
-    )
+    io::Error::new(io::ErrorKind::NotConnected, NOT_SENT)
 }
 
 /// The error of input whose sending failed part way. It is never repeated.
@@ -78,7 +75,8 @@ fn sent_in_part() -> io::Error {
     io::Error::new(io::ErrorKind::NotConnected, SENT_IN_PART)
 }
 
-const SENT_IN_PART: &str =
+pub(super) const NOT_SENT: &str = "The terminal was not ready, so this input was not sent.";
+pub(super) const SENT_IN_PART: &str =
     "The connection was lost while sending. A part of this input may have arrived.";
 
 pub(crate) struct Remote {
