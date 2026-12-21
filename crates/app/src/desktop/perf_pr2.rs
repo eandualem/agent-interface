@@ -773,6 +773,7 @@ fn perf_r2_fleet_sidebar_and_status() {
                             .collect::<Vec<_>>()
                     };
                     assert_eq!(leaves.len(), panes);
+                    browser.retire_profile_panes();
                     let mut mounted = Vec::with_capacity(panes);
                     for leaf in leaves {
                         let (backend, layout, pane) = make_terminal_fixture();
@@ -887,14 +888,18 @@ fn perf_r2_fleet_sidebar_and_status() {
         draw_frame(&mut vcx_b, false);
         vcx_a.run_until_parked();
         vcx_b.run_until_parked();
-        assert!(
-            sum_paints(&views_a, &vcx_a) >= CLEAN_PANES,
-            "warm draw must paint mounted clean terminal panes in window A"
-        );
-        assert!(
-            sum_paints(&views_b, &vcx_b) >= CLEAN_PANES,
-            "warm draw must paint mounted clean terminal panes in window B"
-        );
+        for (i, (view, _)) in views_a.iter().enumerate() {
+            assert!(
+                view.read_with(&vcx_a, |v, _| v.paint_count()) > 0,
+                "warm draw must paint mounted clean terminal pane {i} in window A"
+            );
+        }
+        for (i, (view, _)) in views_b.iter().enumerate() {
+            assert!(
+                view.read_with(&vcx_b, |v, _| v.paint_count()) > 0,
+                "warm draw must paint mounted clean terminal pane {i} in window B"
+            );
+        }
 
         wait_quiet(&mut vcx_a, &mut vcx_b, |va, vb| {
             let a_ready = win_a
