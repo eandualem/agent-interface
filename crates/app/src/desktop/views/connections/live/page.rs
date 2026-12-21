@@ -625,27 +625,25 @@ impl Pane {
             // Their request, ended: told from this side, and a new request
             // is only ever sent from the form.
             (true, ended @ ("declined" | "withdrawn" | "expired")) => {
-                let (title, step, time) = match ended {
-                    "declined" if named => (
-                        format!("You declined {name}'s request"),
-                        "Declined by you",
-                        answered_at.clone(),
-                    ),
-                    "declined" => (
-                        "You declined their request".to_owned(),
-                        "Declined by you",
-                        answered_at.clone(),
-                    ),
-                    "withdrawn" => (
-                        format!("{name} withdrew the request"),
-                        "Withdrawn by them",
-                        answered_at.clone(),
-                    ),
-                    _ => (
-                        "Their request expired before you answered".to_owned(),
-                        "Expired",
-                        when(Some(&r.expires_at)),
-                    ),
+                let (title, step, time, line, refused) = if ended == "expired" {
+                    let e = expired_request(r, today);
+                    (
+                        e.title.to_owned(),
+                        e.step_title,
+                        e.step_time,
+                        e.step_line,
+                        e.refused,
+                    )
+                } else {
+                    let (title, step) = match ended {
+                        "declined" if named => (
+                            format!("You declined {name}'s request"),
+                            "Declined by you",
+                        ),
+                        "declined" => ("You declined their request".to_owned(), "Declined by you"),
+                        _ => (format!("{name} withdrew the request"), "Withdrawn by them"),
+                    };
+                    (title, step, answered_at.clone(), "", false)
                 };
                 (
                     heading(
@@ -668,8 +666,8 @@ impl Pane {
                             step: ui::Step::Dropped,
                             title: step.into(),
                             time,
-                            line: String::new(),
-                            refused: false,
+                            line: line.into(),
+                            refused,
                         },
                     ],
                     Some(self.live_button(
@@ -765,35 +763,35 @@ impl Pane {
                     move |pane, window, cx| pane.connect_again(&peer_id, window, cx),
                 )),
             ),
-            (_, "expired") => (
-                heading(
-                    "The request expired before they answered".into(),
-                    "Nothing was kept.",
-                ),
-                vec![
-                    sent,
-                    StepLine {
-                        step: ui::Step::Dropped,
-                        title: "Expired".into(),
-                        time: when(Some(&r.expires_at)),
-                        line: String::new(),
-                        refused: false,
-                    },
-                ],
-                Some(
-                    self.live_button(
-                        "request-send-again",
-                        "Send again",
-                        ui::Button::Secondary,
-                        cx,
-                        move |pane, window, cx| {
-                            pane.connect_again(&peer_id, window, cx);
-                            pane.submit_live_form(window, cx);
+            (_, "expired") => {
+                let ended = expired_request(r, today);
+                (
+                    heading(ended.title.to_owned(), ended.body),
+                    vec![
+                        sent,
+                        StepLine {
+                            step: ui::Step::Dropped,
+                            title: ended.step_title.into(),
+                            time: ended.step_time,
+                            line: ended.step_line.into(),
+                            refused: ended.refused,
                         },
-                    )
-                    .when(!can_send, |el| el.opacity(0.35)),
-                ),
-            ),
+                    ],
+                    Some(
+                        self.live_button(
+                            "request-send-again",
+                            "Send again",
+                            ui::Button::Secondary,
+                            cx,
+                            move |pane, window, cx| {
+                                pane.connect_again(&peer_id, window, cx);
+                                pane.submit_live_form(window, cx);
+                            },
+                        )
+                        .when(!can_send, |el| el.opacity(0.35)),
+                    ),
+                )
+            }
             (_, state) => (
                 heading(
                     format!("Request · {}", rules::sentence(&state.replace('_', " "))),
@@ -1350,6 +1348,85 @@ fn remove_question(row: &Row) -> Question {
     }
 }
 
+/// Copy for an `expired` request page, from `ended`.
+struct ExpiredRequest {
+    title: &'static str,
+    /// Outgoing page subtitle; incoming ended requests keep their shared subtitle.
+    body: &'static str,
+    step_title: &'static str,
+    step_time: String,
+    step_line: &'static str,
+    refused: bool,
+}
+
+fn expired_request(r: &api::Invitation, today: chrono::NaiveDate) -> ExpiredRequest {
+    use api::RequestEndReason as Reason;
+    let pick = |inc, out| {
+        if r.direction == Direction::Incoming {
+            inc
+        } else {
+            out
+        }
+    };
+    let (title, body, step_title, step_time, step_line, refused) =
+        match r.ended.as_ref().map(|e| (e.reason, e.code.as_deref())) {
+            None | Some((Reason::Lapsed, _)) => (
+                pick(
+                    "Their request expired before you answered",
+                    "The request expired before they answered",
+                ),
+                "Nothing was kept.",
+                "Expired",
+                rules::when(&r.expires_at, today).unwrap_or_default(),
+                "",
+                false,
+            ),
+            Some((Reason::Superseded, _)) => (
+                pick(
+                    "Their request was replaced by another",
+                    "The request was replaced by another",
+                ),
+                "Nothing was kept from this request.",
+                "Replaced",
+                String::new(),
+                "Another request between these profiles took its place.",
+                false,
+            ),
+            Some((Reason::Refused, Some("payload_too_large"))) => (
+                "The request was refused because it was too large",
+                "It couldn\u{2019}t be delivered. Nothing was kept.",
+                "Refused",
+                String::new(),
+                "The request was too large to deliver.",
+                true,
+            ),
+            Some((Reason::Refused, _)) => (
+                "The request was refused",
+                "It couldn\u{2019}t be delivered. Nothing was kept.",
+                "Refused",
+                String::new(),
+                "Delivery was permanently refused.",
+                true,
+            ),
+            Some((Reason::Unknown, _)) => (
+                pick("Their request ended", "The request ended"),
+                "Nothing was kept.",
+                "Ended",
+                String::new(),
+                "",
+                false,
+            ),
+        };
+    ExpiredRequest {
+        title,
+        body,
+        step_title,
+        step_time,
+        step_line,
+        refused,
+    }
+}
+
 /// How a connection ended, when that needs the person's attention: the
 /// callout's title and what it says.
 fn ending(peer: &api::Peer, name: &str) -> Option<(&'static str, String)> {
@@ -1545,5 +1622,40 @@ mod tests {
         let (title, line) = ending(&peer, "Northwind").unwrap();
         assert_eq!(title, "The disconnect didn\u{2019}t go through");
         assert!(!line.to_lowercase().contains("the relay"));
+    }
+
+    #[test]
+    fn expired_request_distinguishes_ended_reasons_from_peer_actions() {
+        let actions: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../../roster/src/profiles/peers/fixtures/peer-actions.json"
+        ))
+        .expect("peer-actions fixture");
+        let load = |key: &str| -> api::Invitation {
+            serde_json::from_value(actions[key].clone()).expect(key)
+        };
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let lapsed = load("requester_after_expiry");
+        let expires = rules::when(&lapsed.expires_at, today).expect("fixture expires_at");
+        let mut legacy = lapsed.clone();
+        legacy.ended = None;
+        let mut unknown = lapsed.clone();
+        unknown.ended = Some(api::RequestEnded {
+            reason: api::RequestEndReason::Unknown,
+            code: None,
+        });
+
+        for (request, step, refused, time) in [
+            (lapsed, "Expired", false, expires.as_str()),
+            (legacy, "Expired", false, expires.as_str()),
+            (load("requester_after_refusal"), "Refused", true, ""),
+            (load("requester_superseded"), "Replaced", false, ""),
+            (unknown, "Ended", false, ""),
+        ] {
+            let copy = expired_request(&request, today);
+            assert_eq!(
+                (copy.step_title, copy.refused, copy.step_time.as_str()),
+                (step, refused, time)
+            );
+        }
     }
 }
