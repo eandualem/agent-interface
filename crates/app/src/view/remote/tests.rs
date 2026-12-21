@@ -620,6 +620,10 @@ fn a_watched_terminal_refuses_input_at_once_during_a_repaint() {
         assert_eq!(sent, "");
     });
     let (remote, _woken) = open(&profile);
+    // A scroll before them keeps them waiting for nothing.
+    remote
+        .send_reserved_input(PANE, Input::Scroll(Scroll::Lines(-1)), None)
+        .unwrap();
     for input in [key("a"), Input::Paste("a".into())] {
         let refused = remote.send_reserved_input(PANE, input, None).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
