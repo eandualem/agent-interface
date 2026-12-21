@@ -314,12 +314,6 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
         }
     }
     let mut actions = div().flex().flex_wrap().items_center().gap(px(t.space.s8));
-    if item.conversation.supported {
-        actions = actions.child(
-            ui::interaction_primary_button("interaction-ask", "Ask about this message")
-                .on_click(cx.listener(|view, _, window, cx| view.ask(window, cx))),
-        );
-    }
     if peer.kind == "agent" && peer.id.is_some() {
         actions = actions.child(
             ui::interaction_action(
@@ -411,28 +405,6 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
             })),
         );
     }
-    // The word that opens the discussion sits beside the navigation it would cover.
-    let chat = match &view.conversation {
-        Some(conversation) => Some(conversation.update(cx, |c, cx| c.toggle_button(cx))),
-        None if item.conversation.supported => Some(
-            ui::conversation_toggle(
-                div()
-                    .id("interaction-discussion-open")
-                    .role(gpui::accesskit::Role::Button)
-                    .aria_label("Discuss this message")
-                    .aria_expanded(false)
-                    // As Chat itself: a click leaves the keys with the reader,
-                    // since this button is gone once the discussion opens.
-                    .on_click(cx.listener(|view, _, window, cx| view.ask(window, cx))),
-                false,
-                0,
-                ui::AgentState::Unknown,
-            )
-            .into_any_element(),
-        ),
-        None => None,
-    };
-    navigation = navigation.children(chat);
     // Side by side, the open message closes from its own column.
     if view.split() {
         navigation = navigation.child(

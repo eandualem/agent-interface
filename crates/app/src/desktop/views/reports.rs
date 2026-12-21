@@ -430,19 +430,13 @@ pub(super) fn step(pane: &mut ViewPane, page: &ReportPage, by: isize, cx: &mut C
 }
 
 /// A reader's frame: the header and toolbar across the top, then the record
-/// with its footer, and its conversation on the right. The word that opens
-/// and closes it sits at the toolbar's end, where it covers nothing.
+/// with its footer.
 pub(super) fn reader_frame(
     pane: &ViewPane,
     toolbar: gpui::Div,
     content: impl IntoElement,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let chat = pane
-        .conversation
-        .clone()
-        .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx)));
-    let toolbar = toolbar.children(chat);
     div()
         .size_full()
         .flex()
@@ -456,8 +450,7 @@ pub(super) fn reader_frame(
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(div().flex_1().min_w_0().flex().flex_col().child(content))
-                .children(pane.conversation.clone()),
+                .child(div().flex_1().min_w_0().flex().flex_col().child(content)),
         )
         .into_any_element()
 }
@@ -527,7 +520,7 @@ fn runtime(pane: &ViewPane, item: &ReportItem) -> Option<gpui::Div> {
     (!runtime.is_empty()).then(|| ui::badge(runtime.clone()))
 }
 
-/// An open answer, read-only, with its conversation beside it.
+/// An open answer, read-only.
 fn reader(
     pane: &ViewPane,
     page: &ReportPage,
@@ -632,9 +625,6 @@ fn reader(
     let mut hints = vec![("esc", "back")];
     if !pane.from_interactions {
         hints.push(("[ ]", "newer · older"));
-    }
-    if pane.conversation.is_some() {
-        hints.push(("C", "conversation"));
     }
     let content = div()
         .size_full()

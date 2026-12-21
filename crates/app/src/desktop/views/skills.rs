@@ -350,12 +350,6 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         Target::Skill(path) => Some(path.as_str()),
         Target::Policy(_) => None,
     });
-    let candidates: std::sync::Arc<[String]> = library
-        .agents
-        .iter()
-        .map(|agent| agent.name.clone())
-        .collect::<Vec<_>>()
-        .into();
     let mut rows = div();
     let mut shown = 0;
     let mut first = None;
@@ -375,13 +369,10 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
             };
             let target = Target::Skill(row.path().to_owned());
             first.get_or_insert_with(|| target.clone());
-            let captured = (
-                match row {
-                    Row::Store(skill) => Some((*skill).clone()),
-                    Row::Local(_) => None,
-                },
-                candidates.clone(),
-            );
+            let captured = match row {
+                Row::Store(skill) => Some((*skill).clone()),
+                Row::Local(_) => None,
+            };
             rows = rows.child(
                 super::reader::list_row(
                     SharedString::from(format!("skill-{at}-{index}")),
@@ -690,12 +681,6 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
     let header = ui::quick_header("Skills")
         .child("every skill an agent can load, by where it lives")
         .children(super::additions::button(pane, Kind::Skill, cx));
-    let candidates: std::sync::Arc<[String]> = library
-        .agents
-        .iter()
-        .map(|agent| agent.name.clone())
-        .collect::<Vec<_>>()
-        .into();
     let mut column = div();
     let mut shown = 0;
     for section in sections(pane, library) {
@@ -724,13 +709,10 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
                 };
                 let target = Target::Skill(row.path().to_owned());
                 // Capture the rendered catalog row, not a path lookup after a refresh.
-                let captured = (
-                    match row {
-                        Row::Store(skill) => Some((*skill).clone()),
-                        Row::Local(_) => None,
-                    },
-                    candidates.clone(),
-                );
+                let captured = match row {
+                    Row::Store(skill) => Some((*skill).clone()),
+                    Row::Local(_) => None,
+                };
                 card = card.child(
                     ui::group_row(
                         SharedString::from(format!("skill-{}-{at}-{index}", section.title)),

@@ -1829,9 +1829,9 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// Open the conversation with the agent whose author ID is `author_id`,
-    /// in Interactions, from Waiting on You: backing out of it comes back.
-    fn chat_with(&mut self, author_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open the messages of the agent whose author ID is `author_id`, in
+    /// Interactions, from a past decision: backing out of it comes back.
+    fn messages_with(&mut self, author_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.show_interactions(window, cx);
         if let Some(view) = self
             .interactions
@@ -2016,7 +2016,7 @@ impl ViewPane {
                 .into_iter()
                 .find(|source| source.path.as_ref() == path)
         {
-            self.open_policy(source.clone(), library.members.clone().into(), cx);
+            self.open_policy(source.clone(), cx);
             return;
         }
         if let Target::Policy(path) = &target
@@ -2027,25 +2027,20 @@ impl ViewPane {
                 .iter()
                 .find(|source| source.path.as_ref() == path)
         {
-            self.open_policy(source.clone(), [agent.name.clone()].into(), cx);
+            self.open_policy(source.clone(), cx);
             return;
         }
         self.open_with_skill(target, None, cx);
     }
 
-    fn open_policy(
-        &mut self,
-        source: views::Source,
-        candidates: std::sync::Arc<[String]>,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_policy(&mut self, source: views::Source, cx: &mut Context<Self>) {
         if self.editing_policy() {
             return;
         }
         let Some(connection) = &self.connection else {
             return;
         };
-        let bound = bound_snapshot::Open::capture_policy(connection, source, candidates);
+        let bound = bound_snapshot::Open::capture_policy(connection, source);
         let initial = bound
             .policy()
             .and_then(|source| source.text.clone())
@@ -2069,7 +2064,7 @@ impl ViewPane {
     fn open_with_skill(
         &mut self,
         target: Target,
-        captured: Option<(Option<views::Skill>, std::sync::Arc<[String]>)>,
+        captured: Option<Option<views::Skill>>,
         cx: &mut Context<Self>,
     ) {
         // Its shelf is listed beside it, whichever list opened it.
@@ -2082,35 +2077,23 @@ impl ViewPane {
             let Target::Skill(path) = &target else {
                 return None;
             };
-            let (record, team) = match &captured {
-                Some((record, team)) => (record.as_ref(), team.clone()),
+            let record = match &captured {
+                Some(record) => record.as_ref(),
                 None => match &self.data {
-                    Some(Data::Skills(library)) => (
-                        library.store.items.iter().find(|skill| &skill.path == path),
-                        library
-                            .agents
-                            .iter()
-                            .map(|agent| agent.name.clone())
-                            .collect::<Vec<_>>()
-                            .into(),
-                    ),
-                    // An agent's skill is offered to that agent.
-                    Some(Data::Agent(agent)) => (
-                        agent
-                            .skills
-                            .as_ref()
-                            .and_then(|loadout| loadout.as_ref().ok())
-                            .and_then(|loadout| {
-                                loadout.skills.iter().find(|skill| &skill.path == path)
-                            }),
-                        [agent.name.clone()].into(),
-                    ),
-                    _ => (None, std::sync::Arc::from([])),
+                    Some(Data::Skills(library)) => {
+                        library.store.items.iter().find(|skill| &skill.path == path)
+                    }
+                    Some(Data::Agent(agent)) => agent
+                        .skills
+                        .as_ref()
+                        .and_then(|loadout| loadout.as_ref().ok())
+                        .and_then(|loadout| {
+                            loadout.skills.iter().find(|skill| &skill.path == path)
+                        }),
+                    _ => None,
                 },
             };
-            Some(bound_snapshot::Open::capture_skill(
-                connection, record, &team,
-            ))
+            Some(bound_snapshot::Open::capture_skill(connection, record))
         });
         self.open = Some(Open {
             target,
@@ -2949,6 +2932,8 @@ impl ViewPane {
             .reports
             .open
             .as_ref()
+            // A conversation is about a document; an answer has none.
+            .filter(|item| matches!(item.content, views::ReportContent::Document(_)))
             .zip(self.connection.as_ref())
             .map(|(item, connection)| {
                 let key = format!(
@@ -2982,36 +2967,6 @@ impl ViewPane {
                     created
                 }
             });
-        // Bound skill/policy discussions retain the exact displayed artifact revision.
-        if self.conversation.is_none()
-            && let Some(bound) = self
-                .open
-                .as_ref()
-                .filter(|open| open.policy_mode.is_none())
-                .and_then(|open| open.bound.as_ref())
-            && let Some(snapshot) = &bound.snapshot
-        {
-            let key = bound_snapshot::key(snapshot);
-            let conversation = if let Some(existing) = self.conversations.get(&key, |_| false, cx) {
-                existing
-            } else {
-                let candidates = bound.candidates.to_vec();
-                let created = cx.new(|cx| {
-                    conversation::Conversation::about_snapshot(
-                        snapshot,
-                        candidates,
-                        self.visible.clone(),
-                        window,
-                        cx,
-                    )
-                });
-                let keep = created.clone();
-                self.conversations
-                    .insert(key, created.clone(), None, |entity| *entity == keep, cx);
-                created
-            };
-            self.conversation = Some(conversation);
-        }
         // Only the shown conversation reads Core.
         if previous != self.conversation {
             for (conversation, active) in [(previous, false), (self.conversation.clone(), true)] {

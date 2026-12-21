@@ -433,7 +433,6 @@ fn card(
             cx.notify();
         })
     };
-    let author_id = decision.asked_by.author_id.clone();
     let over = over_limit(waiting, decision, cx);
     let stale = waiting.stale.contains(&id);
     let actions = div()
@@ -467,14 +466,6 @@ fn card(
                 ))
                 .child("Details")
                 .on_click(toggle),
-        )
-        .child(
-            act(SharedString::from(format!("waiting-chat-{id}")))
-                .child(ui::icon("message-square", t.size.icon - 1.0, c.text_2))
-                .child(format!("Chat with {who}"))
-                .on_click(cx.listener(move |pane, _, window, cx| {
-                    pane.chat_with(author_id.clone(), window, cx);
-                })),
         );
     let mut card = div()
         .id(SharedString::from(format!("waiting-card-{id}")))

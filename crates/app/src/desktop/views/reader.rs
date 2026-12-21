@@ -170,12 +170,7 @@ pub(super) fn render(
             ),
         )
         .child(step("reader-next", "chevron-down", 1, cx))
-        .children(copy)
-        .children(
-            pane.conversation
-                .clone()
-                .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx))),
-        );
+        .children(copy);
     let bar = div()
         .flex()
         .flex_wrap()
@@ -238,10 +233,7 @@ pub(super) fn render(
         .py(px(t.space.s20))
         .child(page.card)
         .child(content);
-    let mut hints = vec![("esc", "back"), ("[ ]", "previous, next")];
-    if pane.conversation.is_some() {
-        hints.push(("C", "conversation"));
-    }
+    let hints = [("esc", "back"), ("[ ]", "previous, next")];
     // A quick view has no hints.
     let footer = (!pane.quick).then(|| ui::view_footer(&hints, "read-only"));
     div()
@@ -251,21 +243,15 @@ pub(super) fn render(
         .child(header)
         .child(bar)
         .child(
-            div()
-                .w_full()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(body)
-                        .children(footer),
-                )
-                .children(pane.conversation.clone()),
+            div().w_full().flex_1().min_h_0().flex().child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .children(footer),
+            ),
         )
         .into_any_element()
 }
@@ -442,12 +428,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
                 top.child(place.child(side.place)).child(div().flex_1())
             }
         })
-        .children(copy)
-        .children(
-            pane.conversation
-                .clone()
-                .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx))),
-        );
+        .children(copy);
     let top = div()
         .flex()
         .flex_wrap()
@@ -525,6 +506,5 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .h_full()
         .flex()
         .child(column)
-        .children(pane.conversation.clone())
         .into_any_element()
 }

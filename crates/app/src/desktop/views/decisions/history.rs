@@ -554,7 +554,7 @@ fn answered(
                         .text_color(c.text_2)
                         .child(format!("Open {} in Interactions", decision.asked_by.name()))
                         .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.chat_with(author_id.clone(), window, cx);
+                            pane.messages_with(author_id.clone(), window, cx);
                         })),
                 ),
         );

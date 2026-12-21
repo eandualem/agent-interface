@@ -105,7 +105,6 @@ fn reopen(h: &mut BoundViewHarness, id: &str, text: &str) {
     });
     h.wait_until(|pane, _| current(pane, id, text));
     h.draw();
-    assert!(h.read(|pane, _| pane.conversation.is_some()));
 }
 
 #[gpui::test]
@@ -130,7 +129,6 @@ fn reviewer_policy_edits_reads_an_earlier_version_and_restores(cx: &mut gpui::Te
     h.wait_until(|pane, _| current(pane, "5", DRAFT) && pane.error.is_some());
     reopen(&mut h, "5", DRAFT);
     assert!(h.visual.debug_bounds("policy-edit").is_some());
-    assert!(h.visual.debug_bounds("conversation-open").is_some());
     h.core.route("GET",&format!("{}/versions?limit=25",path()),FakeReply::ok(json!({
         "items":[{"revision_id":"4","label":"v4","changed_by":"owner","created_at":"2026-11-10T12:05:00Z"}],"has_more":false
     })));
@@ -140,7 +138,6 @@ fn reviewer_policy_edits_reads_an_earlier_version_and_restores(cx: &mut gpui::Te
     h.wait_until(|pane,_| matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),Some(Mode::History(history)) if history.selected.as_ref().and_then(|s| s.content.as_deref()) == Some(DEFAULT)));
     h.draw();
     assert!(h.visual.debug_bounds("policy-edit").is_none());
-    assert!(h.read(|pane, _| pane.conversation.is_none()));
     h.update(|pane, window, cx| pane.leave_policy_mode(window, cx));
     assert!(h.read(|pane, _| current(pane, "5", DRAFT)));
     let restored = revision(&h.core, "6", DEFAULT);

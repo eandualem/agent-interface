@@ -245,7 +245,6 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
         Target::Policy(path) => Some(path.as_str()),
         Target::Skill(_) => None,
     });
-    let candidates: std::sync::Arc<[String]> = library.members.clone().into();
     let mut rows = div();
     let mut first = None;
     let groups = listed(pane, library);
@@ -264,7 +263,6 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
             first.get_or_insert_with(|| Target::Policy(source.path.to_string()));
             let chosen = open == Some(source.path.as_ref());
             let source = (*source).clone();
-            let candidates = candidates.clone();
             rows = rows.child(
                 super::reader::list_row(
                     SharedString::from(format!("policy-{}", source.path)),
@@ -272,9 +270,7 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
                     chosen,
                     false,
                 )
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.open_policy(source.clone(), candidates.clone(), cx)
-                })),
+                .on_click(cx.listener(move |pane, _, _, cx| pane.open_policy(source.clone(), cx))),
             );
         }
     }
@@ -669,7 +665,6 @@ fn index(
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let candidates: std::sync::Arc<[String]> = library.members.clone().into();
     let mut number = 0;
     // A row says every scope that gives its policy, or an amendment's
     // runtime or model, and whether the text is Core's own.
@@ -707,7 +702,6 @@ fn index(
                     facts.child(div().text_color(c.faint).child("built in"))
                 });
             let source = source.clone();
-            let candidates = candidates.clone();
             card = card.child(
                 ui::group_row(
                     SharedString::from(format!("policy-{number}")),
@@ -716,9 +710,7 @@ fn index(
                     source.name.to_string(),
                     facts,
                 )
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.open_policy(source.clone(), candidates.clone(), cx)
-                })),
+                .on_click(cx.listener(move |pane, _, _, cx| pane.open_policy(source.clone(), cx))),
             );
         }
         card
