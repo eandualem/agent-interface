@@ -297,7 +297,7 @@ impl Change {
             }
             Self::Share(share, action) => {
                 let (generation, id) = (&share.connection.generation, &share.share_id);
-                Ok(match action {
+                match action {
                     ShareAction::Keep => connection
                         .review_peer_share(generation, id, api::Verdict::Keep, key)
                         .map(drop)?,
@@ -305,7 +305,8 @@ impl Change {
                         .review_peer_share(generation, id, api::Verdict::Decline, key)
                         .map(drop)?,
                     ShareAction::Delete => connection.delete_peer_share(generation, id, key)?,
-                })
+                }
+                Ok(())
             }
             Self::KeepAs(share, owner) => {
                 let (generation, id) = (&share.connection.generation, &share.share_id);
