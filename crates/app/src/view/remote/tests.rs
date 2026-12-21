@@ -585,9 +585,12 @@ fn input_held_when_the_stream_ends_is_refused_and_never_sent() {
 
 #[test]
 fn a_hidden_repaint_refuses_input_after_its_time_and_keeps_the_stream() {
-    let (_dir, profile, server) = fixture("type", |mut stream| {
-        assert_eq!(command(&mut stream), json!({"type":"pause"}));
-        assert_eq!(command(&mut stream), json!({"type":"resume"}));
+    let (seen_tx, seen) = mpsc::channel();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        for wanted in ["pause", "resume", "pause", "resume"] {
+            assert_eq!(command(&mut stream), json!({ "type": wanted }));
+            seen_tx.send(()).unwrap();
+        }
         stream
             .get_mut()
             .write_all(b"{\"type\":\"repaint_end\"}\n")
@@ -599,14 +602,33 @@ fn a_hidden_repaint_refuses_input_after_its_time_and_keeps_the_stream() {
         );
     });
     let (remote, woken) = open(&profile);
-    remote.set_visible(false);
+    let show = |shown| {
+        remote.set_visible(shown);
+        seen.recv_timeout(WAIT).unwrap();
+    };
+    let typing = Arc::clone(&remote);
+    let (answer_tx, answer) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = answer_tx.send(typing.send_reserved_input(PANE, key("a"), None));
+    });
+    show(false);
+    // Shown for a moment two thirds into the limit. The key is refused a third
+    // later; a limit that began again would be a whole one away.
+    thread::sleep(REPAINT_TIMEOUT * 2 / 3);
+    show(true);
+    show(false);
+    let refused = answer
+        .recv_timeout(REPAINT_TIMEOUT * 2 / 3)
+        .expect("the key outlived the limit it was typed under")
+        .unwrap_err();
+    assert!(refused.to_string().contains("not sent"), "{refused}");
     // The scroll keeps what was said of the keys before it.
-    for input in [key("a"), key("b"), Input::Scroll(Scroll::Lines(-1))] {
+    for input in [key("b"), Input::Scroll(Scroll::Lines(-1))] {
         let refused = remote.send_reserved_input(PANE, input, None).unwrap_err();
         assert!(refused.to_string().contains("not sent"), "{refused}");
     }
     assert!(!remote.is_finished());
-    remote.set_visible(true);
+    show(true);
     woken.recv_timeout(WAIT).unwrap();
     remote.send_reserved_input(PANE, key("c"), None).unwrap();
     server.join().unwrap();
