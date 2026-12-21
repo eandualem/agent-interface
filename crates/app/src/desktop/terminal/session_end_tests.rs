@@ -1,5 +1,5 @@
-//! What a pane does when its client is detached, tmux is slow to answer, or
-//! its session is gone.
+//! What a pane does when its client is detached, tmux is slow to answer, its
+//! session is gone, or its repaint stalls.
 
 use super::*;
 use crate::desktop::tests::{FakeCore, FakeReply, allow_external_wakes};
@@ -258,4 +258,21 @@ fn a_session_that_is_gone_ends_its_pane(cx: &mut TestAppContext) {
             open(session, &socket, cx).ends(session, NO_TICK, cx);
         }
     }
+}
+
+/// The missing repaint is simulated: this is how a pane takes a stall, not a
+/// claim about what causes one.
+#[gpui::test]
+fn a_remote_pane_opens_again_after_a_stalled_repaint(cx: &mut TestAppContext) {
+    let core = FakeCore::start("stalled-repaint");
+    core.enable_remote_terminal("worker", "type", 80, 24, b"ready".to_vec());
+    let profile = core.profile_id().to_owned();
+    let pane = show(core, "worker", Some(profile), cx);
+    pane.wait("first open", NO_TICK, cx, attached);
+    let first = pane.view(cx);
+    pane.core.drop_remote_output_without_repaint();
+    pane.wait("end of the stalled stream", NO_TICK, cx, |terminal, _| {
+        terminal.error.is_some()
+    });
+    pane.wait("open after the stall", TICK, cx, attached_again(first));
 }

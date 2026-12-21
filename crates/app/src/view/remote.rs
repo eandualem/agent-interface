@@ -73,6 +73,14 @@ fn not_sent() -> io::Error {
     )
 }
 
+/// The error of input whose sending failed part way. It is never repeated.
+fn sent_in_part() -> io::Error {
+    io::Error::new(io::ErrorKind::NotConnected, SENT_IN_PART)
+}
+
+const SENT_IN_PART: &str =
+    "The connection was lost while sending. A part of this input may have arrived.";
+
 pub(crate) struct Remote {
     /// What the grant lets this terminal do: one to watch takes no input.
     access: Access,
@@ -113,11 +121,14 @@ impl Remote {
                 let reason =
                     run(pending, size, access, &worker_state, &wake).unwrap_or_else(|error| {
                         match error.kind() {
-                            // The transport went away; the service may answer again.
+                            // The transport went away, or stalled during a repaint
+                            // or a write; the service may answer again.
                             io::ErrorKind::UnexpectedEof
                             | io::ErrorKind::ConnectionReset
                             | io::ErrorKind::ConnectionAborted
-                            | io::ErrorKind::BrokenPipe => CONNECTION_LOST.to_owned(),
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut => CONNECTION_LOST.to_owned(),
                             _ => error.to_string(),
                         }
                     });
@@ -178,9 +189,9 @@ impl Remote {
         let (tx, rx) = mpsc::channel();
         self.writer
             .send(WriteOp::Input(bytes.to_vec(), tx))
-            .map_err(|_| io::Error::other("Remote terminal stopped accepting input"))?;
-        rx.recv()
-            .map_err(|_| io::Error::other("Remote terminal stopped accepting input"))?
+            .map_err(|_| not_sent())?;
+        // The writer drops what it never began to write.
+        rx.recv().map_err(|_| not_sent())?
     }
 
     fn send_paste(&self, text: &str, placed: bool) -> io::Result<()> {
@@ -193,7 +204,15 @@ impl Remote {
             })
             .map_err(|_| not_sent())?;
         let bracketed = rx.recv().map_err(|_| not_sent())??;
-        stream_paste(text, bracketed, |chunk| self.write_input(chunk))
+        let mut begun = false;
+        stream_paste(text, bracketed, |chunk| {
+            let sent = self.write_input(chunk);
+            if begun && sent.is_err() {
+                return Err(sent_in_part());
+            }
+            begun = true;
+            sent
+        })
     }
 
     fn send_input(&self, input: Input) -> io::Result<()> {
@@ -296,34 +315,20 @@ fn run_writer(
     while let Ok(op) = ops.recv() {
         match flush_viewport(&mut writer) {
             Ok(true) => {}
-            Ok(false) => {
-                if let WriteOp::Input(_, reply) = op {
-                    let _ = reply.send(Err(io::Error::other("Remote terminal closed")));
-                }
-                return;
-            }
+            Ok(false) => return,
             Err(error) => {
-                if let WriteOp::Input(_, reply) = op {
-                    let _ = reply.send(Err(io::Error::other(
-                        "Remote terminal stopped accepting input",
-                    )));
-                }
                 let _ = work.send(Work::WriteFailed(error));
                 return;
             }
         }
         if let WriteOp::Input(bytes, reply) = op {
             // A partial write cannot be retried without duplicating input.
-            let result = writer.input(&bytes);
-            let failed = result
-                .as_ref()
-                .err()
-                .map(|error| io::Error::new(error.kind(), error.to_string()));
-            let _ = reply.send(result);
-            if let Some(error) = failed {
+            if let Err(error) = writer.input(&bytes) {
+                let _ = reply.send(Err(sent_in_part()));
                 let _ = work.send(Work::WriteFailed(error));
                 return;
             }
+            let _ = reply.send(Ok(()));
             match flush_viewport(&mut writer) {
                 Ok(true) => {}
                 Ok(false) => return,
@@ -370,10 +375,7 @@ fn run(
         }
         if repaint && now >= repaint_deadline {
             if !paused {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Remote terminal repaint timed out",
-                ));
+                return Err(io::ErrorKind::TimedOut.into());
             }
             // A hidden view may wait for long, but its input does not.
             refusing |= held.take().is_some();
@@ -460,7 +462,7 @@ fn run(
                     input => input,
                 };
                 let result = if write_failure.is_some() {
-                    Err(io::Error::other("Remote terminal stopped accepting input"))
+                    Err(not_sent())
                 } else if access == Access::Watch && matches!(input, Input::Mouse(..)) {
                     // It selects in the view instead.
                     Ok(Vec::new())
@@ -489,7 +491,7 @@ fn run(
                 reply,
             } => {
                 let result = if write_failure.is_some() {
-                    Err(io::Error::other("Remote terminal stopped accepting input"))
+                    Err(not_sent())
                 } else if access == Access::Watch {
                     Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
@@ -558,8 +560,12 @@ impl Backend for Remote {
         let mut refused = self.refused.lock().unwrap();
         match result {
             // A dropped scroll or click says nothing itself, and leaves what
-            // was said of the typed input before it.
-            Err(error) if !typed && error.kind() == io::ErrorKind::NotConnected => {
+            // was said of the typed input before it. So does any input after
+            // one that may have arrived in part, or that one would seem unsent.
+            Err(error)
+                if error.kind() == io::ErrorKind::NotConnected
+                    && (!typed || refused.as_deref() == Some(SENT_IN_PART)) =>
+            {
                 match &*refused {
                     Some(said) => Err(io::Error::other(said.clone())),
                     None => Ok(()),

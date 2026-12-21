@@ -244,10 +244,7 @@ fn a_stalled_repaint_ends_the_view_and_detaches_the_socket() {
     })
     .unwrap();
     done.recv_timeout(REPAINT_TIMEOUT + WAIT).unwrap();
-    assert_eq!(
-        view.failure().as_deref(),
-        Some("Remote terminal repaint timed out")
-    );
+    assert_eq!(view.failure().as_deref(), Some(CONNECTION_LOST));
     server.join().unwrap();
 }
 
@@ -628,5 +625,38 @@ fn a_watched_terminal_refuses_input_at_once_during_a_repaint() {
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
     }
     remote.shutdown();
+    server.join().unwrap();
+}
+
+#[test]
+fn a_write_that_times_out_ends_the_view_as_a_lost_connection() {
+    let (done_tx, done) = mpsc::channel::<()>();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        stream
+            .get_mut()
+            .write_all(b"{\"type\":\"repaint_end\"}\n")
+            .unwrap();
+        // Keep the connection open and read nothing.
+        let _ = done.recv();
+    });
+    let (remote, woken) = open(&profile);
+    woken.recv_timeout(WAIT).unwrap();
+    // More than the socket holds. The real timeout is 10 s, and a write that
+    // sent a part of its bytes waits it out twice.
+    let paste = Input::Paste("x".repeat(1024 * 1024));
+    let refused = remote.send_reserved_input(PANE, paste, None).unwrap_err();
+    let refused = refused.to_string();
+    assert!(refused.contains("may have arrived"), "{refused}");
+    assert!(!refused.contains("not sent"), "{refused}");
+    // A key after it does not hide that.
+    let after = remote.send_reserved_input(PANE, key("a"), None);
+    assert_eq!(after.unwrap_err().to_string(), refused);
+    let deadline = Instant::now() + WAIT;
+    while !remote.is_finished() {
+        assert!(Instant::now() < deadline, "the view did not end");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(remote.failure().as_deref(), Some(CONNECTION_LOST));
+    drop(done_tx);
     server.join().unwrap();
 }
