@@ -44,6 +44,13 @@ impl Started {
     fn browses(&self) -> bool {
         !self.browsers.is_empty() || !self.held.is_empty()
     }
+
+    /// How many browsers it has: its own, and each signed-in one it holds,
+    /// whatever their pages.
+    fn browser_count(&self) -> usize {
+        let held: HashSet<&str> = self.held.iter().map(|(_, id, _)| id.as_str()).collect();
+        usize::from(!self.browsers.is_empty()) + held.len()
+    }
 }
 
 /// What an agent's row counts of everything under it, open or folded.
@@ -283,7 +290,8 @@ pub(super) fn tree(
             members: members.len(),
             members_working: members.values().any(|state| state.working()),
             members_need_you: members.values().any(|state| state.needs_you()),
-            browsers: usize::from(mine.browses()) + theirs.values().filter(|s| s.browses()).count(),
+            browsers: mine.browser_count()
+                + theirs.values().map(Started::browser_count).sum::<usize>(),
         };
         let children = !mine.reviews.is_empty() || mine.browses() || !own.is_empty();
         let open = children && expanded.contains(name);
@@ -702,7 +710,8 @@ mod tests {
         assert_eq!(counts.reviews, 1); // only `review: true && running: true`
         assert_eq!(counts.members, 1); // `sub-lead` stayed top-level, so only `sw-coder` folded
         assert!(counts.members_need_you);
-        assert_eq!(counts.browsers, 1);
+        // The member's own browser and the signed-in one it holds.
+        assert_eq!(counts.browsers, 2);
 
         // Expanded `alpha` yields: Agent -> Swarm -> Member(short="coder") -> Reviews -> Browser.
         assert!(matches!(&rows[1], Row::Swarm { name, .. } if name == "sw"));

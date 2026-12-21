@@ -1158,6 +1158,7 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
     }
     core.route("GET", "/api/agents", FakeReply::ok(&agents));
     let mut held: Value = serde_json::from_str(HELD_BROWSER_FIXTURE).expect("parse held browser");
+    held["browser"]["machine"] = json!(machine);
     held["browser"]["holder"]["agent"] = json!("worker");
     held["holder"]["agent"] = json!("worker");
     let id = held["browser"]["id"].as_str().unwrap().to_owned();
@@ -1270,6 +1271,70 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
     // Opened as a browser, it shows the page its holder is on.
     open_page(None, ("P1", false));
     open_page(Some("P2"), ("P2", true));
+
+    // An earlier press answered after a later one changes nothing.
+    let late = core.enqueue_held("GET", &detail, FakeReply::ok(&paged));
+    let press = |vcx: &mut VisualTestContext, page: &str| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.open_held_browser(&id, None, Some(page), window, cx);
+            })
+            .expect("open a page of the held browser");
+    };
+    press(&mut vcx, "P1");
+    vcx.run_until_parked();
+    late.wait_arrived();
+    let cursor = core.request_cursor();
+    press(&mut vcx, "P2");
+    wait_for_request(&core, &mut vcx, cursor, "GET", &detail);
+    late.release();
+    // Nor does the browser of another machine, whose endpoint is that
+    // machine's loopback, or another hold of this one.
+    let mut foreign = paged.clone();
+    foreign["browser"]["machine"] = json!("another-machine");
+    let mut next = paged.clone();
+    next["holder"]["since"] = json!("2027-01-01T00:00:00Z");
+    for other in [&foreign, &next] {
+        core.route("GET", &detail, FakeReply::ok(other));
+        let cursor = core.request_cursor();
+        press(&mut vcx, "P1");
+        wait_for_request(&core, &mut vcx, cursor, "GET", &detail);
+    }
+    // Every reply is applied by the time a later press's is.
+    core.route("GET", &detail, FakeReply::ok(&paged));
+    let seen = |browser: &Browser| {
+        let watched = browser.watched_browsers.get(&key)?;
+        Some((watched.target.clone()?, watched.ended))
+    };
+    press(&mut vcx, "P2");
+    let cursor = core.request_cursor();
+    wait_for_request(&core, &mut vcx, cursor.saturating_sub(1), "GET", &detail);
+    wait_until(&mut vcx, window, |browser, _| {
+        seen(browser) == Some(("P2".into(), false))
+    });
+
+    // The agent lets it go: the view stops watching that hold's endpoint.
+    core.route_prefix(
+        "GET",
+        "/api/browsers?machine=",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            let space = browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspace()
+                .unwrap();
+            let (_, requests, _) = &browser.site_requests[&space.id];
+            requests.update(cx, |requests, cx| requests.refresh(cx));
+        })
+        .expect("read the held browsers again");
+    wait_until(&mut vcx, window, |browser, _| {
+        seen(browser) == Some(("P2".into(), true))
+    });
 
     close_browser(window, &mut vcx);
     drop(core);

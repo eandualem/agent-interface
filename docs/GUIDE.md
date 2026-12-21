@@ -1263,7 +1263,8 @@ browser's name, and an empty pane's chooser lists the browser under that
 agent too. Until Agent Interface Core lists its pages, or while it has none,
 there is one row with the browser's name. The rows follow the pages as the
 agent opens and closes them; they appear when the hold starts and go when the
-agent lets the browser go or you take it back.
+agent lets the browser go or you take it back, and a view still open then
+says **The agent no longer holds this browser.**
 
 Clicking a row opens the same Browser view on that page, and you can watch
 and use the page as above; the view doesn't resize it and has no **Open in

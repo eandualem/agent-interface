@@ -311,9 +311,13 @@ impl Pane {
                 let endpoint = detail
                     .and_then(|d| d.devtools.as_deref())
                     .is_some_and(watchable);
-                // What the detail shown says is read again with it; what a
-                // press found is not, so Watch stays to ask again.
-                let known = holder.agent.is_some() && detail.is_some() && !endpoint;
+                // The detail shown says so by itself while it is of this
+                // hold as last read; Watch stays to ask again.
+                let known = self.browsing.detail_fresh
+                    && !endpoint
+                    && detail
+                        .and_then(|d| d.holder.as_ref())
+                        .is_some_and(|read| read.since == holder.since);
                 let unwatched = match &holder.agent {
                     Some(_) if !here => Some(WATCHED_ELSEWHERE),
                     Some(_) if known => Some(NOTHING_TO_WATCH),
@@ -329,7 +333,7 @@ impl Pane {
                     let selector = format!("access-browser-unwatched-{id}");
                     div().debug_selector(move || selector).child(why)
                 }));
-                if here && !known && (holder.agent.is_some() || endpoint) {
+                if here && (holder.agent.is_some() || endpoint) {
                     let (id, since) = (id.clone(), holder.since.clone());
                     let selector = format!("access-browser-watch-{id}");
                     head = head.child(

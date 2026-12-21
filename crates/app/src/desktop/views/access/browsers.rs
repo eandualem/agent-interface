@@ -1053,7 +1053,8 @@ pub(super) const WATCH_NOT_READ: &str = "Could not be read to watch";
 impl Pane {
     /// Watch the browser `id`, held since `since`. Its endpoint is read at
     /// the press, as it changes with every hold; when there is none, the
-    /// hold says why in place of Watch.
+    /// hold says why beside Watch. Nothing is watched of another hold, or of
+    /// a browser that is not this one on this machine.
     pub(super) fn watch_browser(&mut self, id: &str, since: &str, cx: &mut Context<Self>) {
         let connection = self.connection.clone();
         let (id, since) = (id.to_owned(), since.to_owned());
@@ -1065,22 +1066,32 @@ impl Pane {
             let read = read.await;
             let _ = this.update(cx, |pane, cx| {
                 let why = match read {
-                    Ok(detail) => match detail.devtools.filter(|devtools| watchable(devtools)) {
-                        Some(endpoint) => {
-                            pane.browsing.unwatched = None;
-                            cx.emit(WatchBrowser {
-                                id,
-                                name: detail.browser.name,
-                                endpoint,
-                                session: detail
-                                    .holder
-                                    .and_then(|holder| holder.agent_browser_session),
-                            });
-                            cx.notify();
+                    Ok(detail) => {
+                        let ours = detail.browser.id == id
+                            && pane.on_this_machine(Some(&detail.browser.machine));
+                        let holder = detail.holder.filter(|holder| holder.since == since);
+                        let (true, Some(holder)) = (ours, holder) else {
+                            // Another hold by now, which the next read shows.
                             return;
+                        };
+                        match detail.devtools.filter(|devtools| watchable(devtools)) {
+                            Some(endpoint) => {
+                                pane.browsing.unwatched = None;
+                                cx.emit(WatchBrowser {
+                                    id,
+                                    name: detail.browser.name,
+                                    endpoint,
+                                    session: holder.agent_browser_session,
+                                    since: holder.agent.map(|_| since),
+                                    pages: detail.pages,
+                                    target: detail.target,
+                                });
+                                cx.notify();
+                                return;
+                            }
+                            None => NOTHING_TO_WATCH,
                         }
-                        None => NOTHING_TO_WATCH,
-                    },
+                    }
                     Err(_) => WATCH_NOT_READ,
                 };
                 pane.browsing.unwatched = Some((id, since, why));

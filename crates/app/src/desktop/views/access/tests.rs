@@ -5747,6 +5747,9 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
         .to_owned();
     let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
     let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
     let endpoint = held["devtools"].as_str().unwrap().to_owned();
     h.core
         .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));

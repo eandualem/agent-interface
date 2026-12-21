@@ -187,6 +187,12 @@ pub(super) struct WatchBrowser {
     pub endpoint: String,
     /// The agent-browser session its holder drives it with, if it named one.
     pub session: Option<String>,
+    /// Since when its holder has it, when an agent holds it.
+    pub since: Option<String>,
+    /// Its open pages, when the service lists them.
+    pub pages: Option<Vec<agent_interface_roster::profiles::agent_browser::BrowserPage>>,
+    /// The page its holder is on, when the service knows it.
+    pub target: Option<String>,
 }
 
 /// How the team view groups agents.

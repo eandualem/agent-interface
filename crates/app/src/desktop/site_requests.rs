@@ -54,6 +54,9 @@ pub(super) struct Held {
     pub name: String,
     /// The agent holding it.
     pub agent: String,
+    /// Since when, as the service gives it: what tells one hold from the
+    /// next.
+    pub since: String,
 }
 
 /// Machine names by ID.
@@ -87,6 +90,8 @@ pub(super) struct SiteRequests {
     pub current: Option<bool>,
     /// This machine's signed-in browsers that agents hold, by name.
     pub held: Vec<Held>,
+    /// Whether `held` was ever read.
+    pub held_read: bool,
     /// The requests with an answer on its way.
     sending: HashSet<String>,
     /// The names of other machines asking, by ID.
@@ -170,6 +175,7 @@ impl SiteRequests {
             notes: HashMap::new(),
             current: None,
             held: Vec::new(),
+            held_read: false,
             sending: HashSet::new(),
             machines: HashMap::new(),
             answered: 0,
@@ -184,7 +190,7 @@ impl SiteRequests {
 
     /// Read the requests again. A read that fails keeps them shown and is
     /// tried again shortly.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.reading {
             self.dirty = true;
             return;
@@ -223,9 +229,13 @@ impl SiteRequests {
             Ok(read) => read,
             // A service without requests, or one that doesn't show them to
             // this app, has none to answer here.
-            Err(Error::Unsupported | Error::Refused(403 | 404)) => {
-                (Vec::new(), HashMap::new(), true, HashMap::new(), None)
-            }
+            Err(Error::Unsupported | Error::Refused(403 | 404)) => (
+                Vec::new(),
+                HashMap::new(),
+                true,
+                HashMap::new(),
+                Some(Vec::new()),
+            ),
             Err(_) => return self.read_again(cx),
         };
         if !whole {
@@ -241,10 +251,17 @@ impl SiteRequests {
             self.read_again(cx);
         }
         self.notes.retain(|id, _| open.iter().any(|r| &r.id == id));
-        // Browsers that could not be read stay as last known.
-        if let Some(held) = held.filter(|held| *held != self.held) {
-            self.held = held;
-            cx.notify();
+        // Browsers that could not be read stay as last known, and are read
+        // again shortly: no event follows a hold that already changed.
+        match held {
+            Some(held) => {
+                if !std::mem::replace(&mut self.held_read, true) || held != self.held {
+                    self.held = held;
+                    cx.notify();
+                }
+            }
+            None if whole => self.read_again(cx),
+            None => {}
         }
         if self.open != open || self.sign_ins != sign_ins || self.machines != machines {
             self.open = open;
@@ -394,13 +411,24 @@ fn read(c: &Connection) -> Read {
 /// they cannot be read. Only one on this machine can be watched: Core gives
 /// the owner its Chrome's endpoint on that machine's loopback.
 fn held(c: &Connection) -> Option<Vec<Held>> {
-    let browsers = c.browsers(Some(&c.identity().installation_id)).ok()?;
+    let local = &c.identity().installation_id;
+    let browsers = match c.browsers(Some(local)) {
+        Ok(browsers) => browsers,
+        // A service without browsers, or one that doesn't show them to this
+        // app, has none held here.
+        Err(Error::Unsupported | Error::Refused(403 | 404)) => return Some(Vec::new()),
+        Err(_) => return None,
+    };
     let mut held: Vec<Held> = browsers
         .items
         .into_iter()
+        // Asked for this machine's only; one of another is never listed.
+        .filter(|browser| &browser.machine == local)
         .filter_map(|browser| {
+            let holder = browser.holder?;
             Some(Held {
-                agent: browser.holder?.agent?,
+                agent: holder.agent?,
+                since: holder.since,
                 id: browser.id,
                 name: browser.name,
             })
@@ -646,7 +674,8 @@ mod tests {
         let core = FakeCore::start("site-requests");
         // The sign-in is in a named browser renewing a site it gave, not
         // in the machine's default browser, which is held.
-        let held: Value = serde_json::from_str(HELD).unwrap();
+        let mut held: Value = serde_json::from_str(HELD).unwrap();
+        held["browser"]["machine"] = json!(core.connection().identity().installation_id);
         let mut studio: Value = serde_json::from_str(SIGNING_IN).unwrap();
         studio["browser"]["id"] = json!("studio");
         studio["browser"]["is_default"] = json!(false);
@@ -684,6 +713,7 @@ mod tests {
                     id: "signed-in-browser".into(),
                     name: "Signed-in browser".into(),
                     agent: "writer".into(),
+                    since: held["browser"]["holder"]["since"].as_str().unwrap().into(),
                 }]
             );
         });

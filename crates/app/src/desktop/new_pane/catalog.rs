@@ -946,9 +946,18 @@ pub(super) fn tree_key(row: &agent_groups::Row, machine: &str) -> String {
             "review:{}/{agent}/{index}",
             swarm.as_deref().unwrap_or_default()
         ),
-        agent_groups::Row::Browser { agent, swarm, .. } => {
-            format!("browser:{}/{agent}", swarm.as_deref().unwrap_or_default())
-        }
+        agent_groups::Row::Browser {
+            agent,
+            swarm,
+            page,
+            named,
+            ..
+        } => format!(
+            "browser:{}/{agent}/{}/{}",
+            swarm.as_deref().unwrap_or_default(),
+            named.as_deref().unwrap_or_default(),
+            page.as_deref().unwrap_or_default()
+        ),
     }
 }
 

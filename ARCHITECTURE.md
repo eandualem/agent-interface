@@ -981,7 +981,11 @@ by site for the agents' Browsers rows, but only of a browser whose listed
 `sites_revision` differs from the one last read (or that lists none). Waiting on You shows the same requests from
 `app::desktop::site_requests`, one source per verified profile connection
 that reads them again on `browser.request.changed` and `resync`, and on
-`browser.changed` while a sign-in runs. The pane applies each reply as Agent Interface Core returns
+every `browser.changed`. The same source keeps this machine's signed-in
+browsers that agents hold (`GET /api/browsers?machine=`, each with its
+holder and since when), read on those events and again shortly after a
+failed read, for the agents panel, the new-pane chooser and the Browser
+views watching them. The pane applies each reply as Agent Interface Core returns
 it and reads again; it never changes anything ahead of Core's answer, leaves
 authority checks to Agent Interface Core rather than client-side role filters, renders
 Core-reported machine names or IDs instead of synthetic local host labels,
@@ -3287,7 +3291,15 @@ in Chrome's order, the id being Chrome's target id), owner-only; a missing
 list means unknown and an empty one means no page. The agents panel draws
 one row per page, named by its title, else its host, else its address; with
 the list unknown it draws one row as before, and with no page one
-`Browser` row. Pages are read only for the clean browsers whose rows the
+`Browser` row. A signed-in browser an agent holds on this machine is listed
+the same way from `pages` and `target` of `GET /api/browsers/{id}`, each row
+named by its page and then the browser, with one row by the browser's name
+while its pages are unknown or it has none. Its DevTools endpoint is read
+from that route at each open and never kept across holds: a reply is used
+only when it is that browser, on this machine, in the hold asked for
+(`holder.since`), pages are kept per hold, and a view of a hold that is no
+longer listed stops its stream and says the agent no longer holds the
+browser. Pages are read only for the browsers whose rows the
 panel lists: at once for one not read yet, then every two seconds, each
 browser on its own and one read at a time for it, keeping the last list when
 a read fails and dropping browsers no longer listed, with any read of them
