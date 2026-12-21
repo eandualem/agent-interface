@@ -1281,15 +1281,20 @@ impl Browser {
                 let feeds = std::mem::take(&mut browser.feeds_saving);
                 match result {
                     Ok(result) => {
+                        let drag = browser.pane_drag.take();
                         if let Some(layout) = &mut browser.layout {
                             let follow = browser.creation_from.as_ref()
                                 .is_some_and(|original| original.unchanged(layout.model()));
                             browser.reset_focus |= layout.saved(base, &result);
-                            // A pane dropped into another tab keeps the focus it was given there.
-                            if !result.conflict
-                                && let Some(pane) = browser.pane_drag.as_ref().and_then(|drag| drag.landed(layout.model()))
-                            {
-                                browser.reset_focus |= layout.model_mut().choose_pane(pane);
+                            if let Some(drag) = &drag {
+                                if !result.conflict {
+                                    // A pane dropped into another tab keeps the focus it was given there.
+                                    if let Some(pane) = drag.landed(layout.model()) {
+                                        browser.reset_focus |= layout.model_mut().choose_pane(pane);
+                                    }
+                                } else {
+                                    browser.reset_focus |= return_unplaced_drag(layout, drag);
+                                }
                             }
                             if follow && !result.conflict {
                                 layout_edit::select_created(layout.model_mut(), &local);
@@ -1423,7 +1428,7 @@ impl Browser {
         self.shell_to_open = None;
         self.shells_after_close = None;
         self.resize = None;
-        self.pane_drag = None;
+        let drag = self.pane_drag.take();
         // A carried pane has no drag left to let it go.
         if let Some(motion) = &mut self.pane_motion {
             motion.release();
@@ -1433,6 +1438,9 @@ impl Browser {
         self.error = None;
         if let Some(layout) = &mut self.layout {
             self.reset_focus |= layout.discard_edits();
+            if let Some(drag) = &drag {
+                self.reset_focus |= return_unplaced_drag(layout, drag);
+            }
         }
         self.start_reader(cx);
         if let Some((item, connection, name)) = bind {
@@ -1440,6 +1448,25 @@ impl Browser {
         }
         cx.notify();
     }
+}
+
+/// When an unplaced cross-tab drag left the window viewing only its destination
+/// tab and the dragged pane still lives in its origin tab, return to that tab.
+fn return_unplaced_drag(layout: &mut WindowLayout, drag: &super::pane_drag::Drag) -> bool {
+    let Some(home) = drag.returns_to(layout.model()) else {
+        return false;
+    };
+    let still_home = layout
+        .model()
+        .workspace()
+        .and_then(|space| space.tabs.iter().find(|tab| tab.id == home))
+        .is_some_and(|tab| tab.tree.leaves().iter().any(|leaf| leaf.id == drag.source()));
+    if !still_home {
+        return false;
+    }
+    let home = home.to_owned();
+    layout.navigate_mut(|model| model.choose_tab(&home));
+    true
 }
 
 #[cfg(test)]
@@ -2506,6 +2533,117 @@ mod tests {
                 "Peer Name"
             );
             harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
+        fn cross_tab_pane_drag_returns_to_origin_tab_on_concurrent_save_conflict(
+            cx: &mut TestAppContext,
+        ) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            vcx.simulate_resize(gpui::size(px(1200.0), px(760.0)));
+
+            // Build Tab A with P1 and P2, and Tab B with P3; start on Tab A.
+            let (tab_a_id, tab_b_id, p2_id) = {
+                let mut store = Store::open_existing_writable(harness.dir.path()).unwrap();
+                let mut base = store.load().unwrap();
+                let mut model = base.model().clone();
+                let tab_a_id = model.tab().unwrap().id.clone();
+                model.split(Direction::Right, "/work".into(), true);
+                let p2_id = model.pane().unwrap().id.clone();
+                model.add_tab(Some("Second".into()), "/work".into(), true);
+                let tab_b_id = model.tab().unwrap().id.clone();
+                assert!(model.choose_tab(&tab_a_id));
+                assert!(!store.save(&mut base, &model).unwrap().conflict);
+                (tab_a_id, tab_b_id, p2_id)
+            };
+
+            let reload = Store::open_existing_writable(harness.dir.path())
+                .unwrap()
+                .load()
+                .unwrap();
+            harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    browser.layout = Some(WindowLayout::new(reload));
+                    cx.notify();
+                })
+                .unwrap();
+            vcx.refresh().unwrap();
+
+            // Begin dragging P2 from Tab A into Tab B so the UI previews Tab B.
+            let drop_pos = harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    let origin = browser.selected_navigation_origin();
+                    let p2_bounds = *browser
+                        .pane_bounds
+                        .borrow()
+                        .get(&p2_id)
+                        .expect("P2 bounds measured");
+                    let start = p2_bounds.center();
+                    browser.begin_pane_drag(origin.as_ref(), &p2_id, start);
+                    let area = browser
+                        .pane_motion
+                        .as_ref()
+                        .and_then(crate::desktop::pane_motion::Motion::area);
+                    let drag = browser.pane_drag.as_mut().expect("drag started");
+                    assert!(drag.motion(point(start.x + px(20.0), start.y), area));
+                    let layout = browser.layout.as_mut().unwrap();
+                    assert!(drag.enter(layout.model(), &tab_b_id));
+                    layout.navigate_mut(|m| m.choose_tab(&tab_b_id));
+                    cx.notify();
+                    point(start.x + px(20.0), start.y)
+                })
+                .unwrap();
+            vcx.refresh().unwrap();
+
+            // Concurrent peer edit on Tab B forces a Store save conflict on drop.
+            let mut peer_store = Store::open_existing_writable(harness.dir.path()).unwrap();
+            let mut peer_base = peer_store.load().unwrap();
+            let mut peer_model = peer_base.model().clone();
+            assert!(peer_model.choose_tab(&tab_b_id));
+            peer_model.split(Direction::Below, "/work".into(), true);
+            assert!(
+                !peer_store
+                    .save(&mut peer_base, &peer_model)
+                    .unwrap()
+                    .conflict
+            );
+
+            vcx.simulate_mouse_up(drop_pos, gpui::MouseButton::Left, gpui::Modifiers::none());
+            harness.wait_for_save(&mut vcx);
+            vcx.refresh().unwrap();
+
+            let (active_tab, notice) = harness
+                .window
+                .read_with(&vcx, |browser, _| {
+                    (
+                        browser
+                            .layout
+                            .as_ref()
+                            .unwrap()
+                            .model()
+                            .tab()
+                            .unwrap()
+                            .id
+                            .clone(),
+                        browser.save_notice.clone(),
+                    )
+                })
+                .unwrap();
+            harness.close(&mut vcx);
+
+            assert!(
+                notice
+                    .as_deref()
+                    .is_some_and(|m| m.contains("The library changed")),
+                "expected conflict notice, got: {notice:?}"
+            );
+            assert_eq!(
+                active_tab, tab_a_id,
+                "cross-tab pane drag must return to origin tab A after concurrent save conflict \
+                 (stuck on {active_tab})"
+            );
         }
     }
 }
