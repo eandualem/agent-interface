@@ -120,6 +120,85 @@ fn remote_run_rechecks_retained_output_on_reconnect_and_stops_when_access_ends(
     );
 }
 
+/// The message outlives the view it was said in: a pane whose connection is
+/// lost has another a moment later.
+#[gpui::test]
+fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut TestAppContext) {
+    let core = FakeCore::start("half-sent");
+    route_default_core(&core);
+    let mut agents = local_agents_fixture(&core, "busy");
+    agents["items"][0]["machine"]["id"] = json!("other-machine");
+    core.route("GET", "/api/agents", FakeReply::ok(agents));
+    let received = core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser
+            .agent_target("worker")
+            .is_some_and(|a| a.remote_profile.is_some())
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let target = browser.agent_target("worker").unwrap();
+            browser.go_to_agent_target(&target, window, cx);
+        })
+        .unwrap();
+    wait_for_save(window, &mut vcx);
+    let pane = window
+        .read_with(&vcx, |browser, _| {
+            let model = browser.layout.as_ref().unwrap().model();
+            model.pane().unwrap().id.clone()
+        })
+        .unwrap();
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let view = |vcx: &gpui::VisualTestContext| {
+        window
+            .read_with(vcx, |browser, cx| {
+                browser.terminals[&pane].read(cx).terminal_view().unwrap()
+            })
+            .unwrap()
+    };
+
+    // The host reads no further while its frames are locked, so the paste, far
+    // larger than a socket buffers, stops part way.
+    let mut frames = received.lock().unwrap();
+    vcx.write_to_clipboard(ClipboardItem::new_string("x".repeat(8 * 1024 * 1024)));
+    vcx.simulate_keystrokes(paste_chord());
+    let deadline = Instant::now() + SCENARIO_TIMEOUT;
+    while !frames.iter().any(|frame| frame["type"] == "input") {
+        drop(frames);
+        assert!(Instant::now() < deadline, "the paste did not begin");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        frames = received.lock().unwrap();
+    }
+    // The message crosses each reconnect before the click.
+    for screen in ["SECOND_SCREEN", "THIRD_SCREEN"] {
+        core.enable_remote_terminal("worker", "type", 80, 20, screen.into());
+        core.end_remote_terminal("connection_lost");
+        wait_until(&mut vcx, window, |browser, cx| {
+            let terminal = browser.terminals[&pane].read(cx);
+            let said = terminal.terminal_view().unwrap().read(cx).input_error();
+            terminal.end_handled() && said.is_some_and(|said| said.contains("may have arrived"))
+        });
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_secs(4));
+        wait_for_terminal_text(window, &mut vcx, &pane, screen);
+        let said = view(&vcx).read_with(&vcx, |view, _| view.input_error());
+        assert!(
+            said.as_ref()
+                .is_some_and(|said| said.contains("may have arrived")),
+            "after the reconnect the pane says {said:?}"
+        );
+    }
+    drop(frames);
+
+    let view = view(&vcx);
+    let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
+    vcx.simulate_click(bounds.center(), Modifiers::none());
+    assert_eq!(view.read_with(&vcx, |view, _| view.input_error()), None);
+    close_browser(window, &mut vcx);
+}
+
 /// A connected terminal takes the keys when Jump goes to it, and when closing
 /// another pane leaves it selected.
 #[gpui::test]
