@@ -110,11 +110,17 @@ impl Connection {
             cancel,
             &mut |bytes| frames.push(bytes, frame),
         )
-        .map_err(|status| match status {
-            Some(404) => Error::Unsupported,
-            Some(status) => Error::Refused(status),
-            None => Error::Unavailable,
-        })
+        .map_err(stream_error)
+    }
+}
+
+/// Map a stream open failure into [`Error`]: 404 means the service does not
+/// implement this stream route (`Error::Unsupported`).
+pub(super) fn stream_error(status: Option<u16>) -> Error {
+    match status {
+        Some(404) => Error::Unsupported,
+        Some(status) => Error::Refused(status),
+        None => Error::Unavailable,
     }
 }
 

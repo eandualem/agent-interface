@@ -703,7 +703,7 @@ impl Connection {
             cancel,
             &mut |chunk| frame.push(chunk, cursor, changed),
         )
-        .map_err(|status| status.map(Error::Refused).unwrap_or(Error::Unavailable))
+        .map_err(super::stream::stream_error)
     }
 }
 
