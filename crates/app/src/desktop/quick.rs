@@ -1111,7 +1111,15 @@ impl Browser {
             }
             self.quick.keyed = false;
             self.focus_before_overlay = None;
+            self.quick_gave_keys(cx);
             cx.notify();
+        }
+    }
+
+    /// Tell the view shown that what is beside it has the keys now.
+    fn quick_gave_keys(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.quick.shown() {
+            view.update(cx, |view, cx| view.gave_keys(cx));
         }
     }
 
@@ -1122,6 +1130,7 @@ impl Browser {
         if self.quick.keyed() {
             self.quick.keyed = false;
             self.give_keys_back(window, cx);
+            self.quick_gave_keys(cx);
             cx.notify();
         }
     }

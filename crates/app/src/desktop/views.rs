@@ -418,6 +418,27 @@ pub(super) struct ViewPane {
 impl EventEmitter<ViewEvent> for ViewPane {}
 
 impl ViewPane {
+    /// The quick view gave the keys to what is beside it. What it was still
+    /// reading to act on by itself, as Access a browser to watch, would act
+    /// over what the person does there now, so it is let be.
+    pub(super) fn gave_keys(&mut self, cx: &mut Context<Self>) {
+        if let Some(access) = &self.access {
+            access.update(cx, |pane, _| pane.end_watch());
+        }
+    }
+
+    /// Press Watch on the hold of the browser `id`, once Access lists it.
+    #[cfg(test)]
+    pub(in crate::desktop) fn access_watch_for_test(
+        &self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|access| access.update(cx, |pane, cx| pane.watch_for_test(id, cx)))
+    }
+
     #[cfg(test)]
     pub(in crate::desktop) fn has_access_pane(&self) -> bool {
         self.access.is_some()

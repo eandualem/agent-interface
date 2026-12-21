@@ -325,9 +325,10 @@ pub(super) struct Pane {
     /// them is under way.
     cleanup_due: bool,
     reading_cleanup: bool,
-    /// Advanced whenever sites read are forgotten (a browser deleted, a
-    /// stream resync), so a read begun before is dropped.
-    sites_forgotten: u64,
+    /// Advanced whenever the browsers change apart from a read of them (one
+    /// pushed, one deleted, a stream resync), so a read begun before, which
+    /// shows them as they were, is dropped.
+    browsers_changed: u64,
     /// The new browser's name and address.
     name_field: Entity<NameField>,
     opens_field: Entity<NameField>,
@@ -679,7 +680,7 @@ impl Pane {
             cleanup: Vec::new(),
             cleanup_due: true,
             reading_cleanup: false,
-            sites_forgotten: 0,
+            browsers_changed: 0,
             name_field,
             opens_field,
             site_field,
@@ -764,7 +765,7 @@ impl Pane {
             return;
         }
         self.reading = true;
-        let (writes, forgotten) = (self.writes, self.sites_forgotten);
+        let (writes, forgotten) = (self.writes, self.browsers_changed);
         let started_seq = self.next_fetch_seq();
         let before_signs = self.launch_signs();
         let connection = self.connection.clone();
@@ -810,10 +811,10 @@ impl Pane {
                 };
                 let before = small(pane);
                 let mut changed = false;
-                if pane.writes != writes || pane.sites_forgotten != forgotten {
+                if pane.writes != writes || pane.browsers_changed != forgotten {
                     // Read before a change's reply was applied, or before
-                    // sites were forgotten that this read may bring back: the
-                    // read that follows shows the newer state.
+                    // a pushed change or sites forgotten that this read may
+                    // bring back: the read that follows shows the newer state.
                     pane.again = true;
                 } else if pane.model.is_none() {
                     match overview {
@@ -1044,7 +1045,7 @@ impl Pane {
             return;
         }
         self.reading_sites = true;
-        let (writes, forgotten) = (self.writes, self.sites_forgotten);
+        let (writes, forgotten) = (self.writes, self.browsers_changed);
         let connection = self.connection.clone();
         let read = cx.background_executor().spawn(async move {
             ids.into_iter()
@@ -1067,7 +1068,7 @@ impl Pane {
                 // sites forgotten since may belong to a browser made again
                 // under its ID; the next poll reads them again.
                 let changed = pane.writes == writes
-                    && pane.sites_forgotten == forgotten
+                    && pane.browsers_changed == forgotten
                     && pane
                         .model
                         .as_mut()
@@ -3175,69 +3176,7 @@ impl BrowserStream {
         );
         let task = cx.spawn(async move |this, cx| {
             while let Some(change) = changes.next().await {
-                let applied = this.update(cx, |pane, cx| {
-                    match change {
-                        served::Change::Changed { id, browser, .. } => {
-                            if let Some(model) = pane.model.as_mut() {
-                                match browser {
-                                    Some(browser) => model.apply_browser(*browser),
-                                    None => {
-                                        model.remove_browser(&id);
-                                        pane.sites_forgotten += 1;
-                                        pane.browsing.forget_detail(&id);
-                                    }
-                                }
-                            }
-                        }
-                        // Only a newer record is read, and the chosen agent's
-                        // at the same revision too, as its launch settings
-                        // can change without a new one. The poll keeps
-                        // the rest of the list.
-                        served::Change::Access { agent, revision } => {
-                            let same = pane.has_launch_settings()
-                                && pane.selected.as_deref() == Some(agent.as_str());
-                            if pane
-                                .model
-                                .as_ref()
-                                .and_then(|model| model.agent(&agent))
-                                .is_some_and(|shown| {
-                                    shown.access.revision < revision
-                                        || (same && shown.access.revision == revision)
-                                })
-                            {
-                                pane.read_record_again(agent, cx);
-                            }
-                            return;
-                        }
-                        // Read again with the list.
-                        served::Change::Requests { .. } => {}
-                        // Events may have been missed: the chosen agent's
-                        // record is read again with the list.
-                        served::Change::Read => {
-                            if let Some(name) = pane.selected.clone() {
-                                pane.read_record_again(name, cx);
-                            }
-                            // A browser deleted and made again under its ID
-                            // meanwhile starts its sites revision over.
-                            if let Some(model) = pane.model.as_mut() {
-                                model.sites.clear();
-                            }
-                            pane.sites_forgotten += 1;
-                            if let Some(id) =
-                                pane.browsing.detail.as_ref().map(|d| d.browser.id.clone())
-                            {
-                                pane.browsing.forget_detail(&id);
-                            }
-                        }
-                    }
-                    pane.newest_due = true;
-                    pane.keep_new(cx);
-                    pane.read(cx);
-                    // Kept while hidden and drawn on show.
-                    if pane.visible.get() {
-                        cx.notify();
-                    }
-                });
+                let applied = this.update(cx, |pane, cx| pane.pushed(change, cx));
                 if applied.is_err() {
                     break;
                 }
@@ -3246,6 +3185,74 @@ impl BrowserStream {
         Self {
             live,
             _changes: task,
+        }
+    }
+}
+
+impl Pane {
+    /// Take a change the service pushed: the list is read again after any
+    /// but an agent's record, which is read alone when it is newer.
+    fn pushed(&mut self, change: served::Change, cx: &mut Context<Self>) {
+        match change {
+            served::Change::Changed { id, browser, .. } => {
+                if let Some(model) = self.model.as_mut() {
+                    match browser {
+                        Some(browser) => model.apply_browser(*browser),
+                        None => {
+                            model.remove_browser(&id);
+                            self.browsing.forget_detail(&id);
+                        }
+                    }
+                }
+                // A list read begun before this shows the browser as it was,
+                // its hold too: that read is dropped for the one that follows.
+                self.browsers_changed += 1;
+            }
+            // Only a newer record is read, and the chosen agent's
+            // at the same revision too, as its launch settings
+            // can change without a new one. The poll keeps
+            // the rest of the list.
+            served::Change::Access { agent, revision } => {
+                let same =
+                    self.has_launch_settings() && self.selected.as_deref() == Some(agent.as_str());
+                if self
+                    .model
+                    .as_ref()
+                    .and_then(|model| model.agent(&agent))
+                    .is_some_and(|shown| {
+                        shown.access.revision < revision
+                            || (same && shown.access.revision == revision)
+                    })
+                {
+                    self.read_record_again(agent, cx);
+                }
+                return;
+            }
+            // Read again with the list.
+            served::Change::Requests { .. } => {}
+            // Events may have been missed: the chosen agent's
+            // record is read again with the list.
+            served::Change::Read => {
+                if let Some(name) = self.selected.clone() {
+                    self.read_record_again(name, cx);
+                }
+                // A browser deleted and made again under its ID
+                // meanwhile starts its sites revision over.
+                if let Some(model) = self.model.as_mut() {
+                    model.sites.clear();
+                }
+                self.browsers_changed += 1;
+                if let Some(id) = self.browsing.detail.as_ref().map(|d| d.browser.id.clone()) {
+                    self.browsing.forget_detail(&id);
+                }
+            }
+        }
+        self.newest_due = true;
+        self.keep_new(cx);
+        self.read(cx);
+        // Kept while hidden and drawn on show.
+        if self.visible.get() {
+            cx.notify();
         }
     }
 }

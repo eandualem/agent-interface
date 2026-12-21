@@ -1142,6 +1142,94 @@ fn a_pane_keeps_its_account_while_its_host_is_listed_offline(cx: &mut TestAppCon
 const HELD_BROWSER_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/browsers/fixtures/browser-default-held.json");
 
+/// Watch pressed in Access opens the held browser when its endpoint is
+/// read. Once the person has gone on to the panes beside Access, by a
+/// workspace command or a press there, the answer opens nothing: Access
+/// stays open and what they began beside it is kept.
+#[gpui::test]
+fn a_watch_answered_after_access_gave_the_keys_away_opens_nothing(cx: &mut TestAppContext) {
+    let core = FakeCore::start("held-browser-watch-beside");
+    route_default_core(&core);
+    let machine = core.connection().identity().installation_id.clone();
+    let mut held: Value = serde_json::from_str(HELD_BROWSER_FIXTURE).expect("parse held browser");
+    held["browser"]["machine"] = json!(machine);
+    held["devtools"] = json!("ws://127.0.0.1:9/devtools/browser/held");
+    let id = held["browser"]["id"].as_str().unwrap().to_owned();
+    let listed = FakeReply::ok(json!({ "items": [held["browser"]] }));
+    core.route("GET", "/api/browsers", listed.clone());
+    core.route_prefix("GET", "/api/browsers?machine=", listed);
+    core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    core.route("GET", &format!("/api/browsers/{id}"), FakeReply::ok(&held));
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let key = format!("named-browser:{}/{id}", core.profile_id());
+    // Access is opened and Watch pressed, its endpoint not read yet.
+    let press = |vcx: &mut VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.open_quick(Quick::Access, window, cx);
+            })
+            .expect("open Access");
+        let access = find_access_view(window, vcx);
+        let deadline = std::time::Instant::now() + super::SCENARIO_TIMEOUT;
+        while !access.update(vcx, |pane, cx| pane.access_watch_for_test(&id, cx)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Access lists the hold"
+            );
+            vcx.run_until_parked();
+        }
+    };
+    let state = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        window
+            .read_with(vcx, |browser, _| {
+                (
+                    browser.quick.open(),
+                    browser.watched_browsers.contains_key(&key),
+                )
+            })
+            .expect("read the window")
+    };
+
+    // A workspace command meanwhile: the new tab's draft stays, under Access.
+    press(&mut vcx);
+    let new_tab = crate::desktop::shortcuts::current()
+        .chord(crate::desktop::shortcuts::Command::NewTab)
+        .expect("default NewTab binding")
+        .to_text();
+    vcx.simulate_keystrokes(&new_tab);
+    assert_eq!(state(&mut vcx), (Some(Quick::Access), false));
+    window
+        .read_with(&vcx, |browser, _| assert!(browser.draft.is_some()))
+        .expect("read the draft");
+
+    // A press beside Access meanwhile.
+    press(&mut vcx);
+    vcx.refresh().expect("draw");
+    let panel = window
+        .read_with(&vcx, |browser, _| browser.quick_panel_bounds())
+        .expect("read the window")
+        .expect("the panel is drawn");
+    vcx.simulate_click(
+        gpui::point(panel.left() - gpui::px(4.0), panel.center().y),
+        gpui::Modifiers::none(),
+    );
+    assert_eq!(state(&mut vcx), (Some(Quick::Access), false));
+
+    // Left to be answered, it closes Access and opens the browser.
+    press(&mut vcx);
+    assert_eq!(state(&mut vcx), (None, true));
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
 /// A signed-in browser an agent holds is listed for the workspace's profile
 /// and opens at the endpoint the service gives when asked, read again for
 /// every open: the endpoint changes with each hold.
