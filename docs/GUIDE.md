@@ -1995,14 +1995,18 @@ request stays open there until you deny it or the agent withdraws it; ask the
 agent to request the command again. Core can also refuse a command meant for
 GitHub, where repository access under **Access** applies instead.
 
-Each decision card says who asks and what it is about, the question and a short
-outline, and the options; the recommended one says so.
-Choose an option, write a note, or both; a note alone is your own answer.
-Choosing an option again clears it. Enter in a note starts a new line.
-**Details** opens what the agent wrote under the question in place, the plan
-item your answer unblocks (choose it to open that agent's plan), and the
-sources it had: documents and sheets open in a pane, responses in
-**Responses**, and issues and pull requests on GitHub. Your answers stay.
+Each decision card says who asks and what it is about, then the question. The
+first card is open; choose a card's top line to open or fold it. A folded card
+keeps its question and one line of its outline, and a check once it has an
+answer. An open card shows, in order, what the agent wrote: its outline, its
+background, and the options, each with what the agent says it sets in motion;
+the recommended one says so. Choose an option, write a note, or both; a note
+alone is your own answer. Choosing an option again clears it. Enter in a note
+starts a new line. Under the background are the plan item your answer
+unblocks (choose it to open that agent's plan) and **Sources the agent had**:
+documents and sheets open in a pane, responses in **Responses**, and issues
+and pull requests on GitHub. **Hide context** puts the background and these
+away, and **More context** brings them back. Your answers stay.
 
 Decision answers wait for you to submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or

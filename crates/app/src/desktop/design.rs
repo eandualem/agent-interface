@@ -290,6 +290,7 @@ group!(
         sheet_number: f32 = number,
         decision_heading: f32 = number,
         decision_mark: f32 = number, decision_option: f32 = number,
+        decision_radio: f32 = number, decision_radio_dot: f32 = number,
         decision_note: f32 = number, decision_note_min: f32 = number,
         decision_prose: f32 = number, decision_submit: f32 = number,
         decision_trace: f32 = number, decision_when: f32 = number,
