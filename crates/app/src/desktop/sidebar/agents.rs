@@ -195,6 +195,7 @@ impl Browser {
                 );
                 // Read once for every agent's Browser row.
                 let records = self.browser_records();
+                let held = self.held_browsers(cx).to_vec();
                 let tree = agent_groups::tree(
                     entries,
                     &swarms,
@@ -219,6 +220,11 @@ impl Browser {
                                 .collect(),
                             None => Vec::new(),
                         },
+                        held: held
+                            .iter()
+                            .filter(|held| held.agent == name)
+                            .map(|held| (held.name.clone(), held.id.clone()))
+                            .collect(),
                     },
                     |name| {
                         let machine = self.active_agents()?.machine(name);
@@ -717,25 +723,36 @@ impl Browser {
                 }
             }
             agent_groups::Row::Browser {
-                agent, swarm, page, ..
+                agent,
+                swarm,
+                page,
+                named,
+                ..
             } => {
                 let row_el = ui::nav_row(
                     SharedString::from(format!(
-                        "browser-{}/{agent}/{}",
+                        "browser-{}/{agent}/{}{}",
                         swarm.as_deref().unwrap_or_default(),
-                        page.as_deref().unwrap_or_default()
+                        page.as_deref().unwrap_or_default(),
+                        named
+                            .as_ref()
+                            .map(|id| format!("/held/{id}"))
+                            .unwrap_or_default()
                     )),
                     false,
                 )
                 .children(symbol)
                 .children(label);
-                let (agent_name, page) = (agent.clone(), page.clone());
+                let (agent_name, page, named) = (agent.clone(), page.clone(), named.clone());
                 match self.selected_navigation_origin() {
                     Some(origin) => row_el
                         .on_click(cx.listener(move |browser, _, window, cx| {
                             // The workspace may have changed since.
                             if !browser.selected_origin_is_current(Some(&origin)) {
                                 return;
+                            }
+                            if let Some(id) = &named {
+                                return browser.open_held_browser(id, None, window, cx);
                             }
                             match browser.browser_route(&agent_name) {
                                 Some(super::super::browser_view::BrowserRoute::Clean) => browser

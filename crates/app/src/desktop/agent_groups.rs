@@ -33,6 +33,15 @@ pub(super) struct Started {
     /// Its browser's rows: each page's label and id, or one row without a
     /// page while its pages are unknown; empty without a browser.
     pub browsers: Vec<(String, Option<String>)>,
+    /// The signed-in browsers it holds: each one's name and ID.
+    pub held: Vec<(String, String)>,
+}
+
+impl Started {
+    /// Whether it has a browser of either kind.
+    fn browses(&self) -> bool {
+        !self.browsers.is_empty() || !self.held.is_empty()
+    }
 }
 
 /// What an agent's row counts of everything under it, open or folded.
@@ -132,6 +141,8 @@ pub(super) enum Row {
         swarm: Option<String>,
         label: String,
         page: Option<String>,
+        /// The signed-in browser it holds, by ID; none for its own browser.
+        named: Option<String>,
     },
     /// A swarm under its expanded initiator, with every member for its tab.
     Swarm {
@@ -270,10 +281,9 @@ pub(super) fn tree(
             members: members.len(),
             members_working: members.values().any(|state| state.working()),
             members_need_you: members.values().any(|state| state.needs_you()),
-            browsers: usize::from(!mine.browsers.is_empty())
-                + theirs.values().filter(|s| !s.browsers.is_empty()).count(),
+            browsers: usize::from(mine.browses()) + theirs.values().filter(|s| s.browses()).count(),
         };
-        let children = !mine.reviews.is_empty() || !mine.browsers.is_empty() || !own.is_empty();
+        let children = !mine.reviews.is_empty() || mine.browses() || !own.is_empty();
         let open = children && expanded.contains(name);
         let here = machine(name);
         let self_away = *state == AgentState::Offline && here.is_some();
@@ -281,7 +291,7 @@ pub(super) fn tree(
         // Anything drawn under it keeps it among the rest: a review, running
         // or queued, or a browser, its own or a member's, or a member that is
         // not itself away.
-        let shows = |started: &Started| !started.reviews.is_empty() || !started.browsers.is_empty();
+        let shows = |started: &Started| !started.reviews.is_empty() || started.browses();
         let lifted = shows(&mine)
             || theirs.values().any(shows)
             || members.iter().any(|(member, state)| {
@@ -381,8 +391,16 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
                 swarm: swarm.map(str::to_owned),
                 label,
                 page,
+                named: None,
             }),
     );
+    rows.extend(started.held.into_iter().map(|(label, id)| Row::Browser {
+        agent: agent.to_owned(),
+        swarm: swarm.map(str::to_owned),
+        label,
+        page: None,
+        named: Some(id),
+    }));
 }
 
 /// Offline agents whose running swarms still have a listed member. Listing
@@ -613,6 +631,7 @@ mod tests {
             "zeta" => Started {
                 reviews: vec![review("rev-1", true, true)],
                 browsers: vec![("Chrome".into(), None)],
+                held: Vec::new(),
             },
             "sw-coder" => Started {
                 reviews: vec![review("rev-2", true, true), review("research", true, false)],
@@ -620,6 +639,7 @@ mod tests {
                     ("Docs".into(), Some("PAGE1".into())),
                     ("example.com".into(), Some("PAGE2".into())),
                 ],
+                held: vec![("Work".into(), "work".into())],
             },
             _ => Started::default(),
         };
@@ -690,6 +710,10 @@ mod tests {
         );
         assert!(
             matches!(&rows[6], Row::Browser { label, page: Some(page), .. } if label == "example.com" && page == "PAGE2")
+        );
+        // Then the signed-in browser it holds, by its name.
+        assert!(
+            matches!(&rows[7], Row::Browser { agent, label, page: None, named: Some(id), .. } if agent == "sw-coder" && label == "Work" && id == "work")
         );
 
         // Collapsing swarm hides its members and their children.

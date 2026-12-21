@@ -2117,6 +2117,99 @@ impl super::Browser {
     /// Show a browser Agent Interface Core runs, through the DevTools endpoint it
     /// gives the owner, as an agent's browser is shown. A view of it at an
     /// earlier endpoint is made anew.
+    /// The signed-in browsers on this machine that agents of the active
+    /// workspace's profile hold.
+    pub(super) fn held_browsers<'a>(&self, cx: &'a gpui::App) -> &'a [super::site_requests::Held] {
+        self.layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+            .and_then(|space| self.site_requests.get(&space.id))
+            .map_or(&[], |(_, requests, _)| requests.read(cx).held.as_slice())
+    }
+
+    /// Show the signed-in browser `id` that an agent of the active
+    /// workspace's profile holds, through the DevTools endpoint the service
+    /// gives the owner while its Chrome runs: in the empty pane `pane` when
+    /// its chooser asked, else as an agent's browser is shown. Nothing is
+    /// shown once the workspace or the library changed, or the agent let it
+    /// go, while the service was asked.
+    pub(super) fn open_held_browser(
+        &mut self,
+        id: &str,
+        pane: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(origin) = self.selected_navigation_origin() else {
+            return;
+        };
+        if pane.is_some_and(|pane| !self.pane_origin_is_current(pane, Some(&origin))) {
+            return;
+        }
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return;
+        };
+        let super::workspace_profiles::Route::Bound(connection) =
+            self.workspace_profiles.route(space)
+        else {
+            return;
+        };
+        let connection = connection.clone();
+        let profile = connection.identity().profile_id.clone();
+        let (id, pane) = (id.to_owned(), pane.map(str::to_owned));
+        let generation = self.library_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            let asked = id.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { connection.browser(&asked) })
+                .await;
+            let _ = this.update_in(cx, |browser, window, cx| {
+                let current = browser.library_generation == generation
+                    && browser.selected_origin_is_current(Some(&origin))
+                    && pane
+                        .as_deref()
+                        .is_none_or(|pane| browser.pane_origin_is_current(pane, Some(&origin)))
+                    && browser.held_browsers(cx).iter().any(|held| held.id == id);
+                if !current {
+                    return;
+                }
+                let detail = match read {
+                    Ok(detail) => detail,
+                    Err(error) => {
+                        tracing::warn!(event = "held_browser_read_failed", ?error);
+                        return;
+                    }
+                };
+                let Some(endpoint) = detail
+                    .devtools
+                    .filter(|devtools| agent_browser::watchable(devtools))
+                else {
+                    tracing::warn!(event = "held_browser_without_endpoint");
+                    return;
+                };
+                let watched = Watched {
+                    name: detail.browser.name,
+                    endpoint,
+                    session: detail
+                        .holder
+                        .and_then(|holder| holder.agent_browser_session),
+                    target: None,
+                    strict: false,
+                    clean: None,
+                    ended: false,
+                };
+                let key = format!("named-browser:{profile}/{id}");
+                browser.watch(key, watched, pane.as_deref(), window, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Watch `watch`, one of `profile`'s named browsers: their IDs are only
     /// unique within a profile.
     pub(super) fn watch_browser(

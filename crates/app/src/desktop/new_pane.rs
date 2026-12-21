@@ -50,6 +50,9 @@ pub(super) enum NewPaneEvent {
     OpenSection(Section),
     /// The Browser view of this agent's browser.
     Browser(String),
+    /// The Browser view of the signed-in browser with this ID, which an
+    /// agent holds.
+    HeldBrowser(String),
     /// This swarm's members together, as a tab.
     Swarm {
         initiator: String,
@@ -128,6 +131,8 @@ pub(super) struct NewPane {
     team_loading: bool,
     /// Running agent-browser sessions by name, each with its page's host.
     browsers: Vec<(String, String)>,
+    /// The signed-in browsers agents hold on this machine.
+    held: Vec<super::site_requests::Held>,
     /// Agents opened in this list, by name: its own folds, apart from the panel's.
     expanded: HashSet<String>,
     /// Swarms folded in this list, by [`agent_groups::swarm_key`]; a swarm is
@@ -283,6 +288,7 @@ impl NewPane {
             team: None,
             team_loading: team_source.is_some(),
             browsers: Vec::new(),
+            held: Vec::new(),
             expanded: HashSet::new(),
             collapsed_swarms: HashSet::new(),
             connections: Vec::new(),
@@ -453,10 +459,17 @@ impl NewPane {
         }
     }
 
-    /// The running agent-browser sessions, by name with their pages' hosts.
-    pub fn set_browsers(&mut self, browsers: Vec<(String, String)>, cx: &mut Context<Self>) {
-        if self.browsers != browsers {
+    /// The running agent-browser sessions, by name with their pages' hosts,
+    /// and the signed-in browsers agents hold.
+    pub fn set_browsers(
+        &mut self,
+        browsers: Vec<(String, String)>,
+        held: Vec<super::site_requests::Held>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.browsers != browsers || self.held != held {
             self.browsers = browsers;
+            self.held = held;
             cx.notify();
         }
     }
@@ -569,6 +582,12 @@ impl NewPane {
                 } else {
                     Vec::new()
                 },
+                held: self
+                    .held
+                    .iter()
+                    .filter(|held| held.agent == name && local(name))
+                    .map(|held| (held.name.clone(), held.id.clone()))
+                    .collect(),
             },
             |name| {
                 agent_groups::machine_tag(
@@ -1006,6 +1025,9 @@ impl NewPane {
                         None => cx.emit(NewPaneEvent::Attach(name)),
                     }
                 }
+                agent_groups::Row::Browser {
+                    named: Some(id), ..
+                } => cx.emit(NewPaneEvent::HeldBrowser(id)),
                 agent_groups::Row::Browser { agent, .. } => cx.emit(NewPaneEvent::Browser(agent)),
                 agent_groups::Row::Swarm {
                     initiator,
