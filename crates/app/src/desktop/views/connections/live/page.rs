@@ -636,10 +636,9 @@ impl Pane {
                     )
                 } else {
                     let (title, step) = match ended {
-                        "declined" if named => (
-                            format!("You declined {name}'s request"),
-                            "Declined by you",
-                        ),
+                        "declined" if named => {
+                            (format!("You declined {name}'s request"), "Declined by you")
+                        }
                         "declined" => ("You declined their request".to_owned(), "Declined by you"),
                         _ => (format!("{name} withdrew the request"), "Withdrawn by them"),
                     };

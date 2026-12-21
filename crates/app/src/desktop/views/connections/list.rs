@@ -1421,8 +1421,18 @@ mod tests {
         };
         check("lapsed", "Expired", Badge::Quiet, "Expired");
         check("legacy", "Expired", Badge::Quiet, "Expired");
-        check("refused", "Refused", Badge::Failed, "Refused: too large to deliver");
-        check("superseded", "Replaced", Badge::Quiet, "Replaced by another request");
+        check(
+            "refused",
+            "Refused",
+            Badge::Failed,
+            "Refused: too large to deliver",
+        );
+        check(
+            "superseded",
+            "Replaced",
+            Badge::Quiet,
+            "Replaced by another request",
+        );
         check("unknown", "Ended", Badge::Quiet, "Ended");
     }
 }

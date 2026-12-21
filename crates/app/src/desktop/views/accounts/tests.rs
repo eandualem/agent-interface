@@ -5538,7 +5538,9 @@ fn a_remove_refusal_after_scrolling_to_the_footer_is_visible_where_acted(
     harness.draw();
 
     assert_eq!(
-        harness.read(|_, cx| accounts.read(cx).notice.clone()).as_deref(),
+        harness
+            .read(|_, cx| accounts.read(cx).notice.clone())
+            .as_deref(),
         Some("Move pinned agents before removal. Still used by: editor.")
     );
     assert!(harness.visual.debug_bounds("accounts-notice").is_none());
@@ -5569,7 +5571,12 @@ fn a_remove_refusal_after_scrolling_to_the_footer_is_visible_where_acted(
         pane.sending.is_none() && pane.notice.is_some()
     });
     harness.draw();
-    assert!(harness.visual.debug_bounds("account-remove-notice").is_none());
+    assert!(
+        harness
+            .visual
+            .debug_bounds("account-remove-notice")
+            .is_none()
+    );
     let fallback = harness
         .visual
         .debug_bounds("accounts-notice")
