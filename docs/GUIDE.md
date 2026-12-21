@@ -2417,7 +2417,8 @@ Agents are grouped by how they are, each group on its own card:
 - **State not known**: the app cannot say how it is.
 
 Each row shows the agent's name and the work it is on. Under the work is the
-step it is on (**Now**) or what it waits on, in the agent's own words; long
+step it is on (**Now** while it works, **Next** while it does not) or what
+it waits on, in the agent's own words; long
 text wraps instead of being cut. At the end is a track of its current
 direction. Finished work is left of the line they all share, what is on now
 sits on it, and what comes next is on the right. A track shows the last nine

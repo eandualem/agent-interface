@@ -671,9 +671,18 @@ fn under(
                 _ => line.into_any_element(),
             })
         }
+        // Its step is on now only while the agent works; else it is what
+        // the agent does next.
         _ => work
             .and_then(|work| work.current_step.as_ref())
-            .map(|step| line("Now".into(), &step.title).into_any_element()),
+            .map(|step| {
+                let word = if plan_words::working(status) {
+                    "Now"
+                } else {
+                    "Next"
+                };
+                line(word.into(), &step.title).into_any_element()
+            }),
     }
 }
 
