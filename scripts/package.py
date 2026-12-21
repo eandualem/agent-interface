@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build and package the native app for the host (Python is build-time only)."""
 
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -25,14 +24,6 @@ def output(*args, **kwargs):
 
 def run(*args, **kwargs):
     subprocess.run(args, cwd=ROOT, check=True, **kwargs)
-
-
-def fetch_license(source):
-    with urllib.request.urlopen(source["url"], timeout=60) as response:
-        data = response.read()
-    if hashlib.sha256(data).hexdigest() != source["sha256"]:
-        raise SystemExit("License source changed: " + source["name"])
-    return [source["name"] + "\n" + source["url"], data.decode("utf-8")]
 
 
 def notices(destination, target, native, env):
@@ -65,10 +56,12 @@ def notices(destination, target, native, env):
     (destination / "RUST-LICENSES.txt").write_text("\n\n".join(rust) + "\n")
     chunks = ["Native and embedded components\n==============================\n",
               (ROOT / "packaging/extra-notices.txt").read_text()]
-    sources = json.loads((ROOT / "packaging/native-licenses.json").read_text())
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        for entry in pool.map(fetch_license, sources):
-            chunks += entry
+    for source in json.loads((ROOT / "packaging/native-licenses.json").read_text()):
+        with urllib.request.urlopen(source["url"], timeout=60) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != source["sha256"]:
+            raise SystemExit("License source changed: " + source["name"])
+        chunks += [source["name"] + "\n" + source["url"], data.decode("utf-8")]
     chunks += ["Ghostty (patched terminal core)\n" +
                "https://github.com/ghostty-org/ghostty/tree/" +
                json.loads((ROOT / "native/ghostty.json").read_text())["commit"],
@@ -100,9 +93,7 @@ def main():
     if output("zig", "version") != "0.15.2":
         raise SystemExit("The native engine requires Zig 0.15.2.")
     native = Path(output("python3", "scripts/prepare-native.py"))
-    # Inherit .cargo/config.toml's content-addressed .native/zig-cache:
-    # sweep_target.py never deletes it (only prints a notice past 2 GiB)
-    # and prepare-native.py never touches it.
+    # Inherit .cargo/config.toml's shared .native/zig-cache (see native/libghostty-vt-sys/PATCH.md).
     env = dict(os.environ, LIBGHOSTTY_VT_SYS_OPTIMIZE="ReleaseFast",
                LIBGHOSTTY_VT_SYS_CPU="baseline", GHOSTTY_SOURCE_DIR=str(native),
                CARGO_INCREMENTAL="0")

@@ -21,8 +21,8 @@ takes about a second. `.cargo/config.toml` points the variable at
 passes 2 GiB, to be removed when no build runs.
 
 `scripts/package.py` inherits `.cargo/config.toml`'s `.native/zig-cache`
-(which `scripts/sweep_target.py` never deletes while a build runs and
-`scripts/prepare-native.py` never touches), so release packaging reuses
+(`scripts/sweep_target.py` only names it past 2 GiB and
+`scripts/prepare-native.py` never touches it), so release packaging reuses
 Zig's content-addressed cache across builds. As for the other crates under
 `native/`, `cargo deny` matches no advisory or yank against a path package:
 check upstream for both when this source is updated.
