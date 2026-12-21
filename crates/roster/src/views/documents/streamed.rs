@@ -57,7 +57,9 @@ struct ManifestRecord {
     created_at: String,
     content_bytes: u64,
     content_sha256: String,
+    #[serde(default)]
     assets_count: u64,
+    #[serde(default)]
     assets_bytes: u64,
     supersedes_id: Option<u64>,
     superseded_by: Option<u64>,
@@ -1526,5 +1528,18 @@ mod tests {
 
         killer.join().unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn decode_manifest_page_defaults_omitted_assets_count_and_bytes_to_zero() {
+        let mut manifest = manifest_json(b"<p>hello</p>", json!([]), json!([]), Value::Null);
+        let record = manifest["record"].as_object_mut().unwrap();
+        record.remove("assets_count");
+        record.remove("assets_bytes");
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let page = decode_manifest_page(&bytes)
+            .expect("manifest omitting assets_count and assets_bytes should default both to 0");
+        assert_eq!(page.record.assets_count, 0);
+        assert_eq!(page.record.assets_bytes, 0);
     }
 }
