@@ -688,7 +688,11 @@ impl Conversation {
                 )
                 .into_any_element();
         }
+        #[cfg(test)]
+        let entries_start = super::bench::phase_start();
         let entries = self.entries(now, &mut day, cx);
+        #[cfg(test)]
+        super::bench::record_entries(entries_start);
         // The handle still describes the previous frame here. Preserve an
         // older reading position, or follow the bottom through the new layout.
         if self.scroll.bounds().size.height <= px(0.)
@@ -965,6 +969,8 @@ impl Render for Conversation {
 impl Conversation {
     /// Draw the shared thread and composer.
     pub fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(test)]
+        let _panel_timer = super::bench::panel_timer();
         if std::mem::take(&mut self.toggle_requested) {
             self.toggle(window, cx);
         }
@@ -978,11 +984,19 @@ impl Conversation {
         let t = tokens();
         let can_send = self.can_send(cx);
         self.presented_draft = (self.draft(cx).is_empty(), can_send);
+        #[cfg(test)]
+        let forget_start = super::bench::phase_start();
         self.forget_images(window);
+        #[cfg(test)]
+        super::bench::record_images(forget_start);
         let attachable = self.attachable();
         self.field
             .update(cx, |field, _| field.take_images(attachable));
+        #[cfg(test)]
+        let read_start = super::bench::phase_start();
         self.read_images(cx);
+        #[cfg(test)]
+        super::bench::record_images(read_start);
         let agent = self.agent();
         let status = self.status().map(|status| {
             div().child(ui::agent_symbol(status.state)).child(

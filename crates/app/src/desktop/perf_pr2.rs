@@ -450,6 +450,12 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     }
 }
 
+fn median_ms(samples: &[f64]) -> f64 {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    (percentile(&sorted, 0.50) * 1000.0).round() / 1000.0
+}
+
 fn emit_perf(case: &str, warmups: usize, samples_ms: &[f64], mut extra: serde_json::Value) {
     let mut sorted = samples_ms.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
@@ -1071,41 +1077,9 @@ fn perf_r2_fleet_sidebar_and_status() {
     }
 }
 
-#[test]
-#[ignore = "headless --release perf benchmark"]
-fn perf_r2_fleet_views_and_startup() {
+fn run_listing_show_bench(prefix: &str) {
     use std::hint::black_box;
-    use std::time::Duration;
 
-    // 1) Plans: without_plan + warm 900x480 draw at 25, 250, 1000; keep_read at 0, 200, 1000.
-    for n in [25usize, 250, 1000] {
-        let samples = super::views::plans_bench::without_plan_ms(n, 3, 15, 20);
-        emit_perf(
-            &format!("perf_r2_fleet_views_and_startup/plans_without_plan_{n}"),
-            3,
-            &samples,
-            serde_json::json!({ "agents": n, "iters_per_run": 20 }),
-        );
-
-        let draw_samples = super::views::plans_bench::warm_draw_900x480_ms(n, 5, 30);
-        emit_perf(
-            &format!("perf_r2_fleet_views_and_startup/plans_warm_draw_900x480_{n}"),
-            5,
-            &draw_samples,
-            serde_json::json!({ "agents": n, "frames": 30 }),
-        );
-    }
-    for closed in [0usize, 200, 1000] {
-        let samples = super::views::plans_bench::keep_read_ms(closed, 3, 20);
-        emit_perf(
-            &format!("perf_r2_fleet_views_and_startup/plans_keep_read_{closed}_closed"),
-            3,
-            &samples,
-            serde_json::json!({ "closed_items": closed }),
-        );
-    }
-
-    // 2) Listing/Sheets: listing::show at 50, 500, 1000 (1 vs N authors) + Sheets catalog clone.
     for n in [50usize, 500, 1000] {
         for (author_kind, distinct_authors) in [("1_author", 1usize), ("n_authors", n)] {
             let entries: Vec<super::views::BenchListingEntry> = (0..n)
@@ -1145,7 +1119,7 @@ fn perf_r2_fleet_views_and_startup() {
                 }
             }
             emit_perf(
-                &format!("perf_r2_fleet_views_and_startup/listing_show_{n}_{author_kind}"),
+                &format!("{prefix}/listing_show_{n}_{author_kind}"),
                 warmups,
                 &samples,
                 serde_json::json!({
@@ -1156,6 +1130,43 @@ fn perf_r2_fleet_views_and_startup() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "headless --release perf benchmark"]
+fn perf_r2_fleet_views_and_startup() {
+    use std::time::Duration;
+
+    // 1) Plans: without_plan + warm 900x480 draw at 25, 250, 1000; keep_read at 0, 200, 1000.
+    for n in [25usize, 250, 1000] {
+        let samples = super::views::plans_bench::without_plan_ms(n, 3, 15, 20);
+        emit_perf(
+            &format!("perf_r2_fleet_views_and_startup/plans_without_plan_{n}"),
+            3,
+            &samples,
+            serde_json::json!({ "agents": n, "iters_per_run": 20 }),
+        );
+
+        let draw_samples = super::views::plans_bench::warm_draw_900x480_ms(n, 5, 30);
+        emit_perf(
+            &format!("perf_r2_fleet_views_and_startup/plans_warm_draw_900x480_{n}"),
+            5,
+            &draw_samples,
+            serde_json::json!({ "agents": n, "frames": 30 }),
+        );
+    }
+    for closed in [0usize, 200, 1000] {
+        let samples = super::views::plans_bench::keep_read_ms(closed, 3, 20);
+        emit_perf(
+            &format!("perf_r2_fleet_views_and_startup/plans_keep_read_{closed}_closed"),
+            3,
+            &samples,
+            serde_json::json!({ "closed_items": closed }),
+        );
+    }
+
+    // 2) Listing/Sheets: listing::show at 50, 500, 1000 (1 vs N authors) + Sheets catalog clone.
+    run_listing_show_bench("perf_r2_fleet_views_and_startup");
     {
         let samples = super::views::sheets_bench_catalog_clone_ms(1000, 3, 15, 10);
         emit_perf(
@@ -1291,4 +1302,42 @@ fn perf_r2_fleet_views_and_startup() {
             }),
         );
     }
+}
+
+#[test]
+#[ignore = "headless --release perf benchmark"]
+fn perf_r2_conversation_breakdown() {
+    use super::views::conversation_bench::warm_open_redraw_breakdown;
+
+    let warmups = 5;
+    let frames = 15;
+    for (earlier, body_len) in [(0, 512), (450, 512), (450, 1), (1950, 512), (1950, 1)] {
+        let b = warm_open_redraw_breakdown(earlier, body_len, warmups, frames);
+        let case = format!("perf_r2_conversation_breakdown/earlier_{earlier}_len_{body_len}");
+        emit_perf(
+            &case,
+            warmups,
+            &b.total_ms,
+            serde_json::json!({
+                "newest": 50,
+                "earlier": earlier,
+                "body_len": body_len,
+                "frames": frames,
+                "total_ms": median_ms(&b.total_ms),
+                "panel_ms": median_ms(&b.panel_ms),
+                "entries_ms": median_ms(&b.entries_ms),
+                "images_ms": median_ms(&b.images_ms),
+                "layout_shape_paint_ms": median_ms(&b.layout_shape_paint_ms),
+                "selection_parts_total": b.selection_parts_total,
+                "selection_parts_with_bounds": b.selection_parts_with_bounds,
+                "selection_parts_in_viewport": b.selection_parts_in_viewport,
+            }),
+        );
+    }
+}
+
+#[test]
+#[ignore = "headless --release perf benchmark"]
+fn perf_r2_listing_show() {
+    run_listing_show_bench("perf_r2_listing_show");
 }

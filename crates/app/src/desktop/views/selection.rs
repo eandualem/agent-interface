@@ -73,6 +73,26 @@ impl Selection {
         self.parts.iter().map(|part| part.text.clone()).collect()
     }
 
+    /// Total registered parts, parts that received layout bounds, and parts
+    /// whose bounds intersect `0..viewport_height`.
+    #[cfg(test)]
+    pub(super) fn part_bounds_stats(&self, viewport_height: Pixels) -> (usize, usize, usize) {
+        let total = self.parts.len();
+        let mut with_bounds = 0;
+        let mut in_viewport = 0;
+        for part in &self.parts {
+            if let Some(bounds) = part.bounds {
+                with_bounds += 1;
+                if bounds.origin.y + bounds.size.height > gpui::px(0.0)
+                    && bounds.origin.y < viewport_height
+                {
+                    in_viewport += 1;
+                }
+            }
+        }
+        (total, with_bounds, in_viewport)
+    }
+
     pub(super) fn has_selection(&self) -> bool {
         self.anchor != self.cursor
     }
