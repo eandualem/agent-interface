@@ -2109,13 +2109,7 @@ impl Dialog {
             .bg(c.field)
             .border(px(t.size.hairline))
             .border_color(ui::rule_strong())
-            .shadow(vec![gpui::BoxShadow {
-                color: c.shadow.into(),
-                offset: gpui::point(px(0.), px(t.size.popover_shadow_offset)),
-                blur_radius: px(t.size.popover_shadow_blur),
-                spread_radius: px(0.),
-                inset: false,
-            }]);
+            .shadow(ui::popover_shadow());
         // The dialog can target a different machine than the list behind it.
         card = card.child(
             ui::text(div().text_color(c.text_2), &t.text.label)

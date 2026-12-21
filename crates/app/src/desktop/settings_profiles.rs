@@ -496,7 +496,7 @@ impl Render for Profiles {
                             item.display_name.clone(),
                             // A locked profile's last Connections news is stale.
                             match (item.state != State::Locked)
-                                .then(|| super::peer_inbox::Sources::attention(&id, cx))
+                                .then(|| super::peer_inbox::attention(&id, cx))
                                 .flatten()
                             {
                                 Some(label) => div()

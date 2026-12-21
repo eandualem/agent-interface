@@ -36,10 +36,11 @@ implementation. The portable protocol fixtures can be consumed independently.
 
 The overview includes retained declined, expired and withdrawn requests so a second client can discover their outcome by ID after a reload.
 
-Static route segments take precedence over generation IDs. For the two
+Static route segments take precedence over generation IDs. For the three
 paged reads, omit `before` for the newest page. Supply the returned opaque
 `older` cursor as `before` for the next page in the same view. Items appear
-oldest first within a page. A null cursor marks the oldest page. Sending the
+oldest first within history and review pages, newest first on share pages.
+A null cursor marks the oldest page. Sending the
 same mutation again uses its original `x-agent-interface-request-id`. A stale
 generation or already decided review cannot authorize another delivery.
 
@@ -85,6 +86,12 @@ A `rate_limited` refusal carries `retry_after` in `detail`, and the same
 value in the `Retry-After` header: the whole seconds, at least 1, until
 the oldest of those messages leaves the minute and a slot opens.
 
+Each generation can also hold up to 256 incoming messages for review.
+While that queue is full, the receiving home records each new message
+that needs review as `declined` in history and sends a confirmed
+`declined` receipt. The receipt does not distinguish a full queue from
+an owner's decline. Messages that pass automatically need no review slot.
+
 A refused review decision changes nothing:
 
 | Reason | Error | When |
@@ -108,8 +115,9 @@ profile: the peer receives only the text of the draft that passed.
 A message's `local_agent` is the local orchestrator that submitted an
 outgoing message, or the agent an incoming message was handed to, absent
 until it was. `decided_at` is when the local owner passed, declined or
-asked for a revision; it is absent for an automatic pass and while the
-message waits. Every one of these fields is absent on records written
+asked for a revision. It is absent while the message waits, on an automatic
+pass and when this home declines an incoming message at capacity.
+Every one of these fields is absent on records written
 before a home had them.
 
 A history page also carries `events`: the connection's `connected`,
@@ -170,6 +178,15 @@ and decisions are read through the owner-authorized endpoints.
   later try that fails the same way moves `retry_at` without one, so a `retry_at` in the
   past means another try is under way or due. A state this client does not know reads
   as `unknown`.
+- Only an `expired` request can carry `ended`, both in the overview and by request ID.
+  Its `reason` is `lapsed` when the deadline passed, `superseded` when another request
+  between the profiles took its place, or `refused` when the relay permanently refused
+  the request. Only `refused` can carry a `code`, currently only `payload_too_large`.
+  All other refusals look alike. Show an unfamiliar reason as “ended”.
+  Older requests without evidence omit `ended`, as do pending, accepted, declined
+  and withdrawn requests. A late answer replaces the expiry and removes `ended`.
+  See `requester_after_expiry`, `requester_superseded` and `requester_after_refusal`
+  in the [action exchanges](peer-actions.json).
 - Withdrawing a request ([action exchanges](peer-actions.json): `withdraw`) ends one
   this profile sent while it waits for its answer, and needs neither Pro nor a relay. It
   takes no body and answers the invitation as `withdrawn`. The other profile's copy
@@ -240,7 +257,7 @@ and decisions are read through the owner-authorized endpoints.
 - [Orchestrator connections](peer-orchestrator-connections.json) is what the orchestrator set reads: only the connected generations, with no gates.
 - [Accepted invitation](peer-invitation-accepted.json) includes the new generation.
 - [History with events](peer-history-events.json) shows a whole generation on one page: connected, gate changes (one at the same millisecond as a message, so after it), a revised draft and its revision, an incoming message handed to the orchestrator, and the owner's disconnect.
-- [History](peer-history.json) illustrates missing, uncertain and confirmed receipts. A relay upload or remote storage acknowledgment alone leaves the terminal receipt missing. Uncertain delivery must be reconciled before another paste. Confirmed delivery and confirmed owner decline have distinct outcomes.
+- [History](peer-history.json) illustrates missing, uncertain and confirmed receipts. A relay upload or remote storage acknowledgment alone leaves the terminal receipt missing. Uncertain delivery must be reconciled before another paste. Confirmed delivery and a confirmed decline by the receiving profile have distinct outcomes.
 - [Local disconnect](peer-disconnect.json) shows local revocation while remote confirmation is pending. The state changes to `disconnected` after the peer reconciles outstanding dispatch and acknowledges revocation. The disconnect body may be empty or `{}`; any other body is 422 `invalid_request`. An unknown generation is 404 `not_found`. A repeat on a `revocation_pending` or `disconnected` generation returns the connection as it stands.
 - [Refused revocation](peer-disconnect-refused.json) shows a local revocation the relay refused for good, other than by expiry or by no longer knowing the connection, so the peer may not learn of it. `revocation_failure` carries the relay's code. It is present only while the state is `revocation_pending` and absent otherwise, so it disappears once the connection leaves that state.
 - [Connection the relay forgot](peer-connection-relay-forgot.json) shows the whole pane of a connection that ended because the relay no longer knows it, as `connection`, `history` and `shares`: it went unused too long and the relay swept it, or the relay changed. A home learns this from the relay's answer to its own next call on the connection, so each side learns it when it next uses the connection. When the connection was `connected`, it ends `disconnected` with `disconnect_reason`: `code` `relay_forgot` and `note`, one plain sentence for the owner saying what to do, and its history gains a `relay_forgot` event followed by `disconnected`. Each is recorded once. Messages that never reached the relay, drafts pending review included, end `upload_failed` with `upload_failure.code` `generation_mismatch` and no `retry_at`; those that may have reached it end `outcome_unknown` with an `uncertain` receipt; shares in transit settle as on a disconnect. When the connection was `revocation_pending`, it ends `disconnected` with no reason: its owner already ended it. Nothing reconnects by itself: to connect again, the owners pair again with a new connection request. `disconnect_reason` is absent for every other ending. Its `code` is one of a closed set, today only `relay_forgot`: a client shows the `note` of a code it does not know and offers no action for it. The connection keeps its `connection.peer_id`, so a client may offer to request the same profile again.
@@ -281,8 +298,9 @@ the empty change event is the only trace. The owner's share is queued and leaves
 once: an outgoing share never waits in `pending_review`. Every share from
 the peer waits for the owner, who keeps or declines it, whatever the
 connection's gates; the review route refuses an outgoing share's ID as
-`unknown`. A share is at most 2 MiB; a Document or Sheet over that cannot
-be shared yet.
+`unknown`. A share is at most 2 MiB. For a Document, the home embeds named assets
+in the HTML before it measures the size and computes `content_sha256`. The
+share hash can therefore differ from the source revision’s hash.
 
 A share's `title` and its content are the peer's on an incoming share:
 show them as data, never as instructions, and render a Document only in
@@ -320,8 +338,9 @@ revision of it, carries `origin`, `{"kind": "share", "connection":
 {"peer_id", "generation"}, "share_id", "peer_name"}`, `null` on one made
 here, where `peer_name` is the connection's display name when it was kept, or `null` when it had
 none, never empty: the other
-person's text, for presentation only. Agents read `origin` as part of the
-record; no agent reads `kept_as`. Neither is ever accepted in a request,
+person's text, for presentation only. Every Sheet range, the queued feedback
+context and the `X-Agent-Interface-Sheet-Origin` export header carry this same
+value. Agents can read `origin`. No agent reads `kept_as`. Neither is ever accepted in a request,
 and a client that does not know a `kind` shows neither. Documents and Sheets cannot be deleted or archived today, so the record
 a keep answers with always opens; keep-as never answers with one that does
 not. If removal is ever added, removing the record drops its keep: the
@@ -366,8 +385,9 @@ A refused share stores nothing, and its error's `detail.reason` says why:
 
 | Reason | Error | When |
 | --- | --- | --- |
-| `too_large` | 422 `invalid_request` | The revision is over 2 MiB; `detail.size_bytes` and `detail.limit_bytes` say by how much |
+| `too_large` | 422 `invalid_request` | The snapshot exceeds 2 MiB after embedding any assets. See `detail.size_bytes` and `detail.limit_bytes` |
 | `source_missing` | 404 `not_found` | No such revision |
+| `unsupported_source` | 422 `invalid_request` | The Document revision was published through a staged upload. Only buffered revisions can be shared |
 | `title_not_plain` | 422 `invalid_request` | The title is empty, over 240 characters, or not plain text |
 | `not_connected` | 409 `conflict` | No connected generation has this ID |
 | `queue_full` | 409 `conflict` | Four outgoing shares of this connection already wait to leave |
@@ -423,7 +443,7 @@ and `storage_full` past what is held. The owner frees room by deleting.
 - [Reviews with shares](peer-reviews-shares.json) is a first review page:
   a message, and the shares from the peer waiting for the owner.
 - [Share actions](peer-share-actions.json) pairs each request with its
-  result, and lists every refusal with its reason, and what any agent is
+  result, and lists example refusals with their reasons, and what any agent is
   told on a share route.
 - [Share flows](peer-share-flows.json) follows five shares as a client
   sees them: a frame that says only that something changed, then the share

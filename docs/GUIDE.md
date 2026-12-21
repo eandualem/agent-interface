@@ -192,7 +192,8 @@ In a workspace with a profile, the status row also opens quick views over the
 panes, in groups. After your presence at the left, **For you** holds
 **Decisions**, **Responses** and **Notes** (which shows without a profile
 too); at the right, **Fleet** holds
-**Plans**, **Activity**, **Interactions** and **Usage** (and **Team** once you
+**Plans**, **Activity**, **Interactions**, **Reviews** (where Agent Interface
+Core keeps them) and **Usage** (and **Team** once you
 switch it on), and **Setup** holds **Access**, **Skills** and **Policies**. A group starts at a divider: click it to fold the group to its
 name, with the sum of its counts, and click the divider or the name to unfold
 it; drag a divider toward its group to fold it, or away to unfold it. While a
@@ -441,7 +442,22 @@ those given to no one, and last the base brief every agent's policies are placed
 in, when it has words of its own. An amendment is not a policy: it is a short text added after
 the policies to the brief of every agent started in one runtime or with one
 model, and its row says which; set one with `agent-interface templates amend`.
-Opening a policy or an amendment reads its text. An opened policy of your own
+Open **Policies** → **Core roles** → **role-reviewer** to read the built-in
+review policy. By default it goes only to reviewers, including independent
+reviews and persistent agents with the reviewer role; adding a scope gives it
+to the agents that scope matches as well. Choose **reviewer** under **given to**
+to see what reviewers receive. Edits apply to independent reviews requested
+afterwards and to reviewer sessions started afterwards.
+
+Opening a policy or an amendment reads its text. To change a policy, choose
+**Edit**, change its text and choose **Save**. If someone else changed it,
+**Compare current text** shows their version alongside your draft. Save again
+to replace that version, or cancel and confirm that you want to discard the
+draft. If Core cannot confirm a save, the app checks the current text. It
+keeps your draft open unless the saved text matches.
+
+**Versions** lists changes newest first. Choose a version to read it, then
+**Back to current** to return. An opened policy of your own
 has **Delete**: once you confirm, it is given to no one and leaves the list,
 and its earlier versions stay readable. A built-in policy whose text you
 changed has **Restore default** instead, which brings back Agent Interface Core's
@@ -455,13 +471,23 @@ that agent receives at its next start, in order, with each text's size; an
 amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `agent-interface templates give POLICY SCOPE`.
 
-**Skills**, in the status row, lists every skill an agent can load beside
-the skill you open, under **Shared**, **Repository** and **User-level** in its
-header: shared skills from the skill catalog, and repository and user-level
-skills sampled from agent previews (up to 32 agents; plugin skills are not
-listed). Each skill's tags group the shared list, an open skill says which
-agents it reaches, and **Find a skill** searches the list; **Add skill…**
-adds one.
+Open **Skills** in the status row to browse the team’s skills. **Shared**
+groups the skill catalog by tag. Open a shared skill to see which agents it
+reaches. **Repository** lists skills kept in projects, and **User-level**
+lists those in the user’s own CLI folders. **Find a skill** searches the
+list. **Add skill…** adds one to the shared store.
+
+When Agent Interface Core supports it, **Runtime** groups read-only skills
+by CLI and source. It lists skills built into the CLI, synced from the
+signed-in account or supplied by plugins. Like **Repository** and **User-level**,
+it samples previews from up to 32 agents. A notice explains when Core can’t list a
+source. A missing group doesn’t mean the source has no skills.
+
+Open **Skills** on an agent’s card to preview its **next start**. The preview
+can’t tell you what the current session has loaded.
+**Will load** means the CLI expects to load that skill.
+**Suppressed** means it will skip it for this agent. **Not known** means
+the preview can’t tell you, or the app doesn’t recognize the source.
 
 Other quick views in the status row show the rest of a profile's state:
 **Team** groups agents by folder, tag, swarm or (on multi-machine
@@ -652,7 +678,8 @@ each read, and Skills and Policies after 30; Usage reads its accounts every
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook
-when opened or refreshed. An empty pane in a profile's workspace reads the
+when opened or refreshed. Reviews are read when shown and when Agent Interface
+Core reports a change. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
 find them as you type. Access is read every three seconds while shown,
 except while an agent's own record is still being read.
@@ -728,7 +755,8 @@ left over one listing. Enter alone opens a terminal, the
 first row, which shows the folder it starts in and that folder's branch.
 Type to search everything the pane can open at once: an agent, a
 connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
-the best match first and at most five rows of a kind (the heading says so,
+the best match first and at most five matches of a kind — five top-level
+agents, with their matching nested rows, for **AGENTS** (the heading says so,
 as `5 of 12`; sessions are all listed). Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
 (Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
@@ -830,7 +858,7 @@ choose the numbered rows. **AGENTS** lists every agent that needs you or is
 working, then three of the others: first one whose swarm member needs you or
 works, or that runs a review, then those you went to last, from an empty pane
 or the panel; typing a name finds the rest. Nothing else opens in a pane:
-Decisions, Responses, Plans, Interactions, Activity, Usage, Team, Access,
+Decisions, Responses, Plans, Interactions, Reviews, Activity, Usage, Team, Access,
 Skills and Policies open from the status row, and Settings from the panel. The app keeps the
 last 64 agents you went to in `recent-agents.json` beside `settings.toml`; it
 never leaves your machine. Each agent shows with
@@ -844,21 +872,23 @@ swarm members named so. Enter attaches the selected agent or member in the
 pane, opens a browser's view, opens a swarm's members together as a tab, or
 shows a run's read-only output when the service provides a view. A review
 without a view cannot be chosen. Connections and the tmux sessions that
-belong to no agent are answers to a search: type a connection's name, or
-`connections`, for a row per connection of the profile and **All
-connections**, each opening Connections in the pane. The number keys choose
-top-level rows only.
+belong to no agent are answers to a search: type a connection's name to find
+it, or type `connections` for **all connections** and matching connections (up
+to five rows in all), each opening Connections in the pane. The number keys
+choose top-level rows only.
 
-Once their lists are read, **Documents** and **Sheets** show how many they
+Once their lists are read, **documents** and **sheets** show how many they
 hold. The letters of a row's name that match what you typed are drawn in the
 accent colour. Typing also finds documents and sheets, by title or by their author's name,
-under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` for the newest
-five of that kind, the heading counting them all. Choosing one opens the Workspace view in the pane with that
-document or workbook open. Press Tab on **Documents** or **Sheets**, or click
-its chevron, to search inside it: the prompt shows the group as a chip, the
-list shows its newest 50, text filters them by title or author, and the last
-row, **Open the Documents view** or **Open the Sheets view**, opens the whole
-table. Escape, or Backspace in an empty prompt, goes back to everything.
+under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` for up to five
+matches of that kind (title matches come first, newest first among equally
+ranked matches; if more than five match, the heading shows the total). Choosing
+one opens the Workspace view in the pane with that document or workbook open.
+Press Tab on **documents** or **sheets** to search inside it: the prompt shows
+the group as a chip, the list shows its newest 50, text filters them by title
+or author, and the last row, **all documents** or **all sheets**, opens the
+whole table. Escape clears typed text first; with an empty prompt, Escape or
+Backspace goes back to everything.
 
 Attached sessions reconnect automatically when the saved session returns on its
 source server. A pane tries at once, then less often after each failure, until it
@@ -892,6 +922,72 @@ the session environment. A displayed
 terminal sizes its session to the pane under tmux's `window-size` option; text
 scales to fit when the shared grid is larger. An agent tile reflows at its own width like any other. Hiding or closing an agent tile releases its size and lets tmux use other attached clients or the session’s default dimensions, at least 80 columns, so its prompt stays usable in the background.
 
+### What a clean session starts with
+
+**Start new** opens a fresh CLI conversation. **Resume** asks the CLI to
+continue the saved one. By default, Core supplies a fresh session with the
+agent's current brief, including applicable policies and any saved swarm
+handoff. Core leaves earlier conversations out of the brief. Core passes the
+brief via a system-prompt file in Claude Code, a startup hook in Codex and
+Antigravity CLI, and an instructions file in OpenCode (working-session
+verification of the Codex and OpenCode paths is still pending).
+
+The agent can still read workspace files, including notes left there.
+Core links shared skills for all four CLIs. Claude Code, Codex and OpenCode
+load the project's `AGENTS.md` at startup. Whether Antigravity CLI loads
+that file or discovers the linked skills on its own is unverified.
+
+Core keeps a separate working home for each combination of agent, CLI
+account and execution mode, even when two agents share a login.
+In a sandbox, the agent can read its own session files. Another agent's
+private home is outside that sandbox. An [unsandboxed agent](#access-and-named-browsers)
+has your account's access to files on that machine. For all four CLIs below,
+whether the CLI's own session list shows another agent's sessions is unverified.
+
+Through Core, an agent can use `agent-interface output NAME` to read another
+agent's recorded replies in the profile. The transcript omits tool calls,
+results and thinking.
+Seeing the screen requires permission to watch that agent's terminal.
+
+The CLI's own memory is separate from workspace notes, policies and skills.
+To turn it on through a configuration file, edit the copy in the agent's
+working home on the machine where it runs. After changing a file or the
+agent's environment, start or resume the agent.
+
+| CLI | Session records and memory |
+|---|---|
+| Codex 0.177.1 | Conversations stay in the agent's Codex home. Memories are off by default. Set `memories = true` under `[features]` in the agent's `$CODEX_HOME/config.toml`. |
+| Claude Code 2.1.353 | Project conversations are under the agent's `CLAUDE_CONFIG_DIR`. Core turns auto memory off by default. Set `CLAUDE_CODE_DISABLE_AUTO_MEMORY` to `"0"` in the agent's `env` (keep its other variables) or in the `env` object in its `settings.json`. |
+| OpenCode 2.5.1 | Each agent has its own database. Home memory defaults to off in release builds and on in local and development builds. Merge `{"experimental":{"home_memory":true}}` into the active `opencode.json`. Memory maintenance can then read recent conversations across projects in the same data home. |
+| Antigravity CLI 1.6.1 | Transcripts are in the agent's own home. Core sets no memory override. No memory switch is documented, and what the CLI recalls across sessions is unverified. |
+
+### After a missed handoff
+
+If an agent stopped before leaving notes, choose **Resume** to continue
+its saved session when available. If you've started a fresh session, ask
+the agent to run `agent-interface output --previous`. Anyone allowed to watch
+the agent's terminal can read the record, including the profile owner, the
+agent itself, agents that manage it and its swarm teammates. As owner, run
+`agent-interface output --previous NAME` to read it yourself.
+
+Core reads only the immediately preceding session for the same profile
+and agent registration, or the last session if the agent is stopped.
+Resuming or using `/clear` alone keeps the current session and leaves
+the previous one unchanged.
+
+For all four CLIs, Core reads the record from the machine that holds it.
+A plain `output` transcript shows replies. With `--previous`, Core shows
+prompts, short summaries of tool calls and their outcomes, and replies.
+It omits thinking, raw tool arguments and raw tool output. It never falls
+back to the terminal screen. If it can't read the record, it explains why.
+
+- `previous_session_none` means Core recorded no earlier session for this
+  agent registration.
+- `previous_session_machine_offline` means the machine holding the record
+  is offline. Try again when it reconnects.
+- `previous_session_pruned` means the record is missing, was pruned, was
+  never written or can't be read.
+
 ## Agents on other machines
 
 A profile can run agents on more than one machine. In the sidebar's **AGENTS**
@@ -905,6 +1001,19 @@ or use its **⋯** button, for **Open remote terminal**, **Restart**,
 **Restart (resume)** and **Stop**, or **Resume** and **Start new** when it is
 offline. The Team view can group agents by **Machine**, and Jump shows each
 agent's state and machine.
+
+An offline machine can still have a running agent. If the agent's menu
+offers **Stop**, the app shows **Stopping** with the agent's name while it
+waits for Core's reply. If Core can't reach the machine to check the session,
+it can't send the stop. If the connection fails after it sends the stop,
+the agent may already have stopped. The app shows the reason for a refusal
+or asks you to check the agent's status. Wait for the machine to reconnect
+and check before trying again.
+
+To start elsewhere without waiting, see **Settings → Profiles → Machines →
+[Replace agent machine](#leaving-disconnecting-continuing-offline-and-replacing-a-machine)**.
+This moves the whole workspace and tries to start just the main agent,
+without the old machine's CLI history. The old session may still be running.
 
 A remote agent's pane is drawn natively like any other terminal. It shows
 **Remote terminal · Watch only** or **Remote terminal · Can type**, depending on
@@ -1149,7 +1258,7 @@ when a new picture arrives. When the browser closes the view says
 
 **Connections** shows a profile's links with other Agent Interface Core profiles. Open
 it from the sidebar's **CONNECTIONS** section, from Jump, or in an empty pane
-by typing `connections` and choosing **All connections**; a workspace has one Connections pane. The
+by typing `connections` and choosing **all connections**; a workspace has one Connections pane. The
 section lists connections and requests by name with what waits on you.
 When a profile is connected, earlier ended requests and connections for
 the same ID stay in the pane under **Ended**. Pending requests and reviews
@@ -1217,7 +1326,7 @@ puts it under **Ended**. Nothing reconnects by itself. **Connect again…** open
 Messages that never reached the relay say **Not sent**, and those that may
 have reached it **Delivery outcome unknown**.
 
-A request that was declined, expired or withdrawn, and a connection once it
+A request that was declined, expired, replaced, refused, withdrawn, or that otherwise ended, and a connection once it
 shows **Disconnected** or **Ended**, can be taken off the list with **Remove
 from list…**, which asks first. A connection goes with its messages and history; Documents and Sheets you kept
 from it stay. Nothing changes for the other profile.
@@ -1280,7 +1389,8 @@ so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **and N
 more**. Choose an agent to see its access as one row per kind: **Runs**,
 **GitHub**, **Folders and files**, **Browsers**, **Docker and SSH**, **Approved commands**,
-**Other** (only when it holds grants this version can't change),
+**Development access** and **CLI extras** (each shown when Agent Interface Core
+offers it), **Other** (only when it holds grants this version can't change),
 **Manages** and **Role**, each saying
 what it holds in one line. Click a row to open its controls in place, closing
 the one open before. Role and **Answers to**
@@ -1293,7 +1403,7 @@ than assuming the local host.
 first shows what an agent of that role manages and the capabilities it starts
 with; **Make it ROLE** confirms it.
 
-The rows from **Runs** through **Approved commands** show the agent's own access.
+The rows from **Runs** through **CLI extras** show the agent's own access.
 
 - **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
@@ -1330,6 +1440,26 @@ The rows from **Runs** through **Approved commands** show the agent's own access
   grant by switching it off. You can grant command access only by
   [answering a request](#answer-a-command-request). Bulk edits leave these
   grants alone.
+- **Development access** lets a sandboxed agent read and run installed
+  developer tools. It starts off for each agent. Open the row to see which
+  folders Core would make available on that agent's machine at its next start.
+  Only the profile owner can turn it on. It never approves commands outside
+  the sandbox, and approving a command leaves this switch alone.
+
+  Tool folders are read-only. The agent keeps its existing write access,
+  including its workspace, private home and temporary folder. Only folders
+  Core lists as extra writable folders add write access. Usually there are
+  none. The switch grants no access to your personal files, credentials or
+  other agents' folders outside the listed paths. Tools that need credentials
+  from your home folder or write to their installation folder may fail.
+
+  The switch shows the saved choice. Check the running session beside it
+  and any limits Core reports. If the machine or mode can't support the
+  setting, you can still turn a saved choice off. If Core cannot report the
+  choice, reopen the row to check again.
+- **CLI extras** are things an agent's CLI brings along by itself: **Hosted
+  connectors**, **Account-synced skills**, **Built-in skills** and **Plugin
+  tools**. See [Allow or limit CLI extras](#allow-or-limit-cli-extras).
 
 Under **Approved commands**, **Recent runs** shows the newest runs first.
 Choose **Show older** to read further back. An exit code of zero means success.
@@ -1366,7 +1496,8 @@ can end open connections. The card names each affected server. If Core
 cannot confirm the outcome, the pane shows **Revocation not confirmed yet**.
 
 When saved changes need a restart on a running agent (such as execution mode,
-**Skip prompts**, account selection, or launch-carried grants), **Access**
+**Skip prompts**, account selection, development access, CLI extras, or
+launch-carried grants), **Access**
 lists all pending changes together above the agent's rows and offers three
 choices. **Apply on next restart** keeps the saved settings and sends no
 restart request. **Ask agent to restart** sends a message to the running agent
@@ -1430,6 +1561,71 @@ whether to keep them on its sites, and **Save browser**. **Discard** signs out
 and deletes that Chrome, and a browser left signing in offers **Finish signing
 in** on its card later.
 
+### Allow or limit CLI extras
+
+An agent's CLI can bring things along by itself, beside what you grant:
+**Hosted connectors** (connectors that come with the CLI's account),
+**Account-synced skills**, **Built-in skills** and **Plugin tools**. In
+**Access → Agents**, choose the agent and open **CLI extras** to allow or
+switch off each of them.
+
+Each switch holds the saved choice. The line under it says what is known of the
+running session, which can differ: a choice reaches the agent when it next
+starts, and the row says **The saved choice applies at the next start** while
+one waits or the agent is stopped. Where a badge limits the choice, it says
+**The next start uses the saved choice, but it may not hold** instead. Switching
+one changes only that one.
+
+How far a choice holds depends on the CLI and its version. A badge and a note
+from Agent Interface Core say so:
+
+- No badge: Core reports that the choice is enforced, or the row says **This CLI
+  has none of them** and there is nothing to limit. Only where the choice is
+  enforced can the row say that the running session does not have them.
+- **Partly supported**: the choice holds in part, and the note says which part
+  doesn't.
+- **Not supported**: this CLI version offers no way to hold it to the choice.
+- **Not verified**: Core has not confirmed that the choice holds for this CLI
+  version.
+
+With any of these badges, a switch that is off does not mean that the agent
+lacks them. While the agent is not stopped, the row says that the running
+session has them, that this is **Not confirmed**, or that it is not known.
+
+These are the CLI versions checked on 20 December 2026, and how far each offers
+a way to limit what it brings along. **None** means that the CLI has none of
+them:
+
+| CLI | Hosted connectors | Account-synced skills | Built-in skills | Plugin tools |
+|---|---|---|---|---|
+| Codex 0.177.1 | No badge | No badge, with the exception below | No badge | No badge |
+| Claude Code 2.1.353 | Not verified | Not verified | Not verified | Partly supported |
+| Antigravity 1.6.1 | None | None | Not supported | Not supported |
+| OpenCode 2.5.1 | None | None | No badge | No badge |
+
+- **Codex**: its account-synced skills come through its plugins feature, so
+  they stay off while **Plugin tools** is off, and allowing them then shows
+  **Partly supported**; **Plugin tools** can be on without them.
+- **Claude Code**: Claude accepts the settings for hosted connectors,
+  account-synced skills and built-in skills, but their effect in a signed-in
+  session is unverified, so they show **Not verified**. For **Plugin tools**,
+  Core targets plugin sync, plugin MCP servers, artifacts and selected bundled
+  plugins while keeping project instructions; project settings may override it,
+  and third-party hooks and scripts may still run.
+- **OpenCode**: skill rules match by name, so suppressing **Built-in skills**
+  also hides Core or repository skills named `opencode`, `report`, `browser`
+  or `codemode-agents`.
+
+Limits change with CLI versions. The badge and note in the app are what holds
+for the agent you are looking at.
+
+The closed row names what is allowed, or **None allowed** when all four are
+known to be off. It adds a short warning when a limit applies, some of them are
+not known or a change waits for the next start. When Core can't be read or
+doesn't say, it shows **Not known**, and what is not known has no switch. If
+Core reserves a change for the profile's owner, it refuses it and **Access**
+says so.
+
 ### Give an agent SSH access
 
 Only the profile owner can add a sign-in. Both the agent's machine and the
@@ -1447,8 +1643,10 @@ passphrase or key path.
    has a sign-in at this address under another key. In both cases, find out
    why before you continue. To replace the old sign-in, switch it off first.
 3. If the server is another machine in this profile, read the separate
-   warning. Signing in as the user who runs Core there gives the agent
-   control of Core on that machine. Confirm only if you accept that access.
+   warning. What the agent runs there has the full authority of the account
+   it signs in to, which may include control of Core and this profile. The
+   sandbox limits of a sandboxed agent still apply to what it does directly
+   on its own machine. Confirm only if you accept that access.
 4. Choose one loaded key and click **Let AGENT sign in**. Changing the
    server text requires a new check. You can switch between the listed
    keys without repeating the check.
@@ -1464,7 +1662,8 @@ through a jump host or proxy can't be added.
 
 Each sign-in shows its state:
 
-- **Ready** works immediately.
+- **Ready** means Core can offer the key now. Only a sign-in attempt shows
+  whether the server accepts it.
 - **Configured (next launch)** takes effect when the agent next starts.
 - **Key not loaded**: load the key on the agent's machine, then check again.
   On a Mac, run `ssh-add --apple-load-keychain`; if the key's passphrase is
@@ -2226,6 +2425,49 @@ A chosen message opens in the third column, and **Chat** opens the
 conversation in its place. In a narrow frame the agents step aside while a
 message is open. Escape closes the open message, then the view. Narrower
 still, the agents and one agent's messages take turns.
+
+## Reviews
+
+**Reviews**, in the status row, lists the independent reviews that Agent
+Interface Core keeps for the profile, newest first. It is there only when your
+version of Agent Interface Core keeps reviews. Each row shows the repository,
+how the review stands, when it was asked for, the commits, who asked and which
+CLI and model they requested. The requested reasoning effort, if specified,
+appears only in the open review. These settings don't prove what the
+reviewer used.
+**Show older** adds the next ones.
+
+Only a review that ran to its end and approves reads **Approved**, with the
+number of findings if it has any. The others say what they are:
+
+| It reads | What it means |
+| --- | --- |
+| **Changes requested** | The reviewer wants changes first |
+| **Completed, no verdict** | It ran to its end without a verdict, which is not an approval: read its summary |
+| **Queued**, **Running** | It has not ended |
+| **Failed** | It ended with an error, which the open review gives |
+| **Stopped** | Someone stopped it |
+| **Lost, its end was not recorded** | It ended without Agent Interface Core recording how |
+
+Open a review to read its summary, each finding with its severity and place
+in the code, the instructions, the review policy version and token usage.
+**Tests and types** says **Told not to run them** for a static review
+(Core instructs the reviewer to skip tests and type checks, though it
+doesn't enforce that) and **Allowed** for a review started with
+Development Access.
+
+If the reviewer left a final message but submitted no result or an invalid
+one, Core uses that message as the summary. Read the summary for any
+findings, since Core doesn't record them separately in this case.
+
+To stop a queued or running review, open it, choose **Stop**, then **Stop
+review**; **Keep** leaves it running. If Agent Interface Core refuses, or no
+answer confirms the stop, the review says so. Escape goes back to the list,
+then closes the view.
+
+The list follows changes by itself while shown. When it cannot be read, it says
+so, keeps what it read before and offers **Try again**. Reviews are started by
+agents or from the command line, not here.
 
 ## Sheets
 

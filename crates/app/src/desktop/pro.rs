@@ -16,7 +16,7 @@ use gpui::{
     App, AppContext as _, BackgroundExecutor, Context, Entity, EventEmitter, Global, SharedString,
     Task, Window,
 };
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 mod banner;
 mod card;
@@ -49,8 +49,11 @@ pub(super) enum Load {
     Loading,
     /// Agent Interface Core is not installed: no `agent-interface` command was found.
     Absent,
-    /// The plan could not be read: why.
-    Failed(SharedString),
+    /// The plan could not be read: why, and whether Core could not be reached.
+    Failed {
+        reason: SharedString,
+        unreachable: bool,
+    },
     Ready(Status),
 }
 
@@ -214,6 +217,17 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
+/// A Pro card button's callback, run on `cx`'s entity while it stays live.
+pub(super) fn hook<T: 'static>(
+    cx: &mut Context<T>,
+    act: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> Hook {
+    let this = cx.entity().downgrade();
+    Rc::new(move |_, cx| {
+        let _ = this.update(cx, |this, cx| act(this, cx));
+    })
+}
+
 /// A field for the one-time code. Enter verifies it with the session.
 pub(super) fn code_field<V: 'static>(
     window: &mut Window,
@@ -340,7 +354,12 @@ impl Session {
                             Err(failure) if matches!(session.load, Load::Ready(_)) => {
                                 session.stale = Some(copy::unread(&failure));
                             }
-                            Err(failure) => session.load = Load::Failed(copy::unread(&failure)),
+                            Err(failure) => {
+                                session.load = Load::Failed {
+                                    reason: copy::unread(&failure),
+                                    unreachable: matches!(failure, ProFailure::Unreachable),
+                                };
+                            }
                         }
                     }
                 }

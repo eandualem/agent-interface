@@ -15,6 +15,10 @@ use super::targets::{Build, Programs, Running, Target};
 use crate::environment;
 use crate::options::Options;
 
+/// Standard disclaimer appended to macOS display-gate reports.
+pub(super) const ACCEPTANCE_DISCLAIMER: &str = "An acceptance result needs three independent runs \
+     of a clean build on a quiet machine; this report alone does not make one.";
+
 /// Returns the environment as named values, in report order: what gate 1
 /// reports, with Ghostty's version and the load average before the runs.
 pub fn environment(programs: &Programs) -> Vec<(&'static str, String)> {

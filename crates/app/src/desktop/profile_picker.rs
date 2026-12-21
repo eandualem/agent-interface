@@ -21,12 +21,9 @@ use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
-use std::{
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 pub(super) enum Choice {
@@ -398,27 +395,22 @@ impl ProfilePicker {
             ),
         );
         gate.title = format!("{name} is locked").into();
-        let this = cx.entity().downgrade();
-        let hook = |act: fn(&mut Self, &mut Context<Self>)| -> pro::Hook {
-            let this = this.clone();
-            Rc::new(move |_, cx| {
-                let _ = this.update(cx, act);
-            })
-        };
-        let instead = self.main_profile(cx).map(|main| {
-            let label: SharedString = format!("Use {} instead", main.display_name).into();
-            let (main, this) = (main.profile_id.clone(), this.clone());
-            let hook: pro::Hook = Rc::new(move |_, cx| {
-                let _ = this.update(cx, |picker, cx| {
-                    picker.let_go(cx);
-                    picker.choose(&main, cx);
-                });
+        let main = self.main_profile(cx).map(|main| {
+            (
+                SharedString::from(format!("Use {} instead", main.display_name)),
+                main.profile_id.clone(),
+            )
+        });
+        let instead = main.map(|(label, main)| {
+            let hook = pro::hook(cx, move |picker, cx| {
+                picker.let_go(cx);
+                picker.choose(&main, cx);
             });
             (label, hook)
         });
         let actions = pro::Actions {
-            not_now: Some(hook(Self::let_go)),
-            resume: Some(hook(|picker, cx| {
+            not_now: Some(pro::hook(cx, Self::let_go)),
+            resume: Some(pro::hook(cx, |picker, cx| {
                 let session = pro::session(cx);
                 picker.resume_held(&session, cx);
             })),

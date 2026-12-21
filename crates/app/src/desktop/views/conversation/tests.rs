@@ -2000,6 +2000,149 @@ mod view_tests {
 
         harness.finish();
     }
+
+    #[gpui::test]
+    fn image_upload_reuses_request_id_across_upload_retries_and_rotates_on_unknown_attachment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::io::Write;
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let page_path = format!("{base}?limit=50");
+        let upload_path = format!("{base}/attachments");
+        let msg_path = format!("{base}/messages");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let (u_path, m_path) = (upload_path.clone(), msg_path.clone());
+        let mut harness = ConvHarness::open(
+            "conv-img-req-id",
+            move |core| {
+                core.route("GET", &page_path, FakeReply::ok(initial));
+                core.enqueue("POST", &u_path, FakeReply::raw(504, "{}"));
+                core.enqueue(
+                    "POST",
+                    &u_path,
+                    FakeReply::json(
+                        503,
+                        json!({
+                            "detail": {
+                                "code": "unavailable",
+                                "reason": "image_upload_busy",
+                                "message": "Another upload is in progress."
+                            }
+                        }),
+                    ),
+                );
+                core.enqueue(
+                    "POST",
+                    &u_path,
+                    FakeReply::json(201, json!({"attachment_id": "att-1"})),
+                );
+                core.enqueue(
+                    "POST",
+                    &u_path,
+                    FakeReply::json(201, json!({"attachment_id": "att-2"})),
+                );
+                core.enqueue(
+                    "POST",
+                    &m_path,
+                    FakeReply::refused(400, "unknown_attachment", "Attachment expired."),
+                );
+                core.enqueue(
+                    "POST",
+                    &m_path,
+                    FakeReply::ok(json!({
+                        "result": "accepted",
+                        "entry": entry_json(11, true, "With a picture", Some("delivered"))
+                    })),
+                );
+            },
+            cx,
+        );
+
+        let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+
+        // Attempt 1: 504 -> Upload::Unknown; Attempt 2: 503 busy -> Upload::Refused;
+        // Attempt 3: 201 att-1 then message 400 unknown_attachment -> upload_again rotates ID;
+        // Attempt 4: 201 att-2 with new upload request ID then message accepted with att-2.
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.set_draft_for_test("With a picture", cx);
+                c.send(cx);
+            })
+            .unwrap();
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| !c.sending_images(cx) && matches!(c.messages[0].delivery, Delivery::NotSent(_)),
+        );
+
+        for expected in ["Another upload is in progress.", "Attachment expired."] {
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
+                .unwrap();
+            wait_until(
+                &mut harness.visual,
+                harness.window,
+                TEST_TIMEOUT,
+                |c, cx| {
+                    !c.sending_images(cx)
+                        && matches!(
+                            c.messages[0].delivery,
+                            Delivery::NotSent(ref why) if why.contains(expected)
+                        )
+                },
+            );
+        }
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
+            .unwrap();
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| !c.sending_images(cx) && matches!(c.messages[0].delivery, Delivery::Stored),
+        );
+
+        let recorded = harness.core.requests();
+        let upload_ids: Vec<String> = recorded
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == upload_path)
+            .map(|r| {
+                r.header("x-agent-interface-request-id")
+                    .expect("upload request id header")
+                    .to_owned()
+            })
+            .collect();
+        let msg_attachments: Vec<serde_json::Value> = recorded
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| r.json()["attachments"].clone())
+            .collect();
+        harness.finish();
+
+        assert_eq!(upload_ids.len(), 4);
+        assert!(!upload_ids[0].is_empty());
+        assert_eq!(upload_ids[0], upload_ids[1]);
+        assert_eq!(upload_ids[1], upload_ids[2]);
+        assert_ne!(upload_ids[2], upload_ids[3]);
+        assert_eq!(msg_attachments, vec![json!(["att-1"]), json!(["att-2"])]);
+    }
 }
 
 #[gpui::test]
@@ -2252,129 +2395,5 @@ fn retained_conversations_lru_evicts_oldest_disposable_and_protects_drafts(
             assert!(cache.get("k5", |_| false, cx).is_some());
         })
         .unwrap();
-    crate::desktop::views::test_core::close_window(&mut visual, window);
-}
-
-/// Reproducible microbenchmark for PR 3 conversation hot paths (run with
-/// `cargo test -p agent-interface-app --release perf_pr3_conversation_hot_paths -- --ignored --nocapture`).
-#[gpui::test]
-#[ignore]
-fn perf_pr3_conversation_hot_paths(cx: &mut gpui::TestAppContext) {
-    use std::hint::black_box;
-    use std::time::Instant;
-
-    let visible = Rc::new(Cell::new(true));
-    let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
-        Conversation::delivered_by_owner("about this document", visible.clone(), window, cx)
-    });
-
-    // 1. Per-message markdown AST cache vs global string-hash lookup on 200 x ~4 KB messages.
-    let base_para = "Here is a **realistic** agent reply with `inline_code`, a [link](https://example.com/docs/perf), and a bullet list:\n- item one with *emphasis*\n- item two with ~~strike~~\n\n";
-    let messages: Vec<(u64, String)> = (0..200u64)
-        .map(|i| {
-            let mut s = format!("### Message #{i}\n\n");
-            for _ in 0..24 {
-                s.push_str(base_para);
-            }
-            (i + 1, s)
-        })
-        .collect();
-    let renders = 50usize;
-
-    // Warm global cache so baseline measures the best-case global string-hash lookup (no eviction).
-    for (_, text) in &messages {
-        black_box(super::super::markdown::authored(text));
-    }
-    let t0 = Instant::now();
-    for _ in 0..renders {
-        for (_, text) in &messages {
-            black_box(super::super::markdown::authored(text));
-        }
-    }
-    let baseline_md = t0.elapsed();
-
-    let cached_md = window
-        .update(cx, |conversation, _window, _cx| {
-            for (id, text) in &messages {
-                black_box(conversation.blocks(BodyKey::Stored(*id), text));
-            }
-            let t1 = Instant::now();
-            for _ in 0..renders {
-                for (id, text) in &messages {
-                    black_box(conversation.blocks(BodyKey::Stored(*id), text));
-                }
-            }
-            t1.elapsed()
-        })
-        .unwrap();
-
-    // 2. Unchanged 5s poll: zero-clone Stored::receive vs prior double-clone drawn() pattern on 500 messages.
-    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
-    let origin = connection.identity().clone();
-    let client = stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap();
-    let mut stored = Stored::new(client, Kind::Response);
-    let make_entries = |range: std::ops::Range<u64>| -> Vec<stored::Entry> {
-        range
-            .map(|id| {
-                serde_json::from_value(serde_json::json!({
-                    "id": id,
-                    "kind": "message",
-                    "created_at": "2026-10-27T14:00:00Z",
-                    "author": {"type": "owner"},
-                    "text": format!("Message #{id}: {}", base_para.repeat(4)),
-                }))
-                .unwrap()
-            })
-            .collect()
-    };
-    let mut newest_page = page(&[], Some("c1"));
-    newest_page.entries = make_entries(451..501);
-    stored.earlier = make_entries(1..451);
-    stored.receive(newest_page.clone());
-
-    let polls = 50usize;
-    let poll_pages: Vec<stored::Conversation> = (0..polls).map(|_| newest_page.clone()).collect();
-    let t2 = Instant::now();
-    for _ in 0..polls {
-        // Prior drawn() before + after: two full clones of page + earlier + redelivery.
-        let before = (
-            stored.supported,
-            stored.page.clone(),
-            stored.earlier.clone(),
-            stored.divider,
-            stored.redelivery.clone(),
-        );
-        let after = (
-            stored.supported,
-            stored.page.clone(),
-            stored.earlier.clone(),
-            stored.divider,
-            stored.redelivery.clone(),
-        );
-        black_box(before == after);
-    }
-    let baseline_poll = t2.elapsed();
-
-    let t3 = Instant::now();
-    for poll_page in poll_pages {
-        let outcome = stored.receive(poll_page);
-        debug_assert!(!outcome.changed);
-        black_box(outcome);
-    }
-    let zero_clone_poll = t3.elapsed();
-
-    eprintln!(
-        "PR3_BENCH markdown_200x4KB_x50: global_hash={:.2}ms per_msg_cache={:.2}ms speedup={:.1}x",
-        baseline_md.as_secs_f64() * 1000.0,
-        cached_md.as_secs_f64() * 1000.0,
-        baseline_md.as_secs_f64() / cached_md.as_secs_f64().max(1e-9),
-    );
-    eprintln!(
-        "PR3_BENCH poll_500msgs_x50: drawn_double_clone={:.2}ms zero_clone_receive={:.2}ms speedup={:.1}x",
-        baseline_poll.as_secs_f64() * 1000.0,
-        zero_clone_poll.as_secs_f64() * 1000.0,
-        baseline_poll.as_secs_f64() / zero_clone_poll.as_secs_f64().max(1e-9),
-    );
-
     crate::desktop::views::test_core::close_window(&mut visual, window);
 }

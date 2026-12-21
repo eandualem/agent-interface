@@ -155,7 +155,21 @@ impl BoundViewHarness {
         ),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
-        let core = FakeCore::start(label);
+        Self::open_on(FakeCore::start(label), view, setup, configure, cx)
+    }
+
+    /// [`Self::open_configured`] on a fake Core already started.
+    fn open_on(
+        core: FakeCore,
+        view: View,
+        setup: impl FnOnce(&FakeCore),
+        configure: impl FnOnce(
+            &mut super::ViewPane,
+            &mut gpui::Window,
+            &mut gpui::Context<super::ViewPane>,
+        ),
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
         core.route(
             "GET",
             "/api/agents",
@@ -231,6 +245,40 @@ impl BoundViewHarness {
         }
     }
 
+    #[cfg(debug_assertions)]
+    pub fn open_skills(
+        view: View,
+        modern: bool,
+        setup: impl FnOnce(&FakeCore, &mut serde_json::Value),
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
+        let quick = !view.opens_in_pane();
+        let capabilities: &[&str] = if modern { &["runtime_skills_v1"] } else { &[] };
+        Self::open_on(
+            FakeCore::start_listing("runtime-skills", capabilities),
+            view,
+            |core| {
+                let mut preview = serde_json::from_str(include_str!(
+                    "../../../../roster/src/views/fixtures/skills-preview-runtime-skills.json"
+                ))
+                .unwrap();
+                setup(core, &mut preview);
+                core.route("GET", "/api/skills/preview/builder", FakeReply::ok(preview));
+                core.route(
+                    "GET",
+                    "/api/skills",
+                    FakeReply::ok(serde_json::json!({"items":[]})),
+                );
+            },
+            move |pane, _, cx| {
+                if quick {
+                    pane.make_quick(cx);
+                }
+            },
+            cx,
+        )
+    }
+
     /// Start a fake Core with `setup` routes, open a bound [`super::ViewPane`] for `view`,
     /// subscribe to its [`super::ViewEvent`]s, and activate visibility.
     /// Views that only open from the status row are configured as quick views.
@@ -261,8 +309,18 @@ impl BoundViewHarness {
         setup: impl FnOnce(&FakeCore),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
-        Self::open_configured(
-            label,
+        Self::open_section_on(FakeCore::start(label), section, setup, cx)
+    }
+
+    /// [`Self::open_section`] on a fake Core already started.
+    pub fn open_section_on(
+        core: FakeCore,
+        section: super::Section,
+        setup: impl FnOnce(&FakeCore),
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
+        Self::open_on(
+            core,
             View::of(agent_interface_model::ViewKind::Reports),
             setup,
             move |pane, window, cx| {

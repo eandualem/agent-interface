@@ -8,13 +8,11 @@ use super::{
     design::{colors, tokens},
 };
 use agent_interface_roster::profiles::{
-    AddError, Connection, ConnectionKey, Error,
+    AddError, Connection, Error,
     join_requests::{Closed, Outcome, Request},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{
-    App, Context, Div, Entity, Global, SharedString, Task, WeakEntity, Window, div, prelude::*, px,
-};
+use gpui::{App, Context, Div, Entity, SharedString, Task, Window, div, prelude::*, px};
 use std::{collections::HashMap, time::Duration};
 
 /// Quarter seconds between attempts to open the stream, and the most they
@@ -33,10 +31,6 @@ const NAMES: usize = 64;
 const NOT_ANSWERING: &str = "Agent Interface Core isn\u{2019}t answering. Try again.";
 /// Core refused this caller the list.
 const REFUSED: &str = "Agent Interface Core doesn\u{2019}t let this app read join requests.";
-
-#[derive(Default)]
-struct Sources(HashMap<ConnectionKey, WeakEntity<Requests>>);
-impl Global for Sources {}
 
 /// An answer on its way, under the request ID a repeat reuses.
 struct Answering {
@@ -86,10 +80,8 @@ impl Drop for Requests {
 
 impl Requests {
     pub fn shared(connection: &Connection, cx: &mut App) -> Entity<Self> {
-        super::connections::shared_entity::<Sources, Self>(
+        super::connections::shared_entity(
             connection.connection_key(),
-            |s| &s.0,
-            |s| &mut s.0,
             |cx| Self::new(connection.clone(), cx),
             cx,
         )
@@ -415,7 +407,7 @@ fn new_key() -> String {
 }
 
 /// Whether the reply was lost, so the answer's outcome is unknown.
-fn lost(error: &AddError) -> bool {
+pub(super) fn lost(error: &AddError) -> bool {
     matches!(
         error,
         AddError::Connection(Error::Unavailable | Error::Refused(500..=599))

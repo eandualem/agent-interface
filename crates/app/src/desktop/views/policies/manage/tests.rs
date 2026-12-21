@@ -1,0 +1,264 @@
+use super::*;
+use crate::desktop::views::{
+    Data, ViewEvent,
+    test_core::{BoundViewHarness, FakeCore, FakeReply},
+};
+use agent_interface_model::{View, ViewKind};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const DEFAULT: &str = "# Reviews\n\nCheck the change.\n";
+const DRAFT: &str = "# Reviews\n\nCheck the change and its tests.\n";
+
+fn reviewer() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../../../roster/src/views/fixtures/policy-role-reviewer.json"
+    ))
+    .unwrap()
+}
+
+fn path() -> String {
+    format!(
+        "/api/policies/{}",
+        reviewer()["artifact_id"].as_str().unwrap()
+    )
+}
+
+// Core supplies the reviewer row. The example PUT and DELETE fixtures describe
+// other policies, so model successive snapshots on this row's own identity.
+fn revision(core: &FakeCore, id: &str, text: &str) -> Value {
+    let mut policy = reviewer();
+    policy["latest_revision_id"] = json!(id);
+    policy["built_in"] = json!(text == DEFAULT);
+    core.route(
+        "GET",
+        "/api/policies",
+        FakeReply::ok(json!({"items":[policy,
+        {"name":"main-policy","scopes":["role:main"]}]})),
+    );
+    core.route("GET", &format!("{}/versions/{id}", path()), FakeReply::ok(json!({
+        "revision_id":id, "label":format!("v{id}"), "created_at":"2026-11-10T12:05:00Z",
+        "changed_by":"owner", "content":text, "sha256":format!("{:x}",Sha256::digest(text.as_bytes()))
+    })));
+    policy
+}
+
+fn current(pane: &ViewPane, id: &str, text: &str) -> bool {
+    pane.open.as_ref().is_some_and(|open| {
+        open.policy_mode.is_none()
+            && open.text.as_ref().and_then(|r| r.as_deref().ok()) == Some(text)
+            && open
+                .bound
+                .as_ref()
+                .and_then(|b| b.snapshot.as_ref())
+                .is_some_and(|s| s.revision_id == id)
+    })
+}
+
+fn open(cx: &mut gpui::TestAppContext) -> BoundViewHarness {
+    let mut h = BoundViewHarness::open(
+        "policy-reviewer",
+        View::of(ViewKind::Policies),
+        |core| {
+            revision(core, "4", DEFAULT);
+            core.route("GET", "/api/amendments", FakeReply::ok(json!({"items":[]})));
+        },
+        cx,
+    );
+    h.visual.simulate_resize(gpui::size(px(1200.), px(760.)));
+    h.wait_until(|pane, _| matches!(pane.data, Some(Data::Policies(_))));
+    h.draw();
+    h.update(|pane, _, cx| {
+        pane.choose_audience(Some(Scope::of("role:main")), cx);
+        assert_eq!(pane.targets(), vec![Target::Policy("main-policy".into())]);
+        pane.choose_audience(Some(Scope::of("role:reviewer")), cx);
+        let target = Target::Policy("role-reviewer".into());
+        assert_eq!(pane.targets(), vec![target.clone()]);
+        pane.open(target, cx);
+    });
+    h.wait_until(|pane, _| current(pane, "4", DEFAULT));
+    h.draw();
+    h
+}
+
+fn click(h: &mut BoundViewHarness, selector: &'static str) {
+    h.draw();
+    let at = h.visual.debug_bounds(selector).expect(selector).center();
+    h.visual.simulate_click(at, gpui::Modifiers::none());
+    h.draw();
+}
+
+fn edit(h: &mut BoundViewHarness) {
+    click(h, "policy-edit");
+    h.update(|pane, _, cx| {
+        let field = pane.editor().unwrap().field.clone();
+        assert_eq!(field.read(cx).value(), DEFAULT);
+        field.update(cx, |field, cx| field.set_value(DRAFT, cx));
+    });
+    h.draw();
+}
+
+fn reopen(h: &mut BoundViewHarness, id: &str, text: &str) {
+    h.update(|pane, _, cx| {
+        pane.close(cx);
+        pane.open(Target::Policy("role-reviewer".into()), cx);
+    });
+    h.wait_until(|pane, _| current(pane, id, text));
+    h.draw();
+    assert!(h.read(|pane, _| pane.conversation.is_some()));
+}
+
+#[gpui::test]
+fn reviewer_policy_edits_reads_an_earlier_version_and_restores(cx: &mut gpui::TestAppContext) {
+    let mut h = open(cx);
+    edit(&mut h);
+    // Width is measured during layout and selects the reader on the next
+    // frame. Finish the resize while the editor still owns the whole view.
+    h.visual.simulate_resize(gpui::size(px(550.), px(760.)));
+    h.draw();
+    assert!(h.read(|pane, _| !pane.split_shown()));
+    let policy = revision(&h.core, "5", DRAFT);
+    h.core.route("PUT", &path(), FakeReply::ok(policy));
+    // A failed refresh leaves the existing catalog as the source for a reopen.
+    h.core
+        .route("GET", "/api/policies", FakeReply::raw(503, ""));
+    click(&mut h, "policy-save");
+    assert_eq!(
+        h.drive_until_request(0, "PUT", &path()).json(),
+        json!({"text":DRAFT,"replaces":"4"})
+    );
+    h.wait_until(|pane, _| current(pane, "5", DRAFT) && pane.error.is_some());
+    reopen(&mut h, "5", DRAFT);
+    assert!(h.visual.debug_bounds("policy-edit").is_some());
+    assert!(h.visual.debug_bounds("conversation-open").is_some());
+    h.core.route("GET",&format!("{}/versions?limit=25",path()),FakeReply::ok(json!({
+        "items":[{"revision_id":"4","label":"v4","changed_by":"owner","created_at":"2026-11-10T12:05:00Z"}],"has_more":false
+    })));
+    click(&mut h, "policy-versions");
+    h.wait_until(|pane,_| matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),Some(Mode::History(history)) if history.page.is_some()));
+    h.update(|pane, _, cx| pane.policy_versions(None, Some("4".into()), cx));
+    h.wait_until(|pane,_| matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),Some(Mode::History(history)) if history.selected.as_ref().and_then(|s| s.content.as_deref()) == Some(DEFAULT)));
+    h.draw();
+    assert!(h.visual.debug_bounds("policy-edit").is_none());
+    assert!(h.read(|pane, _| pane.conversation.is_none()));
+    h.update(|pane, window, cx| pane.leave_policy_mode(window, cx));
+    assert!(h.read(|pane, _| current(pane, "5", DRAFT)));
+    let restored = revision(&h.core, "6", DEFAULT);
+    h.core
+        .route("GET", "/api/policies", FakeReply::raw(503, ""));
+    h.core.route(
+        "DELETE",
+        &path(),
+        FakeReply::ok(json!({"policy":restored,"text":DEFAULT})),
+    );
+    h.update(|pane, _, cx| {
+        assert!(
+            !pane
+                .open
+                .as_ref()
+                .unwrap()
+                .bound
+                .as_ref()
+                .unwrap()
+                .policy()
+                .unwrap()
+                .built_in
+        );
+        pane.ask_removal(true, cx);
+        pane.remove_policy(cx);
+    });
+    h.wait_until(|pane, _| current(pane, "6", DEFAULT));
+    reopen(&mut h, "6", DEFAULT);
+    assert!(h.read(|pane, _| {
+        pane.open
+            .as_ref()
+            .unwrap()
+            .bound
+            .as_ref()
+            .unwrap()
+            .policy()
+            .unwrap()
+            .built_in
+    }));
+    h.finish();
+}
+
+#[gpui::test]
+fn draft_survives_navigation_and_requires_comparison_before_replacing_a_newer_revision(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = open(cx);
+    edit(&mut h);
+    h.update(|pane, window, cx| {
+        pane.choose_audience(Some(Scope::of("role:main")), cx);
+        pane.open(Target::Policy("main-policy".into()), cx);
+        pane.ask_removal(true, cx);
+        assert!(pane.key(&gpui::Keystroke::parse("escape").unwrap(), window, cx));
+        assert!(pane.editor().unwrap().discard);
+        pane.cancel_policy(window, cx);
+        pane.set_visible(false, false, cx);
+        assert!(pane.has_unfinished_work(cx));
+        pane.set_visible(true, false, cx);
+        assert_eq!(pane.editor().unwrap().field.read(cx).value(), DRAFT);
+    });
+    revision(&h.core, "5", "Another edit");
+    h.core.route(
+        "PUT",
+        &path(),
+        FakeReply::refused(409, "stale_revision", "Already edited."),
+    );
+    h.update(|pane, window, cx| {
+        pane.refetch(false, cx);
+        pane.save_policy(window, cx);
+        pane.cancel_policy(window, cx);
+        assert!(pane.editing_policy());
+    });
+    h.wait_until(|pane,_| matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),
+        Some(Mode::Edit(editor)) if matches!(editor.state,Save::Check {available:true,shown:false,..})));
+    h.draw();
+    h.update(|pane, window, cx| {
+        pane.save_policy(window, cx);
+        let editor = pane.editor().unwrap();
+        assert_eq!(editor.field.read(cx).value(), DRAFT);
+        assert_eq!(editor.replaces, "4");
+        pane.compare_policy(cx);
+    });
+    h.draw();
+    revision(&h.core, "6", DRAFT);
+    h.core.route(
+        "PUT",
+        &path(),
+        FakeReply::refused(504, "outcome_unknown", "Not confirmed."),
+    );
+    h.events.borrow_mut().clear();
+    let elsewhere = h.update(|pane, window, cx| {
+        pane.save_policy(window, cx);
+        let other = cx.focus_handle();
+        window.focus(&other, cx);
+        other
+    });
+    h.wait_until(|pane, _| current(pane, "6", DRAFT));
+    h.draw();
+    assert!(h.update(|_, window, _| elsewhere.is_focused(window)));
+    assert!(
+        !h.events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, ViewEvent::Focus))
+    );
+    let writes: Vec<_> = h
+        .core
+        .requests()
+        .into_iter()
+        .filter(|req| req.method == "PUT")
+        .map(|req| req.json())
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            json!({"text":DRAFT,"replaces":"4"}),
+            json!({"text":DRAFT,"replaces":"5"})
+        ]
+    );
+    h.finish();
+}

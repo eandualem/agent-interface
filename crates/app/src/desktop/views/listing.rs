@@ -5,7 +5,7 @@
 //! Nothing here is hidden or archived because of its age; only the person
 //! moves an item to the archive, and restoring it brings it back as it was.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui::{
     AnyElement, Div, Entity, IntoElement, ParentElement, ScrollHandle, SharedString, Stateful,
@@ -182,14 +182,15 @@ pub(super) fn show(entries: &[Entry], filter: &Filter) -> Shown {
         .into_iter()
         .partition(|&i| !filter.archived && entries[i].pinned);
     let mut agents: Vec<(Agent, usize)> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
     for &i in &rest {
-        match agents
-            .iter_mut()
-            .find(|(agent, _)| agent.id == entries[i].author)
-        {
-            Some((_, count)) => *count += 1,
-            None => agents.push((Agent::of(&entries[i]), 1)),
-        }
+        let entry = &entries[i];
+        let slot = *index.entry(entry.author.as_str()).or_insert_with(|| {
+            let slot = agents.len();
+            agents.push((Agent::of(entry), 0));
+            slot
+        });
+        agents[slot].1 += 1;
     }
     agents.sort();
     // A chosen agent with nothing left here keeps its chip, so the filter
@@ -1229,13 +1230,7 @@ pub(super) fn question(
                 .bg(c.field)
                 .border(px(t.size.hairline))
                 .border_color(ui::rule_strong())
-                .shadow(vec![gpui::BoxShadow {
-                    color: c.shadow.into(),
-                    offset: gpui::point(px(0.), px(t.size.popover_shadow_offset)),
-                    blur_radius: px(t.size.popover_shadow_blur),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
+                .shadow(ui::popover_shadow())
                 .child(text(div().text_color(c.text), &t.text.empty_title).child(title.into()))
                 .child(text(div().text_color(c.text_2), &t.text.row).child(body))
                 .child(
@@ -1399,5 +1394,43 @@ mod tests {
         assert_eq!(step(&order, Some("a"), -5).as_deref(), Some("a"));
         assert_eq!(step(&order, Some("b"), 1).as_deref(), Some("c"));
         assert_eq!(step(&order, Some("c"), 5).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn show_counts_authors_keeping_first_seen_name_and_sorted_order() {
+        let entries = vec![
+            entry("k1", "Older rename", "alice-old", "a1", 100.0, false, false),
+            entry("k2", "Newer rename", "alice-new", "a1", 300.0, false, false),
+            entry("k3", "Same name later", "dana", "d2", 250.0, false, false),
+            entry("k4", "Same name earlier", "dana", "d1", 200.0, false, false),
+            entry("k5", "Bob one", "bob", "b1", 150.0, false, false),
+            entry("k6", "Bob two", "bob", "b1", 175.0, false, false),
+            entry("k7", "Pinned other", "zoe", "z1", 500.0, true, false),
+            entry(
+                "k8",
+                "Pinned same",
+                "alice-pinned",
+                "a1",
+                600.0,
+                true,
+                false,
+            ),
+            entry("k9", "Archived", "yara", "y1", 700.0, false, true),
+        ];
+
+        let shown = show(&entries, &Filter::default());
+        let agent = |name: &str, id: &str| Agent {
+            name: name.into(),
+            id: id.into(),
+        };
+        assert_eq!(
+            shown.agents,
+            vec![
+                (agent("alice-new", "a1"), 2),
+                (agent("bob", "b1"), 2),
+                (agent("dana", "d1"), 1),
+                (agent("dana", "d2"), 1),
+            ]
+        );
     }
 }

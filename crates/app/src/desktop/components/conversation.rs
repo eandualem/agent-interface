@@ -134,13 +134,7 @@ pub fn conversation_card() -> Div {
         .border(px(t.size.hairline))
         .border_color(c.line_strong)
         .bg(c.field)
-        .shadow(vec![BoxShadow {
-            color: c.shadow.into(),
-            offset: point(px(0.0), px(t.size.popover_shadow_offset)),
-            blur_radius: px(t.size.popover_shadow_blur),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+        .shadow(super::popover_shadow())
 }
 
 /// The top of an open conversation: "Chat", who it is with and what it is

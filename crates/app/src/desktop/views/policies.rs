@@ -7,6 +7,9 @@
 //!
 //! The policy reader here is shared with an agent's Policies section.
 
+mod manage;
+pub(super) use manage::Mode;
+
 use agent_interface_roster::views::{Category, PolicyLibrary, Scope, Source, SourceKind};
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
@@ -38,6 +41,7 @@ pub(super) fn title(source: &Source) -> String {
 fn pill(scope: &Scope) -> Div {
     ui::tag(
         match scope {
+            Scope::Role(role) if role == "reviewer" => "reviewers".into(),
             Scope::Swarm => "every swarm agent, coordinator too".into(),
             Scope::SwarmMember => "swarm members, not the coordinator".into(),
             Scope::SwarmRole(role) if role == "worker" => {
@@ -474,13 +478,7 @@ fn menu(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) ->
         .bg(c.panel)
         .border(px(t.size.hairline))
         .border_color(c.line_strong)
-        .shadow(vec![gpui::BoxShadow {
-            color: c.shadow.into(),
-            offset: gpui::point(px(0.0), px(t.size.popover_shadow_offset)),
-            blur_radius: px(t.size.popover_shadow_blur),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+        .shadow(ui::popover_shadow())
         .occlude()
         .child(list);
     div()
@@ -600,30 +598,7 @@ fn side(
                 }),
         )
     });
-    // Only a policy read from the library can be deleted.
-    let own = open
-        .bound
-        .as_ref()
-        .is_some_and(|bound| bound.artifact.is_some());
-    let foot = own
-        .then(|| removal(source, &open.removal, cx))
-        .flatten()
-        .map(|removal| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s10))
-                .when(!open.removal.asking, |el| {
-                    el.child(div().flex_1().min_w_0().child(if source.has_default {
-                        "Changed from Agent Interface Core's default. Restoring it keeps the earlier \
-                         versions readable."
-                    } else {
-                        "A policy of your own. Deleting it gives it to no one; its earlier \
-                         versions stay readable."
-                    }))
-                })
-                .child(removal.when(open.removal.asking, |el| el.flex_1()))
-        });
+    let foot = actions(source, open, cx);
     super::reader::side(
         pane,
         super::reader::Side {
@@ -645,6 +620,12 @@ pub(super) fn body(
     library: &PolicyLibrary,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
+    if let Some(open) = &pane.open
+        && let Some(mode) = &open.policy_mode
+        && let Some(source) = open.bound.as_ref().and_then(|bound| bound.policy())
+    {
+        return manage::body(pane, mode, &source.name, cx);
+    }
     if pane.split_shown() {
         return quick(pane, library, cx);
     }
@@ -674,14 +655,7 @@ pub(super) fn body(
             if open.bound.is_some() {
                 displayed.text = super::skills::text(open);
             }
-            // Only a policy read from the library can be deleted.
-            if open
-                .bound
-                .as_ref()
-                .is_some_and(|bound| bound.artifact.is_some())
-            {
-                displayed.card = displayed.card.children(removal(source, &open.removal, cx));
-            }
+            displayed.card = displayed.card.children(actions(source, open, cx));
             return reader::render(pane, header, displayed, cx);
         }
     }
@@ -833,6 +807,51 @@ fn index(
         .child(header)
         .child(ui::grouped_page("policy-rows", column))
         .into_any_element()
+}
+
+fn actions(source: &Source, open: &super::Open, cx: &mut Context<ViewPane>) -> Option<Div> {
+    let bound = open.bound.as_ref()?;
+    if source.kind != SourceKind::Policy || bound.artifact.is_none() {
+        return None;
+    }
+    if open.removal.asking {
+        return removal(source, &open.removal, cx);
+    }
+    let mut actions = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(tokens().space.s8));
+    if bound.snapshot.as_ref().is_some_and(|s| s.content.is_some()) {
+        actions = actions.child(
+            ui::button("policy-edit", "Edit", ui::Button::Secondary)
+                .debug_selector(|| "policy-edit".into())
+                .on_click(cx.listener(|pane, _, window, cx| pane.edit_policy(window, cx))),
+        );
+    }
+    actions = actions
+        .child(
+            ui::button("policy-versions", "Versions", ui::Button::Secondary)
+                .debug_selector(|| "policy-versions".into())
+                .on_click(cx.listener(|pane, _, _, cx| pane.policy_versions(None, None, cx))),
+        )
+        .children(removal(source, &open.removal, cx));
+    let mut column = div().flex().flex_col().gap(px(tokens().space.s8));
+    if let Some(notice) = standalone_review_notice(source) {
+        column = column.child(notice);
+    }
+    Some(column.child(actions))
+}
+
+fn standalone_review_notice(source: &Source) -> Option<&'static str> {
+    if source.kind != SourceKind::Policy || source.name.as_ref() != "role-reviewer" {
+        return None;
+    }
+    Some(if source.scope.as_ref() == "role:reviewer" {
+        "Reviewers only. Changes apply to independent reviews requested after you save, and to reviewer sessions started after you save."
+    } else {
+        "Changes apply to independent reviews requested after you save, and to sessions matching this policy's scopes started after you save."
+    })
 }
 
 /// Deleting the open policy, or restoring its default.
@@ -1229,5 +1248,43 @@ mod tests {
             condvar.notify_all();
         }
         harness.finish();
+    }
+
+    #[test]
+    fn standalone_review_notice_follows_role_reviewer_policy_not_scope_string() {
+        let reviewer_default = Source {
+            name: "role-reviewer".into(),
+            path: "role-reviewer".into(),
+            scope: "role:reviewer".into(),
+            kind: SourceKind::Policy,
+            built_in: true,
+            has_default: true,
+            ..Source::default()
+        };
+        let reviewer_multi = Source {
+            scope: "role:reviewer, ops".into(),
+            ..reviewer_default.clone()
+        };
+        let reviewer_empty = Source {
+            scope: "".into(),
+            ..reviewer_default.clone()
+        };
+        let custom_scoped_reviewer = Source {
+            name: "custom-review-notes".into(),
+            path: "custom-review-notes".into(),
+            scope: "role:reviewer".into(),
+            kind: SourceKind::Policy,
+            built_in: false,
+            has_default: false,
+            ..Source::default()
+        };
+        let default_notice = standalone_review_notice(&reviewer_default);
+        let multi_notice = standalone_review_notice(&reviewer_multi);
+        let empty_notice = standalone_review_notice(&reviewer_empty);
+        assert!(default_notice.is_some());
+        assert!(multi_notice.is_some());
+        assert_ne!(multi_notice, default_notice);
+        assert_eq!(empty_notice, multi_notice);
+        assert!(standalone_review_notice(&custom_scoped_reviewer).is_none());
     }
 }

@@ -14,7 +14,7 @@
 //!
 //! What needs the owner's eye is in `alerts`, and what each agent does
 //! when its account gives out in `strategies`.
-use super::{Connection, Error, parse, successful};
+use super::{Connection, Error, access::agent_path, parse, successful};
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1151,6 +1151,12 @@ impl Connection {
             items: Vec<Item>,
             next_cursor: Option<String>,
         }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Reply {
+            Page(Page),
+            Items(Vec<Item>),
+        }
         if !crate::valid_agent(agent) {
             return Err(Error::Invalid.into());
         }
@@ -1172,7 +1178,14 @@ impl Connection {
                 response => response?,
             };
             refusal(&response)?;
-            let page: Page = decode(&response.body)?;
+            let page = match decode::<Reply>(&response.body)? {
+                Reply::Page(page) => page,
+                // An older service can return an array even with a cursor; treat it as the last page.
+                Reply::Items(items) => Page {
+                    items,
+                    next_cursor: None,
+                },
+            };
             if page.items.is_empty() && page.next_cursor.is_some() {
                 return Err(Error::Invalid.into());
             }
@@ -1284,13 +1297,6 @@ fn accounts_path(machine: &str, rest: &str) -> Result<String, Error> {
     ))
 }
 
-fn agent_path(agent: &str, rest: &str) -> Result<String, Error> {
-    if !crate::valid_agent(agent) {
-        return Err(Error::Invalid);
-    }
-    Ok(format!("/api/agents/{agent}/{rest}"))
-}
-
 /// An ID as one path segment.
 fn segment(id: &str) -> Result<String, Error> {
     if id.is_empty() {
@@ -1312,12 +1318,8 @@ fn refusal(response: &local::Response) -> Result<(), Failure> {
     if (200..300).contains(&response.status) {
         return Ok(());
     }
-    #[derive(Deserialize)]
-    struct Body {
-        detail: Refusal,
-    }
     let structured_5xx = response.status >= 500 && response.status != 503;
-    match serde_json::from_slice::<Body>(&response.body) {
+    match serde_json::from_slice::<crate::DetailBody<Refusal>>(&response.body) {
         Ok(body)
             if !body.detail.message.trim().is_empty()
                 && body.detail.code != "outcome_unknown"

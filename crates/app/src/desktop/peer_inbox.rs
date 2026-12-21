@@ -1,7 +1,7 @@
 //! One owner-bound overview and invalidation stream per verified profile connection.
-use agent_interface_roster::profiles::{AddError, Connection, ConnectionKey, Error, peers as api};
+use agent_interface_roster::profiles::{AddError, Connection, Error, peers as api};
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Context, Entity, Global, Task, WeakEntity};
+use gpui::{App, Context, Entity, Task};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -196,9 +196,7 @@ impl Summary {
 pub(super) struct Updated;
 impl gpui::EventEmitter<Updated> for Inbox {}
 
-#[derive(Default)]
-pub(super) struct Sources(HashMap<ConnectionKey, WeakEntity<Inbox>>);
-impl Global for Sources {}
+pub(super) type Sources = super::connections::SharedEntities<Inbox>;
 
 pub(super) struct Inbox {
     pub summary: Option<Arc<Summary>>,
@@ -216,6 +214,8 @@ pub(super) struct Inbox {
     online: Arc<AtomicBool>,
     /// Whether the update stream last ended refused.
     refused: Arc<AtomicBool>,
+    /// Whether Core reported the peer-connections stream route unsupported (404).
+    unsupported: Arc<AtomicBool>,
     reading: bool,
     dirty: bool,
     _events: Task<()>,
@@ -239,10 +239,8 @@ impl Inbox {
     }
 
     pub fn shared(connection: &Connection, cx: &mut App) -> Entity<Self> {
-        super::connections::shared_entity::<Sources, Self>(
+        super::connections::shared_entity(
             connection.connection_key(),
-            |s| &s.0,
-            |s| &mut s.0,
             |cx| Self::new(connection.clone(), cx),
             cx,
         )
@@ -254,6 +252,8 @@ impl Inbox {
         let opened = online.clone();
         let refused = Arc::new(AtomicBool::new(false));
         let ended = refused.clone();
+        let unsupported = Arc::new(AtomicBool::new(false));
+        let unsupported_flag = unsupported.clone();
         let running = alive.clone();
         let c = service.clone();
         let (mut tx, mut rx) = mpsc::channel(1);
@@ -273,6 +273,13 @@ impl Inbox {
                     });
                     if !running.is_live() {
                         break;
+                    }
+                    if matches!(watched, Err(Error::Unsupported)) {
+                        unsupported_flag.store(true, Ordering::Release);
+                        ended.store(true, Ordering::Release);
+                        opened.store(false, Ordering::Release);
+                        let _ = tx.try_send(());
+                        return;
                     }
                     let refused = watched.is_err_and(|e| !lost(e));
                     if refused {
@@ -313,6 +320,7 @@ impl Inbox {
             alive,
             online,
             refused,
+            unsupported,
             reading: false,
             dirty: false,
             _events: events,
@@ -341,8 +349,14 @@ impl Inbox {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.online.load(Ordering::Acquire) {
-            let error = "Agent Interface Core isn\u{2019}t sending updates. Reconnecting\u{2026}";
-            let lost = !self.refused.load(Ordering::Acquire);
+            let (error, lost) = if self.unsupported.load(Ordering::Acquire) {
+                (UNSUPPORTED, false)
+            } else {
+                (
+                    "Agent Interface Core isn\u{2019}t sending updates. Reconnecting\u{2026}",
+                    !self.refused.load(Ordering::Acquire),
+                )
+            };
             // Each failed attempt says the same; only a change redraws.
             if self.error.as_deref() != Some(error) || self.lost != lost {
                 self.error = Some(error.into());
@@ -415,26 +429,20 @@ impl Inbox {
     }
 }
 
-impl Sources {
-    pub fn attention(profile: &str, cx: &App) -> Option<String> {
-        let sources = cx.try_global::<Sources>()?;
-        sources
-            .0
-            .values()
-            .filter_map(|s| s.upgrade())
-            .find_map(|e| {
-                let inbox = e.read(cx);
-                (inbox.service.identity().profile_id == profile)
-                    .then(|| {
-                        inbox
-                            .summary
-                            .as_ref()
-                            .filter(|s| s.attention())
-                            .map(|s| s.label())
-                    })
-                    .flatten()
+pub(super) fn attention(profile: &str, cx: &App) -> Option<String> {
+    let sources = cx.try_global::<Sources>()?;
+    sources.values().find_map(|e| {
+        let inbox = e.read(cx);
+        (inbox.service.identity().profile_id == profile)
+            .then(|| {
+                inbox
+                    .summary
+                    .as_ref()
+                    .filter(|s| s.attention())
+                    .map(|s| s.label())
             })
-    }
+            .flatten()
+    })
 }
 
 #[cfg(test)]
@@ -461,6 +469,7 @@ mod tests {
                     direction: api::Direction::Incoming,
                     expires_at: "2026-01-01T00:00:00Z".into(),
                     state: "pending".into(),
+                    ended: None,
                     generation: None,
                     requested_at: None,
                     answered_at: None,
@@ -474,6 +483,7 @@ mod tests {
                     direction: api::Direction::Outgoing,
                     expires_at: "2026-01-01T00:00:00Z".into(),
                     state: "declined".into(),
+                    ended: None,
                     generation: None,
                     requested_at: None,
                     answered_at: None,
@@ -582,5 +592,50 @@ mod tests {
 
         assert_eq!(Summary::read(&conn).err(), Some(Error::Invalid));
         server.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn inbox_surfaces_unsupported_on_404_stream_and_overview(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::tests::{FakeCore, FakeReply, allow_external_wakes};
+        use gpui::AppContext as _;
+        use std::time::{Duration, Instant};
+
+        allow_external_wakes(cx);
+        let stream_path = "/api/stream?kinds=peer.connections.changed,resync";
+        let core = FakeCore::start("peer-inbox-404");
+        core.route("GET", stream_path, FakeReply::raw(404, ""));
+        let inbox = cx.new(|cx| Inbox::new(core.connection(), cx));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if inbox.read_with(cx, |inbox, _| inbox.error.is_some()) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for inbox error"
+            );
+            std::thread::yield_now();
+        }
+        let error = inbox.read_with(cx, |inbox, _| inbox.error.clone());
+        let requests = core.requests();
+        drop(inbox);
+        cx.run_until_parked();
+        drop(core);
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.method == "GET" && r.path == stream_path),
+            "expected GET {stream_path} request, saw: {requests:?}"
+        );
+        assert!(
+            !requests.iter().any(|r| r.path == "/api/peer-connections"),
+            "expected zero /api/peer-connections requests before hello, saw: {requests:?}"
+        );
+        assert_eq!(
+            error.as_deref(),
+            Some(UNSUPPORTED),
+            "expected UNSUPPORTED on 404 stream instead of Reconnecting loop"
+        );
     }
 }

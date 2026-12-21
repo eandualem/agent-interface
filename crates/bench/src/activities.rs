@@ -105,16 +105,20 @@ struct Status {
     marker: Option<String>,
 }
 
+fn set_marker(slot: &mut Option<String>, line: &str) {
+    let request = line.trim();
+    if !request.is_empty() {
+        *slot = Some(painted(request));
+    }
+}
+
 impl Status {
     fn new(cols: usize) -> Self {
         Self { cols, marker: None }
     }
 
     fn mark(&mut self, line: &str) {
-        let request = line.trim();
-        if !request.is_empty() {
-            self.marker = Some(painted(request));
-        }
+        set_marker(&mut self.marker, line);
     }
 
     /// Clears the status row, so lines written next replace it.
@@ -472,10 +476,7 @@ impl Activity for Top {
     }
 
     fn mark(&mut self, line: &str) {
-        let request = line.trim();
-        if !request.is_empty() {
-            self.marker = Some(painted(request));
-        }
+        set_marker(&mut self.marker, line);
     }
 
     fn resize(&mut self, cols: usize, rows: usize) {

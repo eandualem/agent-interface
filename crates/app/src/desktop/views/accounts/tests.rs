@@ -932,12 +932,12 @@ fn alerts_show_until_dismissed_or_ended(cx: &mut gpui::TestAppContext) {
     harness.finish();
 }
 
-const STRATEGIES: &str = include_str!(
-    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-strategies.json"
+const COMPAT_052_STRATEGIES: &str = include_str!(
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/compat-052-runtime-account-strategies.json"
 );
 
-const STRATEGY_REQUESTS: &str = include_str!(
-    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-strategy-requests.json"
+const COMPAT_052_STRATEGY_REQUESTS: &str = include_str!(
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/compat-052-runtime-account-strategy-requests.json"
 );
 
 /// Core's own strategies, as each agent's row says them: what it does,
@@ -945,7 +945,7 @@ const STRATEGY_REQUESTS: &str = include_str!(
 #[test]
 fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
     let page: agent_interface_roster::profiles::runtime_accounts::Strategies =
-        serde_json::from_str(STRATEGIES).unwrap();
+        serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
     let said: Vec<_> = page.strategies.iter().map(words::strategy_line).collect();
     assert_eq!(
         said,
@@ -1045,7 +1045,7 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
 #[test]
 fn a_refused_strategy_says_what_core_said_of_it() {
     use agent_interface_roster::profiles::runtime_accounts::{Failure, Refusal, Strategy};
-    let requests: serde_json::Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let requests: serde_json::Value = serde_json::from_str(COMPAT_052_STRATEGY_REQUESTS).unwrap();
     let said_as = |name: &str, asked: Strategy, moved: bool| {
         let refusal: Refusal =
             serde_json::from_value(requests[name]["reply"]["detail"].clone()).unwrap();
@@ -1112,8 +1112,8 @@ fn a_strategy_choice_is_saved_against_the_revision_drawn(cx: &mut gpui::TestAppC
     const ROUTE: &str = "/api/runtime-accounts/strategies";
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
     const BUILDER: &str = "019a7b201f007a528b136c4d2e9f0a18";
-    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
-    let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let strategies: Value = serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
+    let requests: Value = serde_json::from_str(COMPAT_052_STRATEGY_REQUESTS).unwrap();
     let mut harness = BoundViewHarness::open(
         "work",
         View::of(ViewKind::Usage),
@@ -1206,8 +1206,8 @@ fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContex
     use serde_json::{Value, json};
     const ROUTE: &str = "/api/runtime-accounts/strategies";
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
-    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
-    let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let strategies: Value = serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
+    let requests: Value = serde_json::from_str(COMPAT_052_STRATEGY_REQUESTS).unwrap();
     let mut snapshot: Value = serde_json::from_str(include_str!(
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
@@ -1335,8 +1335,8 @@ fn a_strategy_answer_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestApp
     const ROUTE: &str = "/api/runtime-accounts/strategies";
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
     const BUILDER: &str = "019a7b201f007a528b136c4d2e9f0a18";
-    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
-    let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let strategies: Value = serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
+    let requests: Value = serde_json::from_str(COMPAT_052_STRATEGY_REQUESTS).unwrap();
     let mut harness = BoundViewHarness::open(
         "work",
         View::of(ViewKind::Usage),
@@ -1735,9 +1735,9 @@ fn a_strategy_event_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestAppC
     const ROUTE: &str = "/api/runtime-accounts/strategies";
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
     const BUILDER: &str = "019a7b201f007a528b136c4d2e9f0a18";
-    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
+    let strategies: Value = serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
     let frames: Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/stream-account-strategy.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/compat-052-stream-account-strategy.json"
     ))
     .unwrap();
     // A frame as the stream's reader hands it on.
@@ -2349,7 +2349,6 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         ),
     );
     let restart_editor = super::Change::Restart {
-        agent: "editor".into(),
         selection: agent_interface_roster::profiles::runtime_accounts::Selection {
             registration_id: "r2".into(),
             runtime: "codex".into(),
@@ -4258,15 +4257,15 @@ fn missing_optional_login_hint_uses_neutral_fallback() {
 }
 
 const CLI_STRATEGIES_FIXTURE: &str = include_str!(
-    "../../../../../roster/src/profiles/runtime_accounts/fixtures/d2/runtime-account-strategies.json"
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-strategies.json"
 );
 
 const CLI_AGENT_REQUESTS_FIXTURE: &str = include_str!(
-    "../../../../../roster/src/profiles/runtime_accounts/fixtures/d2/runtime-account-strategy-requests.json"
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-strategy-requests.json"
 );
 
 const CLI_STRATEGY_REQUESTS_FIXTURE: &str = include_str!(
-    "../../../../../roster/src/profiles/runtime_accounts/fixtures/d2/runtime-account-cli-strategy-requests.json"
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-cli-strategy-requests.json"
 );
 
 fn has_strategy_write(requests: &[crate::desktop::tests::RecordedRequest]) -> bool {
@@ -4536,7 +4535,7 @@ fn agent_override_semantics_legacy_fallback_and_migration_notices(cx: &mut gpui:
 
     // Legacy Core (`cli_strategies` field absent): Plan::Clear is guarded,
     // and NotifyOnly on a non-notify agent sends DELETE.
-    let mut legacy: Value = serde_json::from_str(STRATEGIES).unwrap();
+    let mut legacy: Value = serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
     legacy["revision"] = json!(8);
     harness.core.route("GET", ROUTE, FakeReply::ok(&legacy));
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
@@ -5443,5 +5442,595 @@ fn shared_revision_races_cli_invalidation_and_unknown_outcomes(cx: &mut gpui::Te
         assert!(pane.plannable(GUIDE));
         assert!(pane.cli_plannable(local, "codex"));
     });
+    harness.finish();
+}
+
+#[gpui::test]
+fn tracked_restart_on_offline_remote_machine_still_polls_and_settles_unfinished(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::Selection;
+    use serde_json::json;
+
+    let local = "machine-usage-a2";
+    let devbox = "devbox-a2";
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    let on = |machine: &str| {
+        let mut snapshot = fixture.clone();
+        snapshot["machine"] = machine.into();
+        snapshot
+    };
+    let machines = |state: &str| {
+        json!({"machines": [
+            {"id": local, "name": "macbook", "home": true, "state": "online"},
+            {"id": devbox, "name": "devbox", "home": false, "state": state},
+        ]})
+    };
+    let restarts_path = "/api/agents/editor/restarts?limit=10&cursor=start";
+    let mut harness = BoundViewHarness::open(
+        "usage-a2",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(machines("online")),
+            );
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={local}"),
+                FakeReply::ok(on(local)),
+            );
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={devbox}"),
+                FakeReply::ok(on(devbox)),
+            );
+            core.route(
+                "POST",
+                "/api/agents/editor/restart",
+                FakeReply::ok(json!({"id": 7})),
+            );
+            core.route(
+                "GET",
+                restarts_path,
+                FakeReply::ok(json!({
+                    "items": [{"id": 7, "status": "pending"}],
+                    "next_cursor": null
+                })),
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).writable(devbox))
+    });
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.held_of(local).reading && !pane.held_of(devbox).reading
+    });
+
+    let restart = super::Change::Restart {
+        selection: Selection {
+            registration_id: "r2".into(),
+            runtime: "codex".into(),
+            mode: "unsandboxed".into(),
+            next_account_id: "a".into(),
+        },
+    };
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(devbox.into(), restart, cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none() && !pane.held_of(devbox).reading && !pane.restarts.is_empty()
+    });
+    assert!(harness.read(|_, cx| accounts.read(cx).unfinished()));
+
+    // Remote machine goes offline while Core's profile home records the restart failure.
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(machines("offline")),
+    );
+    harness.core.route(
+        "GET",
+        restarts_path,
+        FakeReply::ok(json!({
+            "items": [{
+                "id": 7,
+                "status": "failed",
+                "result": {"reason": "Its machine went offline."}
+            }],
+            "next_cursor": null
+        })),
+    );
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).offline(devbox));
+
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.poll(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).restarts.is_empty());
+    harness.draw();
+    let hit_restarts = harness.core.requests()[since..]
+        .iter()
+        .any(|req| req.method == "GET" && req.path == restarts_path);
+    let (unfinished, failures) = harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        (pane.unfinished(), pane.failures.clone())
+    });
+    harness.finish();
+
+    assert!(
+        hit_restarts,
+        "expected poll() to fetch {restarts_path} even while remote machine is offline"
+    );
+    assert!(
+        !unfinished,
+        "pane.unfinished() remained true after restart settled on offline remote machine"
+    );
+    assert!(
+        failures
+            .iter()
+            .any(|msg| msg.contains("Its machine went offline.")),
+        "expected failure notice containing 'Its machine went offline.', got {failures:?}"
+    );
+}
+
+#[gpui::test]
+fn restart_preflight_posts_to_renamed_agents_current_name(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::Selection;
+    use serde_json::json;
+
+    let local = "machine-usage-a3";
+    let mut initial: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    initial["machine"] = local.into();
+    let mut renamed = initial.clone();
+    renamed["agents"][1]["agent"] = "editor-next".into();
+
+    let snapshot_path = format!("/api/runtime-accounts?machine={local}");
+    let mut harness = BoundViewHarness::open(
+        "usage-a3",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", &snapshot_path, FakeReply::ok(&initial));
+            core.route(
+                "POST",
+                "/api/agents/editor-next/restart",
+                FakeReply::ok(json!({"id": 7})),
+            );
+            core.route(
+                "POST",
+                "/api/agents/editor/restart",
+                FakeReply::refused(404, "not_found", "No agent named editor."),
+            );
+            core.route(
+                "GET",
+                "/api/agents/editor-next/restarts?limit=10&cursor=start",
+                FakeReply::ok(json!({
+                    "items": [{"id": 7, "status": "pending"}],
+                    "next_cursor": null
+                })),
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).writable(local))
+    });
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+
+    // Before the user clicks Restart now, r2 is renamed from "editor" to "editor-next".
+    harness
+        .core
+        .route("GET", &snapshot_path, FakeReply::ok(&renamed));
+    let since = harness.core.requests().len();
+    let restart = super::Change::Restart {
+        selection: Selection {
+            registration_id: "r2".into(),
+            runtime: "codex".into(),
+            mode: "unsandboxed".into(),
+            next_account_id: "a".into(),
+        },
+    };
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(local.into(), restart, cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none() && (pane.notice.is_some() || !pane.restarts.is_empty())
+    });
+
+    let recorded = harness.core.requests();
+    let posted_paths: Vec<&str> = recorded[since..]
+        .iter()
+        .filter(|req| req.method == "POST")
+        .map(|req| req.path.as_str())
+        .collect();
+    let (notice, tracked) = harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        (
+            pane.notice.clone(),
+            pane.restarts
+                .get(&("r2".to_owned(), "codex".to_owned()))
+                .cloned(),
+        )
+    });
+    harness.finish();
+
+    assert_eq!(posted_paths, vec!["/api/agents/editor-next/restart"]);
+    assert_eq!(notice, None);
+    assert_eq!(
+        tracked,
+        Some((local.to_owned(), "editor-next".to_owned(), 7))
+    );
+}
+
+#[gpui::test]
+fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failure(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::Selection;
+    use serde_json::json;
+
+    let local = "machine-usage-a2-race";
+    let devbox = "devbox-a2-race";
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    let on = |machine: &str| {
+        let mut snapshot = fixture.clone();
+        snapshot["machine"] = machine.into();
+        snapshot
+    };
+    let machines = |state: &str| {
+        json!({"machines": [
+            {"id": local, "name": "macbook", "home": true, "state": "online"},
+            {"id": devbox, "name": "devbox", "home": false, "state": state},
+        ]})
+    };
+    let restarts_path = "/api/agents/editor/restarts?limit=10&cursor=start";
+    let key = ("r2".to_owned(), "codex".to_owned());
+    let mut harness = BoundViewHarness::open(
+        "usage-a2-race",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(machines("online")),
+            );
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={local}"),
+                FakeReply::ok(on(local)),
+            );
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={devbox}"),
+                FakeReply::ok(on(devbox)),
+            );
+            core.route(
+                "POST",
+                "/api/agents/editor/restart",
+                FakeReply::ok(json!({"id": 7})),
+            );
+            core.route(
+                "GET",
+                restarts_path,
+                FakeReply::ok(json!({
+                    "items": [{"id": 7, "status": "pending"}],
+                    "next_cursor": null
+                })),
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).writable(devbox))
+    });
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.machines.reading && !pane.held_of(local).reading && !pane.held_of(devbox).reading
+    });
+
+    let restart = super::Change::Restart {
+        selection: Selection {
+            registration_id: "r2".into(),
+            runtime: "codex".into(),
+            mode: "unsandboxed".into(),
+            next_account_id: "a".into(),
+        },
+    };
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| pane.send(devbox.into(), restart.clone(), cx))
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none()
+            && !pane.held_of(devbox).reading
+            && pane.restarts.get(&key) == Some(&(devbox.to_owned(), "editor".to_owned(), 7))
+    });
+
+    // Remote machine goes offline, then an offline history poll for ID 7 stalls in flight.
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(machines("offline")),
+    );
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.machines.reading && pane.offline(devbox)
+    });
+
+    let failed_id_7 = json!({
+        "items": [{
+            "id": 7,
+            "status": "failed",
+            "result": {"reason": "Its machine went offline."}
+        }],
+        "next_cursor": null
+    });
+    let held = harness
+        .core
+        .enqueue_held("GET", restarts_path, FakeReply::ok(&failed_id_7));
+    harness
+        .core
+        .route("GET", restarts_path, FakeReply::ok(&failed_id_7));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.poll(cx)));
+    held.wait_arrived();
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.polling_offline_restarts
+            && !pane.machines.reading
+            && !pane.held_of(local).reading
+            && !pane.held_of(devbox).reading
+    });
+
+    // Machine reconnects while the offline poll is still held; online read settles ID 7 failed.
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(machines("online")),
+    );
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.machines.reading
+            && !pane.offline(devbox)
+            && !pane.held_of(devbox).reading
+            && pane.restarts.is_empty()
+    });
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.polling_offline_restarts);
+        assert_eq!(pane.failures.len(), 1);
+    });
+
+    // User starts retry ID 8 for the same (registration_id, runtime) key.
+    harness.core.route(
+        "POST",
+        "/api/agents/editor/restart",
+        FakeReply::ok(json!({"id": 8})),
+    );
+    harness.core.route(
+        "GET",
+        restarts_path,
+        FakeReply::ok(json!({
+            "items": [
+                {"id": 8, "status": "pending"},
+                {
+                    "id": 7,
+                    "status": "failed",
+                    "result": {"reason": "Its machine went offline."}
+                }
+            ],
+            "next_cursor": null
+        })),
+    );
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(devbox.into(), restart, cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none()
+            && !pane.held_of(devbox).reading
+            && pane.restarts.get(&key) == Some(&(devbox.to_owned(), "editor".to_owned(), 8))
+    });
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.polling_offline_restarts);
+        assert!(pane.failures.is_empty());
+    });
+
+    // Releasing the delayed offline failed reply for ID 7 must neither clobber ID 8 nor
+    // re-add the stale failure notice cleared when retry 8 started.
+    held.release();
+    harness.wait_until(|_, cx| !accounts.read(cx).polling_offline_restarts);
+    let (tracked, failures, untracked) = harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        (
+            pane.restarts.get(&key).cloned(),
+            pane.failures.clone(),
+            pane.untracked.clone(),
+        )
+    });
+    harness.finish();
+
+    assert_eq!(
+        tracked,
+        Some((devbox.to_owned(), "editor".to_owned(), 8)),
+        "stale offline reply for restart 7 must not clear active retry 8"
+    );
+    assert!(
+        failures.is_empty(),
+        "stale offline reply for restart 7 must not re-add failure notice: {failures:?}"
+    );
+    assert!(
+        untracked.is_empty(),
+        "stale offline reply for restart 7 must not mark retry untracked: {untracked:?}"
+    );
+}
+
+/// Confirming Remove in the footer of a long, scrolled account detail when Core
+/// refuses with 409 renders the refusal inline adjacent to the footer inside
+/// the visible viewport rather than in the top strip, and falls back to the top
+/// strip if the person navigated away while the removal was in flight.
+#[gpui::test]
+fn a_remove_refusal_after_scrolling_to_the_footer_is_visible_where_acted(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use gpui::{point, px, size};
+    use serde_json::json;
+
+    let machine = "machine-usage-remove-refusal";
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = machine.into();
+    let usage = fixture["runtimes"][0]["items"][1]["usage_by_agent"]
+        .as_array_mut()
+        .unwrap();
+    for i in 0..25 {
+        usage.push(json!({
+            "agent": format!("worker-{i:02}"),
+            "registration_id": format!("reg-{i:02}"),
+            "mode": "sandboxed",
+            "share_pct": 1.0,
+        }));
+    }
+    let in_use: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/error-account-in-use.json"
+    ))
+    .unwrap();
+    let read_path = format!("/api/runtime-accounts?machine={machine}");
+    let delete_path = format!("/api/runtime-accounts/b?machine={machine}&expected_revision=42");
+
+    let mut harness = BoundViewHarness::open(
+        "usage-remove-refusal",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", &read_path, FakeReply::ok(&fixture));
+            core.route("DELETE", &delete_path, FakeReply::json(409, &in_use));
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| accounts.read(cx).writable_here());
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.select("b".into(), cx)));
+
+    let viewport = Rect::new(point(px(0.), px(0.)), size(px(1100.), px(500.)));
+    harness.visual.simulate_resize(viewport.size);
+    harness.draw();
+    harness.update(|_, window, cx| window.simulate_next_frame(cx));
+    harness.draw();
+    assert!(
+        harness
+            .visual
+            .debug_bounds("account-footer")
+            .unwrap()
+            .bottom()
+            > viewport.bottom()
+    );
+
+    harness.visual.simulate_event(gpui::ScrollWheelEvent {
+        position: point(px(825.), px(300.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+        ..Default::default()
+    });
+    harness.draw();
+    let remove = harness.visual.debug_bounds("account-remove").unwrap();
+    harness
+        .visual
+        .simulate_click(remove.center(), gpui::Modifiers::none());
+    harness.draw();
+    let confirm = harness
+        .visual
+        .debug_bounds("account-remove-confirm")
+        .unwrap();
+    let since = harness.core.requests().len();
+    harness
+        .visual
+        .simulate_click(confirm.center(), gpui::Modifiers::none());
+    harness.drive_until_request(since, "DELETE", &delete_path);
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none() && pane.notice.is_some()
+    });
+    harness.draw();
+
+    assert_eq!(
+        harness
+            .read(|_, cx| accounts.read(cx).notice.clone())
+            .as_deref(),
+        Some("Move pinned agents before removal. Still used by: editor.")
+    );
+    assert!(harness.visual.debug_bounds("accounts-notice").is_none());
+    let notice = harness
+        .visual
+        .debug_bounds("account-remove-notice")
+        .expect("account-remove-notice rendered");
+    let footer = harness
+        .visual
+        .debug_bounds("account-footer")
+        .expect("account-footer rendered");
+    assert!(notice.top() >= viewport.top() && notice.bottom() <= viewport.bottom());
+    assert!(footer.top() >= viewport.top() && footer.bottom() <= viewport.bottom());
+    assert!(footer.top() >= notice.bottom() && footer.top() - notice.bottom() <= px(32.));
+
+    // Fallback: switching tabs while DELETE is in flight surfaces the 409 in
+    // the top strip so the refusal is not lost.
+    let since = harness.core.requests().len();
+    harness.update(|pane, _, cx| {
+        accounts.update(cx, |a, cx| {
+            a.send(machine.into(), super::Change::Remove("b".into()), cx);
+        });
+        pane.show_usage_tab(super::Tab::Agents, cx);
+    });
+    harness.drive_until_request(since, "DELETE", &delete_path);
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none() && pane.notice.is_some()
+    });
+    harness.draw();
+    assert!(
+        harness
+            .visual
+            .debug_bounds("account-remove-notice")
+            .is_none()
+    );
+    let fallback = harness
+        .visual
+        .debug_bounds("accounts-notice")
+        .expect("fallback accounts-notice on Agents tab");
+    assert!(fallback.top() >= viewport.top() && fallback.bottom() <= viewport.bottom());
+
     harness.finish();
 }

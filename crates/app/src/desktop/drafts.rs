@@ -895,14 +895,12 @@ impl Store {
         Ok(())
     }
 
-    /// Update the exact payload of an already-marked outgoing request on the
-    /// worker before flushing to disk and dispatching the HTTP POST.
-    fn update_outgoing_payload(
+    fn mutate_outgoing(
         &mut self,
         profile_id: &str,
         key: &DraftKey,
         request_id: &str,
-        payload: OutgoingPayload,
+        f: impl FnOnce(&mut Outgoing),
     ) {
         if profile_id.is_empty() {
             return;
@@ -912,9 +910,23 @@ impl Store {
             && let Some(outgoing) = &mut record.outgoing
             && outgoing.request_id == request_id
         {
-            outgoing.payload = payload;
+            f(outgoing);
             state.touch();
         }
+    }
+
+    /// Update the exact payload of an already-marked outgoing request on the
+    /// worker before flushing to disk and dispatching the HTTP POST.
+    fn update_outgoing_payload(
+        &mut self,
+        profile_id: &str,
+        key: &DraftKey,
+        request_id: &str,
+        payload: OutgoingPayload,
+    ) {
+        self.mutate_outgoing(profile_id, key, request_id, |outgoing| {
+            outgoing.payload = payload;
+        });
     }
 
     /// Settle a confirmed `Accepted` response directly against the shared store.
@@ -1040,33 +1052,17 @@ impl Store {
         key: &DraftKey,
         request_id: &str,
     ) {
-        if profile_id.is_empty() {
-            return;
-        }
-        let state = self.ensure_loaded(profile_id);
-        if let Some(record) = state.entries.get_mut(&key.storage_key())
-            && let Some(outgoing) = &mut record.outgoing
-            && outgoing.request_id == request_id
-        {
+        self.mutate_outgoing(profile_id, key, request_id, |outgoing| {
             outgoing.was_uncertain = true;
             outgoing.replay_conflicted = true;
-            state.touch();
-        }
+        });
     }
 
     /// Mark an outgoing submission as uncertain (`Unknown` or `AlreadyPending`).
     fn settle_uncertain(&mut self, profile_id: &str, key: &DraftKey, request_id: &str) {
-        if profile_id.is_empty() {
-            return;
-        }
-        let state = self.ensure_loaded(profile_id);
-        if let Some(record) = state.entries.get_mut(&key.storage_key())
-            && let Some(outgoing) = &mut record.outgoing
-            && outgoing.request_id == request_id
-        {
+        self.mutate_outgoing(profile_id, key, request_id, |outgoing| {
             outgoing.was_uncertain = true;
-            state.touch();
-        }
+        });
     }
 
     /// Explicitly clear an outgoing submission (user clicked Discard, Dismiss,

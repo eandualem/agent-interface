@@ -1,6 +1,6 @@
 //! Native information views: pane views (Agent card, Connections, Documents
 //! and Sheets) and status-row quick views (Decisions, Responses, Plans,
-//! Activity, Interactions, Usage, Team, Access, Skills and Policies).
+//! Activity, Interactions, Reviews, Usage, Team, Access, Skills and Policies).
 //!
 //! A saved pane's [`ViewPane`] exists while its pane is in the layout, shown or
 //! not, so it keeps what it shows while hidden; quick views live in
@@ -51,6 +51,7 @@ pub(super) mod artifact_web;
 mod bound_snapshot;
 mod clock;
 mod connections;
+pub(super) use connections::clock as local_clock;
 mod decisions;
 /// The Connections pieces the panel draws its connection rows with.
 pub(super) mod peer_rows {
@@ -79,6 +80,7 @@ mod policies;
 mod reader;
 mod reading;
 mod reports;
+mod reviews;
 pub(super) mod seen;
 mod selection;
 mod share_menu;
@@ -243,6 +245,7 @@ pub(super) enum Shown {
     Records,
     Plans,
     Interactions,
+    Reviews,
     Sheets,
 }
 
@@ -279,6 +282,7 @@ pub(super) struct Open {
     pub text: Option<Result<std::sync::Arc<str>, &'static str>>,
     /// Deleting the open policy, or restoring its default.
     removal: policies::Removal,
+    policy_mode: Option<policies::Mode>,
 }
 
 /// What a Reports pane reads: its open record, or else its section's feed.
@@ -387,6 +391,7 @@ pub(super) struct ViewPane {
     sheets: Option<Entity<sheets::Sheets>>,
     plans: Option<Entity<plans::Plans>>,
     interactions: Option<Entity<interactions::Interactions>>,
+    reviews: Option<Entity<reviews::Reviews>>,
     bound_agent: Option<Entity<bound_agent::Card>>,
     /// The open record was opened from Interactions, where Back returns.
     pub(super) from_interactions: bool,
@@ -860,7 +865,8 @@ impl ViewPane {
     /// sends or redeliveries, or pane-local messages) that must survive switching
     /// to another workspace and returning.
     pub(super) fn has_unfinished_work(&self, cx: &gpui::App) -> bool {
-        self.reports.waiting.unsent()
+        self.editing_policy()
+            || self.reports.waiting.unsent()
             || self
                 .conversation
                 .as_ref()
@@ -880,7 +886,7 @@ impl ViewPane {
     }
 
     /// Read the shown section again now that the pane can be seen: plans,
-    /// interactions, an agent card and the open record's
+    /// interactions, reviews, an agent card and the open record's
     /// conversation otherwise wait for their next poll.
     /// The view source reads at once by itself. Drawn again, the pane and
     /// its children bring their ages up to date and wake for the next.
@@ -907,6 +913,7 @@ impl ViewPane {
                     view.update(cx, |view, cx| view.wake(cx));
                 }
             }
+            Shown::Reviews => self.reviews_shown(true, cx),
             Shown::Sheets => {
                 if let Some(sheets) = &self.sheets {
                     sheets.update(cx, |sheets, cx| sheets.wake(cx));
@@ -1139,6 +1146,7 @@ impl ViewPane {
             sheets: None,
             plans: None,
             interactions: None,
+            reviews: None,
             bound_agent: None,
             shown: Shown::Records,
             quick: false,
@@ -1500,6 +1508,7 @@ impl ViewPane {
         let query = match section {
             Section::Plans => return self.show_plans(cx),
             Section::Interactions => return self.show_interactions(window, cx),
+            Section::Reviews => return self.show_reviews(cx),
             Section::Sheets => return self.show_sheets(window, cx),
             Section::Waiting => views::ReportQuery::Waiting,
             Section::Responses => views::ReportQuery::Responses(None),
@@ -1554,6 +1563,7 @@ impl ViewPane {
         self.reports.waiting.drop_links();
         self.plans_shown(false, cx);
         self.interactions_shown(false, cx);
+        self.reviews_shown(false, cx);
         self.sheets_shown(false, cx);
         let section = std::mem::discriminant(&query);
         let entered =
@@ -1708,6 +1718,7 @@ impl ViewPane {
 
     fn show_plans(&mut self, cx: &mut Context<Self>) {
         self.interactions_shown(false, cx);
+        self.reviews_shown(false, cx);
         self.sheets_shown(false, cx);
         let Some(connection) = &self.connection else {
             return;
@@ -1755,6 +1766,7 @@ impl ViewPane {
             return;
         }
         self.interactions_shown(false, cx);
+        self.reviews_shown(false, cx);
         self.switch_section(Shown::Sheets, cx);
         self.plans_shown(false, cx);
         if self.sheets.is_none() {
@@ -1780,6 +1792,35 @@ impl ViewPane {
         if let Some(view) = &self.interactions {
             view.update(cx, |view, cx| view.set_shown(shown, cx));
         }
+    }
+
+    /// Whether the Reviews section is selected; it reads Core only then.
+    fn reviews_shown(&self, shown: bool, cx: &mut Context<Self>) {
+        if let Some(reviews) = &self.reviews {
+            reviews.update(cx, |reviews, cx| reviews.set_shown(shown, cx));
+        }
+    }
+
+    /// Show the profile's reviews, when its service keeps them.
+    fn show_reviews(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self
+            .connection
+            .clone()
+            .filter(|connection| connection.reviews_listed())
+        else {
+            return;
+        };
+        self.switch_section(Shown::Reviews, cx);
+        self.plans_shown(false, cx);
+        self.interactions_shown(false, cx);
+        self.sheets_shown(false, cx);
+        if self.reviews.is_none() {
+            let visible = self.visible.clone();
+            self.reviews = Some(cx.new(|cx| reviews::Reviews::new(connection, visible, cx)));
+        } else {
+            self.reviews_shown(true, cx);
+        }
+        cx.notify();
     }
 
     /// Open the conversation with the agent whose author ID is `author_id`,
@@ -1835,6 +1876,7 @@ impl ViewPane {
             return;
         }
         self.switch_section(Shown::Interactions, cx);
+        self.reviews_shown(false, cx);
         self.plans_shown(false, cx);
         self.sheets_shown(false, cx);
         if self.interactions.is_none() {
@@ -1958,6 +2000,9 @@ impl ViewPane {
     /// amendment's text in Policies; any other policy shows the text Core
     /// listed with it.
     fn open(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.editing_policy() {
+            return;
+        }
         if let Target::Policy(path) = &target
             && let Some(Data::Policies(library)) = &self.data
             && let Some(source) = library
@@ -1988,6 +2033,9 @@ impl ViewPane {
         candidates: std::sync::Arc<[String]>,
         cx: &mut Context<Self>,
     ) {
+        if self.editing_policy() {
+            return;
+        }
         let Some(connection) = &self.connection else {
             return;
         };
@@ -2007,6 +2055,7 @@ impl ViewPane {
             bound: Some(bound),
             text: initial,
             removal: Default::default(),
+            policy_mode: None,
         });
         self.load_bound_snapshot(cx);
     }
@@ -2062,6 +2111,7 @@ impl ViewPane {
             bound,
             text: None,
             removal: Default::default(),
+            policy_mode: None,
         });
         self.load_bound_snapshot(cx);
     }
@@ -2127,9 +2177,12 @@ impl ViewPane {
         }
         let ticket = bound.ticket();
         let read_ticket = ticket.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { bound_snapshot::read(kind, artifact, &read_ticket) });
+        let revision = bound
+            .policy()
+            .and_then(|source| source.latest_revision_id.clone());
+        let read = cx.background_executor().spawn(async move {
+            bound_snapshot::read(kind, artifact, revision.as_deref(), &read_ticket)
+        });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |pane, cx| {
@@ -2230,6 +2283,7 @@ impl ViewPane {
     /// asking.
     fn ask_removal(&mut self, asking: bool, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.open
+            && open.policy_mode.is_none()
             && !open.removal.sending
         {
             open.removal = policies::Removal {
@@ -2253,7 +2307,7 @@ impl ViewPane {
         let Some(artifact) = bound.artifact.clone() else {
             return;
         };
-        if open.removal.sending {
+        if open.removal.sending || open.policy_mode.is_some() {
             return;
         }
         open.removal.sending = true;
@@ -2307,14 +2361,17 @@ impl ViewPane {
                     // The reply's text is the default, shown as Core
                     // sent it; the snapshot it recorded anchors the
                     // discussion once read.
-                    Ok(agent_interface_roster::library_snapshots::Deleted::Restored(text)) => {
+                    Ok(agent_interface_roster::library_snapshots::Deleted::Restored(
+                        policy,
+                        text,
+                    )) => {
                         if accepted && let Some(open) = &mut pane.open {
                             open.removal = Default::default();
                             open.text = Some(Ok(text.clone().into()));
                             if let Some(bound) = &mut open.bound {
-                                bound.restored();
+                                bound.policy_changed(&policy, &mut pane.data);
                             }
-                            pane.anchor_restored(text, cx);
+                            pane.anchor_restored(policy.latest_revision_id, text, cx);
                         }
                     }
                     Err(failure) => {
@@ -2336,18 +2393,18 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// Read the restored policy's latest snapshot, which Core recorded
+    /// Read the restored policy's exact snapshot, which Core recorded
     /// before it answered, for its discussion; take it only when it holds
     /// the default `text` the reader shows.
-    fn anchor_restored(&mut self, text: String, cx: &mut Context<Self>) {
+    fn anchor_restored(&mut self, revision: String, text: String, cx: &mut Context<Self>) {
         let Some(bound) = self.open.as_ref().and_then(|open| open.bound.as_ref()) else {
             return;
         };
         let (kind, artifact, ticket) = (bound.kind(), bound.artifact.clone(), bound.ticket());
         let read_ticket = ticket.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { bound_snapshot::read(kind, artifact, &read_ticket) });
+        let read = cx.background_executor().spawn(async move {
+            bound_snapshot::read(kind, artifact, Some(&revision), &read_ticket)
+        });
         cx.spawn(async move |this, cx| {
             let Ok(snapshot) = read.await else {
                 return;
@@ -2387,6 +2444,9 @@ impl ViewPane {
     /// List only the policies `audience` is given, with the first open
     /// unless the one open is among them.
     fn choose_audience(&mut self, audience: Option<views::Scope>, cx: &mut Context<Self>) {
+        if self.editing_policy() {
+            return;
+        }
         self.audience = audience;
         self.audience_menu = false;
         let open = self.open.as_ref().map(|open| open.target.clone());
@@ -2398,6 +2458,9 @@ impl ViewPane {
 
     /// Back from the reader to the list.
     fn close(&mut self, cx: &mut Context<Self>) {
+        if self.editing_policy() {
+            return;
+        }
         self.leave_warned = false;
         self.open = None;
         cx.notify();
@@ -2443,6 +2506,19 @@ impl ViewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.policy_mode.is_some())
+            && !key.modifiers.modified()
+        {
+            match key.key.as_str() {
+                "escape" => self.cancel_policy(window, cx),
+                "[" | "]" => {}
+                _ => return false,
+            }
+            return true;
+        }
         if let Some(pane) = self.access.clone() {
             return pane.update(cx, |pane, cx| pane.key(key, window, cx)) || self.leave_on(key, cx);
         }
@@ -2508,6 +2584,13 @@ impl ViewPane {
         {
             let handled = view.update(cx, |view, cx| view.key(key, window, cx));
             return handled || self.leave_on(key, cx);
+        }
+        if let Some(view) = self
+            .reviews
+            .clone()
+            .filter(|_| self.shown == Shown::Reviews)
+        {
+            return view.update(cx, |view, cx| view.key(key, cx)) || self.leave_on(key, cx);
         }
         if let Some(sheets) = self.sheets.as_ref().filter(|_| self.shown == Shown::Sheets)
             && sheets.update(cx, |sheets, cx| sheets.notice_key(key, cx))
@@ -2804,6 +2887,17 @@ impl ViewPane {
             // It draws its own header.
             return div().size_full().bg(colors().surface).child(view);
         }
+        if let Some(view) = self
+            .reviews
+            .clone()
+            .filter(|_| self.shown == Shown::Reviews)
+        {
+            if let Some(conversation) = self.conversation.take() {
+                conversation.update(cx, |c, cx| c.set_active(false, cx));
+            }
+            // It draws its own header.
+            return div().size_full().bg(colors().surface).child(view);
+        }
         let sheets = self.sheets.clone().filter(|_| self.shown == Shown::Sheets);
         let plans = self.plans.clone().filter(|_| self.shown == Shown::Plans);
         if sheets.is_some()
@@ -2884,7 +2978,11 @@ impl ViewPane {
             });
         // Bound skill/policy discussions retain the exact displayed artifact revision.
         if self.conversation.is_none()
-            && let Some(bound) = self.open.as_ref().and_then(|open| open.bound.as_ref())
+            && let Some(bound) = self
+                .open
+                .as_ref()
+                .filter(|open| open.policy_mode.is_none())
+                .and_then(|open| open.bound.as_ref())
             && let Some(snapshot) = &bound.snapshot
         {
             let key = bound_snapshot::key(snapshot);
@@ -2971,7 +3069,14 @@ impl ViewPane {
                             )
                             .when(
                                 self.source.is_some() && self.view.kind == ViewKind::Reports,
-                                |el| el.child(reports::refresh_toolbar(self, cx)),
+                                |el| {
+                                    el.child(reports::controls(
+                                        self,
+                                        &self.reports.agents,
+                                        true,
+                                        cx,
+                                    ))
+                                },
                             )
                             .children(
                                 (self.view.kind == ViewKind::Reports)

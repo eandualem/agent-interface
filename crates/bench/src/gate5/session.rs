@@ -94,7 +94,7 @@ impl Session {
         let path = self.work.path().join("fixture.sh");
         let text = format!(
             "stop={}\n{}\n{draw}\n{}\n{}\n{more}\n{}\nIFS= read -r line\nprintf '<%s>' \"$line\"\n{}\nexec sleep 1000\n",
-            quote(&self.stop_file().display().to_string()),
+            crate::shell_quote(&self.stop_file().display().to_string()),
             wait("ref"),
             signal("drawn"),
             wait("go"),
@@ -102,7 +102,10 @@ impl Session {
             signal("input"),
         );
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(format!("sh {}", quote(&path.display().to_string())))
+        Ok(format!(
+            "sh {}",
+            crate::shell_quote(&path.display().to_string())
+        ))
     }
 
     /// The file whose creation ends a fixture that draws until told to stop.
@@ -183,7 +186,7 @@ exec sleep 1000
         );
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
         let target = format!("{SESSION}:");
-        let program = format!("sh {}", quote(&path.display().to_string()));
+        let program = format!("sh {}", crate::shell_quote(&path.display().to_string()));
         self.run(&["new-window", "-d", "-t", &target, &program])
             .map(drop)
     }
@@ -505,11 +508,6 @@ pub fn pane_id(text: &str) -> Result<PaneId, String> {
         .and_then(|number| number.parse().ok())
         .map(PaneId)
         .ok_or_else(|| format!("{text:?} is not a pane"))
-}
-
-/// Quotes `word` for a POSIX shell.
-pub fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 /// The last of what the reference's terminal showed, for a message.

@@ -84,14 +84,6 @@ pub(crate) fn strong_etag(version: &str) -> String {
     format!("\"{version}\"")
 }
 
-/// Whether `value` is a 64-character lowercase hexadecimal SHA-256 digest.
-pub(crate) fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 /// Parse `detail.reason` from a Core JSON error body when it is a JSON string.
 pub(crate) fn error_reason(body: &[u8]) -> Option<String> {
     if body.is_empty()
@@ -101,15 +93,11 @@ pub(crate) fn error_reason(body: &[u8]) -> Option<String> {
         return None;
     }
     #[derive(serde::Deserialize)]
-    struct Envelope {
-        detail: Detail,
-    }
-    #[derive(serde::Deserialize)]
     struct Detail {
         #[serde(default)]
         reason: Option<String>,
     }
-    serde_json::from_slice::<Envelope>(body)
+    serde_json::from_slice::<crate::DetailBody<Detail>>(body)
         .ok()
         .and_then(|envelope| envelope.detail.reason)
 }
@@ -121,7 +109,7 @@ fn valid_revision_id(id: u64) -> bool {
 fn valid_descriptor(revision_id: u64, descriptor: &Descriptor) -> bool {
     valid_revision_id(revision_id)
         && crate::is_uuid(&descriptor.media_id)
-        && is_sha256_hex(&descriptor.version)
+        && crate::is_lower_hex(&descriptor.version, 64)
 }
 
 fn named_reason_for_status(status: u16, reason: Option<&str>) -> Option<Error> {

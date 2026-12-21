@@ -197,11 +197,6 @@ impl Root {
     }
 }
 
-/// Single-quotes `text` for a shell.
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 /// `stress run`: see the module documentation.
 pub fn run(options: &Options) -> Result<(), String> {
     let load = Load::from(options)?;
@@ -312,7 +307,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display());
     root.write(
         "home/.profile",
-        &format!("PATH={}\nexport PATH\n", quote(&path)),
+        &format!("PATH={}\nexport PATH\n", crate::shell_quote(&path)),
     )?;
     root.directory("config/agent-interface")?;
     root.write(
@@ -402,7 +397,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             Kind::Shell => "exec /bin/sh".to_owned(),
             Kind::Generator(activity) => format!(
                 "exec {} agent-output --activity {activity} --rate {} --seed {}",
-                quote(&bench.to_string_lossy()),
+                crate::shell_quote(&bench.to_string_lossy()),
                 load.rate,
                 load.seed + number as u64
             ),
@@ -895,13 +890,13 @@ fn start_opencode(
     }
     let command = format!(
         "cd {} && exec env -i {} {} --standalone",
-        quote(&work.to_string_lossy()),
+        crate::shell_quote(&work.to_string_lossy()),
         variables
             .iter()
-            .map(|variable| quote(variable))
+            .map(|variable| crate::shell_quote(variable))
             .collect::<Vec<_>>()
             .join(" "),
-        quote(&opencode.to_string_lossy())
+        crate::shell_quote(&opencode.to_string_lossy())
     );
     server
         .run(&[

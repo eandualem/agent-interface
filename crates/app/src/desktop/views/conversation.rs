@@ -1667,6 +1667,19 @@ impl Conversation {
         }
     }
 
+    /// Clear local and persisted draft state when the composer becomes empty.
+    fn clear_empty_draft(&mut self, binding: &DraftBinding, cx: &mut Context<Self>) {
+        self.draft_revision = None;
+        self.restored_dropped_images.clear();
+        self.dropped_images_notice = None;
+        self.prior_may_have_arrived = false;
+        if let Some(new_gen) =
+            drafts::clear_draft_if_gen(&binding.profile_id, &binding.key, self.draft_edit_gen, cx)
+        {
+            self.draft_edit_gen = new_gen;
+        }
+    }
+
     /// Persist a genuine text edit in the composer. Clearing is gated on
     /// `draft_edit_gen` so a stale empty pane never erases another pane's edit.
     pub(super) fn persist_draft(&mut self, cx: &mut Context<Self>) {
@@ -1675,18 +1688,7 @@ impl Conversation {
         };
         let text = self.field.read(cx).value().to_owned();
         if text.trim().is_empty() && self.draft_images.is_empty() {
-            self.draft_revision = None;
-            self.restored_dropped_images.clear();
-            self.dropped_images_notice = None;
-            self.prior_may_have_arrived = false;
-            if let Some(new_gen) = drafts::clear_draft_if_gen(
-                &binding.profile_id,
-                &binding.key,
-                self.draft_edit_gen,
-                cx,
-            ) {
-                self.draft_edit_gen = new_gen;
-            }
+            self.clear_empty_draft(&binding, cx);
             return;
         }
         let data = self.build_draft_data(&binding, text);
@@ -1727,18 +1729,7 @@ impl Conversation {
         };
         let text = self.field.read(cx).value().to_owned();
         if text.trim().is_empty() && self.draft_images.is_empty() {
-            self.draft_revision = None;
-            self.restored_dropped_images.clear();
-            self.dropped_images_notice = None;
-            self.prior_may_have_arrived = false;
-            if let Some(new_gen) = drafts::clear_draft_if_gen(
-                &binding.profile_id,
-                &binding.key,
-                self.draft_edit_gen,
-                cx,
-            ) {
-                self.draft_edit_gen = new_gen;
-            }
+            self.clear_empty_draft(&binding, cx);
             return;
         }
         let data = self.build_draft_data(&binding, text);
@@ -2403,12 +2394,19 @@ impl Conversation {
             .iter()
             .map(|picked| picked.uploaded.clone())
             .collect();
-        let uploads: Vec<(usize, &'static str, Arc<Vec<u8>>)> = message
+        let uploads: Vec<(usize, &'static str, Arc<Vec<u8>>, String)> = message
             .images
             .iter()
             .enumerate()
             .filter(|(_, picked)| picked.uploaded.is_none())
-            .map(|(at, picked)| (at, picked.media_type, picked.bytes.clone()))
+            .map(|(at, picked)| {
+                (
+                    at,
+                    picked.media_type,
+                    picked.bytes.clone(),
+                    picked.upload_request_id.clone(),
+                )
+            })
             .collect();
         let unuploaded_labels: Vec<String> = message
             .images
@@ -2466,24 +2464,14 @@ impl Conversation {
                 message.captured_draft_gen,
             )
         });
-        if let Some((profile_id, key, outgoing, clear_gen)) = &persist_ctx {
-            message.origin = Some(outgoing.origin.clone());
-            if let Err(why) = drafts::mark_outgoing_replacing_refused(
-                profile_id,
-                key,
-                outgoing.clone(),
-                *clear_gen,
-                replace_refused_id.as_deref(),
-            ) {
-                message.delivery = if uncertain {
-                    Delivery::Unconfirmed(why.into())
-                } else {
-                    Delivery::NotSent(why.into())
-                };
-                self.redraw(cx);
-                return;
-            }
-            message.persisted_refused_id = None;
+        if !persist_outgoing(
+            message,
+            persist_ctx.as_ref(),
+            replace_refused_id.as_deref(),
+            uncertain,
+        ) {
+            self.redraw(cx);
+            return;
         }
         message.delivery = Delivery::Sending;
         let sending = (!message.images.is_empty()).then(|| target.thread());
@@ -2491,8 +2479,8 @@ impl Conversation {
             cx.default_global::<ImageSends>().begin(thread.clone());
         }
         let worker = cx.background_executor().spawn(async move {
-            for (at, media_type, bytes) in uploads {
-                match target.upload(media_type, bytes.to_vec()) {
+            for (at, media_type, bytes, upload_request_id) in uploads {
+                match target.upload(media_type, bytes.to_vec(), &upload_request_id) {
                     stored::Upload::Kept(id) => kept[at] = Some(id),
                     // The message was never posted, so nothing was sent.
                     stored::Upload::Refused(why) => {
@@ -3371,25 +3359,17 @@ impl Conversation {
                 message.captured_draft_gen,
             )
         });
-        if let Some((profile_id, key, outgoing, clear_gen)) = &persist_ctx {
-            message.origin = Some(outgoing.origin.clone());
+        if persist_ctx.is_some() {
             message.feedback_item = Some((item_id, is_document, author_id.clone()));
-            if let Err(why) = drafts::mark_outgoing_replacing_refused(
-                profile_id,
-                key,
-                outgoing.clone(),
-                *clear_gen,
-                replace_refused_id.as_deref(),
-            ) {
-                message.delivery = if uncertain {
-                    Delivery::Unconfirmed(why.into())
-                } else {
-                    Delivery::NotSent(why.into())
-                };
-                self.redraw(cx);
-                return;
-            }
-            message.persisted_refused_id = None;
+        }
+        if !persist_outgoing(
+            message,
+            persist_ctx.as_ref(),
+            replace_refused_id.as_deref(),
+            uncertain,
+        ) {
+            self.redraw(cx);
+            return;
         }
         message.delivery = Delivery::Sending;
         let fallback_settle = persist_ctx
@@ -3570,6 +3550,7 @@ fn upload_again(message: &mut Message) {
         .append(&mut message.uploaded_image_labels);
     for picked in &mut message.images {
         picked.uploaded = None;
+        picked.upload_request_id = uuid::Uuid::now_v7().simple().to_string();
     }
     message.request_id = uuid::Uuid::now_v7().simple().to_string();
 }
@@ -3684,6 +3665,37 @@ fn waiting_send(supported: Option<bool>, failure: Option<stored::Error>) -> Wait
             Waiting::NotSent("Agent Interface Core did not answer. Nothing was sent.".into())
         }
     }
+}
+
+/// Record an outgoing message in draft storage before dispatch. Returns `false`
+/// when persistence fails after setting `message.delivery`, so the caller can
+/// redraw and abort the send.
+fn persist_outgoing(
+    message: &mut Message,
+    persist_ctx: Option<&(String, DraftKey, Outgoing, Option<u64>)>,
+    replace_refused_id: Option<&str>,
+    uncertain: bool,
+) -> bool {
+    let Some((profile_id, key, outgoing, clear_gen)) = persist_ctx else {
+        return true;
+    };
+    message.origin = Some(outgoing.origin.clone());
+    if let Err(why) = drafts::mark_outgoing_replacing_refused(
+        profile_id,
+        key,
+        outgoing.clone(),
+        *clear_gen,
+        replace_refused_id,
+    ) {
+        message.delivery = if uncertain {
+            Delivery::Unconfirmed(why.into())
+        } else {
+            Delivery::NotSent(why.into())
+        };
+        return false;
+    }
+    message.persisted_refused_id = None;
+    true
 }
 
 /// Start with the agent whose interactions the owner opened, regardless of

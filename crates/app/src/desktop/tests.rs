@@ -121,16 +121,95 @@ struct RemoteTerminalConfig {
 }
 
 type RouteHandler = std::sync::Arc<dyn Fn(&RecordedRequest) -> FakeReply + Send + Sync + 'static>;
+type ReplyGate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
+/// Handle to a one-shot [`FakeCore`] reply that blocks on its own server thread
+/// until released, allowing other requests to proceed concurrently.
+pub(in crate::desktop) struct HeldReply {
+    arrived: std::sync::mpsc::Receiver<()>,
+    gate: ReplyGate,
+}
+
+impl HeldReply {
+    /// Wait until [`FakeCore`] has accepted the matching request.
+    pub fn wait_arrived(&self) {
+        self.arrived
+            .recv_timeout(FakeCore::WAIT_TIMEOUT)
+            .expect("timed out waiting for held FakeCore request to arrive");
+    }
+
+    /// Release the held response so the client receives it.
+    pub fn release(self) {
+        self.wake();
+    }
+
+    fn wake(&self) {
+        let (lock, condvar) = &*self.gate;
+        let mut released = lock.lock().expect("lock held reply gate");
+        if !*released {
+            *released = true;
+            condvar.notify_all();
+        }
+    }
+}
+
+impl Drop for HeldReply {
+    fn drop(&mut self) {
+        self.wake();
+    }
+}
+
+enum QueuedReply {
+    Immediate(FakeReply),
+    Held {
+        reply: FakeReply,
+        arrived: std::sync::mpsc::Sender<()>,
+        gate: ReplyGate,
+    },
+}
 
 #[derive(Default)]
 struct ServerState {
     routes: std::collections::HashMap<RouteKey, FakeReply>,
     route_fns: std::collections::HashMap<RouteKey, RouteHandler>,
     prefixes: Vec<(String, String, FakeReply)>,
-    queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<FakeReply>>,
+    queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<QueuedReply>>,
+    held_gates: Vec<ReplyGate>,
     recorded: Vec<RecordedRequest>,
     peer_stream: bool,
     remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
+}
+
+/// One thing the held peer streams do after their hello.
+struct PeerFrame {
+    /// The path of the streams it is for; none for all of them.
+    path: Option<String>,
+    /// What they send; none ends them.
+    text: Option<String>,
+}
+
+impl PeerFrame {
+    fn is_for(&self, path: &str) -> bool {
+        self.path.as_deref().is_none_or(|only| only == path)
+    }
+}
+
+/// What the held peer streams do after their hello, and whether they stop.
+#[derive(Default)]
+struct PeerStreams {
+    frames: Vec<PeerFrame>,
+    stopped: bool,
+}
+
+impl PeerStreams {
+    /// Where a stream opened now with `path` starts: after the last end of
+    /// such streams, so that one opened again repeats nothing.
+    fn start(&self, path: &str) -> usize {
+        self.frames
+            .iter()
+            .rposition(|frame| frame.text.is_none() && frame.is_for(path))
+            .map_or(0, |end| end + 1)
+    }
 }
 
 /// Route-table HTTP-over-Unix-socket fake Agent Interface Core server for desktop tests.
@@ -148,7 +227,7 @@ pub(in crate::desktop) struct FakeCore {
     connection: agent_interface_roster::profiles::Connection,
     shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    sse_stop: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    peer_streams: std::sync::Arc<(std::sync::Mutex<PeerStreams>, std::sync::Condvar)>,
     sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
     server: Option<std::thread::JoinHandle<()>>,
@@ -163,7 +242,16 @@ impl FakeCore {
         Self::start_with_tmux(label, None)
     }
 
+    /// One whose `GET /api/profile` lists `capabilities`.
+    pub fn start_listing(label: &str, capabilities: &[&str]) -> Self {
+        Self::start_with(label, None, capabilities)
+    }
+
     pub fn start_with_tmux(label: &str, tmux_socket: Option<PathBuf>) -> Self {
+        Self::start_with(label, tmux_socket, &[])
+    }
+
+    fn start_with(label: &str, tmux_socket: Option<PathBuf>, capabilities: &[&str]) -> Self {
         use agent_interface_roster::profiles::{MINIMUM_CORE, Profile};
         use agent_interface_test_support::unix_http;
         use serde_json::json;
@@ -185,6 +273,7 @@ impl FakeCore {
             "instance_id": format!("instance-{label}"),
             "machine": {"id": format!("machine-{label}"), "name": "laptop"},
             "home": true,
+            "capabilities": capabilities,
         });
         let tmux_socket = tmux_socket.unwrap_or_else(|| dir.path().join("tmux.sock"));
         let entry = json!({
@@ -205,13 +294,13 @@ impl FakeCore {
 
         let shared = Arc::new((Mutex::new(ServerState::default()), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let sse_stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let peer_streams = Arc::new((Mutex::new(PeerStreams::default()), Condvar::new()));
         let sse_threads = Arc::new(Mutex::new(Vec::new()));
         let upgraded_sockets = Arc::new(Mutex::new(Vec::new()));
         let ctx = ServeContext {
             shared: Arc::clone(&shared),
             stop: Arc::clone(&stop),
-            sse_stop: Arc::clone(&sse_stop),
+            peer_streams: Arc::clone(&peer_streams),
             sse_threads: Arc::clone(&sse_threads),
             upgraded_sockets: Arc::clone(&upgraded_sockets),
             identity_body: identity.to_string(),
@@ -255,7 +344,7 @@ impl FakeCore {
             connection,
             shared,
             stop,
-            sse_stop,
+            peer_streams,
             sse_threads,
             upgraded_sockets,
             server,
@@ -331,6 +420,12 @@ impl FakeCore {
         state.routes.insert(key, reply);
     }
 
+    /// Take the standing reply of [`Self::route`] away again.
+    pub fn unroute(&self, method: &str, path: &str) {
+        let mut state = self.shared.0.lock().expect("lock fake core state");
+        state.routes.remove(&RouteKey::new(method, path));
+    }
+
     /// Dynamic handler invoked for every matching `(method, path)` request when
     /// no one-shot reply is queued for that key. Runs without holding the server
     /// state mutex and completes before the request is recorded / condvar-notified.
@@ -370,6 +465,32 @@ impl FakeCore {
         state.peer_stream = true;
     }
 
+    /// Send an event on the held peer streams; one opened later sends it
+    /// after its hello.
+    pub fn push_event(&self, kind: &str, data: &serde_json::Value) {
+        self.push_frame(None, Some(format!("event: {kind}\ndata: {data}\n\n")));
+    }
+
+    /// [`Self::push_event`] on the streams opened with `path` alone.
+    pub fn push_event_on(&self, path: &str, kind: &str, data: &serde_json::Value) {
+        self.push_frame(Some(path), Some(format!("event: {kind}\ndata: {data}\n\n")));
+    }
+
+    /// End the held peer streams opened with `path`. One opened later sends
+    /// nothing from before.
+    pub fn end_streams(&self, path: &str) {
+        self.push_frame(Some(path), None);
+    }
+
+    fn push_frame(&self, path: Option<&str>, text: Option<String>) {
+        let mut streams = self.peer_streams.0.lock().expect("lock fake core streams");
+        streams.frames.push(PeerFrame {
+            path: path.map(str::to_owned),
+            text,
+        });
+        self.peer_streams.1.notify_all();
+    }
+
     /// One-shot reply consumed in FIFO order before any standing route for the
     /// same `(method, path)` key.
     pub fn enqueue(&self, method: &str, path: &str, reply: FakeReply) {
@@ -378,7 +499,29 @@ impl FakeCore {
             .queues
             .entry(RouteKey::new(method, path))
             .or_default()
-            .push_back(reply);
+            .push_back(QueuedReply::Immediate(reply));
+    }
+
+    /// One-shot reply held on its own server thread until [`HeldReply::release`]
+    /// is called, so subsequent requests to [`FakeCore`] are not blocked.
+    pub fn enqueue_held(&self, method: &str, path: &str, reply: FakeReply) -> HeldReply {
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let mut state = self.shared.0.lock().expect("lock fake core state");
+        state.held_gates.push(std::sync::Arc::clone(&gate));
+        state
+            .queues
+            .entry(RouteKey::new(method, path))
+            .or_default()
+            .push_back(QueuedReply::Held {
+                reply,
+                arrived: arrived_tx,
+                gate: std::sync::Arc::clone(&gate),
+            });
+        HeldReply {
+            arrived: arrived_rx,
+            gate,
+        }
     }
 
     /// Snapshot of all non-boilerplate requests recorded so far.
@@ -442,9 +585,9 @@ impl Drop for FakeCore {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
         {
-            let mut stopped = self.sse_stop.0.lock().expect("lock fake core sse stop");
-            *stopped = true;
-            self.sse_stop.1.notify_all();
+            let mut streams = self.peer_streams.0.lock().expect("lock fake core streams");
+            streams.stopped = true;
+            self.peer_streams.1.notify_all();
         }
         let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
         if let Some(handle) = self.server.take() {
@@ -458,6 +601,19 @@ impl Drop for FakeCore {
         ) {
             let _ = sock.shutdown(std::net::Shutdown::Both);
         }
+        for gate in std::mem::take(
+            &mut self
+                .shared
+                .0
+                .lock()
+                .expect("lock fake core state")
+                .held_gates,
+        ) {
+            let (lock, condvar) = &*gate;
+            let mut released = lock.lock().expect("lock held reply gate");
+            *released = true;
+            condvar.notify_all();
+        }
         let threads: Vec<_> =
             std::mem::take(&mut *self.sse_threads.lock().expect("lock fake core sse threads"));
         for handle in threads {
@@ -469,7 +625,7 @@ impl Drop for FakeCore {
 struct ServeContext {
     shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    sse_stop: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    peer_streams: std::sync::Arc<(std::sync::Mutex<PeerStreams>, std::sync::Condvar)>,
     sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
     identity_body: String,
@@ -512,7 +668,7 @@ fn serve_loop(listener: std::os::unix::net::UnixListener, ctx: ServeContext) {
 
 fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeContext) {
     let shared = &ctx.shared;
-    let sse_stop = &ctx.sse_stop;
+    let peer_streams = &ctx.peer_streams;
     let sse_threads = &ctx.sse_threads;
     let upgraded_sockets = &ctx.upgraded_sockets;
     let identity_body = ctx.identity_body.as_str();
@@ -535,8 +691,13 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
 
     enum Action {
         Reply(FakeReply),
+        Held {
+            reply: FakeReply,
+            arrived: std::sync::mpsc::Sender<()>,
+            gate: ReplyGate,
+        },
         Dynamic(RouteHandler),
-        HoldPeerStream,
+        HoldPeerStream(String),
         UpgradeRemoteTerminal {
             agent: String,
             access: String,
@@ -577,7 +738,19 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         let (action, is_boilerplate) = if let Some(upgrade) = remote_upgrade {
             (upgrade, false)
         } else if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
-            (Action::Reply(queued), false)
+            let action = match queued {
+                QueuedReply::Immediate(reply) => Action::Reply(reply),
+                QueuedReply::Held {
+                    reply,
+                    arrived,
+                    gate,
+                } => Action::Held {
+                    reply,
+                    arrived,
+                    gate,
+                },
+            };
+            (action, false)
         } else if let Some(handler) = state.route_fns.get(&key).cloned() {
             (Action::Dynamic(handler), false)
         } else if let Some(exact) = state.routes.get(&key).cloned() {
@@ -598,7 +771,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             && (key.path == "/api/stream" || key.path.starts_with("/api/stream?"))
         {
             if state.peer_stream {
-                (Action::HoldPeerStream, false)
+                (Action::HoldPeerStream(key.path.clone()), false)
             } else {
                 (Action::Reply(FakeReply::raw(404, "")), true)
             }
@@ -633,6 +806,30 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         Action::Reply(reply) => {
             let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
             drop(stream);
+        }
+        Action::Held {
+            reply,
+            arrived,
+            gate,
+        } => {
+            if let Ok(handle) = std::thread::Builder::new()
+                .name("fake-held-reply".into())
+                .spawn(move || {
+                    let _ = arrived.send(());
+                    let (lock, condvar) = &*gate;
+                    let mut released = lock.lock().expect("lock held reply gate");
+                    while !*released {
+                        released = condvar.wait(released).expect("wait on held reply gate");
+                    }
+                    let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+                    drop(stream);
+                })
+            {
+                sse_threads
+                    .lock()
+                    .expect("lock fake core sse threads")
+                    .push(handle);
+            }
         }
         Action::UpgradeRemoteTerminal {
             agent,
@@ -689,8 +886,13 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                     .push(handle);
             }
         }
-        Action::HoldPeerStream => {
-            let stop_sse = std::sync::Arc::clone(sse_stop);
+        Action::HoldPeerStream(path) => {
+            let streams = std::sync::Arc::clone(peer_streams);
+            let mut sent = streams
+                .0
+                .lock()
+                .expect("lock fake core streams")
+                .start(&path);
             if let Ok(handle) = std::thread::Builder::new()
                 .name("fake-peer-sse".into())
                 .spawn(move || {
@@ -698,12 +900,16 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: hello\ndata: {\"cursor\":\"c1\"}\n\n",
                     );
                     let _ = stream.flush();
-                    let mut guard = stop_sse.0.lock().expect("lock fake core sse stop");
-                    while !*guard {
-                        guard = stop_sse
-                            .1
-                            .wait(guard)
-                            .expect("wait on fake core sse stop");
+                    let mut held = streams.0.lock().expect("lock fake core streams");
+                    while !held.stopped {
+                        for frame in held.frames[sent..].iter().filter(|frame| frame.is_for(&path)) {
+                            let Some(text) = &frame.text else {
+                                return;
+                            };
+                            let _ = stream.write_all(text.as_bytes());
+                        }
+                        sent = held.frames.len();
+                        held = streams.1.wait(held).expect("wait on fake core streams");
                     }
                 })
             {

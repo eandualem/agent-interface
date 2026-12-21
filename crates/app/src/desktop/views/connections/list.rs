@@ -150,7 +150,12 @@ pub(super) fn state(row: &Row) -> State {
             (Direction::Incoming, "pending") => tag("Wants to connect", Badge::Waiting),
             (Direction::Outgoing, "pending") => tag("Pending", Badge::Quiet),
             (_, "declined") => tag("Declined", Badge::Failed),
-            (_, "expired") => tag("Expired", Badge::Quiet),
+            (_, "expired") => match r.ended.as_ref().map(|e| e.reason) {
+                None | Some(api::RequestEndReason::Lapsed) => tag("Expired", Badge::Quiet),
+                Some(api::RequestEndReason::Superseded) => tag("Replaced", Badge::Quiet),
+                Some(api::RequestEndReason::Refused) => tag("Refused", Badge::Failed),
+                Some(api::RequestEndReason::Unknown) => tag("Ended", Badge::Quiet),
+            },
             (_, state) => State::Tag(word(state), Badge::Quiet),
         },
         Record::Connection(_, count) if count > 0 => State::Count(count),
@@ -198,7 +203,19 @@ pub(super) fn meta(row: &Row, today: chrono::NaiveDate) -> Vec<String> {
                 dated("You declined their request", when(r.answered_at.as_deref()))
             }
             (_, "declined") => dated("They declined your request", when(r.answered_at.as_deref())),
-            (_, "expired") => dated("Expired", when(Some(&r.expires_at))),
+            (_, "expired") => match r.ended.as_ref().map(|e| (e.reason, e.code.as_deref())) {
+                None | Some((api::RequestEndReason::Lapsed, _)) => {
+                    dated("Expired", when(Some(&r.expires_at)))
+                }
+                Some((api::RequestEndReason::Superseded, _)) => {
+                    "Replaced by another request".into()
+                }
+                Some((api::RequestEndReason::Refused, Some("payload_too_large"))) => {
+                    "Refused: too large to deliver".into()
+                }
+                Some((api::RequestEndReason::Refused, _)) => "Refused before delivery".into(),
+                Some((api::RequestEndReason::Unknown, _)) => "Ended".into(),
+            },
             (_, state) => dated(&word(state), when(r.answered_at.as_deref())),
         },
         Record::Connection(p, _) => match p.state.as_str() {
@@ -348,7 +365,7 @@ impl Pane {
 
     /// Open the connect popover, or close it when it is open.
     pub(super) fn toggle_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.connecting() || self.just_dismissed(&Menu::Connect) {
+        if self.connecting() || ui::just_dismissed(&mut self.dismissed, Menu::Connect) {
             self.close_connect(cx);
             return;
         }
@@ -1197,6 +1214,7 @@ mod tests {
             direction,
             expires_at: "2026-12-16T12:00:00Z".into(),
             state: state.into(),
+            ended: None,
             generation: None,
             requested_at: None,
             answered_at: None,
@@ -1345,5 +1363,76 @@ mod tests {
                 "You disconnected · 3 December".into(),
             ]
         );
+    }
+
+    #[test]
+    fn ended_requests_from_peer_actions_distinguish_lapsed_refused_and_superseded() {
+        use api::RequestEndReason as Reason;
+        let actions: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/peers/fixtures/peer-actions.json"
+        ))
+        .expect("peer-actions fixture");
+        let load = |key: &str, id: &str| {
+            let mut r: api::Invitation = serde_json::from_value(actions[key].clone()).expect(key);
+            r.request_id = id.into();
+            r
+        };
+        let with = |base: &api::Invitation, id: &str, reason: Option<Reason>| {
+            let mut r = base.clone();
+            r.request_id = id.into();
+            r.ended = reason.map(|reason| api::RequestEnded { reason, code: None });
+            r
+        };
+        let lapsed = load("requester_after_expiry", "lapsed");
+        let refused = load("requester_after_refusal", "refused");
+        let superseded = load("requester_superseded", "superseded");
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let expires = rules::when(&lapsed.expires_at, today).expect("fixture expires_at");
+
+        let summary = Summary::with_counts(
+            api::Overview {
+                local_id: format!("v1:{}", "0".repeat(64)),
+                connections: Vec::new(),
+                invitations: vec![
+                    with(&lapsed, "legacy", None),
+                    with(&lapsed, "unknown", Some(Reason::Unknown)),
+                    lapsed,
+                    refused,
+                    superseded,
+                ],
+                pending_reviews: 0,
+                pending_share_reviews: 0,
+                relay: None,
+            },
+            HashMap::new(),
+        );
+        let (list_rows, entries) = (rows(&summary), peers::entries(&summary));
+        let check = |id: &str, tag: &str, badge, text: &str| {
+            let sel = Selection::Request(id.into());
+            let timed = tag == "Expired";
+            let row = list_rows.iter().find(|r| r.selection == sel).expect(id);
+            assert_eq!(state(row), State::Tag(tag.into(), badge), "{id}");
+            let line = meta(row, today).join(" · ");
+            assert!(line.contains(text), "{id}: {line}");
+            assert_eq!(line.contains(&expires), timed, "{id}: {line}");
+            assert_eq!(line.contains("Expired"), timed, "{id}: {line}");
+            let entry = entries.iter().find(|e| e.selection == sel).expect(id);
+            assert_eq!(entry.badge, Some((tag.to_lowercase(), badge)), "{id}");
+        };
+        check("lapsed", "Expired", Badge::Quiet, "Expired");
+        check("legacy", "Expired", Badge::Quiet, "Expired");
+        check(
+            "refused",
+            "Refused",
+            Badge::Failed,
+            "Refused: too large to deliver",
+        );
+        check(
+            "superseded",
+            "Replaced",
+            Badge::Quiet,
+            "Replaced by another request",
+        );
+        check("unknown", "Ended", Badge::Quiet, "Ended");
     }
 }

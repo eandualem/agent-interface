@@ -334,7 +334,9 @@ fn perf_r2_load2_doc_decode() {
             assert_eq!(rev.metadata.title, "Decode bench");
             assert_eq!(rev.metadata.content_bytes, size);
             assert_eq!(rev.metadata.content_sha256, expected_sha);
-            let html = rev.html.as_memory().expect("legacy bench body in memory");
+            let crate::views::DocumentBody::Memory(html) = &rev.html else {
+                panic!("legacy bench body in memory");
+            };
             assert_eq!(html.len(), size);
             if iter == 0 {
                 returned_sha = sha256_hex(html.as_bytes());

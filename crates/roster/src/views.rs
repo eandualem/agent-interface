@@ -37,7 +37,8 @@ pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
     Category, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyCategory, PolicyLibrary,
-    Reason, Scope, SkillLibrary, amendment_text, tag_carriers,
+    Reason, RuntimeLibrary, RuntimeOrigin, RuntimePreview, RuntimeSkill, Scope, SkillLibrary,
+    amendment_text, tag_carriers,
 };
 
 const VIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -267,12 +268,7 @@ fn read_using(api: &Api<'_>, request: &bound::Request) -> Result<Data, &'static 
 fn read_part(api: &Api<'_>, name: &str, part: &Part, agent: &mut Agent) {
     match part {
         Part::Card => {}
-        Part::Skills => {
-            agent.skills = Some(
-                api.get(&format!("/api/skills/preview/{name}"))
-                    .and_then(|body| Loadout::decode(&body)),
-            );
-        }
+        Part::Skills => agent.skills = Some(Loadout::read(api, name)),
         Part::Policies => agent.brief = Some(instructions(api, name)),
         Part::Usage => {
             agent.usage = Some(
@@ -1111,6 +1107,9 @@ pub struct Source {
     /// Shared catalog identity attached by a bound library read, never a path lookup at open.
     #[serde(skip)]
     pub artifact_id: Option<String>,
+    /// Revision observed with the policy's catalog row.
+    #[serde(skip)]
+    pub latest_revision_id: Option<String>,
     /// Whether the library says it is Core's own text, not the owner's.
     #[serde(skip)]
     pub built_in: bool,
@@ -1598,6 +1597,21 @@ pub(crate) mod tests {
             super::Instructions::decode(br#"{"sources":[null]}"#).unwrap_err(),
             super::UNREADABLE
         );
+    }
+
+    #[test]
+    fn the_team_lists_the_active_swarms_issue_and_members() {
+        let team = super::Team::decode(
+            br#"{"items":[]}"#,
+            include_bytes!("profiles/access/fixtures/swarms.json"),
+        )
+        .unwrap();
+        assert_eq!(team.swarms.len(), 1);
+        let swarm = &team.swarms[0];
+        assert_eq!(swarm.name, "research");
+        assert_eq!(swarm.repo, "example/app");
+        assert_eq!(swarm.issue, Some(42));
+        assert_eq!(swarm.members, ["research-coder", "research-coordinator"]);
     }
 
     /// A swarm with neither an issue nor a GitHub remote has a `null`

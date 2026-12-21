@@ -154,14 +154,7 @@ impl Machine {
         }
         let reply: MachineReply =
             serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
-        if reply.protocol_version != 2
-            || reply.machine.id.len() != 64
-            || !reply
-                .machine
-                .id
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if reply.protocol_version != 2 || !crate::is_lower_hex(&reply.machine.id, 64) {
             return Err(Error::Invalid);
         }
         Ok(reply.machine.id)

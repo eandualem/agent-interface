@@ -1077,13 +1077,7 @@ impl Render for NoteDrag {
             .border(px(t.size.hairline))
             .border_color(if over { c.accent } else { c.line_strong })
             .bg(c.surface)
-            .shadow(vec![gpui::BoxShadow {
-                color: c.shadow.into(),
-                offset: gpui::point(px(0.0), px(t.size.popover_shadow_offset)),
-                blur_radius: px(t.size.popover_shadow_blur),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .shadow(ui::popover_shadow())
             .child(
                 ui::text(
                     div().overflow_hidden().text_ellipsis().whitespace_nowrap(),

@@ -6,8 +6,10 @@
       "agent": "guide",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "origin": "agent",
       "strategy": {
-        "kind": "stop_and_wait"
+        "kind": "switch_account",
+        "target_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4"
       },
       "trigger": {
         "used_pct": 95,
@@ -15,7 +17,12 @@
         "expired_login": true
       },
       "grace_seconds": 120,
-      "target": null,
+      "target": {
+        "runtime": "claude",
+        "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+        "label": "Personal",
+        "model": null
+      },
       "target_unavailable": null,
       "valid_targets": [
         {
@@ -46,6 +53,7 @@
       "agent": "guide",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "origin": "default",
       "strategy": {
         "kind": "notify_only"
       },
@@ -86,6 +94,7 @@
       "agent": "builder",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "origin": "agent",
       "strategy": {
         "kind": "switch_cli",
         "runtime": "claude",
@@ -138,6 +147,7 @@
       "agent": "builder",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "origin": "agent",
       "strategy": {
         "kind": "switch_cli",
         "runtime": "claude",
@@ -191,6 +201,7 @@
       "agent": "builder",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "origin": "agent",
       "strategy": {
         "kind": "switch_cli",
         "runtime": "claude",
@@ -243,6 +254,7 @@
       "agent": "reviewer",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a19",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "origin": "cli",
       "strategy": {
         "kind": "switch_account",
         "target_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c8"

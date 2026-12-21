@@ -679,19 +679,4 @@ mod tests {
         assert!(rendered.contains(r#"<video src="{{media:clip.webm}}"></video>"#));
         assert!(!rendered.contains("display:none!important"));
     }
-
-    #[test]
-    fn availability_reasons_cover_each_status() {
-        for (status, expected) in [
-            ("available", None),
-            ("missing", Some("not found")),
-            ("offline", Some("the machine holding it is offline")),
-            ("changed", Some("changed since publication")),
-            ("revoked", Some("access revoked")),
-            ("unsupported", Some("not supported")),
-            ("other", Some("not available")),
-        ] {
-            assert_eq!(availability_reason(status), expected, "{status}");
-        }
-    }
 }

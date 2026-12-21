@@ -304,18 +304,22 @@ pub fn popover_shadow() -> Vec<BoxShadow> {
     }]
 }
 
+/// `from` moved `t` of the way to `to`, opaque.
+pub fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {
+    let part = |from: f32, to: f32| from + (to - from) * t;
+    Rgba {
+        r: part(from.r, to.r),
+        g: part(from.g, to.g),
+        b: part(from.b, to.b),
+        a: 1.0,
+    }
+}
+
 /// The window's colour `at` (0 at the top, 1 at the foot) of its height:
 /// `chrome`, fading `chrome_fade` of the way toward `accent` at the foot.
 pub fn window_at(at: f32) -> Rgba {
     let c = colors();
-    let t = c.chrome_fade * at.clamp(0.0, 1.0);
-    let mix = |from: f32, to: f32| from + (to - from) * t;
-    Rgba {
-        r: mix(c.chrome.r, c.accent.r),
-        g: mix(c.chrome.g, c.accent.g),
-        b: mix(c.chrome.b, c.accent.b),
-        a: 1.0,
-    }
+    mix(c.chrome, c.accent, c.chrome_fade * at.clamp(0.0, 1.0))
 }
 
 /// The window behind the navigation panel, the panes and the status row.

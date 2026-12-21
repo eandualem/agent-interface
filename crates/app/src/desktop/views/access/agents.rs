@@ -372,7 +372,11 @@ impl Pane {
             self.save_add_draft(cx);
             self.selected = Some(name.clone());
             self.restart.clear_draft();
-            self.read_record(name, cx);
+            self.forget_launch_settings(&name);
+            // Its machine as it is before this read, so that a change after
+            // it has the record read again.
+            self.machine_moved();
+            self.read_record_again(name, cx);
             self.newest_due = true;
             self.read_newest(cx);
             self.menu = None;
@@ -459,12 +463,32 @@ impl Pane {
         .children(model::agent_machine_label(agent).map(ui::machine_chip));
         let open = self.fold;
         let stacked = self.stacked();
+        // A failed read leaves missing settings unknown even during a retry.
+        let first_read = self.records_reading.contains(&agent.name)
+            && !self
+                .record_retry
+                .as_ref()
+                .is_some_and(|(name, reg)| agent.name == *name && agent.registration_id == *reg);
         let mut folds = div().flex().flex_shrink_0().flex_col();
         for fold in Fold::ALL {
+            if (fold == Fold::Extras && !self.connection.runtime_extras_listed())
+                || (fold == Fold::Development && !self.connection.development_access_listed())
+            {
+                continue;
+            }
             let refreshing = self.restart.is_refreshing(agent);
-            let Some((summary, tone)) = fold_summary(fold, agent, model, refreshing) else {
+            let Some((mut summary, tone)) = fold_summary(fold, agent, model, refreshing) else {
                 continue;
             };
+            let reading = first_read
+                && match fold {
+                    Fold::Extras => agent.access.extras.is_empty(),
+                    Fold::Development => agent.access.development_access.is_none(),
+                    _ => false,
+                };
+            if reading {
+                summary = "Reading…".into();
+            }
             let is_open = open == Some(fold);
             let body = is_open.then(|| match fold {
                 Fold::Runs => self.confinement(agent, cx),
@@ -473,6 +497,8 @@ impl Pane {
                 Fold::Browsers => self.browsers_section(agent, model, cx),
                 Fold::Docker => self.docker(agent, cx).child(self.ssh_section(agent, cx)),
                 Fold::Commands => self.approved_commands(agent, cx),
+                Fold::Development => self.development_access(agent, reading, cx),
+                Fold::Extras => self.extras(agent, reading, cx),
                 Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
                 Fold::Manages => div()
                     .flex()
@@ -544,6 +570,7 @@ impl Pane {
         ui::text(
             div()
                 .id(SharedString::from(format!("access-fold-{}", fold.label())))
+                .debug_selector(move || format!("access-fold-{}", fold.label()))
                 .role(gpui::accesskit::Role::Button)
                 .aria_label(fold.label())
                 .aria_expanded(open)
@@ -599,6 +626,11 @@ impl Pane {
             if pane.fold == Some(Fold::Docker) {
                 pane.read_ssh_platforms(cx);
             }
+            if matches!(pane.fold, Some(Fold::Extras | Fold::Development))
+                && let Some(name) = pane.selected.clone()
+            {
+                pane.read_record(name, cx);
+            }
             // A field in the row that closed is no longer drawn.
             pane.leave_field(window, cx);
         }))
@@ -611,6 +643,26 @@ impl Pane {
             element.opacity(colors().pane_dim).cursor_default()
         } else {
             element
+        }
+    }
+
+    /// A grant revocation switch, clickable when revocable and dimmed otherwise.
+    pub(super) fn revoke_switch(
+        &self,
+        key: String,
+        on: bool,
+        agent: &Agent,
+        entry: &GrantEntry,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let switch = ui::switch(SharedString::from(key.clone()), on);
+        if model::revocable(agent, entry) {
+            let change = Change::Revoke(agent.name.clone(), entry.id.clone());
+            self.busy(switch.on_click(cx.listener(move |pane, _, _, cx| {
+                pane.send(key.clone(), change.clone(), cx);
+            })))
+        } else {
+            switch.opacity(colors().pane_dim).cursor_default()
         }
     }
 
@@ -1478,11 +1530,6 @@ impl Pane {
         id.is_none_or(|id| id == &self.connection.identity().installation_id)
     }
 
-    /// Look up this installation's machine name from Core's reported records.
-    pub(super) fn local_machine_name<'a>(&self, model: &'a model::Model) -> Option<&'a str> {
-        model::machine_name(model, &self.connection.identity().installation_id)
-    }
-
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let rows = model::github_rows(agent);
@@ -2320,6 +2367,9 @@ pub(super) enum Fold {
     Browsers,
     Docker,
     Commands,
+    Development,
+    /// What its CLI brings along, shown only from a Core that says so.
+    Extras,
     /// Grants this version does not change, shown only when there are any.
     Other,
     Manages,
@@ -2327,13 +2377,15 @@ pub(super) enum Fold {
 }
 
 impl Fold {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::Runs,
         Self::GitHub,
         Self::Folders,
         Self::Browsers,
         Self::Docker,
         Self::Commands,
+        Self::Development,
+        Self::Extras,
         Self::Other,
         Self::Manages,
         Self::Role,
@@ -2347,6 +2399,8 @@ impl Fold {
             Self::Browsers => "Browsers",
             Self::Docker => "Docker and SSH",
             Self::Commands => "Approved commands",
+            Self::Development => "Development access",
+            Self::Extras => "CLI extras",
             Self::Other => "Other",
             Self::Manages => "Manages",
             Self::Role => "Role",
@@ -2541,6 +2595,8 @@ pub(super) fn fold_summary(
             1 => ("1 grant · Recent runs".into(), Summary::Warm),
             count => (format!("{count} grants · Recent runs"), Summary::Warm),
         },
+        Fold::Extras => super::extras::summary(access, refreshing),
+        Fold::Development => super::development::summary(access, refreshing),
         Fold::Other => {
             let entries = other_access_entries(agent, model);
             let n = entries.len();
@@ -2689,6 +2745,26 @@ fn live_skip_prompts_summary(
 /// top-level `mode` and `unsandboxed_skip_prompts` (never from
 /// `restart_context.mode`). Keeps legacy wording only when neither
 /// `restart_context`, live skip-prompts fields, nor a refresh hold is active.
+fn live_unknown_summary(
+    access: &agent_interface_roster::profiles::access::AgentAccess,
+) -> (String, Summary) {
+    match access.mode {
+        Mode::Sandboxed => (
+            "Sandboxed on next start · live state unknown".into(),
+            Summary::Warm,
+        ),
+        Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
+            "Unsandboxed · skips prompts on next start (live state unknown)".into(),
+            Summary::Warm,
+        ),
+        Mode::Unsandboxed => (
+            "Unsandboxed · asks on next start (live state unknown)".into(),
+            Summary::Warm,
+        ),
+        Mode::Unknown => ("Live state unknown".into(), Summary::Quiet),
+    }
+}
+
 pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary) {
     use agent_interface_roster::profiles::access::LaunchState;
 
@@ -2703,21 +2779,7 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary)
             return live_skip_prompts_summary(access);
         }
         if refreshing {
-            return match access.mode {
-                Mode::Sandboxed => (
-                    "Sandboxed on next start · live state unknown".into(),
-                    Summary::Warm,
-                ),
-                Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
-                    "Unsandboxed · skips prompts on next start (live state unknown)".into(),
-                    Summary::Warm,
-                ),
-                Mode::Unsandboxed => (
-                    "Unsandboxed · asks on next start (live state unknown)".into(),
-                    Summary::Warm,
-                ),
-                Mode::Unknown => ("Live state unknown".into(), Summary::Quiet),
-            };
+            return live_unknown_summary(access);
         }
         return match access.mode {
             Mode::Sandboxed => ("Sandboxed".into(), Summary::Plain),
@@ -2735,21 +2797,7 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary)
     if ctx.launch_state == LaunchState::Unknown
         || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
     {
-        return match access.mode {
-            Mode::Sandboxed => (
-                "Sandboxed on next start · live state unknown".into(),
-                Summary::Warm,
-            ),
-            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
-                "Unsandboxed · skips prompts on next start (live state unknown)".into(),
-                Summary::Warm,
-            ),
-            Mode::Unsandboxed => (
-                "Unsandboxed · asks on next start (live state unknown)".into(),
-                Summary::Warm,
-            ),
-            Mode::Unknown => ("Live state unknown".into(), Summary::Quiet),
-        };
+        return live_unknown_summary(access);
     }
     if ctx.launch_state == LaunchState::Stopped {
         return match access.mode {

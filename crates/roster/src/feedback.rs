@@ -345,10 +345,6 @@ pub fn tell_registration(
         });
     }
     #[derive(Deserialize)]
-    struct ErrorEnvelope {
-        detail: ErrorDetail,
-    }
-    #[derive(Deserialize)]
     struct ErrorDetail {
         #[serde(default)]
         code: Option<String>,
@@ -357,7 +353,7 @@ pub fn tell_registration(
         #[serde(default)]
         reason: Option<String>,
     }
-    let detail = serde_json::from_slice::<ErrorEnvelope>(&response.body)
+    let detail = serde_json::from_slice::<crate::DetailBody<ErrorDetail>>(&response.body)
         .ok()
         .map(|envelope| envelope.detail);
     if detail

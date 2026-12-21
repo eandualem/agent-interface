@@ -6,8 +6,9 @@ release (`--archive` installs the app alone; see
 [Connect Agent Interface Core](#connect-agent-interface-core)). Terminal sessions require
 **tmux 3.4 or newer**.
 
-The executable, archives, installation and data paths use `agent-interface`.
-The desktop app is named **Agent Interface**.
+The archives, installation and data paths use `agent-interface`; the desktop
+executable is `agent-interface-desktop` (`agent-interface` is Agent Interface
+Core's CLI). The desktop app is named **Agent Interface**.
 
 ## Runtime prerequisites
 
@@ -38,7 +39,8 @@ On Ubuntu 24.04, the basic runtime packages are:
 
 ```sh
 sudo apt install curl git tmux fonts-dejavu-core libfontconfig1 libfreetype6 libxcb1 libxkbcommon0 \
-  libxkbcommon-x11-0 libwayland-client0 libvulkan1 libegl1 libwebkit2gtk-4.1-0 xwayland xdg-desktop-portal
+  libxkbcommon-x11-0 libwayland-client0 libvulkan1 libegl1 libwebkit2gtk-4.1-0 xwayland \
+  xdg-desktop-portal xdg-desktop-portal-gtk
 ```
 
 On Arch Linux:
@@ -255,8 +257,9 @@ with it and starts with its service; there is no database to install or set up.
 On Linux this needs glibc 2.36 or later.
 
 Running the installer again updates Agent Interface Core to its latest release
-and restarts its login service if that is running; your agents' sessions keep
-running.
+and updates its login service if installed (on macOS it reinstalls the
+LaunchAgent so it runs through the new bundle; on Linux it restarts the service
+if it is running); your agents' sessions keep running.
 It never installs a version older than the one installed, also after
 `agent-interface upgrade` updated it, or older than the lowest version this
 Agent Interface works with. The one exception repairs a broken install: if the

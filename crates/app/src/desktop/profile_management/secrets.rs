@@ -51,7 +51,7 @@ pub(super) struct Section {
     busy: bool,
     /// What the last change came to, or the service's reason for refusing it.
     note: Option<String>,
-    /// The last change was made, and waits for the service to start again.
+    /// The last change succeeded; shows the live-apply and manual-edit note.
     applied: bool,
     /// Why the list couldn't be read again after the last change.
     refresh: Option<String>,
@@ -83,28 +83,16 @@ impl Drop for Following {
 
 impl Following {
     fn start(connection: Connection, cx: &mut Context<Section>) -> Self {
-        let live = StreamCancel::new();
-        let (sender, mut changes) = futures::channel::mpsc::unbounded();
-        let following = live.clone();
-        let started = std::thread::Builder::new()
-            .name("github identity stream".into())
-            .spawn(move || {
-                while following.is_live() {
-                    let ended =
-                        connection.watch_github_identity_with_cancel(&following, &mut |_| {
-                            let _ = sender.unbounded_send(());
-                        });
-                    if ended == Err(Error::Unsupported) {
-                        break;
-                    }
-                    if following.is_live() {
-                        std::thread::park_timeout(Duration::from_secs(2));
-                    }
-                }
-            });
-        if let Err(error) = started {
-            tracing::debug!(event = "github_identity_stream", %error, "GitHub identity stream did not start");
-        }
+        let (live, mut changes) = crate::desktop::connections::follow_stream(
+            "github identity stream",
+            "github_identity_stream",
+            Duration::from_secs(2),
+            move |following, sender| {
+                connection.watch_github_identity_with_cancel(following, &mut |_| {
+                    let _ = sender.unbounded_send(());
+                })
+            },
+        );
         let task = cx.spawn(async move |this, cx| {
             while changes.next().await.is_some() {
                 if this.update(cx, |section, cx| section.refresh(cx)).is_err() {
@@ -387,19 +375,20 @@ fn outcome(changed: Result<Change, AddError>) -> String {
     }
 }
 
-/// What a change needs to take effect on macOS: the paragraph, and the
-/// commands it names, each shown with Copy.
+/// What manual secrets-file edits need to take effect on macOS: the
+/// paragraph, and the commands it names, each shown with Copy.
 const MACOS_RESTART: (&str, &[&str]) = (
-    "The change takes effect when the service next starts. If Agent Interface Core runs as an installed login service, run \"agent-interface service restart\": running agents keep running. If you started it with \"agent-interface up --detach\", run \"agent-interface down\", then \"agent-interface up --detach\": running agents keep running.",
+    "Changes saved here take effect without restarting Agent Interface Core. Restart the service on the profile's home machine only if you edited the secrets file by hand: run \"agent-interface service restart\" for an installed login service, or \"agent-interface down\" then \"agent-interface up --detach\" if you started it yourself (running agents keep running).",
     &[
         "agent-interface service restart",
         "agent-interface down",
         "agent-interface up --detach",
     ],
 );
-/// The same on every other system, where only a stop and a start apply.
+/// The same on every other system, where manual edits need a stop and start
+/// or a login service restart.
 const OTHER_RESTART: (&str, &[&str]) = (
-    "The change takes effect when the service next starts. If you started Agent Interface Core with \"agent-interface up --detach\", run \"agent-interface down\", then \"agent-interface up --detach\": running agents keep running. If Agent Interface Core runs as an installed login service, those commands do not apply, and restarting it may stop the running agents on this machine.",
+    "Changes saved here take effect without restarting Agent Interface Core. Restart the service on the profile's home machine only if you edited the secrets file by hand: run \"agent-interface down\" then \"agent-interface up --detach\" if you started it yourself (running agents keep running), or restart your login service (Agent Interface Core's own login service keeps running agents; custom units may differ).",
     &["agent-interface down", "agent-interface up --detach"],
 );
 /// The notice this build shows. Both are compiled in, so tests read both.
@@ -409,8 +398,9 @@ const RESTART: (&str, &[&str]) = if cfg!(target_os = "macos") {
     OTHER_RESTART
 };
 
-/// A secret takes effect when the service next starts. The app runs nothing:
-/// it shows the commands, each with Copy.
+/// Changes saved here take effect live; restart commands apply only after
+/// editing the secrets file by hand. The app runs nothing: it shows the
+/// commands, each with Copy.
 fn restart_notice() -> gpui::Div {
     let t = tokens();
     let (paragraph, commands) = RESTART;

@@ -109,12 +109,12 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `store` | Initializing, reading and transactionally saving schema-v2 `layouts.db` files |
 | `tmux` | Server discovery and validation, control-mode protocol, pane capture, recovery and input commands |
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
-| `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane views, conversations, sheets, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
+| `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
-| `release` | Vendored from Agent Interface Core: verifies a Agent Interface Core release's signed manifest, version and archive digest |
+| `release` | Vendored from Agent Interface Core. Verifies a Core release's signed manifest, version and archive digest |
 
 `app` connects the product crates. `store` also depends on `core`, and
 `install` on `release`; the other product libraries do not depend on one
@@ -161,7 +161,7 @@ conflict drops it, so the notice that the edit was not saved stays shown.
 A background reader decodes tmux control messages (scanning `%output` chunks
 directly for escapes in `control::unescape_from`) into pane output, command
 replies and layout events, coalescing consecutive output for the same pane
-within the drain budget when no urgent input barrier is anchored to it. A
+within the drain budget only while the urgent input queue is empty. A
 terminal worker owns the engine
 handles, drains consecutive pane output events in bounded batches before
 copying screens, and feeds output into each pane's terminal state. For
@@ -219,14 +219,14 @@ at most 1,024, within its inherited hard limit. Each retained local terminal
 client needs two pipes even while hidden. Other starting limits are preserved.
 
 A window always acts as the person, even when opened from an agent's shell.
-When the desktop mode starts with one of an agent session's own markers,
-`AGENT_INTERFACE_CORE_AGENT`, `AGENT_INTERFACE_CORE_SOCKET`, `AGENT_INTERFACE_CORE_STATE_DIR`,
-`AGENT_INTERFACE_CORE_REGISTRATION_ID` or `AGENT_INTERFACE_CORE_LAUNCH_ID`, it replaces itself with
-the same program and arguments without the agent's session: every
-`AGENT_INTERFACE_CORE_*` variable other than `AGENT_INTERFACE_CORE_DIR`, `TMUX`,
+Desktop detects an agent session by the `AGENT`, `SOCKET`, `STATE_DIR`,
+`REGISTRATION_ID` or `LAUNCH_ID` marker under either `AGENT_INTERFACE_CORE_`
+or the pre-0.5.0 `BACKBONE_` prefix. It then runs the same program and
+arguments again, dropping all variables under both prefixes except
+`AGENT_INTERFACE_CORE_DIR`. It also removes `TMUX`,
 `TMUX_PANE`, `GH_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_TOKEN`,
 `GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `GIT_ASKPASS`, `GIT_CONFIG*`,
-`SSH_AUTH_SOCK`, `SSH_ASKPASS`, a profile's `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and `AGENT_BROWSER_*`.
+`SSH_AUTH_SOCK`, `SSH_ASKPASS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `AGENT_BROWSER_*`.
 Otherwise the `agent-interface` program, Git, `agent-browser` and the login-shell
 probe would see that agent's restricted identity and accounts, new shells
 would reach the agent's SSH keys, and attaching would use the agent's tmux
@@ -435,6 +435,17 @@ each batch of paths costs a full-window pass every frame, multisampled where
 the adapter supports it. The scene is a
 pure function of time, redrawn every frame, ending on the app icon. Its clock starts on the second painted
 frame, so a slow first frame cannot eat the laugh.
+
+A working agent's arc (`desktop::turning`) turns without its window being
+rendered. GPUI renders from the window's root whichever view is notified, and
+replaying a cached root would leave out its accessibility nodes. So the arc is
+painted once with a tagged transformation, and the platform window wrapper
+(`desktop::zoom`) presents the last frame again at each of the turn's 24
+positions, from a copy of the scene with the tagged sprites turned. It asks at
+most 30 times a second, so it does not lift GPUI's limit for an inactive window
+with other work waiting. The arc keeps its clipping and its layer, and a hidden
+window gets no frames. A script's cursor and a running review's pulse still
+redraw the view that shows them.
 
 Once Terms are accepted, first run checks this computer. tmux uses the terminal pane's
 `tmux_binary` resolver and version check: one older than 3.4 counts as missing, and the
@@ -757,7 +768,19 @@ the profile and the service's run, so the profile alone is compared there.
 `Connection::roster` reads the agents endpoint on that same binding. A failed
 refresh must not present an old agent state as current. The core does not
 depend on Agent Interface Core. The `roster::views` adapter reads and decodes view data;
-`app::desktop::views` renders it in native panes. `roster::profiles::access`
+`app::desktop::views` renders it in native panes and quick views.
+
+The verified connection keeps the capabilities from that handshake until
+reconnect. A missing or malformed list enables none. Core 0.5.2 advertises
+`review_runs_v1`, `runtime_skills_v1`, `runtime_extras_v1` and
+`development_access_v1` on the profile's home machine. A joined machine
+advertises none because it forwards requests to a potentially older home.
+Neither advertises `document_streams_v1` or `conversation_body_refs_v1`.
+The app therefore reads Documents as single JSON responses even though Core
+implements the streaming routes. [Browser discovery](#agent-browsers) uses
+session files and Core's browser records independently of profile capabilities.
+
+`roster::profiles::access`
 reads each configured agent's role (including role-less agents and `Reviewer`),
 place and per-agent access record (its execution grants, each with an ID and
 a `GrantStatus` — `ActiveInLaunch`, `Configured` for next launch when offline
@@ -769,13 +792,48 @@ folder grant's `entry` says whether it names a folder or one file, which is
 only ever read; a grant whose entry is unknown or missing, or a file to write,
 is shown and never sent. The adapter also
 sends the Access pane's changes on the same binding, each through its own
-route: a grant, a revocation by grant ID, a capability, the target scope,
+route: a grant, a revocation by grant ID, a capability, one of the CLI's
+extras (`PUT /api/agents/{name}/extras/{category}`), the target scope,
 confinement and its skip-prompts flag, placement, and a bulk edit of several
 agents (`POST /api/access/bulk`, answered per agent). The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Core's sentence for each capability, the mode's warning, and
 `restart_context` alongside nullable `live_unsandboxed_skip_prompts` and
 `skip_prompts_pending_until_restart` (`null` means unknown, never "no change").
+From a Core that lists `runtime_extras_v1` in `GET /api/profile`'s
+`capabilities`, it also carries `extras`: for hosted connectors, account-synced
+skills, built-in skills and plugin tools, the saved choice (`enabled`), what
+runs (`live`) and how far Core can hold the CLI to the choice (`control`, with
+its `note`). These limits come from Core for each CLI version: the app holds no
+table of its own, and the [guide](docs/GUIDE.md#allow-or-limit-cli-extras) lists
+the versions checked. Each category defaults off. A missing or unreadable
+setting or unknown control gets no switch. The pane shows Core's limits for
+`partial`, `unsupported` and `unverified`. `not_present` means the CLI
+lacks the category. Only an `enforced` control with `live: false` in
+a launch known to run is shown as missing from the session. Without the token
+the pane shows no **CLI extras** row and sends nothing for it.
+
+Independently, `development_access_v1` enables **Development access**.
+The agent's own schema-2 record and mutation replies carry
+`development_access`. The switch reflects `enabled` (off by default).
+`live` describes the running sandbox and null never means off.
+`available` and `note` describe the next start on the agent's machine.
+Core selects the folders in `read_only` for reading and running tools.
+The pane lists any additional write access separately under `writable`.
+Core 0.5.2 leaves it empty. Tools needing credentials from
+the owner's home or writes to their installation may fail. This setting
+neither uses nor changes approvals to run commands outside the sandbox.
+
+Without the token the pane omits the row and the client refuses the write
+locally. Missing or malformed detail leaves the choice unknown and locked.
+An unavailable setting can only be switched off. The owner connection sends
+only `enabled` to `PUT /api/agents/{name}/development-access`. Core refuses
+to enable it for an unsandboxed agent (`development_access_unsandboxed`).
+Switching to unsandboxed mode clears it. Only the owner can enable Development
+access or a CLI extra. A manager with revocation authority over the agent can
+also disable either. Both changes take effect at the next start. The restart
+guard echoes Core's pending changes, including the category for each extra.
+
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
@@ -850,8 +908,9 @@ under `crates/roster/src/profiles/access/fixtures/`.
 The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Separately, while visible, the pane
-polls every three seconds for the agents/swarms overview and browsers (plus the
-selected browser's detail when the Browsers tab is open). It skips a poll while
+polls every three seconds for the agents/swarms overview, browsers and open
+browser requests, plus the selected browser's detail when the Browsers tab
+is open. It skips a poll while
 an agent's own record is still being read, which the list would overtake. It refreshes
 the selected record for missing consequences, uncertain grant or launch
 status, pending changes and revocations. While **Docker and SSH** is open
@@ -859,6 +918,17 @@ with an SSH grant or a recent refusal, the same poll refreshes the agent's
 detail. A refusal can change without a revision increase. An overview that
 omits it preserves the last report for that registration until a detail or
 change reply clears it, and so for SSH grants, which the overview never lists.
+With `runtime_extras_v1` or `development_access_v1`, machine-dependent settings
+can change without a revision increase too. The pane then also reads the selected agent's record on an
+`agent.access` event at the revision shown, when the overview changes its live
+mode, pending mode or machine, when its machine goes offline or comes back in
+the roster's machine list, when **CLI extras** or **Development access** is
+opened, and once after a change that omitted an advertised setting. An event
+during a read leads to one more read after it. The overview never carries
+these settings, so it never clears them. A failed read and choosing another
+agent do, until the next good read. A CLI
+upgraded while its agent is idle and its machine online sends no event until
+Core's next probe or launch; choosing the agent or opening the row reads it.
 Switching mode first reads
 its preflight, and choosing a role first reads that role's defaults. Access-record
 writes return the agent's record, which the pane applies unless the one it
@@ -870,7 +940,8 @@ merged as incomplete directly (retaining the max revision) and never written.
 For a single-agent record read (`GET /api/agents/{name}/access`), an unreadable
 success reply (`Error::Invalid`) or wrong-agent reply calls `apply_for` to mark
 that agent incomplete (read-only at its highest seen revision), while other
-read errors leave the shown record as it is. For access-record mutations and
+read errors leave the shown record as it is, apart from CLI extras and
+development access. For access-record mutations and
 bulk edits (`record_for` targets, not role/place, GitHub identity or browser
 lifecycle writes), an unreadable success reply, wrong-agent reply, structured
 `outcome_unknown` or `internal` refusal, or an omitted bulk-edit result
@@ -888,7 +959,7 @@ revision) into sentences; any other refusal shows Core's message. `roster::profi
 changes Core's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
-and follows their `browser.changed` events, with `agent.access` and `resync`, on the push
+and follows `browser.changed`, `browser.request.changed`, `agent.access` and `resync` on the push
 stream on a worker of the pane's own while it lives. Its Browsers view is one
 column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
@@ -940,7 +1011,7 @@ polling and explicit Refresh still forces a fresh body read; an open workbook
 draws what it already has until refreshed. A pane's view source starts paused and reads
 first in the frame that places the pane, so a pane made in a hidden window
 reads nothing until it shows. A Reports view's source also pauses while Sheets,
-Plans or Interactions draws over its record feed. The feed reads at once when a
+Plans, Interactions or Reviews draws over its record feed. The feed reads at once when a
 feed section is chosen again. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
 that way keeps its panes' Document pages. A pane the layout hides keeps its
@@ -1041,8 +1112,9 @@ refusal, the AGENTS and CONNECTIONS headers say "not answering" and the agents
 row says how long ago the last good read was. A view's banner over its last
 data says the same. No global selected source supplies
 status to readers. Authored records and historical events never update this model.
-`roster::views::content` reads only retained Responses and Documents
-through a captured connection, including pagination and roster enrichment.
+`roster::views::content` reads report pages, individual responses, Document
+revisions and Decisions through a captured connection. It delegates member,
+Team, Policies, Skills and Activity reads to `roster::views::bound`.
 `connect()` records whether the connected Core lists `document_streams_v1` in
 `/api/profile` and keeps that answer until reconnect. Without it, and for any
 peer-shared revision (`origin` present), Document reads use the single-JSON
@@ -1080,11 +1152,15 @@ connection; opening it selects a version and fetches that exact revision,
 checking the revision ID and SHA-256 digest before exposing text. Source paths are
 display metadata and never authorize local file reads. Cancellation and binding
 refusals stop the chain. Repository and runtime-local skills are excluded, and
-native library navigation remains separate from this reader. The one write is
+native library navigation remains separate from this reader. Catalog policy
+rows retain `latest_revision_id` and open that exact revision when supplied.
+`Artifact::save_policy` sends `PUT /api/policies/{artifact_id}` with the draft
+text and the displayed revision as `replaces`. A matching policy response
+identifies the snapshot to read for text and discussion.
 `Artifact::delete_policy`, `DELETE /api/policies/{artifact_id}` on the captured
 identity: it retires one of the owner's policies (answered with JSON `null`,
 closing the reader) or restores an edited built-in one (answered with the
-default `text`, shown in place while re-reading its latest snapshot to anchor
+default `text`, shown in place while reading the returned revision to anchor
 discussion), while an unreadable success reply surfaces as `outcome_unknown`.
 The catalog's `built_in` hides both actions for an unedited built-in default,
 and `has_default` selects between **Restore default** and **Delete**.
@@ -1208,8 +1284,20 @@ seconds; these reads do not supply live status. Activity's historical spans
 remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
-agents per refresh, merged by file path so no row names an agent. Skill paths and
-tag membership use indexed lookup. The policies themselves are the provider's
+agents per refresh. File-based skills merge by path. Skill paths and tag
+membership use indexed lookup. The connection captures `runtime_skills_v1`
+from `GET /api/profile` at the same handshake as `document_streams_v1`.
+Only then does `Loadout` read `runtime_skills` from those same previews.
+An omitted `runtime_skills` field decodes as an empty list; an explicit null or
+non-array value leaves runtime skills unknown. Preview notices stay separate from
+source groups because Core does not identify the source of each notice.
+The team’s read-only Runtime shelf merges by origin, CLI and name and
+deduplicates notices. Only the agent card shows `suppressed` for the next
+start. `true` means suppressed and `false` means will load. A null value or
+an unrecognized origin leaves the state unknown. Runtime entries have no file
+path, reader target or artifact identity.
+
+The policies themselves are the provider's
 catalog, `GET /api/policies`: every policy with its scope words (`all`,
 `persistent`, `role:NAME`, `swarm`, `swarm-member`, `swarm-role:NAME`, any
 other word a tag), each listed once in one `Category` with all its scopes on
@@ -1232,10 +1320,10 @@ UI thread and dropped if the reader has moved on. The briefs
 supply only the base brief, told by each source's `kind`: the rest of each
 brief is let go as it is read, and a brief that cannot be read, even every
 one, leaves the catalog listed with the base brief shown once one can be; the
-base and setup texts kept stay within the view's limits. A source without a
-file is keyed by its name if it is a policy, as the catalog keys it, and by
-its name in braces otherwise, so a policy named `base` never stands for the base
-brief nor one named like an amendment for that amendment. A base or setup
+base and setup texts kept stay within the view's limits. For sources without
+files, keys are `NAME` for policies, `{NAME}` for base and setup briefs,
+`{amendment:NAME}` for amendments and `{other:NAME}` for unknown kinds.
+Policy names cannot contain braces, so these keys stay distinct. A base or setup
 brief is a frame: `Source::frame` splits it at the service's `{shared_policy}`
 placeholder (policies follow a frame without one), and the reader draws the
 frame's own words with that place marked instead of the placeholder. An agent's own
@@ -1256,18 +1344,20 @@ when the view closes. Deliveries are ticks and
 each agent's state now sits beside its lane. When history fails to load, the
 timeline still shows deliveries and current states, and the legend says so.
 Quick views (`quick.rs`) are Decisions, Responses, Notes, Plans, Activity,
-Interactions, Usage, Team, Access, Skills and Policies, opened from the status
+Interactions, Reviews, Usage, Team, Access, Skills and Policies, opened from the status
 row as one panel lifted over the panes; apart from Notes, these views open
 nowhere else (`Layout::show_view` refuses them in a pane). Which of
 them the row shows, in what order, which groups are folded, and whether it shows
 the presence is `[status_row]` in `settings.toml` (`order`, `off` and `fold`);
 a view the file does not name shows after those it does, so a new
-view appears without a migration. Each but Notes (below) is an
+view appears without a migration. `Quick::offered` says whether the shown
+workspace's connection can back a view at all, for the row, for opening it and
+for keeping it open: Reviews needs a service that lists `review_runs_v1`. Each but Notes (below) is an
 ordinary `ViewPane` bound to the shown workspace's profile with `quick` set;
 it is never saved in the layout. Opened views are kept per profile connection, so reopening one keeps its place.
 When the shown workspace's profile changes, views without unfinished work are
 dropped, while non-Access views holding unfinished user work (unsent Decisions
-answers or unconfirmed retry batches, unsent conversation drafts, unconfirmed
+answers or unconfirmed retry batches, policy edits, unsent conversation drafts, unconfirmed
 sends/redeliveries, or pane-local messages) are parked hidden in
 `QuickViews::parked` keyed by their `ConnectionKey` so returning to that
 workspace restores them cleanly; parked entries are pruned once their unfinished
@@ -1325,9 +1415,11 @@ their knowing. In a dark theme it is the window colour a step toward the text
 light theme keeps its colours. A press in the panel's header moves it and its
 edges and corners size it, kept inside the space above the status row; the
 views share one place and Notes has its own, held for the session only.
-The status row's counts (open decisions, machine join requests, and agents'
-site sign-in and command requests waiting; unread responses) come from two view reads every 30 seconds, made only while the
-window is visible and read again at once when a quick view closes.
+While the window is visible, the status row reads open decisions and recent
+responses every 30 seconds for the items shown and refreshes them when a
+quick view closes. Decisions adds pending machine joins, site sign-ins and
+command requests from separate sources. Responses counts unread answers on
+the newest page only. Usage draws a dot for accounts needing attention.
 Notes (`notes.rs`) is the one quick view that is not a `ViewPane`: each
 window keeps one `NotesPad` in the same lifted panel (opening at most 780 by 520, then sized by its edges),
 opened with or without a profile and kept open when the shown workspace's
@@ -1653,7 +1745,7 @@ applying an update. Document revision navigation retains the same pane origin.
 Bound seen-state and discussion keys include the profile and machine IDs,
 so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
-Sheets and Interactions), Usage, Activity, Skills, Policies, Team,
+Sheets, Interactions and Reviews), Usage, Activity, Skills, Policies, Team,
 Connections, Access and registration-pinned Agent views (requiring matching
 live-status ownership). Activity refreshes share the bound content worker, including generation checks, hidden-pane cancellation and
 the original connection. Only name-only Agent cards and name-only terminal
@@ -2188,7 +2280,8 @@ build-time advisory exception are described below.
   accessibility and asynchronous service stack. This replaces yanked 1.14.0
   and fixes its executor-teardown use-after-free regression.
 - **GPUI (`gpui-pre`, `gpui-pre-platform` and `gpui-pre-macos`):** native windowing and GPU drawing,
-  pinned as one package family. Apache-2.0. The macOS 0.3.9 backend is
+  pinned to 0.3.9. Apache-2.0. The app uses `gpui-pre-platform` as
+  `gpui_platform` to select the native platform on macOS. The macOS backend is
   [vendored with local macOS patches](native/gpui-macos/README.md):
   window focus queries reach the content-view accessibility adapter, and the
   adapter starts with the window's current key status. A web page that is the
@@ -2262,8 +2355,9 @@ build-time advisory exception are described below.
   MIT OR Apache-2.0.
 - **`wry` 0.57.1:** system WebKit child views for HTML Documents on macOS
   and Linux, pinned exactly. MIT OR Apache-2.0.
-  The local `native/wry` patch enables the Linux process sandbox before view
-  construction. It does not render terminals or supply a bundled browser engine.
+  The [local patches](native/wry/PATCH.md) enable the Linux process sandbox
+  before view construction and adapt native embedding, focus and input.
+  Wry does not render terminals or supply a bundled browser engine.
 - **`gtk` 0.18.2, `gdkx11` 0.18.2 and `webkit2gtk` 2.0.2:** MIT-licensed Rust bindings, pinned
   exactly, for the Linux system WebKitGTK 4.1 runtime, native security settings
   and GTK event dispatch. Their MIT `glib` 0.18.5 dependency uses the local
@@ -2376,8 +2470,9 @@ build-time advisory exception are described below.
   uses, with no features. It streams a converted image's PNG in small pieces,
   where `image`'s own encoder compresses the whole image into memory first.
 - **`objc2-app-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT, pinned exactly, macOS
-  only, with the `NSAccessibility`, `NSApplication`, `NSResponder`,
-  `NSRunningApplication` and `NSWorkspace` features: Open in Chrome yields
+  only. `NSEvent` supplies the system double-click interval for the peer panel.
+  With `NSAccessibility`, `NSApplication`, `NSResponder`,
+  `NSRunningApplication` and `NSWorkspace`, Open in Chrome yields
   activation to the agent's Chrome process and activates it, as macOS 14
   expects, or activates it directly on earlier versions; and
   `NSWorkspace.accessibilityDisplayShouldReduceMotion` reads macOS Reduce
@@ -2516,9 +2611,9 @@ it: it is only as authentic as that app archive.
 The shell installer verifies the archive checksum and target, stages a
 per-user replacement, and preserves the data directories. Linux desktop and
 window identifiers use `io.github.eandualem.agent-interface`; macOS uses the same
-bundle identifier. The executable, workspace crates, package archives and new
-install, configuration and data directories use `agent-interface`. The installer
-replaces only an installation and launchers that carry its own marker, and rolls
+bundle identifier. The `agent-interface-app` package builds the executable
+`agent-interface-desktop`. Release archives use `agent-interface-<target>.tar.gz`.
+The installer replaces only an installation and launchers that carry its own marker, and rolls
 back the app and launchers on failure. The ordinary-shell registry in the user's private socket directory maps
 a library directory and database identity to its tmux socket. The directory
 is `$TMUX_TMPDIR/agent-interface-UID`, following tmux's own socket folder, or
@@ -2546,8 +2641,9 @@ evidence is missing or differs. Moving the copy to a different path allows
 the usual explicit move checks. A copy that presents all the same evidence,
 such as a block-for-block clone, is indistinguishable from the original volume
 during explicit recovery.
-A legacy path-named socket at the original location is registered when it
-contains a saved pane's exact session. The guide covers recovery across
+A library without a registered binding can still use its original path-based
+socket key. Registration adopts that key only if it is unclaimed and the
+server has a saved pane's exact session. The guide covers recovery across
 volumes and after moving a library before registration.
 The Linux launcher uses the packaged Agent Interface icon.
 Under WSL, the installer installs missing Ubuntu runtime packages through apt
@@ -2583,9 +2679,12 @@ and (at `100/96`) file-chooser, navigation and popup denial and fail-closed
 sandbox-override refusal; this does not establish WSLg hardware compatibility.
 
 Build-only `cargo-about` 0.9.2 (MIT OR Apache-2.0) generates Rust dependency
-notices. Hash-pinned native notices supplement Cargo's graph for Ghostty,
-uucode/Unicode, simdutf, Highway, X11 color data and compiler runtimes. The
-package retains Lucide's ISC notice and SQLite's public-domain dedication.
+notices. Packaging checks downloaded notices for uucode, Unicode, Hoehrmann,
+simdutf and Highway against the hashes in `packaging/native-licenses.json`.
+Ghostty's licence comes from the prepared source, the X11 color table notice
+from `packaging/extra-notices.txt` and the Zig and musl notices from the
+installed Zig toolchain. The package retains Lucide's ISC notice and SQLite's
+public-domain dedication.
 The manual package workflow (`.github/workflows/packages.yml`) leaves
 `upload_artifacts` off by default; when enabled, it uploads archives with
 `actions/upload-artifact` v7.0.0 (MIT) and runs a separate `attest` job using
@@ -2855,8 +2954,8 @@ then older pages of them (up to 20, kept as if **Older** had
 read them); a node found nowhere, past those pages, or behind a read that
 failed is said above the plan. A search stops once focus moves or another
 starts, and is made once more when a refresh moved the pages it read. A
-document, sheet, or response link chosen in Plans opens beside the quick view
-(`ViewEvent::OpenLinkBeside`) rather than replacing Plans in place. A direction
+response link chosen in Plans opens Responses. A Document or Sheet link
+closes the quick view and opens in a pane (`ViewEvent::OpenLinkBeside`). A direction
 open from older pages stays in focus when a
 newly finished direction moves the pages, until they are read again. The item
 the keyboard is on, or a link opened, is scrolled into sight, and a finished
@@ -2928,6 +3027,47 @@ is selected, otherwise an explicit choice is required. A retry retains the chose
 registration ID. A changed connection cannot silently redirect it. These discussions never fall back to unanchored feedback,
 edit the original, or infer an explanation for its send. No additional process,
 web renderer or third-party dependency is introduced.
+
+### Reviews
+
+`roster::profiles::reviews` is the client for the independent reviews the
+service keeps. It reads the paged list (`GET /api/reviews`) and individual
+reviews with findings (`GET /api/reviews/{id}`). Its only write is
+`POST /api/reviews/{id}/stop` for a queued or running review.
+`Connection::reviews_listed` is read from the verified profile's capabilities, and
+without it nothing asks for reviews. A list or record that does not decode is an
+error, never a row left out, as a missing review would read as one that did not
+happen. Values this version does not know (a state, verdict, severity or
+verification mode) decode as unknown. A stop counts as refused only on a 4xx
+reply with a reason and a code other than `outcome_unknown`. A success must
+carry the requested review's record. All other outcomes remain unconfirmed.
+
+`desktop::views::reviews` owns what was read, and reads only while shown. It
+does not poll. A `reviews.changed` event refreshes the list and, if its ID
+matches, the open review. Showing the view, `hello`, `resync`, a change
+without a usable ID or a stream ending refreshes both. The stream runs on
+its own I/O thread and stays open while hidden. Reads wait for the view to show.
+It is opened again two seconds after it ends, where attempts that open nothing
+cause no reads, and is not tried again on a service without it (404). Every read
+and stop runs on a short-lived thread, since each waits on the service.
+
+**Show older** appends the next page. A refresh reads the list from the top, as
+many rows as are shown, and replaces it whole. That costs a few pages once older
+ones are shown, and in return a change to a row on an older page is never missed
+and nothing is merged. One read of the list runs at a time, and whatever asks
+meanwhile gets a single one after it. The open review has its own reads,
+numbered, so one begun before another review was opened or a stop was answered is
+dropped. After any reply to a stop, everything is read again. How far a stop has
+come is kept by review ID, and counts only while that review's record says it
+has not ended. A failed read keeps what was read before and says that it may be
+out of date.
+
+`render::outcome` alone decides the words and tone of a review, in the list and
+in full. Only one that completed and approves gets the tone of an approval; a
+verdict on a review that did not complete counts for nothing, and unknown values
+are named as such. The service marks a result it took from the reviewer's last
+message as `captured`. Its list of findings is empty whatever the summary says,
+so the view says where the result came from in place of the findings.
 
 ### Linux HTML document host
 
@@ -3442,6 +3582,18 @@ across the client's connections until it hears one.
 
 ### Bound native Policies
 
+The Policies quick view shows the catalog's `role:reviewer` audience for the
+review policy. Edits apply to new reviewer sessions. Core captures the policy
+text for each independent review when it queues the request.
+`policies::manage` gives an edit or version history the whole reader. Drafts
+stay in the native multiline field in memory. Catalog polling cannot change
+the revision an edit replaces. A conflict or unconfirmed save
+reads the captured artifact's catalog metadata and exact snapshot again.
+Matching text resolves an unconfirmed save. Otherwise the person must compare
+the current text before another Save can replace it. History reads one page
+at a time by exclusive cursor, displaying the author and date. Selecting a
+revision reads its verified text in isolation from the current discussion.
+
 Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief (and setup brief when present) remain provider-owned read-only previews; amendments are listed from `GET /api/amendments` and fetched on demand from `GET /api/amendments/{name}`. None of those carry artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
 ### Bound native Team
@@ -3608,8 +3760,8 @@ shared strategies' revision, sending only the conditions that are set, and
 `PUT /api/runtime-accounts/strategies/{machine}/{source_runtime}` sets a
 per-CLI strategy against the same shared revision (`expected_revision` in the
 JSON body) and `DELETE` clears it (`expected_revision` in the query string, no
-body). The strategy kinds are a closed set (`StopAndWait` is retired: the app
-reads and shows it from an older Core and never offers it). Core's refusals
+body). The app still displays the retired `StopAndWait` strategy if returned,
+but never offers it in the menu. Core's refusals
 carry what is needed to answer them: either the agent's or the CLI's strategy
 (`CurrentStrategy`) as it stands for an older revision, the field and its
 bounds for a value out of range, and the accounts it can move to for a target
@@ -4251,8 +4403,9 @@ set_at}`, `editable_here`, `home` `{name}`, and (when reported by Core)
 `supported_token_kinds` (`classic`, `fine_grained`, or unknown kind names kept
 verbatim), `required_scopes`, and `fine_grained_permissions` (`repository` and
 `account` maps). When `sign_in_available` is `Some(false)`, the GitHub tab
-hides and guards device-flow sign-in upfront while keeping the legacy fallback
-when absent. Token permission guidance is rendered strictly from Core's fields
+hides and blocks device-flow sign-in. An absent flag leaves sign-in available
+unless Core already reported `github.oauth_client_id` unavailable. An explicit
+`true` clears that refusal. Token permission guidance is rendered strictly from Core's fields
 separated by token kind (never hard-coded or mixed across classic and
 fine-grained tokens, showing unknown kinds by name alone, and labelling
 fine-grained permissions as guidance for GitHub intake only without implying
@@ -4479,8 +4632,10 @@ of the original operator context are required before a restored request may
 execute.
 
 Setup request checkpoints retain both generated schema-4 bodies byte for byte,
-including cancellation's original ID, profile ID, project and brief. A record
-the app cannot read is invalid: it holds back every new first-agent request until it is forgotten.
+including cancellation's original ID, profile ID, project and brief. Valid
+schema-3 checkpoints reopen as closed records that can be inspected or
+forgotten. Neither body can be replayed. An invalid record blocks new
+first-agent requests until it is forgotten.
 Restoration validates all choices and rejects changed or noncanonical bodies
 without discovery or allocation. The private format records request intent only:
 interrupted output streams and successful readiness/cancellation are not inferred
@@ -4646,7 +4801,8 @@ unbound.
 
 A profile workspace separates connecting from a failed connection (showing the
 reason as noted above). A stopped agent's
-pane offers Resume and Start new (`POST /api/agents/{session}/start`, which takes the name only).
+pane offers Resume and Start new. Both send `POST /api/agents/{name}/start`
+with `wait: false` and `resume: true` for Resume or `resume: false` for Start new.
 Failed roster reads lose status, not access: the last roster stays shown as current until
 it is 30 seconds old, then status is unavailable, with a status note. tmux keeps the
 sessions and panes stay attached throughout, while the read retries.

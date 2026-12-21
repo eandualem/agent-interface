@@ -797,7 +797,8 @@ impl Review {
         }
         if let Some(machine) = &self.check.profile_machine {
             let name = token(&machine.name);
-            card = card.child(line(format!("{host} is {name}, another machine of this profile. Signing in there as the user who runs Core gives {agent} control of Core on {name}.")))
+            card = card.child(line(format!("{host} is {name}, another machine of this profile. What {agent} runs there has the full authority of the account it signs in to. That may include control of Core and this profile.")))
+                .child(line(format!("If {agent} is sandboxed, its limits still apply to what it does directly on its own machine.")))
                 .child(option(seq, Choice::Confirmed, "I understand the risk to this profile.".into(), self.confirmed, cx));
         }
         let Some(keys) = &self.keys else {

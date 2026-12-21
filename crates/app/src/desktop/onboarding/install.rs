@@ -87,12 +87,12 @@ pub fn package(name: &'static str, path_env: &str) -> Outcome {
         .find_map(|(manager, arguments)| find(manager, path_env).map(|path| (path, *arguments)))
     else {
         return Outcome::Failed(format!(
-            "This system's package manager isn't one setup knows. Install {name} with it, and setup notices."
+            "This system's package manager isn't one setup knows. Install {name} with it, then choose Check again."
         ));
     };
     let Some(prompt) = find("pkexec", path_env) else {
         return Outcome::Failed(format!(
-            "Installing {name} needs an administrator password, and this desktop has no prompt for it. Install {name} from a terminal, and setup notices."
+            "Installing {name} needs an administrator password, and this desktop has no prompt for it. Install {name} from a terminal, then choose Check again."
         ));
     };
     let mut command = Command::new(prompt);

@@ -382,10 +382,6 @@ pub(super) fn quick_frame(
         .into_any_element()
 }
 
-pub(super) fn refresh_toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
-    controls(pane, &pane.reports.agents, true, cx)
-}
-
 /// "Today 14:32", "Mon 27 Oct 09:05".
 pub(super) fn when(created_at: &str) -> String {
     let local = epoch_seconds(created_at).and_then(Local::at);

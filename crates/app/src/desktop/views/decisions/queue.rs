@@ -755,11 +755,13 @@ fn option(
     }))
 }
 
-/// The second tier: what the agent wrote under the question, what the
-/// answer unblocks, and the sources it had.
-fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> gpui::Div {
+/// The prose blocks of a decision's details.
+pub(super) fn detail_prose(
+    pane: &ViewPane,
+    details: &[Block],
+    cx: &mut Context<ViewPane>,
+) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    let id = decision.decision_id.clone();
     let mut prose = ui::text(
         div()
             .max_w(px(t.size.decision_prose))
@@ -769,9 +771,18 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
             .text_color(c.text_2),
         &t.text.doc_body,
     );
-    for block in &decision.details {
+    for block in details {
         prose = prose.child(block_element(pane, block, cx));
     }
+    prose
+}
+
+/// The second tier: what the agent wrote under the question, what the
+/// answer unblocks, and the sources it had.
+fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let id = decision.decision_id.clone();
+    let prose = detail_prose(pane, &decision.details, cx);
     let mut foot = ui::text(
         div()
             .flex()

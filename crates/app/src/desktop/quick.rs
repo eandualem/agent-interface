@@ -1,10 +1,11 @@
 //! Quick views: Decisions, Responses, Notes, Plans, Activity, Interactions,
-//! Usage, Team, Access, Skills and Policies, opened from the status row and
-//! lifted over the panes, closed as easily. Each other than Notes is kept while
+//! Reviews, Usage, Team, Access, Skills and Policies, opened from the status
+//! row and lifted over the panes, closed as easily. Each other than Notes is kept while
 //! the workspace's profile stays, so it opens again where it was left (Access
 //! is read afresh on each open so its browser stream stays closed while hidden).
 //! Notes is the window's notes pad, kept on this computer, so it opens with
-//! or without a profile.
+//! or without a profile. Reviews is offered only where the profile's service
+//! keeps reviews.
 
 use std::{
     cell::{Cell, RefCell},
@@ -26,9 +27,9 @@ use agent_interface_roster::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, Entity, EntityId, FocusHandle,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Subscription, Task, Window,
-    div, point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, EntityId, FocusHandle, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Subscription, Task, Window, div, point,
+    prelude::*, px, size,
 };
 
 use super::{
@@ -52,6 +53,7 @@ pub(super) enum Quick {
     Plans,
     Activity,
     Interactions,
+    Reviews,
     Usage,
     Team,
     Access,
@@ -90,13 +92,14 @@ impl Group {
 
 impl Quick {
     /// In the status row's first order.
-    pub(super) const ALL: [Self; 11] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::Decisions,
         Self::Responses,
         Self::Notes,
         Self::Plans,
         Self::Activity,
         Self::Interactions,
+        Self::Reviews,
         Self::Usage,
         Self::Team,
         Self::Access,
@@ -112,6 +115,7 @@ impl Quick {
             Self::Plans => "Plans",
             Self::Activity => "Activity",
             Self::Interactions => "Interactions",
+            Self::Reviews => "Reviews",
             Self::Usage => "Usage",
             Self::Team => "Team",
             Self::Access => "Access",
@@ -129,6 +133,7 @@ impl Quick {
             Self::Plans => "plans",
             Self::Activity => "activity",
             Self::Interactions => "interactions",
+            Self::Reviews => "reviews",
             Self::Usage => "usage",
             Self::Team => "team",
             Self::Access => "access",
@@ -146,6 +151,7 @@ impl Quick {
             Self::Plans => "Each agent's direction, what it is on now and what follows",
             Self::Activity => "When agents worked and what was delivered",
             Self::Interactions => "Messages with each agent and how they were delivered",
+            Self::Reviews => "Independent reviews, with each one's verdict and findings",
             Self::Usage => "Each CLI's accounts, and which agents run on them",
             Self::Team => "Start and stop agents",
             Self::Access => "What each agent and browser may reach",
@@ -158,9 +164,12 @@ impl Quick {
     pub(super) fn group(self) -> Group {
         match self {
             Self::Decisions | Self::Responses | Self::Notes => Group::ForYou,
-            Self::Plans | Self::Activity | Self::Interactions | Self::Usage | Self::Team => {
-                Group::Fleet
-            }
+            Self::Plans
+            | Self::Activity
+            | Self::Interactions
+            | Self::Reviews
+            | Self::Usage
+            | Self::Team => Group::Fleet,
             Self::Access | Self::Skills | Self::Policies => Group::Setup,
         }
     }
@@ -172,6 +181,7 @@ impl Quick {
             Self::Responses => Some(views::Section::Responses),
             Self::Plans => Some(views::Section::Plans),
             Self::Interactions => Some(views::Section::Interactions),
+            Self::Reviews => Some(views::Section::Reviews),
             _ => None,
         }
     }
@@ -179,9 +189,11 @@ impl Quick {
     /// The view backing this quick view; Notes is its own scratchpad.
     fn view(self) -> Option<View> {
         Some(View::of(match self {
-            Self::Decisions | Self::Responses | Self::Plans | Self::Interactions => {
-                ViewKind::Reports
-            }
+            Self::Decisions
+            | Self::Responses
+            | Self::Plans
+            | Self::Interactions
+            | Self::Reviews => ViewKind::Reports,
             Self::Notes => return None,
             Self::Access => ViewKind::Access,
             Self::Usage => ViewKind::Usage,
@@ -190,6 +202,17 @@ impl Quick {
             Self::Skills => ViewKind::Skills,
             Self::Policies => ViewKind::Policies,
         }))
+    }
+
+    /// Whether it can be shown for a workspace read through `connection`:
+    /// Notes are this computer's, the others read the profile, and Reviews
+    /// needs a service that keeps them.
+    pub(super) fn offered(self, connection: Option<&Connection>) -> bool {
+        match self {
+            Self::Notes => true,
+            Self::Reviews => connection.is_some_and(Connection::reviews_listed),
+            _ => connection.is_some(),
+        }
     }
 }
 
@@ -916,7 +939,7 @@ impl Browser {
     pub(super) fn open_quick(&mut self, kind: Quick, window: &mut Window, cx: &mut Context<Self>) {
         let connection = self.quick_connection();
         let view = kind.view();
-        if view.is_some() && connection.is_none() {
+        if !kind.offered(connection.as_ref()) {
             return;
         }
         self.save_keys_for_quick(window, cx);
@@ -1459,12 +1482,16 @@ impl Browser {
     pub(super) fn sync_quick(&mut self, cx: &mut Context<Self>) {
         let connection = self.quick_connection();
         self.follow_counts(connection.as_ref(), cx);
+        let offered = self
+            .quick
+            .open
+            .is_none_or(|open| open.offered(connection.as_ref()));
         let owner = connection.map(|c| c.connection_key());
         // A view switched off in Settings leaves the row, so it closes; one
         // a link or decision opened while switched off stays.
         let switched_off = self.quick.listed && self.quick.open.is_some_and(|open| !in_row(open));
         let notes = self.quick.open == Some(Quick::Notes);
-        if (!notes && (owner.is_none() || self.profile_content_unavailable())) || switched_off {
+        if !offered || (!notes && self.profile_content_unavailable()) || switched_off {
             self.close_quick(cx);
         }
         self.forget_quick_views_of_other_profiles(owner, cx);
@@ -1742,13 +1769,7 @@ impl Browser {
             .border(hairline)
             .border_color(c.line)
             .bg(c.surface)
-            .shadow(vec![BoxShadow {
-                color: c.shadow.into(),
-                offset: point(px(0.0), px(t.size.popover_shadow_offset)),
-                blur_radius: px(t.size.popover_shadow_blur),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .shadow(ui::popover_shadow())
             // Presses and the wheel over it are its own, never the panes'.
             .occlude()
             // A click in the view gives it the keys, unless a field in it

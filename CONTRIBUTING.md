@@ -104,16 +104,14 @@ Install the version CI
 uses with `cargo install cargo-deny --version 0.20.2 --locked`.
 
 The CI workflow (`.github/workflows/ci.yml`) runs `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-`cargo nextest run --workspace --locked`, `cargo build --workspace --locked` and
+`cargo nextest run --workspace --locked --timings`, `cargo build --workspace --locked` and
 `cargo doc --workspace --no-deps --locked` on macOS (`macos-15`, arm64) and
 Linux (`ubuntu-24.04`, x86-64 and `ubuntu-24.04-arm`, arm64), plus formatting
 and `cargo deny` across the four release targets in a separate `checks` job on
-`ubuntu-24.04`. Each job stays under five minutes: lints, tests and the Linux
-graphical checks run on runners of their own, in parallel, and the graphical
-checks run the debug app that the Linux build job built (tests and build
-run side by side from `.github/workflows/ci-test.yml`; the test job compiles
-the workspace without debug information, which builds its test binaries
-faster). Each test job keeps Cargo's compile timings for its runner as the
+`ubuntu-24.04`. CI targets five minutes per job. Tests and builds run in
+parallel in `.github/workflows/ci-test.yml`. Once both Linux targets finish,
+the graphical checks run in parallel using the debug apps from those builds.
+Each test job compiles without debug information and keeps Cargo's timings as the
 `cargo-timings-test-<runner>` artifact. A new entry of its cache keeps only
 the dependencies' artifacts (`scripts/prune_ci_cache.py`), since every run
 rebuilds the workspace's own crates, and holds Zig's package cache,
@@ -195,7 +193,7 @@ People and tools on the same machine work in tmux sessions on its default
 server, and any attached client, control mode included, takes part in window
 sizing. Tests, benchmarks and scripts must never touch those sessions:
 
-- Start tmux only through `TmuxServer` in the `agent-interface-test-support`
+- In Rust tests and benchmarks, start tmux only through `TmuxServer` in the `agent-interface-test-support`
   crate. It gives every server a private `TMUX_TMPDIR` and its own `-L`
   socket name, removes `TMUX` and `TMUX_PANE` from every command (an unset
   `TMUX` alone still falls back to the default server), starts tmux with no
@@ -204,6 +202,9 @@ sizing. Tests, benchmarks and scripts must never touch those sessions:
   stops a stale server only after its creator has exited, and keeps its
   directory for a later run if shutdown cannot be confirmed within the
   startup time budget.
+- Scripts need the same isolation. For example, `scripts/test-linux-desktop.py`
+  creates a private `TMUX_TMPDIR`, removes `TMUX`, uses `-L desktop-smoke`
+  on every tmux command and stops only the server it started.
 - Never run `kill-server` on, or change options of, a server you did not
   create, and never attach to a session you did not create.
 - A check against a live session is read-only (`-f read-only,ignore-size`)
@@ -250,7 +251,8 @@ produces an archive and adjacent SHA-256 file under `dist/`. macOS archives
 contain an ad-hoc-signed `.app`; Linux archives contain the binary and notices.
 No compiler or Python runtime is included or required by the installed app.
 The script needs network access for hash-pinned native notices and upstream
-Rust licence texts. `cargo-about` is a build-only MIT/Apache-2.0 tool.
+Rust licence texts. Linux packaging also needs `strip` and `readelf` from
+`binutils`. `cargo-about` is a build-only MIT/Apache-2.0 tool.
 
 The manual **Native packages** workflow runs this script for Apple silicon,
 Intel macOS, and ARM64/x86-64 Ubuntu 24.04. It builds without uploading by default.

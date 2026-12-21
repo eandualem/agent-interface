@@ -15,9 +15,9 @@ use serde::Deserialize;
 
 use super::{
     Connection, Error,
-    access::{Failure, refusal},
+    access::{Failure, agent_path, refusal},
 };
-use crate::{RESPONSE_LIMIT, lenient, views::encode};
+use crate::{RESPONSE_LIMIT, lenient};
 
 /// An agent's clean browser, as `GET /api/agents/{name}/browser` reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -64,13 +64,6 @@ pub struct BrowserPage {
     pub title: String,
 }
 
-fn path(agent: &str) -> Result<String, Error> {
-    if !crate::valid_agent(agent) {
-        return Err(Error::Invalid);
-    }
-    Ok(format!("/api/agents/{}/browser", encode(agent)))
-}
-
 fn decode(body: &[u8]) -> Result<AgentBrowser, Error> {
     let browser: AgentBrowser = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
     if browser.session.is_empty() {
@@ -83,7 +76,7 @@ impl Connection {
     /// Read `agent`'s clean browser, open or not. A refusal carries
     /// Core's reason. Runs on an I/O worker.
     pub fn agent_browser(&self, agent: &str) -> Result<AgentBrowser, Failure> {
-        let response = self.response(&path(agent)?, None, RESPONSE_LIMIT)?;
+        let response = self.response(&agent_path(agent, "browser")?, None, RESPONSE_LIMIT)?;
         refusal(&response)?;
         Ok(decode(&response.body)?)
     }

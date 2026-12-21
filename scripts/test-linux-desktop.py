@@ -60,7 +60,15 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
     window = None
     server_created = False
     try:
-        wait_for(lambda: "_GTK_FRAME_EXTENTS" in command("xprop", "-root", "_NET_SUPPORTED"), "window manager ready", seconds=20)
+        def wm_ready():
+            rc = wm.poll()
+            if rc is not None:
+                wm_log.flush()
+                log = (OUTPUT / "window-manager.log").read_text(errors="replace").strip()
+                raise AssertionError(f"xfwm4 exited with code {rc}: {log}")
+            return "_GTK_FRAME_EXTENTS" in command("xprop", "-root", "_NET_SUPPORTED")
+
+        wait_for(wm_ready, "window manager ready", seconds=20)
         command("tmux", "-L", "desktop-smoke", "-f", "/dev/null", "new-session", "-d",
                 "-s", "fixture", "-x", "120", "-y", "40",
                 "printf 'Agent Interface terminal spacing\n0123456789 ABCDEFGHIJ abcdefghij\n|||||||||| iiiiiiiiii MMMMMMMMMM\n'; exec /bin/sh")

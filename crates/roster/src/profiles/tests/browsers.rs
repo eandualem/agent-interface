@@ -9,13 +9,10 @@ fn text(name: &str) -> &'static str {
         "browsers" => include_str!("../browsers/fixtures/browsers.json"),
         "browser" => include_str!("../browsers/fixtures/browser.json"),
         "browser-sessions" => include_str!("../browsers/fixtures/browser-sessions.json"),
-        "browser-create" => include_str!("../browsers/fixtures/browser-create.json"),
-        "browser-save" => include_str!("../browsers/fixtures/browser-save.json"),
         "browser-policies" => include_str!("../browsers/fixtures/browser-policies.json"),
         "error-browser-policies-stale" => {
             include_str!("../browsers/fixtures/error-browser-policies-stale.json")
         }
-        "agent-grant-browser" => include_str!("../browsers/fixtures/agent-grant-browser.json"),
         "browser-default-held" => include_str!("../browsers/fixtures/browser-default-held.json"),
         "browser-signing-in" => include_str!("../browsers/fixtures/browser-signing-in.json"),
         "browser-window-closed" => include_str!("../browsers/fixtures/browser-window-closed.json"),

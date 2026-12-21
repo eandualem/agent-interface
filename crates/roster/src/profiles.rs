@@ -24,6 +24,7 @@ pub mod machine_settings;
 pub mod machines;
 pub mod peers;
 pub mod presence;
+pub mod reviews;
 pub mod runs;
 pub mod runtime_accounts;
 pub mod runtime_catalog;
@@ -390,6 +391,29 @@ impl Connection {
     /// answer until it reconnects, and [`Self::verify`] leaves it unchanged.
     pub fn document_streams_listed(&self) -> bool {
         self.local_machine.document_streams_listed
+    }
+
+    /// Whether the connected Core listed `review_runs_v1`, so that it keeps
+    /// [`reviews`]; without it they are never asked for. Set and kept as
+    /// [`Self::document_streams_listed`] is.
+    pub fn reviews_listed(&self) -> bool {
+        self.local_machine.reviews_listed
+    }
+
+    /// Whether the connected Core listed `runtime_extras_v1`, read and kept
+    /// as [`Self::document_streams_listed`] is. Without it a record carries no
+    /// [`access::AgentAccess::extras`] and none can be changed.
+    pub fn runtime_extras_listed(&self) -> bool {
+        self.local_machine.runtime_extras_listed
+    }
+
+    /// Whether Core advertised per-agent development access on connection.
+    pub fn development_access_listed(&self) -> bool {
+        self.local_machine.development_access_listed
+    }
+
+    pub(crate) fn runtime_skills_listed(&self) -> bool {
+        self.local_machine.runtime_skills_listed
     }
 
     /// The tmux socket the service's entry names for this profile.
@@ -785,6 +809,7 @@ impl Connection {
         &self,
         path: &str,
         body: Vec<u8>,
+        request_id: Option<&str>,
         content_type: &str,
         limit: usize,
         wait: Duration,
@@ -794,7 +819,7 @@ impl Connection {
             path,
             &self.identity.profile_id,
             body.into(),
-            None,
+            request_id,
             content_type,
             limit,
             wait,
@@ -889,9 +914,9 @@ const SHELL: &str = "shell-";
 /// lowercase hexadecimal digits. Each belongs to the pane it was opened for,
 /// so it is never a session to attach on its own.
 pub fn is_shell(session: &str) -> bool {
-    session.strip_prefix(SHELL).is_some_and(|id| {
-        id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    session
+        .strip_prefix(SHELL)
+        .is_some_and(|id| crate::is_lower_hex(id, 12))
 }
 
 /// Refuse a service older than [`MINIMUM_CORE`], or one whose `GET /health`
@@ -985,17 +1010,25 @@ fn removal_step(response: &local::Response) -> Result<(), Error> {
     successful(response)
 }
 
+/// The raw JSON `detail` field of a Core response, borrowed from its body.
+pub(super) fn response_detail(response: &local::Response) -> Option<&str> {
+    #[derive(Deserialize)]
+    struct Body<'a> {
+        #[serde(borrow)]
+        detail: &'a serde_json::value::RawValue,
+    }
+    serde_json::from_slice::<Body>(&response.body)
+        .ok()
+        .map(|body| body.detail.get())
+}
+
 pub(crate) fn binding_refusal_for(status: u16, body: &[u8]) -> Option<Error> {
     if status == 409 {
-        #[derive(Deserialize)]
-        struct Refusal {
-            detail: Detail,
-        }
         #[derive(Deserialize)]
         struct Detail {
             code: String,
         }
-        if let Ok(refusal) = serde_json::from_slice::<Refusal>(body) {
+        if let Ok(refusal) = serde_json::from_slice::<crate::DetailBody<Detail>>(body) {
             match refusal.detail.code.as_str() {
                 "binding_required" => return Some(Error::BindingRequired),
                 "binding_mismatch" => return Some(Error::BindingMismatch),

@@ -5,8 +5,9 @@
 //! `POST .../scope/agents`, `DELETE .../scope/agents/{agent}`,
 //! `POST .../grant`, `DELETE .../grants/{id}`,
 //! `PUT .../mode` after `GET .../mode/preflight`,
-//! `PUT .../unsandboxed-skip-prompts`, `POST /api/access/bulk`, and the role
-//! with `GET /api/roles/{role}/defaults` and `PUT /api/agents/{name}/place`.
+//! `PUT .../unsandboxed-skip-prompts`, `PUT .../extras/{category}`,
+//! `PUT .../development-access`, `POST /api/access/bulk`, and the role with
+//! `GET /api/roles/{role}/defaults` and `PUT /api/agents/{name}/place`.
 //!
 //! Core judges every change and replies with the record as it holds it
 //! now, or a refusal whose message is written for the person. A record this
@@ -73,6 +74,10 @@ pub enum PendingChange {
         /// The granted entry's ID, when reported.
         grant_id: Option<String>,
     },
+    /// Whether one of its CLI's extras is allowed.
+    RuntimeExtra(Extra),
+    /// Access to installed tools inside the sandbox.
+    DevelopmentAccess,
     /// A pending-change kind this version does not recognize, kept visible so
     /// nothing pending is silently hidden.
     Unknown {
@@ -114,7 +119,8 @@ pub struct RestartContext {
 
 impl RestartContext {
     /// The exact raw JSON value received from Core for `restart_context`.
-    pub fn raw(&self) -> &Value {
+    #[cfg(test)]
+    pub(super) fn raw(&self) -> &Value {
         &self.raw
     }
 
@@ -144,10 +150,7 @@ impl RestartContext {
             && self.guard_shape_valid
             && super::runtime_context::valid_registration(&self.registration_id)
             && self.access_revision.is_some()
-            && self
-                .runtime
-                .as_deref()
-                .is_some_and(|rt| !rt.trim().is_empty() && !rt.chars().any(char::is_control))
+            && self.runtime.as_deref().is_some_and(crate::is_one_line)
             && self.mode != Mode::Unknown
             && self.revocation_pending.is_some()
     }
@@ -284,6 +287,16 @@ fn parse_pending_change(value: &Value) -> Option<PendingChange> {
         "account" => PendingChange::Account,
         "folder" => PendingChange::Folder { grant_id },
         "docker" => PendingChange::Docker { grant_id },
+        "development_access" => PendingChange::DevelopmentAccess,
+        // A category this version does not know stays visible as unknown.
+        "runtime_extra"
+            if let Some(extra) = obj
+                .get("category")
+                .and_then(Value::as_str)
+                .and_then(Extra::from_key) =>
+        {
+            PendingChange::RuntimeExtra(extra)
+        }
         other => PendingChange::Unknown {
             kind: other.to_owned(),
             grant_id,
@@ -854,6 +867,95 @@ impl Capability {
     }
 }
 
+/// Something an agent's CLI brings along by itself, which is allowed or not
+/// for each agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Extra {
+    /// Connectors hosted with the CLI's account.
+    HostedConnectors,
+    /// Skills synced from the CLI's account.
+    SyncedSkills,
+    /// Skills the CLI ships with.
+    BuiltinSkills,
+    /// Tools its plugins add.
+    PluginTools,
+}
+
+impl Extra {
+    /// Every extra, in Core's order.
+    pub const ALL: [Self; 4] = [
+        Self::HostedConnectors,
+        Self::SyncedSkills,
+        Self::BuiltinSkills,
+        Self::PluginTools,
+    ];
+
+    /// Its key in a record and a route.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::HostedConnectors => "hosted_connectors",
+            Self::SyncedSkills => "synced_skills",
+            Self::BuiltinSkills => "builtin_skills",
+            Self::PluginTools => "plugin_tools",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|extra| extra.key() == key)
+    }
+}
+
+/// How far Core can hold an agent's CLI to the choice saved for an extra.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtraControl {
+    /// It holds.
+    Enforced,
+    /// It holds in part.
+    Partial,
+    /// This CLI version offers no way to hold it.
+    Unsupported,
+    /// Whether it holds was not verified for this CLI version.
+    Unverified,
+    /// This CLI has no such extra.
+    NotPresent,
+    /// A control this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One extra of an agent's CLI: the saved choice and what runs.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ExtraState {
+    /// The saved choice, which its next launch starts with.
+    pub enabled: bool,
+    /// Whether its running session has it; `None` while it does not run or
+    /// when that is not known. Only with [`ExtraControl::Enforced`] does
+    /// `false` mean that the session does not have it.
+    pub live: Option<bool>,
+    /// How far the choice holds.
+    pub control: ExtraControl,
+    /// What limits it, written for the person.
+    pub note: Option<String>,
+}
+
+/// Core's report for this agent and its execution machine.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct DevelopmentAccess {
+    /// Saved choice for the next start.
+    pub enabled: bool,
+    /// Active in the running sandbox, if known.
+    pub live: Option<bool>,
+    /// Whether the next start can honour this choice.
+    pub available: bool,
+    /// Reason for unavailability or a platform limit.
+    pub note: Option<String>,
+    /// Tool folders the next start would open for reading and running.
+    pub read_only: Vec<String>,
+    /// Only the writable folders this setting would add.
+    pub writable: Vec<String>,
+}
+
 /// One agent's access record, as Core holds it: the reply to reading it
 /// and to every change of it. Read from `GET /api/agents`, it has no
 /// consequence sentences and no warning. Each part is read leniently, so a
@@ -915,6 +1017,13 @@ pub struct AgentAccess {
     /// that a change waits for a restart, written for the person.
     #[serde(deserialize_with = "crate::lenient")]
     pub warning: Option<String>,
+    /// Its CLI's extras, only in the agent's own record and from a Core that
+    /// lists `runtime_extras_v1`. One left out here is not known.
+    #[serde(deserialize_with = "extras")]
+    pub extras: BTreeMap<Extra, ExtraState>,
+    /// Only in the agent's own record. Missing or unreadable means unknown.
+    #[serde(deserialize_with = "crate::lenient_object")]
+    pub development_access: Option<Box<DevelopmentAccess>>,
     /// Whether every part the record needs was read, of its own type.
     #[serde(skip)]
     complete: bool,
@@ -1389,6 +1498,31 @@ impl Connection {
         self.change_access("PUT", path, Some(json!({ "enabled": enabled })))
     }
 
+    /// Allow the agent `name` `extra` of its CLI, or not. Runs on an I/O
+    /// worker.
+    pub fn set_runtime_extra(
+        &self,
+        name: &str,
+        extra: Extra,
+        enabled: bool,
+    ) -> Result<AgentAccess, Failure> {
+        let path = agent_path(name, &format!("extras/{}", extra.key()))?;
+        self.change_access("PUT", path, Some(json!({ "enabled": enabled })))
+    }
+
+    /// Set the agent's development access for its next start. Runs on an I/O worker.
+    pub fn set_development_access(
+        &self,
+        name: &str,
+        enabled: bool,
+    ) -> Result<AgentAccess, Failure> {
+        if !self.development_access_listed() {
+            return Err(Error::Unsupported.into());
+        }
+        let path = agent_path(name, "development-access")?;
+        self.change_access("PUT", path, Some(json!({ "enabled": enabled })))
+    }
+
     /// Set which agents the agent `name`'s capabilities act on. Runs on an
     /// I/O worker.
     pub fn set_scope_kind(&self, name: &str, kind: ScopeKind) -> Result<AgentAccess, Failure> {
@@ -1766,11 +1900,6 @@ pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
         return Ok(());
     }
     #[derive(Deserialize)]
-    struct Body<'a> {
-        #[serde(borrow)]
-        detail: &'a RawValue,
-    }
-    #[derive(Deserialize)]
     struct Stale<'a> {
         code: String,
         #[serde(borrow, default)]
@@ -1778,9 +1907,7 @@ pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
         #[serde(borrow, default)]
         current_policies: Option<&'a RawValue>,
     }
-    let detail = serde_json::from_slice::<Body>(&response.body)
-        .map(|body| body.detail.get())
-        .unwrap_or_default();
+    let detail = super::response_detail(response).unwrap_or_default();
     // Stale even without a readable record: an incomplete one, never
     // written.
     if let Ok(stale) = serde_json::from_str::<Stale>(detail)
@@ -1822,6 +1949,8 @@ fn decode_agents(body: &[u8]) -> Option<Vec<Agent>> {
                     .is_ok_and(|item| item["configured"] != Value::Bool(false));
                 let mut agent: Agent = serde_json::from_str(raw.get()).ok()?;
                 agent.access = serde_json::from_str(raw.get()).ok()?;
+                // Only a detail or change reply can report the tool folders.
+                agent.access.development_access = None;
                 (configured && crate::valid_agent(&agent.name)).then_some(agent)
             })
             .collect(),
@@ -1891,6 +2020,21 @@ fn grants<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Grant
     Ok(items
         .into_iter()
         .map(|entry| serde_json::from_str(entry.get()).unwrap_or_default())
+        .collect())
+}
+
+/// Extras, each read on its own: one that is missing or cannot be read is
+/// left out, as not known.
+fn extras<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<Extra, ExtraState>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(Extra::ALL
+        .into_iter()
+        .filter_map(|extra| {
+            let state = ExtraState::deserialize(value.get(extra.key())?).ok()?;
+            Some((extra, state))
+        })
         .collect())
 }
 

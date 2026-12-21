@@ -241,12 +241,31 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
 impl Connection {
     /// Read all open requests. A malformed command invalidates its whole request.
     pub fn command_requests(&self) -> Result<Vec<Option<Request>>, Error> {
-        let page = self.command_page::<Request>("/api/command-requests?state=open", true)?;
-        Ok(page
-            .items
-            .into_iter()
-            .map(|item| item.filter(Request::readable))
-            .collect())
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut before: Option<String> = None;
+        loop {
+            let path = match &before {
+                None => "/api/command-requests?state=open".to_owned(),
+                Some(cursor) => {
+                    format!("/api/command-requests?state=open&before={}", encode(cursor))
+                }
+            };
+            // Only the first page treats 404 as an older Core without command requests.
+            let page = self.command_page::<Request>(&path, before.is_none())?;
+            items.extend(
+                page.items
+                    .into_iter()
+                    .map(|item| item.filter(Request::readable)),
+            );
+            let Some(next) = page.next_before else {
+                return Ok(items);
+            };
+            if next.is_empty() || !seen.insert(next.clone()) {
+                return Err(Error::Invalid);
+            }
+            before = Some(next);
+        }
     }
 
     /// Approve once per owner action. A lost or mismatched receipt requires a read.
@@ -399,12 +418,9 @@ impl Connection {
             #[serde(default)]
             reason: Reason,
         }
-        #[derive(Deserialize)]
-        struct Body {
-            detail: Refusal,
-        }
-        let Body { detail } =
-            serde_json::from_slice(&response.body).map_err(|_| Failure::Unconfirmed)?;
+        let crate::DetailBody { detail } =
+            serde_json::from_slice::<crate::DetailBody<Refusal>>(&response.body)
+                .map_err(|_| Failure::Unconfirmed)?;
         Err(match (response.status, detail.code.as_str()) {
             (409, "command_request_closed") => Failure::Closed(detail.message),
             (400..=499, code) if code != "outcome_unknown" && code != "internal" => {

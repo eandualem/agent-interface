@@ -31,6 +31,7 @@ mod sign_in;
 #[cfg(test)]
 mod tests;
 mod words;
+pub(super) use words::runtime_label;
 
 /// How often the pane reads Core again while shown, besides each change
 /// the stream announces.
@@ -83,7 +84,6 @@ enum Change {
     /// Restart the agent now, so it starts on its next account; Core
     /// restarts it only while its binding is still the one shown.
     Restart {
-        agent: String,
         selection: Selection,
     },
     /// Give the account a new name.
@@ -380,6 +380,15 @@ pub(in crate::desktop) struct Pane {
     sending: Option<(String, Change)>,
     /// What Core said about the last change it did not make.
     notice: Option<String>,
+    /// The `(machine, account_id)` whose Remove refusal `notice` holds, so
+    /// it renders inline at that account's footer instead of the top strip.
+    notice_remove: Option<(String, String)>,
+    /// Scroll position of the open account detail column, keyed to the drawn
+    /// `(machine, account_id)` so a newly selected account starts at the top.
+    detail_scroll: (Option<(String, String)>, gpui::ScrollHandle),
+    /// Scroll the detail column to the bottom once so a newly shown inline
+    /// Remove refusal and footer stay inside the viewport.
+    scroll_remove_notice: bool,
     /// Why restarts Core took failed, beside any refusal.
     failures: Vec<String>,
     /// Restarts held whose history could not be read last time, by agent.
@@ -394,6 +403,8 @@ pub(in crate::desktop) struct Pane {
     /// machine, the agent and the restart's ID: held, with no second
     /// Restart now, until it ends.
     restarts: HashMap<(String, String), (String, String, i64)>,
+    /// Whether tracked restarts on offline machines are being polled now.
+    polling_offline_restarts: bool,
     /// The sign-in dialog, while open.
     sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 3])>,
     /// Changes to an account just added, sent one after another once its
@@ -461,12 +472,16 @@ impl Pane {
             dismissed: None,
             sending: None,
             notice: None,
+            notice_remove: None,
+            detail_scroll: (None, gpui::ScrollHandle::new()),
+            scroll_remove_notice: false,
             failures: Vec::new(),
             untracked: HashMap::new(),
             unseen: false,
             removing: None,
             renaming: None,
             restarts: HashMap::new(),
+            polling_offline_restarts: false,
             sign_in: None,
             pinning: None,
             showing: None,
@@ -485,6 +500,18 @@ impl Pane {
             });
         }));
         pane
+    }
+
+    fn set_notice(&mut self, notice: String) {
+        self.notice = Some(notice);
+        self.notice_remove = None;
+        self.scroll_remove_notice = false;
+    }
+
+    fn clear_notice(&mut self) {
+        self.notice = None;
+        self.notice_remove = None;
+        self.scroll_remove_notice = false;
     }
 
     /// The machine the app runs on, by ID.
@@ -619,7 +646,7 @@ impl Pane {
         self.menu = None;
         self.removing = None;
         self.renaming = None;
-        self.notice = None;
+        self.clear_notice();
         self.failures.clear();
         self.keep_selection();
         let chosen = self.chosen.clone();
@@ -739,6 +766,69 @@ impl Pane {
         for machine in owed {
             self.read(machine, cx);
         }
+        self.poll_offline_restarts(cx);
+    }
+
+    /// Poll tracked restarts whose machine is currently offline directly from
+    /// Core's profile home so restart outcomes settle without polling
+    /// `runtime_accounts` for offline machines.
+    fn poll_offline_restarts(&mut self, cx: &mut Context<Self>) {
+        if self.polling_offline_restarts {
+            return;
+        }
+        let restarts: Vec<_> = self
+            .restarts
+            .iter()
+            .filter(|(_, (on, ..))| self.offline(on))
+            .map(|(key, (machine, agent, id))| {
+                let agent = self
+                    .binding(machine, &key.0, &key.1)
+                    .map_or_else(|| agent.clone(), |binding| binding.agent.clone());
+                (machine.clone(), key.clone(), agent, *id)
+            })
+            .collect();
+        if restarts.is_empty() {
+            return;
+        }
+        self.polling_offline_restarts = true;
+        let connection = self.connection.clone();
+        let histories: Vec<_> = restarts
+            .into_iter()
+            .map(|(machine, key, agent, id)| {
+                let connection = connection.clone();
+                let (done, reply) = futures::channel::oneshot::channel();
+                let started = std::thread::Builder::new()
+                    .name("accounts-offline-restart".into())
+                    .spawn(move || {
+                        let restarted = connection.agent_restart(&agent, id);
+                        let _ = done.send((machine, key, agent, id, restarted));
+                    });
+                if let Err(error) = started {
+                    tracing::debug!(
+                        event = "accounts_offline_restart_poll",
+                        %error,
+                        "offline restart history poll thread did not start"
+                    );
+                }
+                reply
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let restarts = futures::future::join_all(histories).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.polling_offline_restarts = false;
+                for (machine, key, agent, id, restarted) in restarts.into_iter().flatten() {
+                    if let Some(failed) =
+                        pane.follow_restart(&machine, key, &agent, id, restarted, false)
+                    {
+                        pane.failures.push(failed);
+                        pane.unseen = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Read which CLIs still need a sign-in on the profile's machines: as
@@ -903,7 +993,7 @@ impl Pane {
                         }
                     }
                     Err(failure) => {
-                        pane.notice = Some(words::refusal(failure, None));
+                        pane.set_notice(words::refusal(failure, None));
                         pane.unseen = true;
                         // Whatever Core answered, its list says what stands.
                         pane.read_alerts(cx);
@@ -1169,7 +1259,7 @@ impl Pane {
         let agent = entry.agent.clone();
         let registration_id = registration_id.to_owned();
         self.strategies.saving = Some(StrategyTarget::Agent(registration_id.clone()));
-        self.notice = None;
+        self.clear_notice();
         self.failures.clear();
         let connection = self.connection.clone();
         let (name, asked) = (agent.clone(), choice.strategy.clone());
@@ -1251,7 +1341,7 @@ impl Pane {
             machine_id: machine_id.clone(),
             source_runtime: source_runtime.clone(),
         });
-        self.notice = None;
+        self.clear_notice();
         self.failures.clear();
         let connection = self.connection.clone();
         let (machine, runtime, asked) = (
@@ -1350,7 +1440,7 @@ impl Pane {
                         row.valid_targets = refused.valid_targets.clone();
                     }
                 }
-                self.notice = Some(words::strategy_refusal(failure, agent, asked, moved_cli));
+                self.set_notice(words::strategy_refusal(failure, agent, asked, moved_cli));
                 self.unseen = true;
             }
         }
@@ -1405,7 +1495,7 @@ impl Pane {
                         row.valid_targets = refused.valid_targets.clone();
                     }
                 }
-                self.notice = Some(words::cli_strategy_refusal(failure, source_runtime, asked));
+                self.set_notice(words::cli_strategy_refusal(failure, source_runtime, asked));
                 self.unseen = true;
             }
         }
@@ -1572,7 +1662,7 @@ impl Pane {
             return;
         };
         if model.chars().count() > words::MODEL_LIMIT {
-            self.notice = Some(words::MODEL_LONG.into());
+            self.set_notice(words::MODEL_LONG.into());
             cx.notify();
             return;
         }
@@ -1580,7 +1670,7 @@ impl Pane {
             match &modelling.target {
                 StrategyTarget::Agent(registration_id) => {
                     if !self.plannable(registration_id) {
-                        self.notice = Some(words::MODEL_WAITS.into());
+                        self.set_notice(words::MODEL_WAITS.into());
                         cx.notify();
                         return;
                     }
@@ -1599,7 +1689,7 @@ impl Pane {
                         return;
                     }
                     if !self.cli_plannable(machine_id, source_runtime) {
-                        self.notice = Some(words::MODEL_WAITS.into());
+                        self.set_notice(words::MODEL_WAITS.into());
                         cx.notify();
                         return;
                     }
@@ -1612,7 +1702,7 @@ impl Pane {
                         .cli_strategy(machine_id, source_runtime)
                         .is_some_and(|entry| valid_cli_target(entry, &moved))
                     {
-                        self.notice = Some(words::MODEL_TARGET_GONE.into());
+                        self.set_notice(words::MODEL_TARGET_GONE.into());
                         cx.notify();
                         return;
                     }
@@ -1884,7 +1974,7 @@ impl Pane {
                 let connection = connection.clone();
                 executor.spawn(async move {
                     let restarted = connection.agent_restart(&agent, id);
-                    (key, agent, restarted)
+                    (key, agent, id, restarted)
                 })
             })
             .collect();
@@ -1909,9 +1999,9 @@ impl Pane {
                 let behind = pane.apply(&machine, read, counted);
                 // Against the bindings just read, so a name reused since is
                 // not taken for the agent's. Every failure is named.
-                for (key, agent, restarted) in restarts {
+                for (key, agent, id, restarted) in restarts {
                     if let Some(failed) =
-                        pane.follow_restart(&machine, key, &agent, restarted, fresh)
+                        pane.follow_restart(&machine, key, &agent, id, restarted, fresh)
                     {
                         pane.failures.push(failed);
                         pane.unseen = true;
@@ -2016,9 +2106,16 @@ impl Pane {
         machine: &str,
         key: (String, String),
         agent: &str,
+        id: i64,
         restarted: Result<Option<Restarted>, Failure>,
         fresh: bool,
     ) -> Option<String> {
+        if !matches!(
+            self.restarts.get(&key),
+            Some((on, _, tracked_id)) if on == machine && *tracked_id == id
+        ) {
+            return None;
+        }
         // Held while unreadable, so no second restart, and said so.
         if restarted.is_ok() {
             self.untracked.remove(&key);
@@ -2172,7 +2269,7 @@ impl Pane {
             Some(after) if now != Some(after) => {
                 // Another change came between: what is left isn't sent over it.
                 self.pinning = None;
-                self.notice = Some(words::PINNING_STOPPED.into());
+                self.set_notice(words::PINNING_STOPPED.into());
                 self.unseen = true;
                 cx.notify();
                 return;
@@ -2508,8 +2605,12 @@ impl Pane {
         if !self.writable(&machine) {
             return;
         }
+        let removed = match &change {
+            Change::Remove(account) => Some(account.clone()),
+            _ => None,
+        };
         self.sending = Some((machine.clone(), change.clone()));
-        self.notice = None;
+        self.clear_notice();
         self.failures.clear();
         self.menu = None;
         self.removing = None;
@@ -2541,7 +2642,7 @@ impl Pane {
                         id,
                     )
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
-                Change::Restart { agent, selection } => {
+                Change::Restart { selection } => {
                     // Older Core peers do not check whether the agent is still running
                     // at guarded admission; recheck the live snapshot before posting
                     // `start: true` so intentionally stopped work is never restarted.
@@ -2551,32 +2652,35 @@ impl Pane {
                             ..Refusal::default()
                         })));
                     };
-                    let still_restartable = latest
+                    let current = latest
                         .agents
                         .iter()
                         .find(|binding| {
                             binding.registration_id == selection.registration_id
                                 && binding.runtime == selection.runtime
                         })
-                        .is_some_and(|binding| {
+                        .filter(|binding| {
                             binding.mode == selection.mode
                                 && binding.next_account_id.as_deref()
                                     == Some(selection.next_account_id.as_str())
                                 && restartable(&latest, binding)
-                        });
-                    if !still_restartable {
+                        })
+                        .map(|binding| binding.agent.clone());
+                    let Some(current) = current else {
                         return Err(Failure::Refused(Box::new(Refusal {
                             message: words::RESTART_CHANGED.into(),
                             ..Refusal::default()
                         })));
-                    }
-                    connection.restart_on_account(&agent, &selection).map(|id| {
-                        let key = (selection.registration_id, selection.runtime);
-                        Sent {
-                            restart: Some((key, (agent, id))),
-                            ..Sent::default()
-                        }
-                    })
+                    };
+                    connection
+                        .restart_on_account(&current, &selection)
+                        .map(|id| {
+                            let key = (selection.registration_id, selection.runtime);
+                            Sent {
+                                restart: Some((key, (current, id))),
+                                ..Sent::default()
+                            }
+                        })
                 }
                 Change::Rename { account, label } => connection
                     .rename_account(&machine, &account, &label, expected, id)
@@ -2615,6 +2719,8 @@ impl Pane {
                             failure,
                             pane.held_of(&machine).snapshot.as_ref(),
                         ));
+                        pane.notice_remove = removed.map(|account| (machine.clone(), account));
+                        pane.scroll_remove_notice = pane.notice_remove.is_some();
                         pane.unseen = true;
                     }
                 }
@@ -2664,7 +2770,7 @@ impl Pane {
         };
         let unchanged = label.is_empty() || label == renaming.from;
         if !unchanged && !self.writable(&self.chosen) {
-            self.notice = Some(words::RENAME_WAITS.into());
+            self.set_notice(words::RENAME_WAITS.into());
             cx.notify();
             return;
         }
@@ -2902,28 +3008,16 @@ pub(in crate::desktop) fn follow_accounts(
     agent_interface_roster::StreamCancel,
     futures::channel::mpsc::UnboundedReceiver<Option<AccountEvent>>,
 ) {
-    let live = agent_interface_roster::StreamCancel::new();
-    let (sender, changes) = futures::channel::mpsc::unbounded::<Option<AccountEvent>>();
-    let following = live.clone();
-    let started = std::thread::Builder::new()
-        .name("runtime accounts stream".into())
-        .spawn(move || {
-            while following.is_live() {
-                let ended = connection.watch_accounts_with_cancel(&following, &mut |change| {
-                    let _ = sender.unbounded_send(change);
-                });
-                if ended == Err(Error::Unsupported) {
-                    break;
-                }
-                if following.is_live() {
-                    std::thread::park_timeout(Duration::from_secs(2));
-                }
-            }
-        });
-    if let Err(error) = started {
-        tracing::debug!(event = "runtime_accounts_stream", %error, "Accounts stream did not start");
-    }
-    (live, changes)
+    crate::desktop::connections::follow_stream(
+        "runtime accounts stream",
+        "runtime_accounts_stream",
+        Duration::from_secs(2),
+        move |following, sender| {
+            connection.watch_accounts_with_cancel(following, &mut |change| {
+                let _ = sender.unbounded_send(change);
+            })
+        },
+    )
 }
 
 impl Stream {

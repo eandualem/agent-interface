@@ -111,7 +111,7 @@ impl DocumentMetadata {
         valid_id(self.id)
             && crate::is_uuid(&self.document_id)
             && crate::is_uuid(&self.author_id)
-            && hex(&self.content_sha256, 64)
+            && crate::is_lower_hex(&self.content_sha256, 64)
             && !self.title.is_empty()
             && self.title.chars().count() <= 240
             && self
@@ -125,13 +125,6 @@ impl DocumentMetadata {
 
 fn valid_id(id: u64) -> bool {
     id > 0 && id <= i64::MAX as u64
-}
-
-fn hex(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Fixed MIME type for a named Document asset derived solely from its file
@@ -340,24 +333,6 @@ pub enum DocumentBody {
 impl Default for DocumentBody {
     fn default() -> Self {
         Self::Memory(Arc::default())
-    }
-}
-
-impl DocumentBody {
-    /// Return the in-memory HTML string when backed by [`Self::Memory`].
-    pub fn as_memory(&self) -> Option<&Arc<String>> {
-        match self {
-            Self::Memory(html) => Some(html),
-            Self::Staged(_) => None,
-        }
-    }
-
-    /// Return the staged file handle when backed by [`Self::Staged`].
-    pub fn as_staged(&self) -> Option<&Arc<StagedDocument>> {
-        match self {
-            Self::Staged(staged) => Some(staged),
-            Self::Memory(_) => None,
-        }
     }
 }
 
@@ -985,8 +960,10 @@ mod tests {
         let read = |html: &str, assets: serde_json::Value| {
             let mut record = record(html);
             record["assets"] = assets;
-            decode(&serde_json::to_vec(&record).unwrap(), 7)
-                .map(|r| r.html.as_memory().unwrap().to_string())
+            decode(&serde_json::to_vec(&record).unwrap(), 7).map(|r| match r.html {
+                DocumentBody::Memory(html) => html.to_string(),
+                DocumentBody::Staged(_) => panic!("expected in-memory document body"),
+            })
         };
         // Larger than the metadata may be, and holding text like a reference.
         let data = "QUJD".repeat(METADATA_LIMIT);

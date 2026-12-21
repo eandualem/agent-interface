@@ -20,7 +20,7 @@ use super::{
     StagedAsset, StagedDocument, asset_media_type, sha256_matches_digest, valid_id,
 };
 use crate::{
-    media::{Descriptor, error_reason, is_sha256_hex, media_path, strong_etag},
+    media::{Descriptor, error_reason, media_path, strong_etag},
     origin::Origin,
     profiles::{Error as ProfileError, binding_refusal_for},
     transport::local::{self, TransferError, TransferHead, TransferMethod},
@@ -57,7 +57,9 @@ struct ManifestRecord {
     created_at: String,
     content_bytes: u64,
     content_sha256: String,
+    #[serde(default)]
     assets_count: u64,
+    #[serde(default)]
     assets_bytes: u64,
     supersedes_id: Option<u64>,
     superseded_by: Option<u64>,
@@ -423,7 +425,7 @@ fn validate_entry(
     seen_names: &mut HashSet<String>,
 ) -> Result<(), &'static str> {
     if !crate::is_uuid(&entry.media_id)
-        || !is_sha256_hex(&entry.version)
+        || !crate::is_lower_hex(&entry.version, 64)
         || entry.name.is_empty()
         || !seen_ids.insert(entry.media_id.clone())
         || !seen_names.insert(entry.name.clone())
@@ -941,7 +943,9 @@ mod tests {
         assert_eq!(rev.metadata.superseded_by, Some(45));
         assert_eq!(rev.metadata.agent_name.as_deref(), Some("builder-renamed"));
 
-        let staged = rev.html.as_staged().expect("staged document body");
+        let DocumentBody::Staged(staged) = &rev.html else {
+            panic!("staged document body");
+        };
         assert_eq!(
             staged.read_html_string().unwrap(),
             std::str::from_utf8(html).unwrap()
@@ -1285,7 +1289,9 @@ mod tests {
         let content::Data::Document(rev) = run(Some(staging.path())).unwrap() else {
             panic!("expected doc");
         };
-        let staged = rev.html.as_staged().unwrap();
+        let DocumentBody::Staged(staged) = &rev.html else {
+            panic!("expected staged document");
+        };
         assert_eq!(staged.asset_refs().len(), 1);
         assert_eq!(staged.asset_refs()[0].media_type, "image/png");
         assert_eq!(staged.media_refs().len(), 1);
@@ -1294,7 +1300,9 @@ mod tests {
         let content::Data::Document(rev) = run(Some(staging.path())).unwrap() else {
             panic!("expected doc");
         };
-        let staged = rev.html.as_staged().unwrap();
+        let DocumentBody::Staged(staged) = &rev.html else {
+            panic!("expected staged document");
+        };
         assert!(staged.asset_refs().is_empty());
         assert!(staged.media_refs().is_empty());
 
@@ -1442,7 +1450,10 @@ mod tests {
             let content::Data::Document(rev) = read.result.unwrap() else {
                 panic!("expected legacy fallback document");
             };
-            assert_eq!(rev.html.as_memory().unwrap().as_str(), html);
+            let DocumentBody::Memory(body) = &rev.html else {
+                panic!("expected in-memory document body");
+            };
+            assert_eq!(body.as_str(), html);
             assert_eq!(
                 matches!(rev.metadata.origin, Some(Origin::Unknown)),
                 expected_unknown
@@ -1517,5 +1528,18 @@ mod tests {
 
         killer.join().unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn decode_manifest_page_defaults_omitted_assets_count_and_bytes_to_zero() {
+        let mut manifest = manifest_json(b"<p>hello</p>", json!([]), json!([]), Value::Null);
+        let record = manifest["record"].as_object_mut().unwrap();
+        record.remove("assets_count");
+        record.remove("assets_bytes");
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let page = decode_manifest_page(&bytes)
+            .expect("manifest omitting assets_count and assets_bytes should default both to 0");
+        assert_eq!(page.record.assets_count, 0);
+        assert_eq!(page.record.assets_bytes, 0);
     }
 }

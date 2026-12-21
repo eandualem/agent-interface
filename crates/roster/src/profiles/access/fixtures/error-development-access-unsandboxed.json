@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "invalid_request",
+    "message": "development access cannot be enabled while the agent is in unsandboxed mode",
+    "reason": "development_access_unsandboxed"
+  }
+}

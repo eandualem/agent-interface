@@ -6,9 +6,9 @@ use agent_interface_roster::{
     Machine,
     profiles::{
         access::{
-            Agent, AgentAccess, BulkResult, Capability, Entry, Grant, GrantEntry, GrantStatus,
-            Mode, Overview, PendingRevocation, Placed, Reach, Refusal, RepositoryAccess, Role,
-            ScopeKind, Source,
+            Agent, AgentAccess, BulkResult, Capability, Entry, Extra, Grant, GrantEntry,
+            GrantStatus, Mode, Overview, PendingRevocation, Placed, Reach, Refusal,
+            RepositoryAccess, Role, ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Request, Session, Site},
         github_identity::AgentGitHub,
@@ -285,6 +285,11 @@ fn merge_overview(
     if !stale && record.ssh_last_refusal.is_none() {
         record.ssh_last_refusal = shown.ssh_last_refusal.take();
     }
+    // The list never carries these launch settings, at any revision.
+    if !stale {
+        record.extras = std::mem::take(&mut shown.extras);
+        record.development_access = shown.development_access.take();
+    }
     // Nor does the list carry SSH grants, which only a detail or change reply
     // names. Either raises the revision, so the record is read again.
     let ssh = |entry: &GrantEntry| matches!(entry.grant, Grant::SshDestination(_));
@@ -323,6 +328,14 @@ fn merge_overview(
                     shown.skip_prompts_pending_until_restart;
             }
         }
+    }
+    // `GET /api/agents` omits detail-only fields (SSH grants, development
+    // access, extras, restart_context), so no accepted overview for the same
+    // registration may clear an incomplete record until an authoritative
+    // detail or change reply replaces it.
+    if !shown.complete() {
+        record.mark_incomplete();
+        needs_verify = true;
     }
     *shown = record;
     (true, needs_verify)
@@ -447,6 +460,16 @@ pub(super) fn capability_label(capability: Capability) -> &'static str {
     }
 }
 
+/// The name the pane gives something an agent's CLI brings along.
+pub(super) fn extra_label(extra: Extra) -> &'static str {
+    match extra {
+        Extra::HostedConnectors => "Hosted connectors",
+        Extra::SyncedSkills => "Account-synced skills",
+        Extra::BuiltinSkills => "Built-in skills",
+        Extra::PluginTools => "Plugin tools",
+    }
+}
+
 pub(super) fn scope_label(kind: ScopeKind) -> &'static str {
     match kind {
         ScopeKind::None => "None",
@@ -546,6 +569,22 @@ pub(super) fn changed_parts(old: &AgentAccess, new: &AgentAccess) -> Vec<&'stati
         ),
         (old.target_scope != new.target_scope, "its scope"),
         (old.capabilities != new.capabilities, "its capabilities"),
+        // One that only one of the records holds is not known to differ.
+        (
+            old.extras.iter().any(|(extra, old)| {
+                new.extras
+                    .get(extra)
+                    .is_some_and(|new| new.enabled != old.enabled)
+            }),
+            "its CLI extras",
+        ),
+        (
+            old.development_access
+                .as_ref()
+                .zip(new.development_access.as_ref())
+                .is_some_and(|(old, new)| old.enabled != new.enabled),
+            "its development access",
+        ),
     ]
     .into_iter()
     .filter_map(|(changed, part)| changed.then_some(part))
@@ -934,11 +973,22 @@ impl Model {
     pub fn mark_registration_mismatched(&mut self, name: &str, obsolete_reg: String, seq: u64) {
         if let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) {
             agent.access.restart_context = None;
+            agent.access.extras.clear();
+            agent.access.development_access = None;
             agent.access.mark_incomplete();
             let entry = self.applied_seq.entry(name.to_owned()).or_insert(0);
             *entry = (*entry).max(seq);
             self.mismatched_registrations
                 .insert(name.to_owned(), obsolete_reg);
+        }
+    }
+
+    /// Drop the machine-dependent launch settings, which only the agent's
+    /// own record says: after a read of it failed, or before its first.
+    pub fn forget_launch_settings(&mut self, name: &str) {
+        if let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) {
+            agent.access.extras.clear();
+            agent.access.development_access = None;
         }
     }
 
@@ -1057,6 +1107,8 @@ impl Model {
                     return false;
                 };
                 agent.access.mark_incomplete();
+                agent.access.extras.clear();
+                agent.access.development_access = None;
                 let entry = self.applied_seq.entry(target.to_owned()).or_insert(0);
                 *entry = (*entry).max(started_seq);
                 true
@@ -1251,6 +1303,50 @@ mod tests {
         let shown = &model.overview.agents[0].access;
         assert!(shown.ssh_last_refusal.is_none());
         assert!(shown.execution_access.grants.is_empty());
+    }
+
+    #[test]
+    fn a_list_read_keeps_the_extras_until_the_agent_is_registered_anew() {
+        let detail: AgentAccess = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/access/fixtures/agent-access-extras-controls.json"
+        ))
+        .unwrap();
+        let mut model = Model::default();
+        model.overview.agents.push(Agent {
+            name: detail.name.clone(),
+            registration_id: Some("first".into()),
+            ..Default::default()
+        });
+        assert!(model.apply_access(detail.clone()));
+        assert_eq!(detail.extras.len(), Extra::ALL.len());
+        let listed = |model: &Model, revision: u64, complete: bool| {
+            let mut overview = model.overview.clone();
+            let record = &mut overview.agents[0].access;
+            record.revision = revision;
+            record.extras.clear();
+            if !complete {
+                record.mark_incomplete();
+            }
+            overview
+        };
+        for (revision, complete) in [
+            (detail.revision, true),
+            (detail.revision + 1, true),
+            (detail.revision + 2, false),
+            // Older than the one shown.
+            (detail.revision, true),
+        ] {
+            let overview = listed(&model, revision, complete);
+            model.read_overview(overview);
+            assert_eq!(
+                model.overview.agents[0].access.extras, detail.extras,
+                "{revision} {complete}"
+            );
+        }
+        let mut anew = listed(&model, 1, true);
+        anew.agents[0].registration_id = Some("second".into());
+        model.read_overview(anew);
+        assert!(model.overview.agents[0].access.extras.is_empty());
     }
 
     use super::*;
@@ -2076,5 +2172,79 @@ mod tests {
         let locked = model.agent("worker").unwrap();
         assert!(!locked.access.writable());
         assert!(locked.access.restart_context.is_none());
+    }
+
+    #[test]
+    fn same_revision_overview_does_not_clear_incomplete_state() {
+        let mut model = Model::default();
+        let mut deployer = agent("deployer", Some(Role::Main), None, Mode::Sandboxed);
+        deployer.registration_id = Some("reg-deployer-1".into());
+        deployer.access.revision = 5;
+
+        model.read_overview_seq(
+            Overview {
+                agents: vec![deployer.clone()],
+                ..Overview::default()
+            },
+            1,
+        );
+        assert!(model.agent("deployer").unwrap().access.writable());
+
+        // An unconfirmed mutation or failed detail read marks the record incomplete.
+        assert!(model.apply_for_seq("deployer", None, 2));
+        assert!(!model.agent("deployer").unwrap().access.writable());
+
+        // A later overview poll at the same revision omits detail-only fields
+        // (SSH grants, development_access, extras, restart_context) and must not
+        // clear incomplete state.
+        let (_, _, verify) = model.read_overview_seq(
+            Overview {
+                agents: vec![deployer.clone()],
+                ..Overview::default()
+            },
+            3,
+        );
+        let after_same = &model.agent("deployer").unwrap().access;
+        assert!(!after_same.complete() && !after_same.writable());
+        assert_eq!(verify, ["deployer"]);
+
+        // A higher-revision overview (e.g. lost rev 5 mutation committed to rev 6)
+        // for the same registration also omits detail-only fields and must stay
+        // incomplete until verified.
+        let mut rev6 = deployer.clone();
+        rev6.access.revision = 6;
+        let (_, _, verify) = model.read_overview_seq(
+            Overview {
+                agents: vec![rev6.clone()],
+                ..Overview::default()
+            },
+            4,
+        );
+        let after_rev6 = &model.agent("deployer").unwrap().access;
+        assert!(!after_rev6.complete() && !after_rev6.writable());
+        assert_eq!(verify, ["deployer"]);
+
+        // Only an authoritative detail/mutation apply clears incomplete.
+        assert!(model.apply_access_seq(rev6.access, 5));
+        let verified = &model.agent("deployer").unwrap().access;
+        assert!(verified.complete() && verified.writable());
+
+        // Registration replacement still clears prior incomplete state.
+        assert!(model.apply_for_seq("deployer", None, 6));
+        assert!(!model.agent("deployer").unwrap().access.complete());
+        let mut replaced = deployer.clone();
+        replaced.registration_id = Some("reg-deployer-2".into());
+        replaced.access.revision = 1;
+        let (_, anew, verify) = model.read_overview_seq(
+            Overview {
+                agents: vec![replaced],
+                ..Overview::default()
+            },
+            7,
+        );
+        assert_eq!(anew, ["deployer"]);
+        assert!(verify.is_empty());
+        let fresh = &model.agent("deployer").unwrap().access;
+        assert!(fresh.complete() && fresh.writable());
     }
 }

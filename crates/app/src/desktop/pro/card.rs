@@ -139,7 +139,15 @@ pub(in crate::desktop) fn card(
             ));
         }
         Load::Absent => return Some(bare(absent(gate), actions)),
-        Load::Failed(_) => return Some(bare(unreachable(gate, mine), actions)),
+        Load::Failed {
+            reason,
+            unreachable: is_unreachable,
+        } => {
+            return Some(bare(
+                unreachable(reason, *is_unreachable, gate, mine),
+                actions,
+            ));
+        }
         Load::Ready(status) => status,
     };
     let body = match &session.step {
@@ -358,7 +366,7 @@ pub(in crate::desktop) fn sign_in(
         } else {
             primary("pro-card-verify", "Verify").on_click(move |_, _, cx| {
                 let field = field.clone();
-                session_of(cx).update(cx, |s, cx| s.complete(&field, cx));
+                super::session(cx).update(cx, |s, cx| s.complete(&field, cx));
             })
         };
         // While the code is checked, neither goes back nor cancels.
@@ -414,7 +422,7 @@ pub(in crate::desktop) fn sign_in(
                 .child(quiet("pro-card-paste", "Paste a one-time code").on_click({
                     let code = code.clone();
                     move |_, window, cx| {
-                        session_of(cx).update(cx, |s, cx| s.paste(true, cx));
+                        super::session(cx).update(cx, |s, cx| s.paste(true, cx));
                         // The field the code goes in takes the keys.
                         window.focus(&code.read(cx).focus.clone(), cx);
                     }
@@ -422,10 +430,6 @@ pub(in crate::desktop) fn sign_in(
                 .child(quiet("pro-card-cancel", "Cancel").on_click(with_session(Session::cancel))),
         )
         .gap(px(t.space.s10))
-}
-
-fn session_of(cx: &mut App) -> Entity<Session> {
-    session(cx)
 }
 
 /// 06: signed in, the held action runs.
@@ -521,20 +525,19 @@ fn absent(_gate: &Gate) -> Div {
 }
 
 /// 11: the plan could not be read: a real failure, coral icon only.
-fn unreachable(gate: &Gate, mine: bool) -> Div {
+fn unreachable(reason: &str, is_unreachable: bool, gate: &Gate, mine: bool) -> Div {
     let c = colors();
     let kept = gate.kept.clone().filter(|_| mine);
+    let title = if is_unreachable {
+        "Can't reach Agent Interface Core"
+    } else {
+        "Couldn't read the Pro plan"
+    };
     frame(Tone::Neutral)
-        .child(head(
-            "link-2-off",
-            c.attention,
-            "Can't reach Agent Interface Core",
-        ))
+        .child(head("link-2-off", c.attention, title))
         .child(line(match kept {
-            Some(kept) => {
-                format!("The plan couldn't be read, so nothing was started or changed. {kept}")
-            }
-            None => "The plan couldn't be read, so nothing was started or changed.".to_owned(),
+            Some(kept) => format!("{reason} {kept}"),
+            None => reason.to_owned(),
         }))
         .child(
             row().child(

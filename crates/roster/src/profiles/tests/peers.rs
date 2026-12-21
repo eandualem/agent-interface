@@ -1,5 +1,5 @@
 use super::*;
-use crate::profiles::peers::{Decision, Direction, Policy};
+use crate::profiles::peers::{Decision, Direction, Policy, ReviewError};
 
 #[test]
 fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
@@ -56,7 +56,7 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
     review.direction = Direction::Incoming;
     assert!(matches!(
         c.review_peer_message(&review, Decision::Revise("change"), "other-key"),
-        Err(AddError::Connection(Error::Invalid))
+        Err(ReviewError::Other(AddError::Connection(Error::Invalid)))
     ));
     c.disconnect_peer("gen", "disconnect-key").unwrap();
     c.withdraw_peer_request("req", "withdraw-key").unwrap();
@@ -134,7 +134,7 @@ fn parse<T: serde::de::DeserializeOwned>(text: &str) -> T {
 fn service_fixtures_parse_into_the_client_shapes() {
     use super::super::peers::{
         Answer, DeliveryState, History, Invitation, Message, Overview, Peer, Receipt, Renamed,
-        Reviews,
+        RequestEndReason, RequestEnded, Reviews,
     };
     let overview: Overview = parse(fixture!("peer-overview"));
     assert_eq!(overview.pending_reviews, 2);
@@ -193,13 +193,40 @@ fn service_fixtures_parse_into_the_client_shapes() {
     let actions: Value = parse(fixture!("peer-actions"));
     for key in [
         "requester_after_decline",
-        "requester_after_expiry",
         "requester_after_accept",
         "requester_sent",
         "recipient_after_withdraw",
     ] {
-        serde_json::from_value::<Invitation>(actions[key].clone()).unwrap();
+        let invitation: Invitation = serde_json::from_value(actions[key].clone()).unwrap();
+        assert!(invitation.ended.is_none());
     }
+    for (key, reason, code) in [
+        ("requester_after_expiry", RequestEndReason::Lapsed, None),
+        (
+            "requester_after_refusal",
+            RequestEndReason::Refused,
+            Some("payload_too_large"),
+        ),
+        ("requester_superseded", RequestEndReason::Superseded, None),
+    ] {
+        let inv: Invitation = serde_json::from_value(actions[key].clone()).unwrap();
+        let expected = RequestEnded {
+            reason,
+            code: code.map(str::to_owned),
+        };
+        assert_eq!(inv.ended, Some(expected));
+    }
+    // An unfamiliar `ended.reason` reads as `Unknown` for forward compatibility.
+    let mut unfamiliar = actions["requester_after_expiry"].clone();
+    unfamiliar["ended"] = json!({"reason": "future_reason"});
+    let parsed: Invitation = serde_json::from_value(unfamiliar).unwrap();
+    assert_eq!(
+        parsed.ended,
+        Some(RequestEnded {
+            reason: RequestEndReason::Unknown,
+            code: None,
+        })
+    );
     let withdrawn: Invitation = serde_json::from_value(actions["withdraw"].clone()).unwrap();
     assert_eq!(withdrawn.state, "withdrawn");
     assert!(withdrawn.answered_at.is_some() && withdrawn.delivery.is_none());

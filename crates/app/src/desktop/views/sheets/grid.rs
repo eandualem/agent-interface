@@ -4,6 +4,33 @@ use gpui::{ClipboardItem, MouseButton, MouseDownEvent, MouseMoveEvent, uniform_l
 /// The width of a column of cells.
 pub(super) const CELL: f32 = 160.;
 
+pub(super) fn is_heading_row(open: &Open, row: &Row) -> bool {
+    open.record
+        .tabs
+        .iter()
+        .find(|tab| tab.tab_id == open.grid.tab_id)
+        .is_some_and(|tab| tab.view.header_row_id.as_ref() == Some(&row.row_id))
+}
+
+pub(super) fn paging_label(open: &Open) -> String {
+    let rows = if open.grid.rows.is_empty() {
+        format!("0 rows of {}", open.grid.total_rows)
+    } else {
+        let first = open.query.row_offset + 1;
+        let last = open.query.row_offset + open.grid.rows.len();
+        format!("rows {first}–{last} of {}", open.grid.total_rows)
+    };
+    let columns = match (open.grid.columns.first(), open.grid.columns.last()) {
+        (Some(a), Some(b)) => format!("{}–{}", column_name(a.index), column_name(b.index)),
+        _ => String::new(),
+    };
+    if columns.is_empty() {
+        rows
+    } else {
+        format!("{rows} · {columns}")
+    }
+}
+
 impl Sheets {
     pub(super) fn workbook(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(open) = &self.open else {
@@ -208,8 +235,7 @@ impl Sheets {
         let selected_row = self
             .selection
             .is_some_and(|selection| selection.bounds().0.contains(&row));
-        // The first row holds the column names.
-        let heading = r.index == 1;
+        let heading = is_heading_row(open, r);
         let mut line = ui::text(
             div().h(px(t.size.sheet_row)).flex().text_color(c.text_2),
             &t.text.body,
@@ -382,12 +408,6 @@ impl Sheets {
                 })),
             );
         }
-        let first = open.grid.rows.first().map_or(0, |row| row.index);
-        let last = open.grid.rows.last().map_or(0, |row| row.index);
-        let columns = match (open.grid.columns.first(), open.grid.columns.last()) {
-            (Some(a), Some(b)) => format!("{}–{}", column_name(a.index), column_name(b.index)),
-            _ => String::new(),
-        };
         let paging = ui::toolbar_end()
             .debug_selector(|| "sheet-paging".into())
             .min_w_0()
@@ -416,10 +436,7 @@ impl Sheets {
                     &t.text.key,
                 )
                 .font_weight(gpui::FontWeight::NORMAL)
-                .child(format!(
-                    "rows {first}–{last} of {} · {columns}",
-                    open.grid.total_rows
-                )),
+                .child(paging_label(open)),
             )
             .when(row > 0, |el| {
                 el.child(

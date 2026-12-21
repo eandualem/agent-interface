@@ -24,7 +24,7 @@ mod peers;
 mod rules;
 pub(in crate::desktop) use live::peer_mark;
 pub(in crate::desktop) use peers::{Badge, Entry, badge, badge_color, entries, name_color};
-pub(in crate::desktop) use rules::{display_name, fingerprint, short_id};
+pub(in crate::desktop) use rules::{clock, display_name, fingerprint, short_id};
 pub(super) use rules::{known_as, size};
 
 pub(super) struct Pane {
@@ -331,12 +331,6 @@ impl Pane {
         self.pick(None, cx);
     }
 
-    /// Whether a press outside `menu` closed it a moment ago, which the same
-    /// press then reaches its button as a click.
-    fn just_dismissed(&mut self, menu: &Menu) -> bool {
-        ui::just_dismissed(&mut self.dismissed, menu.clone())
-    }
-
     /// The button that opened the menu now open.
     fn menu_button(&self) -> &gpui::FocusHandle {
         match self.menu {
@@ -353,7 +347,7 @@ impl Pane {
         if self.connecting() {
             self.live.form = None;
         }
-        if self.menu == menu || self.just_dismissed(&menu) {
+        if self.menu == menu || ui::just_dismissed(&mut self.dismissed, menu.clone()) {
             self.menu = Menu::None;
         } else {
             self.menu = menu;

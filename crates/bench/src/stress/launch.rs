@@ -153,11 +153,6 @@ fn changed(before: &BTreeMap<String, Value>, after: &BTreeMap<String, Value>) ->
         .collect()
 }
 
-/// Single-quotes `text` for a shell.
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 /// The bundle's property list.
 fn info_plist(bundle_id: &str) -> String {
     format!(
@@ -468,24 +463,24 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
          exec /usr/bin/env -i {} {} --data-dir {} > {} 2>&1\n",
         [super::status::STOP, "stop.json", ABANDONED]
             .iter()
-            .map(|name| quote(&root.join(name).to_string_lossy()))
+            .map(|name| crate::shell_quote(&root.join(name).to_string_lossy()))
             .collect::<Vec<_>>()
             .join(" "),
-        quote(&bench.to_string_lossy()),
-        quote(&root.to_string_lossy()),
-        quote(&pid_file.to_string_lossy()),
+        crate::shell_quote(&bench.to_string_lossy()),
+        crate::shell_quote(&root.to_string_lossy()),
+        crate::shell_quote(&pid_file.to_string_lossy()),
         variables
             .iter()
-            .map(|variable| quote(variable))
+            .map(|variable| crate::shell_quote(variable))
             .collect::<Vec<_>>()
             .join(" "),
-        quote(&app.to_string_lossy()),
-        quote(
+        crate::shell_quote(&app.to_string_lossy()),
+        crate::shell_quote(
             manifest["library"]
                 .as_str()
                 .ok_or("the manifest has no library")?
         ),
-        quote(&root.join("app.log").to_string_lossy()),
+        crate::shell_quote(&root.join("app.log").to_string_lossy()),
     );
     let launcher = contents.join("MacOS/launch");
     fs::write(&launcher, script).map_err(|error| error.to_string())?;

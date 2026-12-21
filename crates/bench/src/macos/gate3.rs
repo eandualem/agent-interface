@@ -552,11 +552,7 @@ fn verdict(settings: &Settings, results: &[Measured]) -> (String, Vec<String>) {
             "{missed} key(s) never showed within the time limit"
         ));
     }
-    reasons.push(
-        "An acceptance result needs three independent runs of a clean build on a quiet \
-         machine; this report alone does not make one."
-            .to_owned(),
-    );
+    reasons.push(report::ACCEPTANCE_DISCLAIMER.to_owned());
     (
         report::verdict(
             3,

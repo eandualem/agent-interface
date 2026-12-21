@@ -270,11 +270,12 @@ impl From<Detail> for Refusal {
 impl Refusal {
     /// Parses a refusal body, or `None` when it is not one.
     pub fn parse(bytes: &[u8]) -> Option<Refusal> {
-        #[derive(Deserialize)]
-        struct Body {
-            detail: Detail,
-        }
-        Some(serde_json::from_slice::<Body>(bytes).ok()?.detail.into())
+        Some(
+            serde_json::from_slice::<crate::DetailBody<Detail>>(bytes)
+                .ok()?
+                .detail
+                .into(),
+        )
     }
 
     /// The feature, when this refusal says the action needs Pro.

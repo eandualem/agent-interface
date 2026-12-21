@@ -1,9 +1,9 @@
 //! Captured skill/policy metadata and provider-owned immutable snapshot reads.
 
 use agent_interface_roster::{
-    library_snapshots::{Artifact, Error, Kind, Snapshot},
+    library_snapshots::{Artifact, Error, Kind, Policy, Snapshot},
     profiles::{Connection, Error as ProfileError},
-    views::{Skill, Source},
+    views::{Data, Skill, Source},
 };
 use std::sync::{
     Arc,
@@ -95,16 +95,59 @@ impl Open {
         }
     }
 
-    /// A policy whose default was restored: its text is Core's own, and
-    /// neither the snapshot read before then nor one still being read is
-    /// taken, so no discussion is tied to the edited text.
-    pub fn restored(&mut self) {
-        if let Metadata::Policy(source) = &mut self.metadata {
-            source.built_in = true;
+    /// A reopen uses the last catalog even while a refresh is pending or
+    /// unavailable. Update the captured row and its catalog counterpart together.
+    fn policy_revision(
+        &mut self,
+        data: &mut Option<Data>,
+        revision: Option<String>,
+        built_in: bool,
+        has_default: bool,
+    ) {
+        let Metadata::Policy(source) = &mut self.metadata else {
+            return;
+        };
+        source.built_in = built_in;
+        source.has_default = has_default;
+        source.latest_revision_id = revision;
+        if let Some(Data::Policies(library)) = data
+            && let Some(artifact) = &self.artifact
+            && let Some(row) = library
+                .categories
+                .iter_mut()
+                .flat_map(|category| &mut category.sources)
+                .chain(&mut library.unassigned)
+                .find(|row| row.artifact_id.as_deref() == Some(artifact.id()))
+        {
+            row.built_in = built_in;
+            row.has_default = has_default;
+            row.latest_revision_id
+                .clone_from(&source.latest_revision_id);
         }
+    }
+
+    /// Invalidate the previous discussion and outstanding reads after a write.
+    pub fn policy_changed(&mut self, policy: &Policy, data: &mut Option<Data>) {
+        self.policy_revision(
+            data,
+            Some(policy.latest_revision_id.clone()),
+            policy.built_in,
+            policy.has_default,
+        );
         self.snapshot = None;
         self.live.store(false, Ordering::Release);
         self.live = Arc::new(AtomicBool::new(true));
+    }
+
+    /// A read after a conflict or unconfirmed write found the current text.
+    pub fn reconciled(
+        &mut self,
+        row: agent_interface_roster::library_snapshots::Entry,
+        snapshot: Snapshot,
+        data: &mut Option<Data>,
+    ) {
+        self.policy_revision(data, row.latest_revision_id, row.built_in, row.has_default);
+        self.snapshot = Some(snapshot);
     }
 
     pub fn skill(&self) -> Option<&Skill> {
@@ -146,20 +189,24 @@ pub(super) fn missing_source(kind: Kind) -> &'static str {
 pub(super) fn read(
     kind: Kind,
     artifact: Option<Artifact>,
+    revision: Option<&str>,
     live: &AtomicBool,
 ) -> Result<Snapshot, &'static str> {
     let artifact = artifact.ok_or_else(|| missing_snapshot(kind))?;
-    artifact
-        .latest(&|| live.load(Ordering::Acquire))
-        .map_err(|error| match error {
-            Error::Connection(ProfileError::BindingRequired | ProfileError::BindingMismatch) => {
-                "The original profile binding was refused. Reconnect to that profile."
-            }
-            _ => match kind {
-                Kind::Policy => "The policy snapshot is unavailable from its original profile.",
-                Kind::Skill => "The skill snapshot is unavailable from its original profile.",
-            },
-        })
+    let wanted = || live.load(Ordering::Acquire);
+    match revision {
+        Some(id) => artifact.snapshot(id, &wanted),
+        None => artifact.latest(&wanted),
+    }
+    .map_err(|error| match error {
+        Error::Connection(ProfileError::BindingRequired | ProfileError::BindingMismatch) => {
+            "The original profile binding was refused. Reconnect to that profile."
+        }
+        _ => match kind {
+            Kind::Policy => "The policy snapshot is unavailable from its original profile.",
+            Kind::Skill => "The skill snapshot is unavailable from its original profile.",
+        },
+    })
 }
 
 pub(super) fn key(snapshot: &Snapshot) -> String {
@@ -261,7 +308,7 @@ mod tests {
             let open =
                 Open::capture_policy(&connection, source.clone(), library.members.clone().into());
             assert_eq!(
-                read(Kind::Policy, open.artifact.clone(), &open.ticket()).err(),
+                read(Kind::Policy, open.artifact.clone(), None, &open.ticket()).err(),
                 Some("This policy has no provider snapshot available.")
             );
         }
@@ -299,14 +346,14 @@ mod tests {
             record.artifact_id = id;
             let open = Open::capture_skill(&connection, Some(&record), &[]);
             assert_eq!(
-                read(Kind::Skill, open.artifact.clone(), &open.ticket()).err(),
+                read(Kind::Skill, open.artifact.clone(), None, &open.ticket()).err(),
                 Some("This skill has no provider snapshot available.")
             );
         }
         record.artifact_id = Some("artifact-1".into());
         let open = Open::capture_skill(&connection, Some(&record), &[]);
         assert_eq!(
-            read(Kind::Skill, open.artifact.clone(), &open.ticket()).err(),
+            read(Kind::Skill, open.artifact.clone(), None, &open.ticket()).err(),
             Some("The original profile binding was refused. Reconnect to that profile.")
         );
         server.join().unwrap();

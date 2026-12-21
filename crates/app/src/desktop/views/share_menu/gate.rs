@@ -7,7 +7,6 @@ use super::*;
 use crate::desktop::{name::NameField, pro};
 use agent_interface_roster::pro::Feature;
 use gpui::{AnyElement, Div};
-use std::rc::Rc;
 
 /// The Pro card beside the menu, and what it holds.
 #[derive(Default)]
@@ -140,8 +139,8 @@ impl ShareMenu {
         };
         let gate = self.share_gate(cx);
         let actions = pro::Actions {
-            not_now: Some(hook(cx, Self::not_now)),
-            resume: Some(hook(cx, Self::resume)),
+            not_now: Some(pro::hook(cx, Self::not_now)),
+            resume: Some(pro::hook(cx, Self::resume)),
             ..Default::default()
         };
         let card = pro::card(&gate, &code, &actions, window, cx)?;
@@ -219,17 +218,6 @@ fn popover(card: AnyElement) -> Div {
         .rounded(px(t.radius.popover))
         .shadow(ui::popover_shadow())
         .child(card)
-}
-
-/// A card button's answer, run on this menu.
-fn hook(
-    cx: &mut Context<ShareMenu>,
-    act: impl Fn(&mut ShareMenu, &mut Context<ShareMenu>) + 'static,
-) -> pro::Hook {
-    let menu = cx.entity().downgrade();
-    Rc::new(move |_, cx| {
-        let _ = menu.update(cx, |menu, cx| act(menu, cx));
-    })
 }
 
 #[cfg(test)]
