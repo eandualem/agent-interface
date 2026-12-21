@@ -5,6 +5,46 @@ workspace where the terminals are the focus, state is shown by shape before
 colour, and the chrome stays out of the way. This page explains how the look
 is built, where each part lives, and how to change it.
 
+## Principles
+
+Every view, new or changed, follows these. They come before any board or
+token: where a drawing and a principle disagree, the principle wins.
+
+1. **A view earns its place.** Each view answers a question someone opens it
+   to ask, and shows the information and data that answer it. If nothing in a
+   view would change what a person does next, the view, or that part of it,
+   goes.
+2. **The interface says little.** Nobody wants to read what a program put
+   together. Words the app composes itself (captions, summaries, sentences
+   built from counts, lists assembled from events) are cut to the minimum, and
+   what they said is shown the most direct visual way instead: a shape, a
+   position, a bar against a clock, a count beside an icon. A view never turns
+   a stream of events into rows to read.
+3. **What an agent wrote is content.** A response, a decision's explanation
+   and background, an option's reasoning, a plan's words, a document: an agent
+   wrote these for the person, so they are shown in full, wrapped and never
+   cut once opened, however long. Trim interface words, never the agent's
+   writing.
+4. **Every relevant action stays reachable.** A design that does not draw an
+   action or a piece of useful information has not removed it. When a view is
+   redrawn, everything a person could do or learn there before is still
+   there, in the place the new layout suggests (a row menu, a hover control,
+   an opened row).
+5. **No control without a purpose.** A button that does nothing useful where
+   it sits is removed, not disabled or explained. A conversation button
+   belongs only where there is a conversation to have about the thing shown:
+   Documents and Sheets.
+6. **One set of controls.** The same button kinds, menus, segments and rows
+   everywhere (see [Components](#components)), the primary action first and
+   the quiet ones after it. Red marks a problem or something that cannot be
+   undone; it never sits on an ordinary action.
+7. **A closed row says what is inside.** Anything that opens shows, while
+   closed, a hint of what it holds (a count beside an icon, a progress
+   track), so nobody opens a row to find nothing.
+8. **Not overwhelming.** One level at a time: the list first, detail on
+   request, in the same view. Ages are short (`4m`, `2h`, `3d`); exact times
+   are on hover.
+
 ## Where the design lives
 
 | What | File | Change it to… |
