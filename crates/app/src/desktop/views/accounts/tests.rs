@@ -5477,7 +5477,11 @@ fn tracked_restart_on_offline_remote_machine_still_polls_and_settles_unfinished(
         "usage-a2",
         View::of(ViewKind::Usage),
         |core| {
-            core.route("GET", "/api/profile/machines", FakeReply::ok(machines("online")));
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(machines("online")),
+            );
             core.route(
                 "GET",
                 &format!("/api/runtime-accounts?machine={local}"),
@@ -5524,7 +5528,8 @@ fn tracked_restart_on_offline_remote_machine_still_polls_and_settles_unfinished(
             next_account_id: "a".into(),
         },
     };
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(devbox.into(), restart, cx)));
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(devbox.into(), restart, cx)));
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
         pane.sending.is_none() && !pane.held_of(devbox).reading && !pane.restarts.is_empty()
@@ -5532,9 +5537,11 @@ fn tracked_restart_on_offline_remote_machine_still_polls_and_settles_unfinished(
     assert!(harness.read(|_, cx| accounts.read(cx).unfinished()));
 
     // Remote machine goes offline while Core's profile home records the restart failure.
-    harness
-        .core
-        .route("GET", "/api/profile/machines", FakeReply::ok(machines("offline")));
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(machines("offline")),
+    );
     harness.core.route(
         "GET",
         restarts_path,
@@ -5668,7 +5675,10 @@ fn restart_preflight_posts_to_renamed_agents_current_name(cx: &mut gpui::TestApp
 
     assert_eq!(posted_paths, vec!["/api/agents/editor-next/restart"]);
     assert_eq!(notice, None);
-    assert_eq!(tracked, Some((local.to_owned(), "editor-next".to_owned(), 7)));
+    assert_eq!(
+        tracked,
+        Some((local.to_owned(), "editor-next".to_owned(), 7))
+    );
 }
 
 #[gpui::test]
@@ -5704,7 +5714,11 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
         "usage-a2-race",
         View::of(ViewKind::Usage),
         |core| {
-            core.route("GET", "/api/profile/machines", FakeReply::ok(machines("online")));
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(machines("online")),
+            );
             core.route(
                 "GET",
                 &format!("/api/runtime-accounts?machine={local}"),
@@ -5715,7 +5729,11 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
                 &format!("/api/runtime-accounts?machine={devbox}"),
                 FakeReply::ok(on(devbox)),
             );
-            core.route("POST", "/api/agents/editor/restart", FakeReply::ok(json!({"id": 7})));
+            core.route(
+                "POST",
+                "/api/agents/editor/restart",
+                FakeReply::ok(json!({"id": 7})),
+            );
             core.route(
                 "GET",
                 restarts_path,
@@ -5758,7 +5776,11 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
     });
 
     // Remote machine goes offline, then an offline history poll for ID 7 stalls in flight.
-    harness.core.route("GET", "/api/profile/machines", FakeReply::ok(machines("offline")));
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(machines("offline")),
+    );
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
@@ -5773,8 +5795,12 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
         }],
         "next_cursor": null
     });
-    let held = harness.core.enqueue_held("GET", restarts_path, FakeReply::ok(&failed_id_7));
-    harness.core.route("GET", restarts_path, FakeReply::ok(&failed_id_7));
+    let held = harness
+        .core
+        .enqueue_held("GET", restarts_path, FakeReply::ok(&failed_id_7));
+    harness
+        .core
+        .route("GET", restarts_path, FakeReply::ok(&failed_id_7));
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.poll(cx)));
     held.wait_arrived();
     harness.wait_until(|_, cx| {
@@ -5786,7 +5812,11 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
     });
 
     // Machine reconnects while the offline poll is still held; online read settles ID 7 failed.
-    harness.core.route("GET", "/api/profile/machines", FakeReply::ok(machines("online")));
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(machines("online")),
+    );
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
@@ -5802,7 +5832,11 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
     });
 
     // User starts retry ID 8 for the same (registration_id, runtime) key.
-    harness.core.route("POST", "/api/agents/editor/restart", FakeReply::ok(json!({"id": 8})));
+    harness.core.route(
+        "POST",
+        "/api/agents/editor/restart",
+        FakeReply::ok(json!({"id": 8})),
+    );
     harness.core.route(
         "GET",
         restarts_path,
@@ -5818,9 +5852,8 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
             "next_cursor": null
         })),
     );
-    harness.update(|_, _, cx| {
-        accounts.update(cx, |pane, cx| pane.send(devbox.into(), restart, cx))
-    });
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(devbox.into(), restart, cx)));
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
         pane.sending.is_none()

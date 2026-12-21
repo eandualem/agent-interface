@@ -1460,7 +1460,12 @@ fn return_unplaced_drag(layout: &mut WindowLayout, drag: &super::pane_drag::Drag
         .model()
         .workspace()
         .and_then(|space| space.tabs.iter().find(|tab| tab.id == home))
-        .is_some_and(|tab| tab.tree.leaves().iter().any(|leaf| leaf.id == drag.source()));
+        .is_some_and(|tab| {
+            tab.tree
+                .leaves()
+                .iter()
+                .any(|leaf| leaf.id == drag.source())
+        });
     if !still_home {
         return false;
     }

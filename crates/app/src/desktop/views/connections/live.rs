@@ -314,9 +314,9 @@ impl Change {
                     Err(api::KeepError::Refused(reason)) => {
                         Err(api::ReviewError::Other(AddError::Refused(reason)))
                     }
-                    Err(api::KeepError::Busy) => Err(api::ReviewError::Other(AddError::Refused(
-                        KEEP_BUSY.into(),
-                    ))),
+                    Err(api::KeepError::Busy) => {
+                        Err(api::ReviewError::Other(AddError::Refused(KEEP_BUSY.into())))
+                    }
                     Err(api::KeepError::Connection(error)) => {
                         Err(api::ReviewError::Other(AddError::Connection(error)))
                     }
@@ -3665,7 +3665,8 @@ mod tests {
                 conn.update(cx, |p, cx| p.send_live(cx));
             });
             harness.drive_until_request(since_retry, "POST", &review_path);
-            harness.wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.sending);
+            harness
+                .wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.sending);
 
             let revise_key = DraftKey::ConnectionRevise {
                 generation: pending_msg.connection.generation.clone(),

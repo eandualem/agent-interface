@@ -1066,7 +1066,9 @@ impl Render for Browser {
             chooser.update(cx, |chooser, cx| {
                 chooser.set_purpose(purpose, cx);
                 chooser.set_visible(
-                    !self.window_hidden && !no_panes && expanded.is_none_or(|focused| focused == id),
+                    !self.window_hidden
+                        && !no_panes
+                        && expanded.is_none_or(|focused| focused == id),
                     cx,
                 );
                 chooser.set_browsers(browsers.clone(), cx);

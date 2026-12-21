@@ -2082,31 +2082,42 @@ mod view_tests {
                 c.send(cx);
             })
             .unwrap();
-        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, cx| {
-            !c.sending_images(cx) && matches!(c.messages[0].delivery, Delivery::NotSent(_))
-        });
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| !c.sending_images(cx) && matches!(c.messages[0].delivery, Delivery::NotSent(_)),
+        );
 
         for expected in ["Another upload is in progress.", "Attachment expired."] {
             harness
                 .window
                 .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
                 .unwrap();
-            wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, cx| {
-                !c.sending_images(cx)
-                    && matches!(
-                        c.messages[0].delivery,
-                        Delivery::NotSent(ref why) if why.contains(expected)
-                    )
-            });
+            wait_until(
+                &mut harness.visual,
+                harness.window,
+                TEST_TIMEOUT,
+                |c, cx| {
+                    !c.sending_images(cx)
+                        && matches!(
+                            c.messages[0].delivery,
+                            Delivery::NotSent(ref why) if why.contains(expected)
+                        )
+                },
+            );
         }
 
         harness
             .window
             .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
             .unwrap();
-        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, cx| {
-            !c.sending_images(cx) && matches!(c.messages[0].delivery, Delivery::Stored)
-        });
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| !c.sending_images(cx) && matches!(c.messages[0].delivery, Delivery::Stored),
+        );
 
         let recorded = harness.core.requests();
         let upload_ids: Vec<String> = recorded

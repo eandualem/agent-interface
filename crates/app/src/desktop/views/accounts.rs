@@ -83,7 +83,9 @@ enum Change {
     },
     /// Restart the agent now, so it starts on its next account; Core
     /// restarts it only while its binding is still the one shown.
-    Restart { selection: Selection },
+    Restart {
+        selection: Selection,
+    },
     /// Give the account a new name.
     Rename {
         account: String,

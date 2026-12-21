@@ -1546,7 +1546,10 @@ mod tests {
         };
         let groups = skill_rows(&loadout, "worker", "claude");
         let store_rows = &groups[0].1;
-        assert_eq!(store_rows[0].why, Why::Store(Some(Reason::Tag("web".into()))));
+        assert_eq!(
+            store_rows[0].why,
+            Why::Store(Some(Reason::Tag("web".into())))
+        );
         assert_eq!(store_rows[1].why, Why::Store(Some(Reason::All)));
         assert_eq!(store_rows[2].why, Why::Store(Some(Reason::Direct)));
     }

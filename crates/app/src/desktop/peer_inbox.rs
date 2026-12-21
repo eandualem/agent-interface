@@ -609,7 +609,10 @@ mod tests {
             if inbox.read_with(cx, |inbox, _| inbox.error.is_some()) {
                 break;
             }
-            assert!(Instant::now() < deadline, "timed out waiting for inbox error");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for inbox error"
+            );
             std::thread::yield_now();
         }
         let error = inbox.read_with(cx, |inbox, _| inbox.error.clone());
