@@ -3297,9 +3297,13 @@ named by its page and then the browser, with one row by the browser's name
 while its pages are unknown or it has none. Its DevTools endpoint is read
 from that route at each open and never kept across holds: a reply is used
 only when it is that browser, on this machine, in the hold asked for
-(`holder.since`), pages are kept per hold, and a view of a hold that is no
+(`holder.since`), which a row or chooser entry carries from when it was
+drawn; pages are kept per hold, and a view of a hold that is no
 longer listed stops its stream and says the agent no longer holds the
-browser. Pages are read only for the browsers whose rows the
+browser, in a hidden window too. A list with an entry that cannot be read
+ends no hold and is read again. A hold Access watched before the list here
+showed it is read for at once, and only a list read after that can end it.
+Pages are read only for the browsers whose rows the
 panel lists: at once for one not read yet, then every two seconds, each
 browser on its own and one read at a time for it, keeping the last list when
 a read fails and dropping browsers no longer listed, with any read of them
@@ -3310,7 +3314,8 @@ Every pane showing an agent's clean browser shows the same page: a page
 chosen from a row stays chosen when the chooser shows the browser in another
 pane, while Core still lists it. Otherwise a view opened from the chooser
 names the target Core gives as a hint, else the first page, as before. Of
-several clicks while Core is asked, only the latest opens. Pages are read
+several clicks while Core is asked, only the latest for the same place, an
+empty pane or the sidebar, opens, whichever browser each was for. Pages are read
 again for a browser listed anew, and a failed read waits for the next turn.
 When a read roster says the browser is no longer
 open, the view stops watching and says so, and its pane keeps saying so

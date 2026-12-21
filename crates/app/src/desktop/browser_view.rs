@@ -1673,6 +1673,10 @@ pub(super) struct Watched {
     /// The hold watched of a signed-in browser an agent holds: the
     /// browser's ID and since when. Its endpoint is that hold's alone.
     pub hold: Option<(String, String)>,
+    /// The read of the held browsers after which their list says whether
+    /// this hold is still there: one begun before the hold was seen, in
+    /// Access, may not list it yet.
+    pub listed_after: u64,
 }
 
 /// An agent's clean browser, as the service last read it.
@@ -1759,6 +1763,13 @@ impl Listed {
             Self::Held(id, since) => held_pages_key(profile, id, since),
         }
     }
+}
+
+/// What counts the asks to show a browser in the empty pane `pane`, as its
+/// chooser asks, else where a browser is shown by itself: no agent or
+/// browser is named so.
+fn asker(pane: Option<&str>) -> String {
+    format!("\0{}", pane.unwrap_or_default())
 }
 
 /// What a page's row says: its title, else its address's host, else its
@@ -2020,13 +2031,16 @@ impl super::Browser {
                 let read = cx
                     .background_executor()
                     .spawn(async move {
+                        let machine = &connection.identity().installation_id;
                         match listed {
                             Listed::Clean(agent) => connection
                                 .agent_browser(&agent)
                                 .map(|read| read.pages.filter(|_| read.open)),
-                            // Another hold's pages are not this one's.
+                            // Another hold's pages are not this one's, nor
+                            // are those of a browser of another machine.
                             Listed::Held(id, since) => connection.browser(&id).map(|read| {
                                 let held = read.browser.id == id
+                                    && &read.browser.machine == machine
                                     && read.holder.is_some_and(|holder| holder.since == since);
                                 read.pages.filter(|_| held)
                             }),
@@ -2219,10 +2233,11 @@ impl super::Browser {
     /// `page` when a row chose one, and only that page; else the page the
     /// service says its holder is on. Nothing is shown once the workspace or
     /// the library changed, or the agent let it go, while the service was
-    /// asked.
+    /// asked, nor of another hold than the one chosen, held since `since`.
     pub(super) fn open_held_browser(
         &mut self,
         id: &str,
+        since: &str,
         pane: Option<&str>,
         page: Option<&str>,
         window: &mut Window,
@@ -2246,14 +2261,14 @@ impl super::Browser {
         else {
             return;
         };
-        let Some(since) = self
+        if !self
             .held_browsers(cx)
             .iter()
-            .find(|held| held.id == id)
-            .map(|held| held.since.clone())
-        else {
+            .any(|held| held.id == id && held.since == since)
+        {
             return;
-        };
+        }
+        let since = since.to_owned();
         let connection = connection.clone();
         let identity = connection.identity();
         let (profile, machine) = (
@@ -2267,14 +2282,15 @@ impl super::Browser {
         );
         let key = named_key(&profile, &id);
         let generation = self.library_generation;
-        // A chooser's pane, or the sidebar, asks on its own: only its latest
-        // ask is answered.
-        let asker = format!("{key}\0{}", pane.as_deref().unwrap_or_default());
-        let ask = {
-            let ask = self.clean_asks.entry(asker.clone()).or_default();
+        // A chooser's pane, or the sidebar, asks on its own, for any
+        // browser: only its latest ask is answered. The browser's own count
+        // says which ask of any is the latest.
+        let asker = asker(pane.as_deref());
+        let [ask, latest] = [asker.clone(), key.clone()].map(|key| {
+            let ask = self.clean_asks.entry(key).or_default();
             *ask += 1;
             *ask
-        };
+        });
         cx.spawn_in(window, async move |this, cx| {
             let asked = id.clone();
             let read = cx
@@ -2321,6 +2337,22 @@ impl super::Browser {
                     tracing::warn!(event = "held_browser_without_endpoint");
                     return;
                 };
+                // A chooser's answer read before a later ask changes no
+                // choice: it shows the browser as it is now watched.
+                let later = page.is_none() && browser.clean_asks.get(&key) != Some(&latest);
+                if later
+                    && let Some(watched) = browser.watched_browsers.get(&key).filter(|watched| {
+                        !watched.ended
+                            && watched
+                                .hold
+                                .as_ref()
+                                .is_some_and(|(_, held)| held == &since)
+                    })
+                {
+                    let watched = watched.clone();
+                    browser.watch(key, watched, pane.as_deref(), window, cx);
+                    return;
+                }
                 // Shown without a page, as a chooser shows it, it keeps the
                 // page another pane chose while that page is still open.
                 let chosen = page
@@ -2334,6 +2366,7 @@ impl super::Browser {
                     clean: None,
                     ended: false,
                     hold: Some((id, since)),
+                    listed_after: 0,
                 };
                 browser.watch(key, watched, pane.as_deref(), window, cx);
             });
@@ -2351,6 +2384,26 @@ impl super::Browser {
         cx: &mut Context<Self>,
     ) {
         let key = named_key(profile, &watch.id);
+        // A hold the held browsers read here do not list yet is read for
+        // again: only that read says whether it is still there.
+        let listed_after = self
+            .held_requests()
+            .filter(|(of, _)| of == profile)
+            .zip(watch.since.as_ref())
+            .map_or(0, |((_, requests), since)| {
+                requests.update(cx, |requests, cx| {
+                    let listed = requests
+                        .held
+                        .iter()
+                        .any(|held| held.id == watch.id && &held.since == since);
+                    if listed {
+                        return 0;
+                    }
+                    let asked = requests.asked;
+                    requests.refresh(cx);
+                    asked
+                })
+            });
         // It keeps the page a row chose while that page is still open, else
         // shows the page its holder is on.
         let chosen = self.kept_page(&key, &watch.endpoint, watch.pages.as_deref(), cx);
@@ -2363,6 +2416,7 @@ impl super::Browser {
             clean: None,
             ended: false,
             hold: watch.since.clone().map(|since| (watch.id.clone(), since)),
+            listed_after,
         };
         self.watch(key, watched, None, window, cx);
     }
@@ -2534,9 +2588,9 @@ impl super::Browser {
             page.map(str::to_owned),
         );
         let generation = self.library_generation;
-        // A chooser's pane, or the sidebar, asks on its own; the agent's own
-        // count says which ask of any is the latest.
-        let asker = format!("{agent}\0{}", pane.as_deref().unwrap_or_default());
+        // A chooser's pane, or the sidebar, asks on its own, for any
+        // browser; the agent's own count says which ask of any is the latest.
+        let asker = asker(pane.as_deref());
         let [ask, latest] = [asker.clone(), agent.clone()].map(|key| {
             let ask = self.clean_asks.entry(key).or_default();
             *ask += 1;
@@ -2606,6 +2660,7 @@ impl super::Browser {
                     }),
                     ended: false,
                     hold: None,
+                    listed_after: 0,
                 };
                 browser.watch(key, watched, pane.as_deref(), window, cx);
             });
@@ -2651,23 +2706,23 @@ impl super::Browser {
         }
     }
 
+    /// The active workspace's profile and what reads its held browsers.
+    fn held_requests(&self) -> Option<(String, gpui::Entity<super::site_requests::SiteRequests>)> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        let (_, requests, _) = self.site_requests.get(&space.id)?;
+        let profile = self.active_agents()?.profile_id()?;
+        Some((profile.to_owned(), requests.clone()))
+    }
+
     /// End the signed-in browsers watched in a hold that the active
     /// workspace's profile, its held browsers read, no longer lists: the
     /// agent let it go, or it was taken back, and the endpoint watched was
     /// that hold's alone. Showing it anew reads the hold there is then.
-    fn end_let_go_browsers(&mut self, cx: &mut Context<Self>) {
-        let Some((profile, requests)) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-            .and_then(|space| self.site_requests.get(&space.id))
-            .and_then(|(_, requests, _)| {
-                let profile = self.active_agents()?.profile_id()?;
-                Some((profile.to_owned(), requests.read(cx)))
-            })
-        else {
+    pub(super) fn end_let_go_browsers(&mut self, cx: &mut Context<Self>) {
+        let Some((profile, requests)) = self.held_requests() else {
             return;
         };
+        let requests = requests.read(cx);
         if !requests.held_read {
             return;
         }
@@ -2676,6 +2731,7 @@ impl super::Browser {
             .iter()
             .filter(|(key, watched)| {
                 !watched.ended
+                    && requests.held_as_of > watched.listed_after
                     && watched.hold.as_ref().is_some_and(|(id, since)| {
                         **key == named_key(&profile, id)
                             && !requests

@@ -1657,10 +1657,10 @@ impl Browser {
             }
             // Routed by the shown workspace's roster, so
             // only while the pane's workspace is shown.
-            new_pane::NewPaneEvent::Browser(_) | new_pane::NewPaneEvent::HeldBrowser(_)
+            new_pane::NewPaneEvent::Browser(_) | new_pane::NewPaneEvent::HeldBrowser(..)
                 if !placed => {}
-            new_pane::NewPaneEvent::HeldBrowser(id) => {
-                browser.open_held_browser(id, Some(&pane), None, window, cx)
+            new_pane::NewPaneEvent::HeldBrowser(id, since) => {
+                browser.open_held_browser(id, since, Some(&pane), None, window, cx)
             }
             new_pane::NewPaneEvent::Browser(agent) => {
                 match browser.browser_route(agent) {

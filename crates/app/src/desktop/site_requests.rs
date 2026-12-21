@@ -92,6 +92,10 @@ pub(super) struct SiteRequests {
     pub held: Vec<Held>,
     /// Whether `held` was ever read.
     pub held_read: bool,
+    /// Reads begun so far, and the one of them `held` is from: a read begun
+    /// after a hold was seen elsewhere says whether that hold is still there.
+    pub asked: u64,
+    pub held_as_of: u64,
     /// The requests with an answer on its way.
     sending: HashSet<String>,
     /// The names of other machines asking, by ID.
@@ -176,6 +180,8 @@ impl SiteRequests {
             current: None,
             held: Vec::new(),
             held_read: false,
+            asked: 0,
+            held_as_of: 0,
             sending: HashSet::new(),
             machines: HashMap::new(),
             answered: 0,
@@ -197,7 +203,8 @@ impl SiteRequests {
         }
         self.reading = true;
         self._read_again = None;
-        let (c, answered) = (self.service.clone(), self.answered);
+        self.asked += 1;
+        let (c, answered, asked) = (self.service.clone(), self.answered, self.asked);
         let read = cx.background_executor().spawn(async move { read(&c) });
         cx.spawn(async move |this, cx| {
             let result = read.await;
@@ -205,7 +212,7 @@ impl SiteRequests {
                 requests.reading = false;
                 // Begun before an answer, it may show the request unanswered.
                 if requests.answered == answered {
-                    requests.read(result, cx);
+                    requests.read(result, asked, cx);
                 } else {
                     requests.dirty = true;
                 }
@@ -217,7 +224,7 @@ impl SiteRequests {
         .detach();
     }
 
-    fn read(&mut self, result: Read, cx: &mut Context<Self>) {
+    fn read(&mut self, result: Read, asked: u64, cx: &mut Context<Self>) {
         let current = matches!(
             result,
             Ok((_, _, true, _, _)) | Err(Error::Unsupported | Error::Refused(403 | 404))
@@ -255,6 +262,7 @@ impl SiteRequests {
         // again shortly: no event follows a hold that already changed.
         match held {
             Some(held) => {
+                self.held_as_of = asked;
                 if !std::mem::replace(&mut self.held_read, true) || held != self.held {
                     self.held = held;
                     cx.notify();
@@ -419,6 +427,11 @@ fn held(c: &Connection) -> Option<Vec<Held>> {
         Err(Error::Unsupported | Error::Refused(403 | 404)) => return Some(Vec::new()),
         Err(_) => return None,
     };
+    // An entry that could not be read may be a hold: without it the list
+    // does not say that one ended.
+    if browsers.incomplete {
+        return None;
+    }
     let mut held: Vec<Held> = browsers
         .items
         .into_iter()
@@ -732,6 +745,25 @@ mod tests {
         entity.read_with(cx, |requests, _| {
             assert_eq!(requests.sign_ins[SIGNING].id, SIGN_IN);
         });
+
+        // A list with an entry that cannot be read does not say a hold
+        // ended: what was held stays.
+        let browsers = |items: Value| {
+            core.route_prefix(
+                "GET",
+                "/api/browsers?machine=",
+                FakeReply::ok(json!({ "items": items })),
+            );
+        };
+        browsers(json!([{ "id": 7 }, studio["browser"]]));
+        let asked = entity.read_with(cx, |requests, _| requests.asked);
+        entity.update(cx, |requests, cx| requests.refresh(cx));
+        wait(cx, &entity, |r| !r.reading && r.asked > asked);
+        entity.read_with(cx, |requests, _| {
+            assert_eq!(requests.held.len(), 1);
+            assert!(requests.held_as_of <= asked);
+        });
+        browsers(json!([held["browser"], studio["browser"]]));
 
         // Done from here gives the site to the agent that asked alone; a
         // refused one keeps its card with Core's reason.

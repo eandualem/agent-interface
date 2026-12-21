@@ -743,7 +743,12 @@ impl Browser {
                 )
                 .children(symbol)
                 .children(label);
-                let (agent_name, page, named) = (agent.clone(), page.clone(), named.clone());
+                // A signed-in browser is opened in the hold listed here.
+                let named = named.as_ref().map(|id| {
+                    let held = self.held_browsers(cx).iter().find(|held| &held.id == id);
+                    (id.clone(), held.map(|held| held.since.clone()))
+                });
+                let (agent_name, page) = (agent.clone(), page.clone());
                 match self.selected_navigation_origin() {
                     Some(origin) => row_el
                         .on_click(cx.listener(move |browser, _, window, cx| {
@@ -751,14 +756,18 @@ impl Browser {
                             if !browser.selected_origin_is_current(Some(&origin)) {
                                 return;
                             }
-                            if let Some(id) = &named {
-                                return browser.open_held_browser(
-                                    id,
-                                    None,
-                                    page.as_deref(),
-                                    window,
-                                    cx,
-                                );
+                            if let Some((id, since)) = &named {
+                                if let Some(since) = since {
+                                    browser.open_held_browser(
+                                        id,
+                                        since,
+                                        None,
+                                        page.as_deref(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                return;
                             }
                             match browser.browser_route(&agent_name) {
                                 Some(super::super::browser_view::BrowserRoute::Clean) => browser

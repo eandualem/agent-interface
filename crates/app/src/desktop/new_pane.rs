@@ -52,7 +52,7 @@ pub(super) enum NewPaneEvent {
     Browser(String),
     /// The Browser view of the signed-in browser with this ID, which an
     /// agent holds.
-    HeldBrowser(String),
+    HeldBrowser(String, String),
     /// This swarm's members together, as a tab.
     Swarm {
         initiator: String,
@@ -1025,9 +1025,15 @@ impl NewPane {
                         None => cx.emit(NewPaneEvent::Attach(name)),
                     }
                 }
+                // The hold listed, which may be another's by the time the
+                // pane is ready for it.
                 agent_groups::Row::Browser {
                     named: Some(id), ..
-                } => cx.emit(NewPaneEvent::HeldBrowser(id)),
+                } => {
+                    if let Some(held) = self.held.iter().find(|held| held.id == id) {
+                        cx.emit(NewPaneEvent::HeldBrowser(id, held.since.clone()));
+                    }
+                }
                 agent_groups::Row::Browser { agent, .. } => cx.emit(NewPaneEvent::Browser(agent)),
                 agent_groups::Row::Swarm {
                     initiator,

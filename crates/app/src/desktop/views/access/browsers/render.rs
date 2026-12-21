@@ -313,14 +313,16 @@ impl Pane {
                     .is_some_and(watchable);
                 // The detail shown says so by itself while it is of this
                 // hold as last read; Watch stays to ask again.
-                let known = self.browsing.detail_fresh
-                    && !endpoint
+                let read = self.browsing.detail_fresh
                     && detail
                         .and_then(|d| d.holder.as_ref())
                         .is_some_and(|read| read.since == holder.since);
+                let known = read && !endpoint;
                 let unwatched = match &holder.agent {
                     Some(_) if !here => Some(WATCHED_ELSEWHERE),
                     Some(_) if known => Some(NOTHING_TO_WATCH),
+                    // An earlier press found none; it has one by now.
+                    Some(_) if read => None,
                     Some(_) => self
                         .browsing
                         .unwatched
