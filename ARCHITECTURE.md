@@ -2929,13 +2929,15 @@ last read and says so; a failed read of the plan in focus, or of a finished
 direction's work, keeps what was read and says so too. Finished directions
 read with their work are kept by node, and older pages while the first page
 still ends where they began: a direction finished since moves the pages, which
-are then read again. The roster's agents name those without a plan, and say
-how each agent is. `plan_words::group` puts each plan in a group from that and
-the plan: needs you, stopped, working, waiting, state not known, or nothing
-under way. A registered agent is called working or stopped only on a fresh
-state, so an unavailable roster never reads as stopped agents. Its state counts
+are then read again. The roster says how each agent is. `plan_words::group`
+puts each plan in a group from that and the plan: needs you, working, waiting,
+idle, stopped, or state not known. A registered agent is called working, idle
+or stopped only on a fresh state, so an unavailable roster never reads as
+stopped agents. A row's second line is the step its work is on
+(`current_step`, which the fleet serves only while a step is active) or what
+it waits on. Its state counts
 for a plan only while its registration is the plan's author: an agent no longer
-registered is listed as stopped when it left work, also when another agent has
+registered is listed as stopped, also when another agent has
 taken its name.
 `plan_tree` draws the groups and opens one agent in its place. An opened agent
 is a list of lines (`Line`); each has at most one action (`Act`), which a click

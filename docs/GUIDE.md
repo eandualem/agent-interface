@@ -2399,27 +2399,31 @@ that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
 reads them every 20 seconds while it is shown.
 
-Agents are grouped by what they need:
+Agents are grouped by how they are, each group on its own card:
 
 - **Needs you**: the agent waits on a decision from you, or for you in its
   terminal. **Decide** opens the decision.
-- **Stopped**: it is not working, has work left, and nothing holds that work.
-  The row says for how long, and **Resume** starts an offline agent again in
-  its last session.
 - **Working**: it is working now.
-- **Waiting**: it waits on other work, or on its own runs. Choose **waits
-  on** to go to that work.
-- **State not known**: it has work left, and the app cannot say how it is.
-- **Nothing under way**: agents with no work left or planned, by name.
+- **Waiting**: it waits on other work, or on its own runs. Choose the
+  **Waits on** line to go to that work.
+- **Idle**: it is running and not working.
+- **Stopped**: it is not running, or is no longer registered. The row says
+  for how long, and **Resume** starts an offline agent again in its last
+  session.
+- **State not known**: the app cannot say how it is.
 
-Each row shows the agent's name, the work it is on, and a track of its
-current direction. Finished work is left of the line they all share, what is
-on now sits on it, and what comes next is on the right. A track shows the
-last nine finished; its line runs on where there are more. Rest the pointer
-on a mark for its title, or click it to open the agent there.
+Each row shows the agent's name and the work it is on. Under the work is the
+step it is on (**Now**) or what it waits on, in the agent's own words; long
+text wraps instead of being cut. At the end is a track of its current
+direction. Finished work is left of the line they all share, what is on now
+sits on it, and what comes next is on the right. A track shows the last nine
+finished; its line runs on where there are more. Rest the pointer on a mark
+for its title, or click it to open the agent there.
 
-Choose a row to open the agent in its place, and again to close it. It shows
-its current direction: finished work folded into one line, then the rest, with
+Choose a row to open the agent in its place, and again to close it. First is
+**Where this is going, and why**, the agent's explanation of the whole plan.
+Then its current direction, with how much of it is done: finished work folded
+into one line, then the rest, each with how many of its steps are done, and
 the steps of the item it is on. Choose another item to see its steps. Choose
 the direction's title, the open item or a step with an arrow beside it to
 read what the agent wrote: what it is for, why it is needed, what waits on it,
@@ -2430,8 +2434,7 @@ its page on GitHub, and a link no longer found says so.
 
 Below the work, **more directions** lists the agent's other open directions
 and **finished directions** those it closed; choose one to see its work.
-**Older** reads further back. **Where this is going, and why** is the agent's
-explanation of the whole plan. A link to work under an older finished
+**Older** reads further back. A link to work under an older finished
 direction reads back through up to 20 more pages of finished directions until
 it finds it, and says so if it is no longer in the plan, was not found in
 those pages while older ones remain, or could not be read.

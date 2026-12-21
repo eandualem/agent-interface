@@ -396,7 +396,7 @@ keep_owners = 200.0         # the most the agents a kept sheet can go to take be
 plan_dot = 14.0             # the mark beside a direction, work item or step
 plan_peek = 372.0           # the card of what an agent is on, beside its name
 plan_segment = 13.0         # one part of a plan's progress line
-plan_row = 36.0             # an agent's line in Plans
+plan_row = 52.0             # the least an agent's row in Plans is tall
 plan_name = 188.0           # the agent's name on that line
 plan_track = 200.0          # its work along the line, around Now
 

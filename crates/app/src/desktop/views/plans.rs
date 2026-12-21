@@ -89,9 +89,6 @@ struct Read {
     detail: Option<Node>,
     /// Why a part of the read beyond the fleet failed.
     partial: Option<Error>,
-    /// The agents Agent Interface Core runs, by name; empty when they could not
-    /// be read.
-    agents: Vec<String>,
 }
 
 impl Source {
@@ -108,7 +105,7 @@ impl Source {
     /// holds one without. A refused binding refuses the whole read; another
     /// failure beyond the fleet is said over what was read.
     fn read(&self, focus: Option<(&str, Option<&str>)>) -> Result<Read, Error> {
-        let (fleet_res, plan_res, detail_res, members_res) = std::thread::scope(|scope| {
+        let (fleet_res, plan_res, detail_res) = std::thread::scope(|scope| {
             let plan_handle = focus.map(|(author, _)| {
                 let conn = &self.0;
                 scope.spawn(move || content::agent_plan(conn, author, None))
@@ -118,10 +115,6 @@ impl Source {
                 let conn = &self.0;
                 Some(scope.spawn(move || content::plan_node(conn, author, direction)))
             });
-            let members_handle = {
-                let conn = &self.0;
-                scope.spawn(move || content::members(conn))
-            };
             let fleet_res = content::agent_plans(&self.0);
             let plan_res = plan_handle.map(|h| {
                 h.join().unwrap_or(Err(content::Error::Content(
@@ -133,10 +126,7 @@ impl Source {
                     agent_interface_roster::views::UNAVAILABLE,
                 )))
             });
-            let members_res = members_handle.join().unwrap_or(Err(content::Error::Content(
-                agent_interface_roster::views::UNAVAILABLE,
-            )));
-            (fleet_res, plan_res, detail_res, members_res)
+            (fleet_res, plan_res, detail_res)
         });
         // Inspect every joined result for a binding refusal before returning
         // any ordinary failure so parallel reads never mask a refused binding.
@@ -149,7 +139,6 @@ impl Source {
                 .as_ref()
                 .and_then(|res| res.as_ref().err())
                 .is_some_and(Error::refused)
-            || members_res.as_ref().err().is_some_and(Error::refused)
         {
             return Err(Error::Refused);
         }
@@ -178,12 +167,6 @@ impl Source {
                 Err(error) => fail(error)?,
             }
         }
-        // Only to name the agents without a plan: another failure names none.
-        let agents = match members_res {
-            Ok(members) => members.into_keys().collect(),
-            Err(error) if Error::refused(&error) => return Err(Error::Refused),
-            Err(_) => Vec::new(),
-        };
         Ok(Read {
             origin: self.0.identity().clone(),
             author: focus.map(|(author, _)| author.to_owned()),
@@ -193,7 +176,6 @@ impl Source {
             plan_failed,
             detail,
             partial,
-            agents,
         })
     }
 }
@@ -239,8 +221,6 @@ struct Frame {
     fleet: Arc<Fleet>,
     /// The plan in focus, read whole.
     plan: Option<Arc<Plan>>,
-    /// The agents Agent Interface Core runs, by name.
-    agents: Arc<Vec<String>>,
     /// What is in focus; none for the fleet.
     focus: Option<Focus>,
     /// What the person unfolded.
@@ -439,21 +419,6 @@ impl Frame {
         self.details = Some(Arc::new((author.to_owned(), details)));
     }
 
-    /// The agents Agent Interface Core runs that have published no plan.
-    fn without_plan(&self) -> Vec<&str> {
-        self.agents
-            .iter()
-            .map(String::as_str)
-            .filter(|agent| {
-                !self
-                    .fleet
-                    .plans
-                    .iter()
-                    .any(|plan| plan.agent_name.as_deref() == Some(*agent))
-            })
-            .collect()
-    }
-
     /// Apply a read; whether it changed what is drawn.
     fn apply(&mut self, read: Read) -> bool {
         let author = self.focus.as_ref().map(|focus| focus.author.clone());
@@ -480,13 +445,11 @@ impl Frame {
         let changed = !self.read
             || *self.fleet != read.fleet
             || self.plan.as_deref() != plan.as_ref()
-            || *self.agents != read.agents
             || self.error != read.partial;
         self.read = true;
         self.error = read.partial;
         self.fleet = Arc::new(read.fleet);
         self.plan = plan.map(Arc::new);
-        self.agents = Arc::new(read.agents);
         self.keep_focus();
         changed
     }
@@ -1252,14 +1215,11 @@ pub(super) fn body(
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(frame.sight.handle())
-            .px(px(t.space.s10))
-            .pb(px(t.space.s16))
+            .px(px(t.space.s20))
+            .pb(px(t.space.s20))
             .flex()
             .flex_col()
             .child(plan_tree::fleet(&tree, cx))
-            .children(
-                plan_tree::without_plan(&frame.without_plan()).map(|line| line.pt(px(t.space.s12))),
-            )
             .into_any_element(),
     };
     // A notice above the plans, in the views' column as they are.
@@ -1305,7 +1265,7 @@ pub(super) fn body(
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
     reports::quick_frame(
         pane,
-        &plan_tree::verdict(&tree),
+        "",
         div().flex_shrink_0().child(plan_tree::refresh(cx)),
         content,
         cx,
@@ -1560,22 +1520,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn opening_plans_section_loads_fleet_listing_agents_without_plans(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let h = PlansHarness::open(cx, "plans-fleet", |_| {});
-
-        h.window
-            .read_with(&h.visual, |pane, cx| {
-                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
-                assert_eq!(plans.frame.without_plan(), vec!["reviewer"]);
-            })
-            .unwrap();
-
-        h.finish();
-    }
-
-    #[gpui::test]
     fn focusing_a_finished_direction_fetches_node_detail_with_work(cx: &mut gpui::TestAppContext) {
         let mut h = PlansHarness::open(cx, "plans-closed-node", |_| {});
         h.focus_builder_plan();
@@ -1714,9 +1658,9 @@ mod tests {
                 .unwrap()
         };
 
-        // From the opened agent, down through its direction and the work it
-        // is on, into that work's steps.
-        for on in [DIRECTION_RELEASE, WORK_INSTALLER, STEP_BUILD] {
+        // From the opened agent, down past the plan's own explanation,
+        // through its direction and the work it is on, into that work's steps.
+        for on in ["\0why", DIRECTION_RELEASE, WORK_INSTALLER, STEP_BUILD] {
             press(&mut h, "down");
             assert_eq!(read(&h).0.as_deref(), Some(on));
         }
@@ -1785,30 +1729,6 @@ mod tests {
                 assert!(plans.frame.read);
                 assert_eq!(plans.frame.fleet.plans.len(), 2);
                 assert_eq!(plans.frame.error, Some(Error::Unavailable));
-            })
-            .unwrap();
-
-        h.finish();
-    }
-
-    #[gpui::test]
-    fn binding_refusal_on_agents_refuses_whole_plan_read_even_when_fleet_succeeds(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let h = PlansHarness::open(cx, "plans-refused", |core| {
-            core.route(
-                "GET",
-                "/api/agents",
-                FakeReply::refused(409, "binding_mismatch", "Binding refused."),
-            );
-        });
-
-        h.window
-            .read_with(&h.visual, |pane, cx| {
-                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
-                assert!(!plans.frame.read);
-                assert!(plans.frame.fleet.plans.is_empty());
-                assert_eq!(plans.frame.error, Some(Error::Refused));
             })
             .unwrap();
 
