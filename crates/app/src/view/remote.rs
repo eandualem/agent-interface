@@ -65,6 +65,14 @@ pub(crate) const CONNECTION_LOST: &str = "Remote terminal connection lost";
 pub(crate) const PROCESS_EXITED: &str = "Remote agent process exited";
 pub(crate) const ACCESS_ENDED: &str = "Remote terminal access ended";
 
+/// The error of input that never reached the connection.
+fn not_sent() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotConnected,
+        "The terminal was not ready, so this input was not sent.",
+    )
+}
+
 pub(crate) struct Remote {
     /// What the grant lets this terminal do: one to watch takes no input.
     access: Access,
@@ -72,6 +80,8 @@ pub(crate) struct Remote {
     work: SyncSender<Work>,
     writer: SyncSender<WriteOp>,
     close: Arc<Close>,
+    /// What the last input was refused with, if it was.
+    refused: Mutex<Option<String>>,
 }
 
 impl Remote {
@@ -134,6 +144,7 @@ impl Remote {
             work,
             writer: writer_tx,
             close,
+            refused: Mutex::default(),
         })
     }
 
@@ -180,11 +191,27 @@ impl Remote {
                 has_newline: text.contains(['\r', '\n']),
                 reply: tx,
             })
-            .map_err(|_| io::Error::other("Remote terminal closed"))?;
-        let bracketed = rx
-            .recv()
-            .map_err(|_| io::Error::other("Remote terminal closed"))??;
+            .map_err(|_| not_sent())?;
+        let bracketed = rx.recv().map_err(|_| not_sent())??;
         stream_paste(text, bracketed, |chunk| self.write_input(chunk))
+    }
+
+    fn send_input(&self, input: Input) -> io::Result<()> {
+        match input {
+            Input::Paste(text) => self.send_paste(&text, false),
+            Input::Place(text) => self.send_paste(&text, true),
+            other => {
+                let (tx, rx) = mpsc::channel();
+                self.work
+                    .send(Work::Input(other, tx))
+                    .map_err(|_| not_sent())?;
+                let bytes = rx.recv().map_err(|_| not_sent())??;
+                if !bytes.is_empty() && self.access == Access::Type {
+                    self.write_input(&bytes)?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -318,8 +345,16 @@ fn run(
 ) -> io::Result<String> {
     let mut terminal = Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
     let mut repaint = true;
-    // A healthy live or paused view may be silent indefinitely.
-    let mut repaint_deadline = Some(Instant::now() + REPAINT_TIMEOUT);
+    // Set when a repaint starts, and again when its hidden view is shown. A
+    // healthy live or paused view may be silent indefinitely.
+    let mut repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
+    // The input that waits for the repaint to end, as the repainted modes
+    // decide its bytes. The view sends the next one only once this one is
+    // answered. Dropped unanswered, it was not sent.
+    let mut held: Option<Work> = None;
+    // Whether this repaint refused input: none after it is taken before the
+    // repaint ends, or the program would get a part of what was typed.
+    let mut refusing = false;
     let mut write_failure: Option<(Instant, io::Error)> = None;
     let mut dirty = false;
     let mut paused = false;
@@ -333,11 +368,15 @@ fn run(
         {
             return Err(write_failure.take().unwrap().1);
         }
-        if repaint_deadline.is_some_and(|until| now >= until) {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Remote terminal repaint timed out",
-            ));
+        if repaint && now >= repaint_deadline {
+            if !paused {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Remote terminal repaint timed out",
+                ));
+            }
+            // A hidden view may wait for long, but its input does not.
+            refusing |= held.take().is_some();
         }
         if dirty && !repaint && now >= last + interval {
             publish(&mut terminal, size, access, state, wake)?;
@@ -345,14 +384,17 @@ fn run(
             last = now;
         }
         let deadline = [
-            repaint_deadline,
+            (repaint && (!paused || held.is_some())).then_some(repaint_deadline),
             write_failure.as_ref().map(|(until, _)| *until),
             (dirty && !repaint).then_some(last + interval),
         ]
         .into_iter()
         .flatten()
         .min();
-        let work = if let Some(until) = deadline {
+        let ready = if repaint { None } else { held.take() };
+        let work = if let Some(work) = ready {
+            work
+        } else if let Some(until) = deadline {
             match pending.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(work) => work,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -377,14 +419,14 @@ fn run(
                     Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
                 replacement.invalidate_history_after(&terminal);
                 terminal = replacement;
-                if !repaint && !paused {
-                    repaint_deadline = Some(Instant::now() + REPAINT_TIMEOUT);
+                if !repaint {
+                    repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
                 }
                 repaint = true;
             }
             Work::Wire(Ok(Event::RepaintEnd)) => {
-                repaint_deadline = None;
                 repaint = false;
+                refusing = false;
                 dirty = true;
             }
             Work::Wire(end) => {
@@ -419,8 +461,6 @@ fn run(
                 };
                 let result = if write_failure.is_some() {
                     Err(io::Error::other("Remote terminal stopped accepting input"))
-                } else if repaint {
-                    Err(io::Error::other("Waiting for terminal repaint"))
                 } else if access == Access::Watch && matches!(input, Input::Mouse(..)) {
                     // It selects in the view instead.
                     Ok(Vec::new())
@@ -429,6 +469,11 @@ fn run(
                         io::ErrorKind::PermissionDenied,
                         "Watch-only terminal",
                     ))
+                } else if repaint {
+                    if !refusing {
+                        held = Some(Work::Input(input, reply));
+                    }
+                    continue;
                 } else {
                     // Key and scroll inputs update the viewport before encoding; mark
                     // dirty on entry so even an encoder error cannot strand the
@@ -445,13 +490,20 @@ fn run(
             } => {
                 let result = if write_failure.is_some() {
                     Err(io::Error::other("Remote terminal stopped accepting input"))
-                } else if repaint {
-                    Err(io::Error::other("Waiting for terminal repaint"))
                 } else if access == Access::Watch {
                     Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "Watch-only terminal",
                     ))
+                } else if repaint {
+                    if !refusing {
+                        held = Some(Work::PreparePaste {
+                            placed,
+                            has_newline,
+                            reply,
+                        });
+                    }
+                    continue;
                 } else if let Some(why) =
                     crate::panes::paste_refused(placed, has_newline, &terminal)
                 {
@@ -467,8 +519,9 @@ fn run(
             Work::Paused(hide) => {
                 if hide != paused {
                     paused = hide;
-                    repaint_deadline =
-                        (repaint && !paused).then(|| Instant::now() + REPAINT_TIMEOUT);
+                    if !paused {
+                        repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
+                    }
                 }
             }
             Work::WriteFailed(error) => {
@@ -500,21 +553,21 @@ impl Backend for Remote {
         input: Input,
         _reservation: Option<Arc<InputReservation>>,
     ) -> io::Result<()> {
-        match input {
-            Input::Paste(text) => self.send_paste(&text, false),
-            Input::Place(text) => self.send_paste(&text, true),
-            other => {
-                let (tx, rx) = mpsc::channel();
-                self.work
-                    .send(Work::Input(other, tx))
-                    .map_err(|_| io::Error::other("Remote terminal closed"))?;
-                let bytes = rx
-                    .recv()
-                    .map_err(|_| io::Error::other("Remote terminal closed"))??;
-                if !bytes.is_empty() && self.access == Access::Type {
-                    self.write_input(&bytes)?;
+        let typed = matches!(input, Input::Key(_) | Input::Paste(_) | Input::Place(_));
+        let result = self.send_input(input);
+        let mut refused = self.refused.lock().unwrap();
+        match result {
+            // A dropped scroll or click says nothing itself, and leaves what
+            // was said of the typed input before it.
+            Err(error) if !typed && error.kind() == io::ErrorKind::NotConnected => {
+                match &*refused {
+                    Some(said) => Err(io::Error::other(said.clone())),
+                    None => Ok(()),
                 }
-                Ok(())
+            }
+            result => {
+                *refused = result.as_ref().err().map(ToString::to_string);
+                result
             }
         }
     }
