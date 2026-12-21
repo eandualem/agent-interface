@@ -329,6 +329,14 @@ fn merge_overview(
             }
         }
     }
+    // `GET /api/agents` omits detail-only fields (SSH grants, development
+    // access, extras, restart_context), so no accepted overview for the same
+    // registration may clear an incomplete record until an authoritative
+    // detail or change reply replaces it.
+    if !shown.complete() {
+        record.mark_incomplete();
+        needs_verify = true;
+    }
     *shown = record;
     (true, needs_verify)
 }
@@ -2164,5 +2172,79 @@ mod tests {
         let locked = model.agent("worker").unwrap();
         assert!(!locked.access.writable());
         assert!(locked.access.restart_context.is_none());
+    }
+
+    #[test]
+    fn same_revision_overview_does_not_clear_incomplete_state() {
+        let mut model = Model::default();
+        let mut deployer = agent("deployer", Some(Role::Main), None, Mode::Sandboxed);
+        deployer.registration_id = Some("reg-deployer-1".into());
+        deployer.access.revision = 5;
+
+        model.read_overview_seq(
+            Overview {
+                agents: vec![deployer.clone()],
+                ..Overview::default()
+            },
+            1,
+        );
+        assert!(model.agent("deployer").unwrap().access.writable());
+
+        // An unconfirmed mutation or failed detail read marks the record incomplete.
+        assert!(model.apply_for_seq("deployer", None, 2));
+        assert!(!model.agent("deployer").unwrap().access.writable());
+
+        // A later overview poll at the same revision omits detail-only fields
+        // (SSH grants, development_access, extras, restart_context) and must not
+        // clear incomplete state.
+        let (_, _, verify) = model.read_overview_seq(
+            Overview {
+                agents: vec![deployer.clone()],
+                ..Overview::default()
+            },
+            3,
+        );
+        let after_same = &model.agent("deployer").unwrap().access;
+        assert!(!after_same.complete() && !after_same.writable());
+        assert_eq!(verify, ["deployer"]);
+
+        // A higher-revision overview (e.g. lost rev 5 mutation committed to rev 6)
+        // for the same registration also omits detail-only fields and must stay
+        // incomplete until verified.
+        let mut rev6 = deployer.clone();
+        rev6.access.revision = 6;
+        let (_, _, verify) = model.read_overview_seq(
+            Overview {
+                agents: vec![rev6.clone()],
+                ..Overview::default()
+            },
+            4,
+        );
+        let after_rev6 = &model.agent("deployer").unwrap().access;
+        assert!(!after_rev6.complete() && !after_rev6.writable());
+        assert_eq!(verify, ["deployer"]);
+
+        // Only an authoritative detail/mutation apply clears incomplete.
+        assert!(model.apply_access_seq(rev6.access, 5));
+        let verified = &model.agent("deployer").unwrap().access;
+        assert!(verified.complete() && verified.writable());
+
+        // Registration replacement still clears prior incomplete state.
+        assert!(model.apply_for_seq("deployer", None, 6));
+        assert!(!model.agent("deployer").unwrap().access.complete());
+        let mut replaced = deployer.clone();
+        replaced.registration_id = Some("reg-deployer-2".into());
+        replaced.access.revision = 1;
+        let (_, anew, verify) = model.read_overview_seq(
+            Overview {
+                agents: vec![replaced],
+                ..Overview::default()
+            },
+            7,
+        );
+        assert_eq!(anew, ["deployer"]);
+        assert!(verify.is_empty());
+        let fresh = &model.agent("deployer").unwrap().access;
+        assert!(fresh.complete() && fresh.writable());
     }
 }

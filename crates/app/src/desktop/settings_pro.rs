@@ -448,7 +448,13 @@ impl Render for Pro {
         let load = match &session.load {
             Load::Loading => Load::Loading,
             Load::Absent => Load::Absent,
-            Load::Failed(why) => Load::Failed(why.clone()),
+            Load::Failed {
+                reason,
+                unreachable,
+            } => Load::Failed {
+                reason: reason.clone(),
+                unreachable: *unreachable,
+            },
             Load::Ready(status) => Load::Ready(status.clone()),
         };
         let status = match load {
@@ -478,9 +484,9 @@ impl Render for Pro {
                     ),
                 );
             }
-            Load::Failed(why) => {
+            Load::Failed { reason, .. } => {
                 return body.child(
-                    notice(Some(("alert-triangle", c.attention)), why).child(
+                    notice(Some(("alert-triangle", c.attention)), reason).child(
                         section()
                             .border_t_0()
                             .pt_0()

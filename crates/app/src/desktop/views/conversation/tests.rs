@@ -2000,6 +2000,149 @@ mod view_tests {
 
         harness.finish();
     }
+
+    #[gpui::test]
+    fn image_upload_reuses_request_id_across_upload_retries_and_rotates_on_unknown_attachment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::io::Write;
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let page_path = format!("{base}?limit=50");
+        let upload_path = format!("{base}/attachments");
+        let msg_path = format!("{base}/messages");
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let (u_path, m_path) = (upload_path.clone(), msg_path.clone());
+        let mut harness = ConvHarness::open(
+            "conv-img-req-id",
+            move |core| {
+                core.route("GET", &page_path, FakeReply::ok(initial));
+                core.enqueue("POST", &u_path, FakeReply::raw(504, "{}"));
+                core.enqueue(
+                    "POST",
+                    &u_path,
+                    FakeReply::json(
+                        503,
+                        json!({
+                            "detail": {
+                                "code": "unavailable",
+                                "reason": "image_upload_busy",
+                                "message": "Another upload is in progress."
+                            }
+                        }),
+                    ),
+                );
+                core.enqueue(
+                    "POST",
+                    &u_path,
+                    FakeReply::json(201, json!({"attachment_id": "att-1"})),
+                );
+                core.enqueue(
+                    "POST",
+                    &u_path,
+                    FakeReply::json(201, json!({"attachment_id": "att-2"})),
+                );
+                core.enqueue(
+                    "POST",
+                    &m_path,
+                    FakeReply::refused(400, "unknown_attachment", "Attachment expired."),
+                );
+                core.enqueue(
+                    "POST",
+                    &m_path,
+                    FakeReply::ok(json!({
+                        "result": "accepted",
+                        "entry": entry_json(11, true, "With a picture", Some("delivered"))
+                    })),
+                );
+            },
+            cx,
+        );
+
+        let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+
+        // Attempt 1: 504 -> Upload::Unknown; Attempt 2: 503 busy -> Upload::Refused;
+        // Attempt 3: 201 att-1 then message 400 unknown_attachment -> upload_again rotates ID;
+        // Attempt 4: 201 att-2 with new upload request ID then message accepted with att-2.
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.set_draft_for_test("With a picture", cx);
+                c.send(cx);
+            })
+            .unwrap();
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| !c.sending_images(cx) && matches!(c.messages[0].delivery, Delivery::NotSent(_)),
+        );
+
+        for expected in ["Another upload is in progress.", "Attachment expired."] {
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
+                .unwrap();
+            wait_until(
+                &mut harness.visual,
+                harness.window,
+                TEST_TIMEOUT,
+                |c, cx| {
+                    !c.sending_images(cx)
+                        && matches!(
+                            c.messages[0].delivery,
+                            Delivery::NotSent(ref why) if why.contains(expected)
+                        )
+                },
+            );
+        }
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
+            .unwrap();
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| !c.sending_images(cx) && matches!(c.messages[0].delivery, Delivery::Stored),
+        );
+
+        let recorded = harness.core.requests();
+        let upload_ids: Vec<String> = recorded
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == upload_path)
+            .map(|r| {
+                r.header("x-agent-interface-request-id")
+                    .expect("upload request id header")
+                    .to_owned()
+            })
+            .collect();
+        let msg_attachments: Vec<serde_json::Value> = recorded
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| r.json()["attachments"].clone())
+            .collect();
+        harness.finish();
+
+        assert_eq!(upload_ids.len(), 4);
+        assert!(!upload_ids[0].is_empty());
+        assert_eq!(upload_ids[0], upload_ids[1]);
+        assert_eq!(upload_ids[1], upload_ids[2]);
+        assert_ne!(upload_ids[2], upload_ids[3]);
+        assert_eq!(msg_attachments, vec![json!(["att-1"]), json!(["att-2"])]);
+    }
 }
 
 #[gpui::test]

@@ -465,6 +465,28 @@ pub enum Decision<'a> {
     Revise(&'a str),
 }
 
+/// Outcome of a peer review request, distinguishing `409 request_conflict`
+/// from ordinary refusals and transport errors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReviewError {
+    /// HTTP 409 with `detail.code == "request_conflict"`.
+    RequestConflict(String),
+    /// Any other refusal, Pro gate, or connection error.
+    Other(AddError),
+}
+
+impl From<AddError> for ReviewError {
+    fn from(error: AddError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<Error> for ReviewError {
+    fn from(error: Error) -> Self {
+        Self::Other(AddError::Connection(error))
+    }
+}
+
 fn segment(value: &str) -> Result<String, Error> {
     if !valid_id(value) || matches!(value, "." | "..") {
         return Err(Error::Invalid);
@@ -649,13 +671,14 @@ impl Connection {
         )
     }
 
-    /// Apply an explicit review action without changing or resending the original text.
+    /// Apply an explicit review action without changing or resending the original text,
+    /// distinguishing an exact `409` `detail.code == "request_conflict"` from ordinary refusals.
     pub fn review_peer_message(
         &self,
         message: &Message,
         decision: Decision<'_>,
         key: &str,
-    ) -> Result<Message, AddError> {
+    ) -> Result<Message, ReviewError> {
         if message.state != "pending_review" {
             return Err(Error::Invalid.into());
         }
@@ -674,7 +697,22 @@ impl Connection {
             segment(&message.connection.generation)?,
             segment(&message.message_id)?
         );
-        self.change_peer("POST", path, body, key)
+        let response = self.send_peer("POST", &path, &body, key)?;
+        if response.status == 409
+            && let Ok(refusal) = serde_json::from_slice::<Value>(&response.body)
+            && refusal["detail"]["code"].as_str() == Some("request_conflict")
+        {
+            let message = refusal["detail"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            return Err(ReviewError::RequestConflict(message));
+        }
+        if (400..500).contains(&response.status) {
+            added(&response)?;
+        }
+        successful(&response)?;
+        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 
     /// Remove a request that was declined, expired or withdrawn from this
@@ -734,7 +772,7 @@ impl Connection {
             cancel,
             &mut |chunk| frame.push(chunk, cursor, changed),
         )
-        .map_err(|status| status.map(Error::Refused).unwrap_or(Error::Unavailable))
+        .map_err(super::stream::stream_error)
     }
 }
 

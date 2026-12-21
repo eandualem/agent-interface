@@ -178,11 +178,11 @@ jobs:
           chmod +x target/debug/agent-interface-desktop
           ldd target/debug/agent-interface-desktop | grep 'not found' && exit 1
           if [ "$DESKTOP" = true ]; then
-            xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 scripts/test-linux-desktop.py
+            xvfb-run -a -s '-screen 0 1440x900x24 -noreset' dbus-run-session -- python3 scripts/test-linux-desktop.py
           fi
           for setting in $DOCUMENTS; do
             DOCUMENT_TEST_SCALE=${setting%:*} DOCUMENT_TEST_DPI=${setting#*:} \
-              xvfb-run -a -s '-screen 0 2560x1800x24' dbus-run-session -- python3 scripts/test-linux-documents.py
+              xvfb-run -a -s '-screen 0 2560x1800x24 -noreset' dbus-run-session -- python3 scripts/test-linux-documents.py
           done
 
       - name: Keep graphical evidence

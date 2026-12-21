@@ -84,7 +84,6 @@ enum Change {
     /// Restart the agent now, so it starts on its next account; Core
     /// restarts it only while its binding is still the one shown.
     Restart {
-        agent: String,
         selection: Selection,
     },
     /// Give the account a new name.
@@ -404,6 +403,8 @@ pub(in crate::desktop) struct Pane {
     /// machine, the agent and the restart's ID: held, with no second
     /// Restart now, until it ends.
     restarts: HashMap<(String, String), (String, String, i64)>,
+    /// Whether tracked restarts on offline machines are being polled now.
+    polling_offline_restarts: bool,
     /// The sign-in dialog, while open.
     sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 3])>,
     /// Changes to an account just added, sent one after another once its
@@ -480,6 +481,7 @@ impl Pane {
             removing: None,
             renaming: None,
             restarts: HashMap::new(),
+            polling_offline_restarts: false,
             sign_in: None,
             pinning: None,
             showing: None,
@@ -764,6 +766,69 @@ impl Pane {
         for machine in owed {
             self.read(machine, cx);
         }
+        self.poll_offline_restarts(cx);
+    }
+
+    /// Poll tracked restarts whose machine is currently offline directly from
+    /// Core's profile home so restart outcomes settle without polling
+    /// `runtime_accounts` for offline machines.
+    fn poll_offline_restarts(&mut self, cx: &mut Context<Self>) {
+        if self.polling_offline_restarts {
+            return;
+        }
+        let restarts: Vec<_> = self
+            .restarts
+            .iter()
+            .filter(|(_, (on, ..))| self.offline(on))
+            .map(|(key, (machine, agent, id))| {
+                let agent = self
+                    .binding(machine, &key.0, &key.1)
+                    .map_or_else(|| agent.clone(), |binding| binding.agent.clone());
+                (machine.clone(), key.clone(), agent, *id)
+            })
+            .collect();
+        if restarts.is_empty() {
+            return;
+        }
+        self.polling_offline_restarts = true;
+        let connection = self.connection.clone();
+        let histories: Vec<_> = restarts
+            .into_iter()
+            .map(|(machine, key, agent, id)| {
+                let connection = connection.clone();
+                let (done, reply) = futures::channel::oneshot::channel();
+                let started = std::thread::Builder::new()
+                    .name("accounts-offline-restart".into())
+                    .spawn(move || {
+                        let restarted = connection.agent_restart(&agent, id);
+                        let _ = done.send((machine, key, agent, id, restarted));
+                    });
+                if let Err(error) = started {
+                    tracing::debug!(
+                        event = "accounts_offline_restart_poll",
+                        %error,
+                        "offline restart history poll thread did not start"
+                    );
+                }
+                reply
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let restarts = futures::future::join_all(histories).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.polling_offline_restarts = false;
+                for (machine, key, agent, id, restarted) in restarts.into_iter().flatten() {
+                    if let Some(failed) =
+                        pane.follow_restart(&machine, key, &agent, id, restarted, false)
+                    {
+                        pane.failures.push(failed);
+                        pane.unseen = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Read which CLIs still need a sign-in on the profile's machines: as
@@ -1909,7 +1974,7 @@ impl Pane {
                 let connection = connection.clone();
                 executor.spawn(async move {
                     let restarted = connection.agent_restart(&agent, id);
-                    (key, agent, restarted)
+                    (key, agent, id, restarted)
                 })
             })
             .collect();
@@ -1934,9 +1999,9 @@ impl Pane {
                 let behind = pane.apply(&machine, read, counted);
                 // Against the bindings just read, so a name reused since is
                 // not taken for the agent's. Every failure is named.
-                for (key, agent, restarted) in restarts {
+                for (key, agent, id, restarted) in restarts {
                     if let Some(failed) =
-                        pane.follow_restart(&machine, key, &agent, restarted, fresh)
+                        pane.follow_restart(&machine, key, &agent, id, restarted, fresh)
                     {
                         pane.failures.push(failed);
                         pane.unseen = true;
@@ -2041,9 +2106,16 @@ impl Pane {
         machine: &str,
         key: (String, String),
         agent: &str,
+        id: i64,
         restarted: Result<Option<Restarted>, Failure>,
         fresh: bool,
     ) -> Option<String> {
+        if !matches!(
+            self.restarts.get(&key),
+            Some((on, _, tracked_id)) if on == machine && *tracked_id == id
+        ) {
+            return None;
+        }
         // Held while unreadable, so no second restart, and said so.
         if restarted.is_ok() {
             self.untracked.remove(&key);
@@ -2570,7 +2642,7 @@ impl Pane {
                         id,
                     )
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
-                Change::Restart { agent, selection } => {
+                Change::Restart { selection } => {
                     // Older Core peers do not check whether the agent is still running
                     // at guarded admission; recheck the live snapshot before posting
                     // `start: true` so intentionally stopped work is never restarted.
@@ -2580,32 +2652,35 @@ impl Pane {
                             ..Refusal::default()
                         })));
                     };
-                    let still_restartable = latest
+                    let current = latest
                         .agents
                         .iter()
                         .find(|binding| {
                             binding.registration_id == selection.registration_id
                                 && binding.runtime == selection.runtime
                         })
-                        .is_some_and(|binding| {
+                        .filter(|binding| {
                             binding.mode == selection.mode
                                 && binding.next_account_id.as_deref()
                                     == Some(selection.next_account_id.as_str())
                                 && restartable(&latest, binding)
-                        });
-                    if !still_restartable {
+                        })
+                        .map(|binding| binding.agent.clone());
+                    let Some(current) = current else {
                         return Err(Failure::Refused(Box::new(Refusal {
                             message: words::RESTART_CHANGED.into(),
                             ..Refusal::default()
                         })));
-                    }
-                    connection.restart_on_account(&agent, &selection).map(|id| {
-                        let key = (selection.registration_id, selection.runtime);
-                        Sent {
-                            restart: Some((key, (agent, id))),
-                            ..Sent::default()
-                        }
-                    })
+                    };
+                    connection
+                        .restart_on_account(&current, &selection)
+                        .map(|id| {
+                            let key = (selection.registration_id, selection.runtime);
+                            Sent {
+                                restart: Some((key, (current, id))),
+                                ..Sent::default()
+                            }
+                        })
                 }
                 Change::Rename { account, label } => connection
                     .rename_account(&machine, &account, &label, expected, id)

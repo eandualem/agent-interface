@@ -1,5 +1,5 @@
 use super::*;
-use crate::profiles::peers::{Decision, Direction, Policy};
+use crate::profiles::peers::{Decision, Direction, Policy, ReviewError};
 
 #[test]
 fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
@@ -56,7 +56,7 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
     review.direction = Direction::Incoming;
     assert!(matches!(
         c.review_peer_message(&review, Decision::Revise("change"), "other-key"),
-        Err(AddError::Connection(Error::Invalid))
+        Err(ReviewError::Other(AddError::Connection(Error::Invalid)))
     ));
     c.disconnect_peer("gen", "disconnect-key").unwrap();
     c.withdraw_peer_request("req", "withdraw-key").unwrap();

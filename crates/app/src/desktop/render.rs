@@ -840,7 +840,8 @@ impl Render for Browser {
                 let hidden = self.window_hidden;
                 terminal.update(cx, |terminal, cx| terminal.set_window_hidden(hidden, cx));
             }
-            if !drawn_terminal_ids.contains(id.as_str())
+            if no_panes
+                || !drawn_terminal_ids.contains(id.as_str())
                 || expanded.is_some_and(|focused| focused != id)
             {
                 if terminal.read(cx).needs_hide(cx) {
@@ -1065,7 +1066,9 @@ impl Render for Browser {
             chooser.update(cx, |chooser, cx| {
                 chooser.set_purpose(purpose, cx);
                 chooser.set_visible(
-                    !self.window_hidden && expanded.is_none_or(|focused| focused == id),
+                    !self.window_hidden
+                        && !no_panes
+                        && expanded.is_none_or(|focused| focused == id),
                     cx,
                 );
                 chooser.set_browsers(browsers.clone(), cx);
@@ -1811,5 +1814,61 @@ impl Browser {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::desktop::tests::BrowserHarness;
+    use agent_interface_roster::Snapshot;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn terminal_is_hidden_while_profile_flow_covers_workspace(cx: &mut TestAppContext) {
+        let (harness, mut vcx) =
+            BrowserHarness::start(Some("render-profile-flow"), false, Snapshot::default(), cx);
+        harness.wait_until(&mut vcx, |browser| !browser.terminals.is_empty());
+        vcx.refresh().unwrap();
+
+        let pane_id = harness
+            .window
+            .read_with(&vcx, |browser, cx| {
+                let (id, terminal) = browser.terminals.iter().next().unwrap();
+                assert!(
+                    terminal.read(cx).is_shown(),
+                    "live terminal should be shown before profile flow opens"
+                );
+                id.clone()
+            })
+            .unwrap();
+
+        let client = crate::profiles::Client::for_test(
+            "/usr/bin/false".into(),
+            harness.dir.path().to_owned(),
+            Vec::new(),
+        );
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.profile_client = Some(Ok(client));
+                browser.open_profile_flow(String::new(), window, cx);
+                assert!(browser.profile_flow_here(cx));
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        let still_shown = harness
+            .window
+            .read_with(&vcx, |browser, cx| {
+                browser.terminals[&pane_id].read(cx).is_shown()
+            })
+            .unwrap();
+        harness.close(&mut vcx);
+
+        assert!(
+            !still_shown,
+            "terminal must be hidden while profile_flow_here(cx) covers the workspace"
+        );
     }
 }

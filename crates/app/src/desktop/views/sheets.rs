@@ -1776,6 +1776,68 @@ mod tests {
         assert!(!unresolved_mutation(false, &api::Error::Refused(422)));
     }
 
+    #[test]
+    fn view_order_paging_label_and_header_row_id_heading_semantics() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/sheets-api.json"
+        ))
+        .unwrap();
+        let record: Record = serde_json::from_value(fixture["create"]["record"].clone()).unwrap();
+        let mut grid: Grid = serde_json::from_value(fixture["range"].clone()).unwrap();
+        grid.order = Order::View;
+        grid.total_rows = 3;
+        grid.rows = vec![grid.rows[0].clone(), grid.rows[3].clone()];
+        grid.columns = vec![grid.columns[2].clone(), grid.columns[5].clone()];
+        grid.next_row_offset = Some(2);
+        let open = Open {
+            query: RangeQuery {
+                sheet_id: record.sheet_id.clone(),
+                revision_id: record.revision_id.clone(),
+                tab_id: grid.tab_id.clone(),
+                row_offset: 0,
+                row_limit: 200,
+                column_offset: 0,
+                column_limit: 100,
+                order: Order::View,
+            },
+            record: record.clone(),
+            grid: grid.clone(),
+            pages: PageTrail::default(),
+        };
+        let label = grid::paging_label(&open);
+        assert!(
+            label.starts_with("rows 1–2 of 3"),
+            "view-order paging label should count view positions (rows 1–2 of 3), got: {label}"
+        );
+
+        // Summary tab has header_row_id: null -> row 1 must not be styled as heading.
+        let mut summary_grid = grid.clone();
+        summary_grid.tab_id = record.tabs[1].tab_id.clone();
+        let summary_open = Open {
+            query: RangeQuery {
+                tab_id: summary_grid.tab_id.clone(),
+                ..open.query.clone()
+            },
+            record: record.clone(),
+            grid: summary_grid.clone(),
+            pages: PageTrail::default(),
+        };
+        assert!(
+            !grid::is_heading_row(&summary_open, &summary_grid.rows[0]),
+            "row 1 must not be heading when tab.view.header_row_id is null"
+        );
+
+        // Non-row-1 header_row_id marks that row as heading, not row 1.
+        let mut non_row1_record = record;
+        non_row1_record.tabs[0].view.header_row_id = Some(grid.rows[1].row_id.clone());
+        let non_row1_open = Open {
+            record: non_row1_record,
+            ..open
+        };
+        assert!(!grid::is_heading_row(&non_row1_open, &grid.rows[0]));
+        assert!(grid::is_heading_row(&non_row1_open, &grid.rows[1]));
+    }
+
     mod view_tests {
         use super::*;
         use crate::desktop::views::{

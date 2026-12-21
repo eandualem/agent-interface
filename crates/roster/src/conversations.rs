@@ -193,8 +193,18 @@ pub struct Changed {
     pub sheet: SheetAnchor,
 }
 
-/// The most a response may hold; the provider caps a page at 1 MiB.
+/// The most a write or upload response may hold.
 const LIMIT: usize = 1024 * 1024 + 64 * 1024;
+
+/// Core caps inline conversation page hydration at 32 MiB of raw UTF-8 text.
+const INLINE_HYDRATION_LIMIT: usize = 32 * 1024 * 1024;
+
+/// Maximum wire size for a GET conversation page response: worst-case 6x JSON
+/// `\u00XX` escaping of [`INLINE_HYDRATION_LIMIT`] plus [`LIMIT`] for JSON
+/// envelope metadata across up to 200 entries (matching `views::documents::WIRE_LIMIT`).
+/// Out-of-band `body_refs=1` fetching and `413 too_large` handling are deferred
+/// until Core advertises a capability token for `body_refs=1`.
+const READ_LIMIT: usize = 6 * INLINE_HYDRATION_LIMIT + LIMIT;
 
 impl Kind {
     /// The path segment the API uses.
@@ -423,8 +433,8 @@ impl Client {
     }
 
     /// Upload an image of type `media_type` for a message to name, on an I/O
-    /// worker.
-    pub fn upload(&self, media_type: &str, bytes: Vec<u8>) -> Upload {
+    /// worker. Pass the same `request_id` when retrying an uncertain upload.
+    pub fn upload(&self, media_type: &str, bytes: Vec<u8>, request_id: &str) -> Upload {
         let Some(path) = base(self.kind, &self.id).map(|base| base + "/attachments") else {
             return Upload::Unknown;
         };
@@ -434,9 +444,14 @@ impl Client {
         if bytes.len() > IMAGE_LIMIT {
             return Upload::Refused("An image can be at most 10 MB.".into());
         }
-        let response = self
-            .connection
-            .upload(&path, bytes, media_type, LIMIT, IMAGE_WAIT);
+        let response = self.connection.upload(
+            &path,
+            bytes,
+            (!request_id.is_empty()).then_some(request_id),
+            media_type,
+            LIMIT,
+            IMAGE_WAIT,
+        );
         uploaded(response.map_err(Error::Connection))
     }
 
@@ -473,9 +488,11 @@ fn show_using(
     page: &Page,
 ) -> Result<Conversation, Error> {
     let path = show_path(kind, id, page).ok_or(Error::Unreadable)?;
-    let response = exchange(connection, &path, None)?;
+    let response = connection
+        .response(&path, None, READ_LIMIT)
+        .map_err(Error::Connection)?;
     match response.status {
-        200 => parse(&response.body),
+        200 => parse_within(&response.body, READ_LIMIT),
         404 => Err(missing(&response.body)),
         401 | 403 => Err(Error::Forbidden),
         _ => Err(Error::Unavailable),
@@ -580,7 +597,11 @@ fn post(
 }
 
 fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
-    if body.len() > LIMIT {
+    parse_within(body, LIMIT)
+}
+
+fn parse_within<T: serde::de::DeserializeOwned>(body: &[u8], limit: usize) -> Result<T, Error> {
+    if body.len() > limit {
         return Err(Error::Unreadable);
     }
     serde_json::from_slice(body).map_err(|_| Error::Unreadable)
@@ -623,6 +644,10 @@ fn uploaded(response: Result<crate::transport::local::Response, Error>) -> Uploa
     let code = refusal["error"]
         .as_str()
         .or_else(|| refusal["detail"]["code"].as_str());
+    let reason = refusal["detail"]["reason"].as_str();
+    let message = refusal["detail"]["message"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty());
     match (response.status, code) {
         // This app sends no image over 10 MB, the most Core takes, so a
         // smaller limit or a body refused as not text is an Agent Interface Core
@@ -637,6 +662,14 @@ fn uploaded(response: Result<crate::transport::local::Response, Error>) -> Uploa
         (401 | 403, _) => {
             Upload::Refused("Agent Interface Core did not let this app send images.".into())
         }
+        (507, Some("storage_full")) => {
+            Upload::Refused(message.unwrap_or("Attachment storage is full.").into())
+        }
+        (503, Some("unavailable")) if reason == Some("image_upload_busy") => Upload::Refused(
+            message
+                .unwrap_or("Another image upload is in progress. Try again in a moment.")
+                .into(),
+        ),
         // An Agent Interface Core without images has no such route.
         (404 | 405, _) if refusal["detail"]["code"] != "not_found" => Upload::Refused(
             "This Agent Interface Core cannot take images. Update it to send them.".into(),
@@ -808,7 +841,7 @@ mod tests {
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
         assert!(matches!(
-            client.upload("application/pdf", b"%PDF".to_vec()),
+            client.upload("application/pdf", b"%PDF".to_vec(), "req-pdf"),
             Upload::Refused(msg) if msg.contains("PNG, JPEG, GIF and WebP")
         ));
         assert_no_io(&listener);
@@ -820,7 +853,7 @@ mod tests {
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
         assert!(matches!(
-            client.upload("image/png", vec![0u8; IMAGE_LIMIT + 1]),
+            client.upload("image/png", vec![0u8; IMAGE_LIMIT + 1], "req-big"),
             Upload::Refused(msg) if msg.contains("10 MB")
         ));
         assert_no_io(&listener);
@@ -835,12 +868,20 @@ mod tests {
         );
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
-        let uploaded = client.upload("image/png", b"\x89PNG".to_vec());
+        let uploaded = client.upload("image/png", b"\x89PNG".to_vec(), "req-42");
         let requests = server.join().unwrap();
         assert_eq!(uploaded, Upload::Kept("att-42".into()));
         assert_eq!(
             requests[0].0,
             "POST /api/conversations/document/doc-1/attachments HTTP/1.1"
+        );
+        assert!(
+            requests[0]
+                .1
+                .to_ascii_lowercase()
+                .contains("x-agent-interface-request-id: req-42\r\n"),
+            "expected x-agent-interface-request-id header: {}",
+            requests[0].1
         );
         assert_eq!(requests[0].2, b"\x89PNG");
     }
@@ -851,7 +892,7 @@ mod tests {
         let server = crate::views::tests::serve_requests(listener, vec![(413, "{}".into())]);
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
-        let result = client.upload("image/png", b"\x89PNG".to_vec());
+        let result = client.upload("image/png", b"\x89PNG".to_vec(), "req-413");
         server.join().unwrap();
         assert_eq!(
             result,
@@ -867,7 +908,7 @@ mod tests {
         let server = crate::views::tests::serve_requests(listener, vec![(415, "{}".into())]);
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
-        let result = client.upload("image/png", b"\x89PNG".to_vec());
+        let result = client.upload("image/png", b"\x89PNG".to_vec(), "req-415");
         server.join().unwrap();
         assert_eq!(
             result,
@@ -890,5 +931,76 @@ mod tests {
         assert_eq!(client.show(&Page::Newest), Err(Error::UnknownArtifact));
         assert_eq!(client.show(&Page::Newest), Err(Error::Unavailable));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn show_accepts_large_valid_conversation_page_over_1_mib() {
+        let raw_len = 17 * 1024 * 1024;
+        let message_text = "\"".repeat(raw_len);
+        let large_page = serde_json::json!({
+            "kind": "document",
+            "artifact_id": "doc-1",
+            "title": "Large",
+            "latest_revision_id": "1",
+            "responsible": {"agent_id": "a1", "name": "writer", "status": "active"},
+            "participants": [],
+            "total": 1,
+            "unread": 0,
+            "read_through": 1,
+            "entries": [{
+                "id": 1,
+                "kind": "message",
+                "created_at": "2026-11-10T12:10:00Z",
+                "author": {"type": "owner", "agent_id": null, "name": "owner"},
+                "text": message_text,
+                "anchor": null
+            }],
+            "older": null,
+            "newer": null
+        })
+        .to_string();
+        assert!(raw_len < INLINE_HYDRATION_LIMIT);
+        assert!(large_page.len() > INLINE_HYDRATION_LIMIT + 64 * 1024);
+        assert!(large_page.len() <= READ_LIMIT);
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(listener, vec![(200, large_page)]);
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        let large = client
+            .show(&Page::Newest)
+            .expect("valid quote-escaped page under 32 MiB raw should decode");
+        assert_eq!(large.entries.len(), 1);
+        assert!(matches!(
+            &large.entries[0].body,
+            Body::Message { text, .. } if text.len() == raw_len
+        ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn upload_maps_structured_refusals_and_sends_request_id() {
+        let resp = |status, body: &str| {
+            uploaded(Ok(crate::transport::local::Response {
+                status,
+                body: body.as_bytes().to_vec(),
+                sheet_warnings: None,
+            }))
+        };
+        // (a) 507 storage_full is a refusal, not Unknown.
+        assert_eq!(
+            resp(
+                507,
+                r#"{"detail":{"code":"storage_full","message":"Attachment storage is full."}}"#
+            ),
+            Upload::Refused("Attachment storage is full.".into())
+        );
+        // (b) 503 unavailable/image_upload_busy is a refusal, not Unknown.
+        assert_eq!(
+            resp(
+                503,
+                r#"{"detail":{"code":"unavailable","reason":"image_upload_busy","message":"Another upload is in progress."}}"#
+            ),
+            Upload::Refused("Another upload is in progress.".into())
+        );
     }
 }

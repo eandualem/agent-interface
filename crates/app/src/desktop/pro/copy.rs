@@ -185,6 +185,7 @@ pub(in crate::desktop) fn days_left(days: u32) -> String {
 /// Why the plan could not be read.
 pub(in crate::desktop) fn unread(failure: &ProFailure) -> SharedString {
     match failure {
+        ProFailure::Refused(refusal) => refused(refusal).into(),
         ProFailure::Unreachable => {
             "Can't reach Agent Interface Core, so the plan couldn't be read. Nothing was changed."
                 .into()

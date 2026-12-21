@@ -41,6 +41,9 @@ pub(in crate::desktop) struct Picked {
     /// Its ID once Core keeps it, so sending again names it instead of
     /// uploading it again.
     pub uploaded: Option<String>,
+    /// Stable per-image idempotency key reused across upload retries after
+    /// uncertainty.
+    pub upload_request_id: String,
     /// Basename-only label (never a full path) for dropped-image notices.
     pub label: String,
 }
@@ -116,6 +119,7 @@ pub(in crate::desktop) fn load(source: Source) -> Result<Picked, String> {
         media_type,
         thumbnail,
         uploaded: None,
+        upload_request_id: uuid::Uuid::now_v7().simple().to_string(),
         label,
     })
 }
