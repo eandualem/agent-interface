@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -93,31 +94,15 @@ def main():
     if output("zig", "version") != "0.15.2":
         raise SystemExit("The native engine requires Zig 0.15.2.")
     native = Path(output("python3", "scripts/prepare-native.py"))
+    # Inherit .cargo/config.toml's shared .native/zig-cache (see native/libghostty-vt-sys/PATCH.md).
     env = dict(os.environ, LIBGHOSTTY_VT_SYS_OPTIMIZE="ReleaseFast",
                LIBGHOSTTY_VT_SYS_CPU="baseline", GHOSTTY_SOURCE_DIR=str(native),
-               CARGO_INCREMENTAL="0",
-               # Zig's cache inside this build's OUT_DIR, which a development
-               # sweep cannot remove while the package builds.
-               LIBGHOSTTY_VT_SYS_CACHE_DIR="")
+               CARGO_INCREMENTAL="0")
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
         "--remap-path-prefix=" + str(Path.home()) + "=/build",
         "--remap-path-prefix=" + str(ROOT) + "=/src/agent-interface",
         "-Ctarget-cpu=generic",
     ])
-    # Never infer optimization from Cargo's debug-info setting.
-    build = subprocess.Popen(["cargo", "build", "--release", "--locked", "--target", target, "-p", "agent-interface-app",
-                              "--bin", "agent-interface-desktop", "--message-format=json-render-diagnostics"],
-                             cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
-    binary = None
-    for line in build.stdout:
-        message = json.loads(line)
-        if message.get("reason") == "compiler-artifact" and message.get("executable"):
-            binary = Path(message["executable"])
-    if build.wait() != 0 or binary is None:
-        raise SystemExit("Release build failed.")
-    version = output(str(binary), "--version").removeprefix("agent-interface-desktop ")
-    source = output("git", "rev-parse", "HEAD")
-    dirty = bool(output("git", "status", "--porcelain", "--untracked-files=normal"))
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="package-", dir=dist) as temporary:
@@ -128,11 +113,43 @@ def main():
         resources = bundle / "Contents/Resources" if mac else bundle
         bin_dir.mkdir(parents=True)
         resources.mkdir(parents=True, exist_ok=True)
+
+        notices_error = []
+
+        def run_notices():
+            try:
+                notices(resources, target, native, env)
+            except BaseException as exc:
+                notices_error.append(exc)
+
+        notices_thread = threading.Thread(target=run_notices, name="notices")
+        notices_thread.start()
+        try:
+            # Never infer optimization from Cargo's debug-info setting.
+            build = subprocess.Popen(
+                ["cargo", "build", "--release", "--locked", "--target", target, "-p", "agent-interface-app",
+                 "--bin", "agent-interface-desktop", "--message-format=json-render-diagnostics"],
+                cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
+            )
+            binary = None
+            for line in build.stdout:
+                message = json.loads(line)
+                if message.get("reason") == "compiler-artifact" and message.get("executable"):
+                    binary = Path(message["executable"])
+            if build.wait() != 0 or binary is None:
+                raise SystemExit("Release build failed.")
+        finally:
+            notices_thread.join()
+        if notices_error:
+            raise notices_error[0]
+
+        version = output(str(binary), "--version").removeprefix("agent-interface-desktop ")
+        source = output("git", "rev-parse", "HEAD")
+        dirty = bool(output("git", "status", "--porcelain", "--untracked-files=normal"))
         executable = bin_dir / "agent-interface-desktop"
         shutil.copyfile(binary, executable)
         executable.chmod(0o755)
         run("strip", "-x" if mac else "--strip-unneeded", str(executable))
-        notices(resources, target, native, env)
         shutil.copyfile(ROOT / ("packaging/icon/AppIcon.icns" if mac else "packaging/icon/agent-interface.png"),
                         resources / ("AppIcon.icns" if mac else "agent-interface.png"))
         (resources / "INSTALLER").write_text(APP_ID + "\n")
