@@ -166,10 +166,14 @@ impl Drag {
     }
 
     /// The tab to show again when the pane was not placed: its own, unless
-    /// `model` already shows another tab than the one the gesture selected.
+    /// `model` already shows another tab than the one the gesture selected,
+    /// or focus in that tab moved after release.
     pub fn returns_to(&self, model: &Layout) -> Option<&str> {
-        self.away_from()
-            .filter(|_| model.tab().is_some_and(|tab| tab.id == self.tab))
+        self.away_from().filter(|_| {
+            model.tab().is_some_and(|tab| {
+                tab.id == self.tab && self.released.as_ref().is_none_or(|f| f == &tab.focus)
+            })
+        })
     }
 
     /// The pane, when `model` still shows the tab it was carried into with
@@ -620,5 +624,42 @@ mod tests {
         assert!(cancelled.tree().is_none());
         assert!(!cancelled.motion(point(px(308.), px(10.)), Some(AREA)));
         assert!(cancelled.proposal(&window).is_none());
+    }
+
+    #[test]
+    fn returns_to_respects_deliberate_focus_change_after_cross_tab_release() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut base = Store::open_or_create(directory.path())
+            .unwrap()
+            .load()
+            .unwrap();
+        let mut store = Store::open_existing_writable(directory.path()).unwrap();
+        let mut model = base.model().clone();
+        model.add_tab(None, "/tmp".into(), true);
+        let tab_a = model.tab().unwrap().id.clone();
+        let p1 = model.pane().unwrap().id.clone();
+        model.split(Direction::Right, "/tmp".into(), true);
+        model.add_tab(None, "/tmp".into(), true);
+        let tab_b = model.tab().unwrap().id.clone();
+        let p3 = model.pane().unwrap().id.clone();
+        model.split(Direction::Right, "/tmp".into(), true);
+        let p4 = model.pane().unwrap().id.clone();
+        assert!(model.choose_pane(&p3));
+        assert!(model.choose_tab(&tab_a));
+        assert!(!store.save(&mut base, &model).unwrap().conflict);
+
+        let mut window = WindowLayout::new(base);
+        let (mut bounds, [left, _]) = two_panes();
+        bounds.insert(p1.clone(), left);
+        let mut drag = Drag::begin(window.model(), &p1, &bounds, point(px(20.), px(10.))).unwrap();
+        assert!(drag.motion(point(px(40.), px(10.)), Some(AREA)));
+        assert!(drag.enter(window.model(), &tab_b));
+        window.navigate_mut(|m| m.choose_tab(&tab_b));
+        assert_eq!(drag.returns_to(window.model()), Some(tab_a.as_str()));
+
+        assert!(drag.proposal(&window).is_some());
+        assert_eq!(drag.returns_to(window.model()), Some(tab_a.as_str()));
+        window.navigate_mut(|m| m.choose_pane(&p4));
+        assert_eq!(drag.returns_to(window.model()), None);
     }
 }
