@@ -1138,3 +1138,72 @@ fn a_pane_keeps_its_account_while_its_host_is_listed_offline(cx: &mut TestAppCon
     });
     agent.close();
 }
+
+const HELD_BROWSER_FIXTURE: &str =
+    include_str!("../../../../roster/src/profiles/browsers/fixtures/browser-default-held.json");
+
+/// A signed-in browser an agent holds is listed for the workspace's profile
+/// and opens at the endpoint the service gives when asked, read again for
+/// every open: the endpoint changes with each hold.
+#[gpui::test]
+fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext) {
+    let core = FakeCore::start("held-browser");
+    route_default_core(&core);
+    let held: Value = serde_json::from_str(HELD_BROWSER_FIXTURE).expect("parse held browser");
+    let id = held["browser"]["id"].as_str().unwrap().to_owned();
+    core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    core.route_prefix(
+        "GET",
+        "/api/browsers?machine=",
+        FakeReply::ok(json!({ "items": [held["browser"]] })),
+    );
+    // Nothing listens there: the view made for it finds its browser gone.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free loopback port")
+        .port();
+    let detail = format!("/api/browsers/{id}");
+    let hold = |token: &str| {
+        let endpoint = format!("ws://127.0.0.1:{port}/devtools/browser/{token}");
+        let mut detail = held.clone();
+        detail["devtools"] = json!(endpoint);
+        (endpoint, FakeReply::ok(&detail))
+    };
+    let (first, reply) = hold("first");
+    core.route("GET", &detail, reply);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .held_browsers(cx)
+            .iter()
+            .any(|held| held.id == id && held.agent == "writer")
+    });
+    let key = format!("named-browser:{}/{id}", core.profile_id());
+    let mut open_at = |endpoint: &str| {
+        window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_held_browser(&id, None, window, cx);
+            })
+            .expect("open the held browser");
+        wait_until(&mut vcx, window, |browser, _| {
+            browser
+                .watched_browsers
+                .get(&key)
+                .is_some_and(|watched| watched.endpoint == endpoint)
+        });
+    };
+    open_at(&first);
+    // The next hold has another endpoint.
+    let (second, reply) = hold("second");
+    core.route("GET", &detail, reply);
+    open_at(&second);
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}

@@ -68,6 +68,9 @@ pub(super) struct Browsing {
     /// The browser being taken back, by ID, with since when the hold
     /// taken back began, until that hold is no longer shown.
     pub taking_back: Option<(String, String)>,
+    /// Why the hold Watch was pressed on, `(browser_id, since)`, could not
+    /// be watched, until that hold is no longer shown.
+    pub unwatched: Option<(String, String, &'static str)>,
     /// The hold Take it back was pressed on, `(browser_id, since)`, while
     /// that is sent: the next hold can be shown before the reply.
     pub pending_take_back: Option<(String, String)>,
@@ -293,6 +296,13 @@ impl Pane {
                 .any(|b| &b.id == id && held_since(b) == Some(since))
         {
             self.browsing.taking_back = None;
+        }
+        if let Some((id, since, _)) = &self.browsing.unwatched
+            && !items
+                .iter()
+                .any(|b| &b.id == id && held_since(b) == Some(since))
+        {
+            self.browsing.unwatched = None;
         }
         // A first site's draft belongs to the default browser once Core
         // made it, even if its sign-in was refused.
@@ -1032,6 +1042,54 @@ impl Pane {
 }
 
 pub(super) use crate::agent_browser::watchable;
+
+/// Said in place of Watch for an agent's hold on another machine.
+pub(super) const WATCHED_ELSEWHERE: &str = "Watch it on its own machine";
+/// Said in place of Watch while the service gives no endpoint for a hold.
+pub(super) const NOTHING_TO_WATCH: &str = "Nothing to watch yet";
+/// Said in place of Watch when the service could not be asked for one.
+pub(super) const WATCH_NOT_READ: &str = "Could not be read to watch";
+
+impl Pane {
+    /// Watch the browser `id`, held since `since`. Its endpoint is read at
+    /// the press, as it changes with every hold; when there is none, the
+    /// hold says why in place of Watch.
+    pub(super) fn watch_browser(&mut self, id: &str, since: &str, cx: &mut Context<Self>) {
+        let connection = self.connection.clone();
+        let (id, since) = (id.to_owned(), since.to_owned());
+        let asked = id.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.browser(&asked) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                let why = match read {
+                    Ok(detail) => match detail.devtools.filter(|devtools| watchable(devtools)) {
+                        Some(endpoint) => {
+                            pane.browsing.unwatched = None;
+                            cx.emit(WatchBrowser {
+                                id,
+                                name: detail.browser.name,
+                                endpoint,
+                                session: detail
+                                    .holder
+                                    .and_then(|holder| holder.agent_browser_session),
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        None => NOTHING_TO_WATCH,
+                    },
+                    Err(_) => WATCH_NOT_READ,
+                };
+                pane.browsing.unwatched = Some((id, since, why));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
 
 /// An address without its scheme and trailing slash.
 fn host(address: &str) -> &str {

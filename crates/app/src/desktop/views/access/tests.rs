@@ -5726,3 +5726,128 @@ fn ssh_revocation_keeps_choices_and_polling_until_another_grant_is_stopping() {
     assert!(model.apply_access(access));
     assert_eq!(card(&model), restart::CardKind::RevocationPending);
 }
+
+/// Watch is offered on an agent's hold on this machine without its card
+/// open, and reads the endpoint at the press. With none to read the hold
+/// says so and Watch stays; a hold on another machine says where instead.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
+    cx: &mut gpui::TestAppContext,
+) {
+    let core = FakeCore::start("browser-watch");
+    let machine = core.connection().identity().installation_id.clone();
+    let elsewhere: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    let mut here = elsewhere.clone();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    let endpoint = held["devtools"].as_str().unwrap().to_owned();
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    h.core.route(
+        "GET",
+        "/api/browsers/youtube",
+        FakeReply::raw(200, BROWSER_DETAIL_FIXTURE),
+    );
+    let watched = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, watch: &crate::desktop::views::WatchBrowser, _| {
+                    sink.borrow_mut().push(watch.endpoint.clone());
+                },
+            )
+            .detach();
+            pane.show(Shown::Browsers, window, cx);
+            // The held browser's card is closed: another is the open one.
+            pane.choose_browser(Some("youtube".into()), cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.browsing
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.browser.id == "youtube")
+    });
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-watch-instagram")
+            .is_some()
+    );
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-unwatched-instagram")
+            .is_none()
+    );
+
+    let press = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.watch_browser("instagram", &since, cx);
+            })
+            .unwrap();
+    };
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        !watched.borrow().is_empty()
+    });
+    assert_eq!(*watched.borrow(), [endpoint]);
+
+    // Its Chrome is not up: nothing is watched, the hold says so, and
+    // Watch stays to ask again.
+    held["devtools"] = Value::Null;
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.browsing.unwatched.is_some()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let (_, _, why) = pane.browsing.unwatched.as_ref().unwrap();
+            assert_eq!(*why, browsers::NOTHING_TO_WATCH);
+        })
+        .unwrap();
+    assert_eq!(watched.borrow().len(), 1);
+    draw_window(&mut h.visual);
+    for shown in [
+        "access-browser-watch-instagram",
+        "access-browser-unwatched-instagram",
+    ] {
+        assert!(h.visual.debug_bounds(shown).is_some(), "{shown}");
+    }
+
+    // Held on another machine, it can be watched only there.
+    h.core
+        .route("GET", "/api/browsers", FakeReply::ok(&elsewhere));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.model
+            .as_ref()
+            .is_some_and(|model| model.browsers.items[0].machine != machine)
+    });
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-watch-instagram")
+            .is_none()
+    );
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-unwatched-instagram")
+            .is_some()
+    );
+    h.finish();
+}

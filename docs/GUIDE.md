@@ -1254,6 +1254,24 @@ the picture may be out of date. The app keeps trying and clears the warning
 when a new picture arrives. When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
 
+### A signed-in browser an agent holds
+
+While an agent on this computer holds one of your signed-in browsers (the
+machine's default or a named one), the agent lists a row for it, by the
+browser's name, and an empty pane's chooser lists it under that agent too.
+The row appears when the hold starts and goes when the agent lets the browser
+go or you take it back. Clicking it opens the same Browser view on the
+agent's page, and you can watch and use the page as above; the view doesn't
+resize it and has no **Open in Chrome**.
+
+**Access**, **Browsers** offers the same view: a browser an agent is using on
+this computer has **Watch** on its card, whether or not the card is open. The
+app asks Agent Interface Core where to watch at the moment you press it. If
+the browser has nothing to show yet, the card says **Nothing to watch yet**
+beside **Watch**; press it again a little later. A browser an agent holds on
+another machine says **Watch it on its own machine** instead: it can be
+watched only in the app running there.
+
 ## Connections
 
 **Connections** shows a profile's links with other Agent Interface Core profiles. Open
@@ -1538,8 +1556,9 @@ its signed-in sessions. Make one under **Browsers** with **New browser**.
 
 **Browsers** is one column of cards, one per browser, each naming its sites
 and who is using it now (**Take it back** ends an agent's hold and closes its
-tabs at once; on the open card, **Watch** shows while it runs on this machine
-with a supported DevTools endpoint) or how many agents may use it, with **Open it yourself**.
+tabs at once; **Watch** opens it in a Browser view, as described under
+[A signed-in browser an agent holds](#a-signed-in-browser-an-agent-holds)) or
+how many agents may use it, with **Open it yourself**.
 Only one agent drives a browser at a time. Click a card to open it in place,
 closing the one open before; click it again to close it. An open card shows
 **SIGNED IN TO** (its sites, when its session was checked, and **Sign in to
