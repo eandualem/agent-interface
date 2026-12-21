@@ -322,8 +322,10 @@ fn run_writer(
         if let WriteOp::Input(bytes, reply) = op {
             // A partial write cannot be retried without duplicating input.
             if let Err(error) = writer.input(&bytes) {
-                let _ = reply.send(Err(sent_in_part()));
+                // Before the answer, so that no later input reaches the worker
+                // first and clears what was said of this one.
                 let _ = work.send(Work::WriteFailed(error));
+                let _ = reply.send(Err(sent_in_part()));
                 return;
             }
             let _ = reply.send(Ok(()));
