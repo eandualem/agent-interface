@@ -184,9 +184,10 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
             .advance_clock(std::time::Duration::from_secs(4));
         wait_for_terminal_text(window, &mut vcx, &pane, screen);
         let said = view(&vcx).read_with(&vcx, |view, _| view.input_error());
+        // Once, also when the kept message is kept again.
+        let kept = "may have arrived. Click the terminal to dismiss.";
         assert!(
-            said.as_ref()
-                .is_some_and(|said| said.contains("may have arrived")),
+            said.as_ref().is_some_and(|said| said.ends_with(kept)),
             "after the reconnect the pane says {said:?}"
         );
     }

@@ -348,7 +348,8 @@ fn run(
 ) -> io::Result<String> {
     let mut terminal = Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
     let mut repaint = true;
-    // Set when a repaint starts, and again when its hidden view is shown. A
+    // Set when a repaint starts, and again when its hidden view is shown,
+    // unless input is held: that must not arrive long after it was typed. A
     // healthy live or paused view may be silent indefinitely.
     let mut repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
     // The input that waits for the repaint to end, as the repainted modes
@@ -523,7 +524,7 @@ fn run(
             Work::Paused(hide) => {
                 if hide != paused {
                     paused = hide;
-                    if !paused {
+                    if !paused && held.is_none() {
                         repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
                     }
                 }

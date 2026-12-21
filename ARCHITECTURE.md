@@ -89,7 +89,9 @@ so replacing or detaching it clears the stream target. A restarted profile
 instance is resolved again for each workspace that shared its binding.
 Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
 A repaint that does not end within 15 seconds of the pane being shown, or a
-write the host does not take in time, counts as a lost connection.
+write the host does not take in time, counts as a lost connection. Showing the
+pane again starts that time anew, except while typed input waits for the
+repaint, so that it never arrives long after it was typed.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.
