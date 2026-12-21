@@ -2621,6 +2621,8 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // As a press of the pointer: a Watch being read is no longer answered.
+        self.browsing.watch_asked += 1;
         if key.modifiers.modified() {
             if self.shown == Shown::GitHub && !self.selection.borrow().has_selection() {
                 return self
@@ -3302,6 +3304,11 @@ impl Pane {
             .flex()
             .flex_col()
             .bg(c.surface)
+            // Whatever the person presses next, a Watch still being read
+            // must not close Access under it.
+            .capture_any_mouse_down(cx.listener(|pane, _, _, _| {
+                pane.browsing.watch_asked += 1;
+            }))
             .child(body)
             .children(
                 self.error
