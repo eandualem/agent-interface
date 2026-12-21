@@ -698,6 +698,41 @@ pub(super) fn share_note(
     (twice && !here).then_some("no longer registered here")
 }
 
+/// Whether an agent's own rule is said on its row rather than left to its
+/// account's menu: one set for it alone, one that needs the person (its
+/// target can't be moved to, or an automatic action is under way, failed or
+/// skipped saving), and, from a Core that names no origin, any rule that
+/// acts, since nothing says it is only its CLI's.
+pub(super) fn own_rule_shown(own: &AgentStrategy) -> bool {
+    let acting = own.handoff.as_ref().is_some_and(|handoff| {
+        matches!(
+            handoff.state,
+            HandoffState::Saving | HandoffState::Starting | HandoffState::Failed
+        ) || handoff.save_skipped.is_some()
+    });
+    match own.origin {
+        Some(StrategyOrigin::Agent) => true,
+        Some(StrategyOrigin::Cli | StrategyOrigin::Default) => {
+            own.target_unavailable.is_some() || acting
+        }
+        Some(StrategyOrigin::Unknown) | None => {
+            own.strategy != Strategy::NotifyOnly || own.target_unavailable.is_some() || acting
+        }
+    }
+}
+
+/// Whether Core recorded no use this week by the agent on any account of
+/// its CLI. A share Core could not measure is use, of an unknown size.
+pub(super) fn unused_this_week(binding: &Binding, pool: &Pool) -> bool {
+    !pool
+        .items
+        .iter()
+        .flat_map(|account| &account.usage_by_agent)
+        .any(|share| {
+            share.registration_id == binding.registration_id && share.share_pct != Some(0.0)
+        })
+}
+
 /// The agent's share this week of the account it is verified running on,
 /// if measured.
 pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64> {

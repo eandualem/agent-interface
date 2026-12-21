@@ -314,12 +314,26 @@ pub struct CommandRun {
     pub program: String,
     /// Its arguments.
     pub argv: Vec<String>,
-    /// Whether it ended badly: a non-zero exit or the time limit.
-    pub failed: bool,
+    /// How it ended, as far as Core says.
+    pub outcome: Outcome,
     /// When it began, in seconds since the Unix epoch.
     pub began: f64,
     /// When it ended; none while it runs.
     pub ended: Option<f64>,
+}
+
+/// How a brokered command ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Outcome {
+    /// It still runs, or Core does not say how it ended.
+    #[default]
+    Unknown,
+    /// It exited with code 0.
+    Passed,
+    /// A non-zero exit, or the time limit.
+    Failed,
+    /// It was cancelled.
+    Stopped,
 }
 
 /// A stretch for which an agent held a signed-in browser.
@@ -393,15 +407,27 @@ fn swarms(body: &[u8], since: f64) -> Part<SwarmRun> {
 /// The most pages of one list a read follows back to the span's start.
 const RAN_PAGES: usize = 3;
 
+/// What a page of a newest-first list held: the items kept, when the oldest
+/// thing on it began, kept or not, and the next cursor.
+type Page<T, C> = (Vec<T>, Option<f64>, Option<C>);
+
+/// The earlier of `oldest` and `began`.
+fn older(oldest: &mut Option<f64>, began: Option<f64>) {
+    *oldest = match (*oldest, began) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+}
+
 /// Follow a newest-first list back to `since`: `page` reads the page at a
-/// cursor and gives its items with the next cursor, and `began` says when an
-/// item began. A list Core does not serve reads as empty.
+/// cursor. A page that places nothing in time says nothing about how far
+/// back the list has come, so the next is read. A list Core does not serve
+/// reads as empty.
 fn paged<T, C>(
     api: &Api<'_>,
     since: f64,
     path: impl Fn(Option<&C>) -> String,
-    page: impl Fn(&[u8]) -> Result<(Vec<T>, Option<C>), &'static str>,
-    began: impl Fn(&T) -> Option<f64>,
+    page: impl Fn(&[u8]) -> Result<Page<T, C>, &'static str>,
 ) -> Part<T> {
     let mut all = Vec::new();
     let mut cursor: Option<C> = None;
@@ -411,16 +437,11 @@ fn paged<T, C>(
             Err(Some(404)) if cursor.is_none() => return Ok(all),
             Err(_) => return Err(UNAVAILABLE),
         };
-        let (items, next) = page(&body)?;
-        // Older pages hold only what began before the oldest item here.
-        let reaches_back = items
-            .iter()
-            .filter_map(&began)
-            .reduce(f64::min)
-            .is_some_and(|oldest| oldest >= since);
+        let (items, oldest, next) = page(&body)?;
         all.extend(items);
         cursor = next;
-        if cursor.is_none() || !reaches_back {
+        // Older pages hold only what began before the oldest thing here.
+        if cursor.is_none() || oldest.is_some_and(|oldest| oldest < since) {
             break;
         }
     }
@@ -458,12 +479,15 @@ fn reviews(api: &Api<'_>, since: f64) -> Part<ReviewRun> {
     }
     let page = |body: &[u8]| {
         let document = document(body)?;
+        let mut oldest = None;
         let reviews = items::<Raw>(&document)?
             .into_iter()
             .filter_map(|raw| {
+                let began = time(&raw.started_at).or_else(|| time(&raw.requested_at));
+                older(&mut oldest, began);
                 // The owner's own reviews belong to no agent's line.
                 let requester = raw.requester.filter(|by| by.agent_id.is_some())?.name;
-                let began = time(&raw.started_at).or_else(|| time(&raw.requested_at))?;
+                let began = began?;
                 let ended = match raw.state.as_str() {
                     "queued" | "running" => None,
                     _ => Some(time(&raw.finished_at).unwrap_or(began)),
@@ -479,7 +503,7 @@ fn reviews(api: &Api<'_>, since: f64) -> Part<ReviewRun> {
                 })
             })
             .collect();
-        Ok((reviews, next_before::<String>(&document)))
+        Ok((reviews, oldest, next_before::<String>(&document)))
     };
     let mut reviews = paged(
         api,
@@ -489,7 +513,6 @@ fn reviews(api: &Api<'_>, since: f64) -> Part<ReviewRun> {
             None => "/api/reviews?limit=100".to_owned(),
         },
         page,
-        |review: &ReviewRun| Some(review.began),
     )?;
     reviews.retain(|review| within(review.ended, since));
     Ok(reviews)
@@ -511,11 +534,13 @@ fn commands(api: &Api<'_>, since: f64) -> Part<CommandRun> {
     }
     let page = |body: &[u8]| {
         let document = document(body)?;
+        let mut oldest = None;
         let commands = items::<Raw>(&document)?
             .into_iter()
             .filter_map(|raw| {
                 // A command that never started ran at no time.
                 let began = time(&raw.started_at)?;
+                older(&mut oldest, Some(began));
                 let ended = match raw.state.as_str() {
                     "running" => None,
                     _ => Some(time(&raw.ended_at).unwrap_or(began)),
@@ -530,14 +555,18 @@ fn commands(api: &Api<'_>, since: f64) -> Part<CommandRun> {
                     agent: raw.agent,
                     program,
                     argv: raw.argv,
-                    failed: raw.state == "timed_out"
-                        || (raw.state == "exited" && raw.exit_code != Some(0)),
+                    outcome: match (raw.state.as_str(), raw.exit_code) {
+                        ("exited", Some(0)) => Outcome::Passed,
+                        ("exited", Some(_)) | ("timed_out", _) => Outcome::Failed,
+                        ("cancelled", _) => Outcome::Stopped,
+                        _ => Outcome::Unknown,
+                    },
                     began,
                     ended,
                 })
             })
             .collect();
-        Ok((commands, next_before::<String>(&document)))
+        Ok((commands, oldest, next_before::<String>(&document)))
     };
     let mut commands = paged(
         api,
@@ -547,7 +576,6 @@ fn commands(api: &Api<'_>, since: f64) -> Part<CommandRun> {
             None => "/api/command-runs?limit=200".to_owned(),
         },
         page,
-        |command: &CommandRun| Some(command.began),
     )?;
     commands.retain(|command| within(command.ended, since));
     Ok(commands)
@@ -584,7 +612,7 @@ fn holds(api: &Api<'_>, since: f64) -> Part<Hold> {
     {
         let page = |body: &[u8]| {
             let document = document(body)?;
-            let sessions = items::<Session>(&document)?
+            let sessions: Vec<(Option<String>, f64, Option<f64>)> = items::<Session>(&document)?
                 .into_iter()
                 .filter_map(|session| {
                     Some((
@@ -594,7 +622,8 @@ fn holds(api: &Api<'_>, since: f64) -> Part<Hold> {
                     ))
                 })
                 .collect();
-            Ok((sessions, next_before::<i64>(&document)))
+            let oldest = sessions.iter().map(|session| session.1).reduce(f64::min);
+            Ok((sessions, oldest, next_before::<i64>(&document)))
         };
         let sessions = paged(
             api,
@@ -607,7 +636,6 @@ fn holds(api: &Api<'_>, since: f64) -> Part<Hold> {
                 }
             },
             page,
-            |(_, began, _): &(Option<String>, f64, Option<f64>)| Some(*began),
         )?;
         holds.extend(sessions.into_iter().filter_map(|(agent, began, ended)| {
             // The owner's own use belongs to no agent's line.
@@ -785,6 +813,12 @@ mod tests {
              "state": "exited", "exit_code": 1, "started_at": ago(90), "ended_at": ago(80)},
             {"agent": "lead", "executable_realpath": "/usr/bin/gh", "argv": [],
              "state": "not_started", "started_at": null},
+            {"agent": "lead", "executable_realpath": "/usr/bin/git", "argv": ["push"],
+             "state": "cancelled", "exit_code": null, "started_at": ago(70),
+             "ended_at": ago(60)},
+            // Its machine went away: Core does not know how it ended.
+            {"agent": "lead", "executable_realpath": "/usr/bin/git", "argv": ["push"],
+             "state": "unknown", "exit_code": null, "started_at": ago(50), "ended_at": null},
         ], "next_before": null});
         let browsers = json!({"items": [{"id": "b1", "name": "Work"}]});
         let sessions = json!({"items": [
@@ -850,16 +884,28 @@ mod tests {
                 ended: Some(at(300)),
             }])
         );
+        let commands = first.ran.commands.as_ref().unwrap();
         assert_eq!(
-            first.ran.commands,
-            Ok(vec![CommandRun {
+            commands[0],
+            CommandRun {
                 agent: "lead".into(),
                 program: "gh".into(),
                 argv: vec!["pr".into(), "view".into()],
-                failed: true,
+                outcome: Outcome::Failed,
                 began: at(90),
                 ended: Some(at(80)),
-            }])
+            }
+        );
+        // Neither a cancelled run nor one of unknown outcome passed.
+        assert_eq!(
+            commands[1..]
+                .iter()
+                .map(|run| (run.outcome, run.ended))
+                .collect::<Vec<_>>(),
+            [
+                (Outcome::Stopped, Some(at(60))),
+                (Outcome::Unknown, Some(at(50))),
+            ]
         );
         assert_eq!(
             first.ran.holds,
@@ -899,6 +945,46 @@ mod tests {
                 "GET /api/command-runs?limit=200 HTTP/1.1",
                 "GET /api/browsers HTTP/1.1",
             ]
+        );
+    }
+
+    #[test]
+    fn a_page_of_only_the_owners_reviews_does_not_end_the_read() {
+        use crate::{transport::tests::served_connection, views::tests::serve_requests};
+        use serde_json::json;
+
+        let now = now();
+        let ago = |seconds: u64| iso(now - seconds);
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (
+                    200,
+                    json!({"items": [
+                        {"requester": {"name": "owner", "agent_id": null}, "runtime": "codex",
+                         "state": "completed", "requested_at": ago(50), "finished_at": ago(40)},
+                    ], "next_before": "c1"})
+                    .to_string(),
+                ),
+                (
+                    200,
+                    json!({"items": [
+                        {"requester": {"name": "lead", "agent_id": "r1"}, "runtime": "codex",
+                         "state": "lost", "requested_at": ago(90)},
+                    ], "next_before": null})
+                    .to_string(),
+                ),
+            ],
+        );
+        let live = || true;
+        let api = Api::new(&connection, &live);
+        let reviews = reviews(&api, (now - 3_600) as f64).unwrap();
+        server.join().unwrap();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(
+            (reviews[0].requester.as_str(), reviews[0].state.as_str()),
+            ("lead", "lost")
         );
     }
 }

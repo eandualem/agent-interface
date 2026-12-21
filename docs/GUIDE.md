@@ -534,7 +534,8 @@ known and the agents set to use it, only while an agent is set to use those
 models; the group's name is in the attention colour while that alert stands.
 An account with nothing to show says why in a few words (**No limits
 reported**, **Not read yet**, **Not read**, **Signed out**), with the rest in
-its tooltip. In a narrow pane the figures are written under the name instead.
+its tooltip. In a narrow pane the figures and the reset are written under the
+name instead, with the same tooltips.
 
 Click an account to open it in place: its login as the CLI reports it (or
 **Signed in** or **Signed out** when Core has no name for it and knows which),
@@ -604,9 +605,12 @@ that is not the default, and its share of the week's use. An agent that
 follows the CLI in everything shows only a small arrow under **ACCOUNT**;
 choose it to give the agent an account of its own or, under **When it runs
 out…**, a rule of its own. A rule set for the agent alone is then shown
-beside its name. Point at a row to read the agent's mode, what is left on
+beside its name; so is any rule whose automatic move is under way, failed or
+can't be made, and, with a version of Core that does not say where a rule
+comes from, any rule that acts. Point at a row to read the agent's mode, what is left on
 the account it runs on, and where it moves at its next start. Agents that
-used nothing this week and have nothing of their own set are folded into
+used nothing this week on any of the CLI's accounts and have nothing of their
+own to show are folded into
 one line at the foot of the CLI; click it to list them. In the rule's menu
 choose **Only tell me**, or **Move to** another account of its CLI or
 to another CLI and model, from the accounts Agent Interface Core says it can

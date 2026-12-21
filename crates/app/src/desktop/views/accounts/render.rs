@@ -1086,24 +1086,46 @@ impl Pane {
             .hover(|el| el.bg(colors().hover))
             .on_click(cx.listener(move |pane, _, _, cx| pane.toggle_account(id.clone(), cx)));
         if self.narrow {
-            // No meters and no reset: each line's figures under the name.
+            // No meters: each line's figures and its reset under the name,
+            // each with the tooltip it has when wide.
             let status = div().id(SharedString::from(format!("account-status-{}", account.id)));
             #[cfg(test)]
             let status = self.measure(
                 status,
                 format!("{}-{}-{}-status", self.chosen, pool.runtime, account.id),
             );
-            let figure = |name: &'static str, reading: &words::Reading| {
+            let figure = |at: usize, name: &'static str, reading: &words::Reading| {
                 let color = match reading.level {
                     words::Level::Fine => c.text_2,
                     words::Level::Low => c.accent_text,
                     words::Level::Out => c.attention_text,
                     words::Level::Stale | words::Level::Off => c.muted,
                 };
-                div()
+                tipped(
+                    div()
+                        .id(SharedString::from(format!(
+                            "account-{name}-{}-{at}",
+                            account.id
+                        )))
+                        .flex_shrink_0()
+                        .text_color(color)
+                        .child(format!("{name} {}", reading.figure)),
+                    reading.tip.clone(),
+                )
+            };
+            let resets = |at: usize, line: &words::Line| {
+                let cell = div()
+                    .id(SharedString::from(format!(
+                        "account-resets-{}-{at}",
+                        account.id
+                    )))
                     .flex_shrink_0()
-                    .text_color(color)
-                    .child(format!("{name} {}", reading.figure))
+                    .child(format!("resets {}", line.resets));
+                if line.resets_tip.is_empty() {
+                    cell
+                } else {
+                    tipped(cell, line.resets_tip.clone())
+                }
             };
             head = head
                 .py(px(t.space.s8))
@@ -1141,14 +1163,15 @@ impl Pane {
                                 line.session
                                     .as_ref()
                                     .filter(|reading| !reading.figure.is_empty())
-                                    .map(|reading| figure("session", reading)),
+                                    .map(|reading| figure(at, "session", reading)),
                             )
                             .children(
                                 line.week
                                     .as_ref()
                                     .filter(|reading| !reading.figure.is_empty())
-                                    .map(|reading| figure("week", reading)),
+                                    .map(|reading| figure(at, "week", reading)),
                             )
+                            .children((!line.resets.is_empty()).then(|| resets(at, line)))
                     })),
                 );
         } else {
@@ -1864,17 +1887,16 @@ impl Pane {
             // Those that used nothing this week and have nothing of their
             // own set fold away, where that leaves a shorter list.
             let quiet = |binding: &&&Binding| {
-                words::agent_share(binding, snapshot).is_none()
+                words::unused_this_week(binding, pool)
                     && binding.pinned_account_id.is_none()
                     && !binding.pending_until_restart
                     && !binding.mode_pending_until_restart
                     && !self
                         .restarts
                         .contains_key(&(binding.registration_id.clone(), binding.runtime.clone()))
-                    && !self.strategy(&binding.registration_id).is_some_and(|own| {
-                        own.origin == Some(StrategyOrigin::Agent)
-                            || own.target_unavailable.is_some()
-                    })
+                    && !self
+                        .strategy(&binding.registration_id)
+                        .is_some_and(words::own_rule_shown)
                     && self.modelling.as_ref().is_none_or(|modelling| {
                         modelling.target != StrategyTarget::Agent(binding.registration_id.clone())
                     })
@@ -2073,9 +2095,7 @@ impl Pane {
         let plannable = own.is_some() && self.plannable(&binding.registration_id);
         // Its own line only where it differs from its CLI's, or needs the
         // person; otherwise its account's menu leads to it.
-        let own_shown = own.filter(|own| {
-            own.origin == Some(StrategyOrigin::Agent) || own.target_unavailable.is_some()
-        });
+        let own_shown = own.filter(|own| words::own_rule_shown(own));
         let modelling = self
             .modelling
             .as_ref()

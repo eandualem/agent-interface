@@ -410,8 +410,8 @@ fn card(
         div()
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
+            // Folded it is one line; opened, the whole subject.
+            .when(!open, |el| el.overflow_hidden().whitespace_nowrap())
             .child(row_text(pane, &decision.about, cx)),
     )
     .children(ready.then(|| {

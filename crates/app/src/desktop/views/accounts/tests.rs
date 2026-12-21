@@ -290,6 +290,12 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     stopped.effective_account_id = None;
     stopped.binding = BindingKind::Stopped;
     assert_eq!(words::agent_share(&stopped, &snapshot), None);
+    // Yet it used the account this week, so it is not folded as unused;
+    // one Core lists on no account is.
+    assert!(!words::unused_this_week(&stopped, &snapshot.runtimes[0]));
+    let mut idle = stopped.clone();
+    idle.registration_id = "never-ran".into();
+    assert!(words::unused_this_week(&idle, &snapshot.runtimes[0]));
     // Core counts each mode an agent ran in apart: after a switch in the
     // week its share is both, and unknown when either can't be told.
     let mut switched = snapshot.clone();
@@ -1047,6 +1053,16 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
             "Stops and waits at 95% used or when its login has ended",
         ]
     );
+    // A Core that names no origin: every rule that acts, or whose move
+    // needs the person, is said on the agent's row; only-tells-you is not.
+    let shown: Vec<_> = page.strategies.iter().map(words::own_rule_shown).collect();
+    assert_eq!(shown, [false, true, true, true]);
+    // Named as the CLI's, a rule is on the row only while its move fails.
+    let mut from_cli = page.strategies[3].clone();
+    from_cli.origin = Some(agent_interface_roster::profiles::runtime_accounts::StrategyOrigin::Cli);
+    assert!(!words::own_rule_shown(&from_cli));
+    from_cli.handoff = page.strategies[2].handoff.clone();
+    assert!(words::own_rule_shown(&from_cli));
     // An agent that changed CLI, or is on the account already, can't move
     // there either.
     let mut stuck = page.strategies[2].clone();

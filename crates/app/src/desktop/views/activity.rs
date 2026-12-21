@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use agent_interface_roster::views::{
-    Activity, Change, CommandRun, History, Hold, Member, ReviewRun, Span, SwarmRun, now,
+    Activity, Change, CommandRun, History, Hold, Member, Outcome, ReviewRun, Span, SwarmRun, now,
 };
 use gpui::{AnyElement, Context, Rgba, SharedString, div, prelude::*, px, relative};
 
@@ -197,12 +197,17 @@ impl Lane<'_> {
     }
 }
 
-/// A command as typed, on one line.
+/// A command as typed, on one line: an argument that is empty or holds a
+/// space or a quote is quoted, so where each ends can be told.
 fn command(run: &CommandRun) -> String {
     let mut typed = run.program.clone();
     for argument in &run.argv {
         typed.push(' ');
-        typed.push_str(argument);
+        if argument.is_empty() || argument.contains(|ch: char| ch.is_whitespace() || ch == '"') {
+            typed.push_str(&format!("{argument:?}"));
+        } else {
+            typed.push_str(argument);
+        }
     }
     one_line(&typed)
 }
@@ -280,8 +285,11 @@ fn lanes<'a>(
                     part(&activity.ran.commands)
                         .iter()
                         .filter(|run| run.agent == name && within(run.began, run.ended)),
-                    command,
-                ),
+                    |run| (run.program.as_str(), run.argv.as_slice()),
+                )
+                .into_iter()
+                .filter_map(|(_, runs)| Some((command(runs.first()?), runs)))
+                .collect(),
             }
         })
         .collect();
@@ -560,15 +568,29 @@ fn marks<T>(
     cell
 }
 
+/// How a command stands: only an exit with code 0 passed.
+fn run_word(run: &CommandRun) -> &'static str {
+    match (run.ended, run.outcome) {
+        (None, _) => "running",
+        (_, Outcome::Passed) => "passed",
+        (_, Outcome::Failed) => "failed",
+        (_, Outcome::Stopped) => "stopped",
+        (_, Outcome::Unknown) => "outcome not known",
+    }
+}
+
 /// What a review came to, and whether it failed.
 fn verdict(review: &ReviewRun) -> (&'static str, bool) {
     match (review.verdict.as_deref(), review.state.as_str()) {
         (Some("approve"), _) => ("approved", false),
         (Some("request_changes"), _) => ("changes requested", false),
         (_, "failed") => ("failed", true),
-        (_, "stopped") => ("stopped", false),
+        (_, "cancelled") => ("stopped", false),
+        (_, "lost") => ("lost, outcome not known", false),
         (_, "queued") => ("waiting", false),
         (_, "completed") => ("no verdict", false),
+        // A state this version does not know, of a review that has ended.
+        _ if review.ended.is_some() && review.state != "running" => ("ended", false),
         _ => ("running", false),
     }
 }
@@ -849,16 +871,18 @@ fn opened(
     }
 
     if !lane.commands.is_empty() {
-        let run_color = |run: &CommandRun| if run.failed { c.attention } else { plain() };
+        let run_color = |run: &CommandRun| {
+            if run.outcome == Outcome::Failed {
+                c.attention
+            } else {
+                plain()
+            }
+        };
         let run_tip = |run: &CommandRun| {
             format!(
                 "{}, {}, {}",
                 command(run),
-                match (run.ended, run.failed) {
-                    (None, _) => "running",
-                    (Some(_), true) => "failed",
-                    (Some(_), false) => "passed",
-                },
+                run_word(run),
                 frame.when(run.began, run.ended)
             )
         };
@@ -1330,6 +1354,67 @@ mod tests {
             reason: None,
             at: Some(at),
         }
+    }
+
+    #[test]
+    fn only_what_core_confirms_reads_as_passed_or_running() {
+        let run = |outcome, ended| CommandRun {
+            outcome,
+            ended,
+            ..CommandRun::default()
+        };
+        assert_eq!(run_word(&run(Outcome::Unknown, None)), "running");
+        assert_eq!(run_word(&run(Outcome::Passed, Some(1.0))), "passed");
+        assert_eq!(run_word(&run(Outcome::Stopped, Some(1.0))), "stopped");
+        assert_eq!(
+            run_word(&run(Outcome::Unknown, Some(1.0))),
+            "outcome not known"
+        );
+        let review = |state: &str, ended| ReviewRun {
+            state: state.into(),
+            ended,
+            ..ReviewRun::default()
+        };
+        assert_eq!(verdict(&review("running", None)).0, "running");
+        assert_eq!(verdict(&review("cancelled", Some(1.0))).0, "stopped");
+        assert_eq!(
+            verdict(&review("lost", Some(1.0))).0,
+            "lost, outcome not known"
+        );
+        assert_eq!(verdict(&review("paused", Some(1.0))).0, "ended");
+    }
+
+    #[test]
+    fn commands_with_different_arguments_are_listed_apart() {
+        let run = |argv: &[&str]| CommandRun {
+            agent: "lead".into(),
+            program: "git".into(),
+            argv: argv.iter().map(|argument| (*argument).to_owned()).collect(),
+            began: 10.0,
+            ended: Some(11.0),
+            ..CommandRun::default()
+        };
+        let activity = Activity {
+            members: vec![Member {
+                name: "lead".into(),
+                ..Member::default()
+            }],
+            ran: Ran {
+                commands: Ok(vec![
+                    run(&["add", "file one"]),
+                    run(&["add", "file", "one"]),
+                ]),
+                ..Ran::default()
+            },
+            ..Activity::default()
+        };
+        let lanes = lanes(&activity, &by_agent(&activity), 0.0, 100.0);
+        let names: Vec<&str> = lanes[0]
+            .commands
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, ["git add file one", "git add \"file one\""]);
     }
 
     #[test]

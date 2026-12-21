@@ -35,7 +35,7 @@ pub use documents::{
 };
 
 pub use activity::{
-    Activity, Change, CommandRun, History, Hold, Part as RanPart, Ran, ReviewRun, Span,
+    Activity, Change, CommandRun, History, Hold, Outcome, Part as RanPart, Ran, ReviewRun, Span,
     SwarmMember, SwarmRun,
 };
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};

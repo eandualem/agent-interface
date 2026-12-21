@@ -3815,8 +3815,12 @@ otherwise both the menu and action guards allow only `notify_only` and clear.
 Trigger and grace controls on a CLI row are shown and accepted only when the
 saved switching target is currently in Core's `valid_targets`; otherwise the
 owner can clear, choose `notify_only`, or pick a listed replacement target.
-Each agent row shows its effective strategy and origin (making no origin claim
-when missing or unknown); when `cli_strategies` is present (even empty), **Only tell me**
+An agent row shows its effective strategy and origin (making no origin claim
+when missing or unknown) where `words::own_rule_shown` holds: the rule is the
+agent's own, its target can't be moved to, an automatic action is under way,
+failed or skipped saving, or Core names no origin and the rule acts (a Core
+before per-CLI settings, whose every rule is per agent). Otherwise the rule is
+reached from the agent's account menu. When `cli_strategies` is present (even empty), **Only tell me**
 PUTs an explicit `notify_only` override (no-op only when `origin` is already
 `agent`) and **Use the CLI's setting** DELETEs only an `agent` override,
 while an absent `cli_strategies` field preserves the older Core's DELETE and
