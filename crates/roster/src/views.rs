@@ -308,6 +308,9 @@ pub struct Member {
     /// Its role below the owner, such as `main` or `swarm_member`.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub role: Option<String>,
+    /// The agent it answers to, absent when it answers to the owner.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub superior: Option<String>,
     /// The repository it owns, or empty.
     pub repo: String,
     /// Its registered workspace folder, or empty.

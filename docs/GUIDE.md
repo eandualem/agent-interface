@@ -494,10 +494,14 @@ can’t tell you what the current session has loaded.
 the preview can’t tell you, or the app doesn’t recognize the source.
 
 Other quick views in the status row show the rest of a profile's state:
-**Team** groups agents by folder, tag, swarm or (on multi-machine
-profiles) machine, where an offline row offers **Resume** and **Start** while
-other states offer **Restart** and **Stop**, and Option-click (Alt-click on
-Linux) opens a registered agent's card in a pane, with its status,
+**Team** groups agents by lead (a card for each agent others answer to,
+with those agents beneath it), tag, swarm or (on multi-machine profiles)
+machine. A row shows an agent's state, name and CLI; hover over its name for
+its state in words, what it waits on, its tags, machine and folder. A stopped
+agent's row offers **Resume**, and the menu at a row's end holds **Open its
+card**, **Start a new session** for a stopped agent, and **Restart** and
+**Stop** for a running one. Option-click (Alt-click on
+Linux) also opens a registered agent's card in a pane, with its status,
 background runs, connections, skills, next-start policies and usage;
 **Activity** draws one line for each standing agent over **Last hour**,
 **Today** (since midnight) or **7 days**: where it worked and where it waited

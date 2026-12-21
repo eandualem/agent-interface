@@ -335,8 +335,12 @@ Views follow five rules:
 - **Group, then list.** A list people browse is grouped: sections for what
   kind of thing it is, subgroups for where it comes from or who receives it,
   and one line per row. Descriptions belong in the reader, not the list.
-  Team groups agents by workspace folder, with an agent whose folder is named
-  `coordinator` first and the others beneath it.
+  Team groups agents by lead: a card for each agent others answer to, itself
+  first and those agents beneath it on a guide, the card that most needs a
+  look first. A row is a state, a name and a CLI; Resume sits on a stopped
+  agent's row, the rest (its card, a new session, Restart, Stop) in the menu
+  at the row's end, and what the row no longer spells out (state in words,
+  what it waits on, tags, machine, folder) is the tip on its name.
 
 Agent states always pair a shape with a colour, so they read without colour.
 Core's states use five visual categories (`AgentState::from_runtime`):

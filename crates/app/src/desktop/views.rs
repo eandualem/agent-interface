@@ -198,8 +198,8 @@ pub(super) struct WatchBrowser {
 /// How the team view groups agents.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Grouping {
-    /// By workspace folder, coordinators first.
-    Folder,
+    /// By the agent each answers to.
+    Lead,
     Tag,
     Swarm,
     Machine,
@@ -349,6 +349,10 @@ pub(super) struct ViewPane {
     error: Option<&'static str>,
     grouping: Grouping,
     team_notice: Option<String>,
+    /// The Team row whose menu is open, and the one a press outside just
+    /// closed.
+    team_menu: Option<SharedString>,
+    team_menu_dismissed: Option<(SharedString, std::time::Instant)>,
     team_actions_in_flight: HashSet<String>,
     /// The Activity view's span and open rows.
     activity: activity::State,
@@ -1003,6 +1007,7 @@ impl ViewPane {
                 .interactions
                 .as_ref()
                 .is_some_and(|interactions| interactions.read(cx).menu_open())
+            || self.team_menu.is_some()
     }
 
     /// Whether its page is shown now: not hidden under something nor parked.
@@ -1137,7 +1142,9 @@ impl ViewPane {
             read_at: None,
             clock: Clock::default(),
             error: None,
-            grouping: Grouping::Folder,
+            grouping: Grouping::Lead,
+            team_menu: None,
+            team_menu_dismissed: None,
             team_notice: None,
             team_actions_in_flight: HashSet::new(),
             activity: activity::State::default(),
@@ -2519,6 +2526,11 @@ impl ViewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Escape closes a Team row's open menu first.
+        if key.key == "escape" && self.team_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if self
             .open
             .as_ref()

@@ -273,7 +273,7 @@ group!(
         entry_state: f32 = number, access_stacked: f32 = number, activity_axis: f32 = number, activity_label: f32 = number,
         activity_row: f32 = number, activity_name: f32 = number, activity_sub: f32 = number,
         activity_hint: f32 = number, activity_line: f32 = number, activity_strip: f32 = number,
-        activity_bar: f32 = number,
+        activity_bar: f32 = number, team_cli: f32 = number, team_action: f32 = number,
         filter: f32 = number,
         choice_row: f32 = number,
         tag_card_label: f32 = number, grouped_width: f32 = number,
