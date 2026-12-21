@@ -5976,6 +5976,9 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
         .update(&mut h.visual, |pane, _, cx| {
             let holder = &mut pane.model.as_mut().unwrap().browsers.items[0].holder;
             holder.as_mut().unwrap().agent = None;
+            // The take-back above is over: a hold being taken back is not
+            // watched.
+            pane.browsing.taking_back = None;
             pane.watch_browser("instagram", &since, cx);
             pane.keep_browser();
         })
@@ -6075,6 +6078,95 @@ fn a_list_read_before_a_pushed_hold_change_does_not_bring_the_hold_back_for_a_wa
     h.settle();
     // Nor is the Watch answered into the hold it was pressed for.
     assert_eq!((held_again.get(), watched.get()), (false, 0));
+    h.finish();
+}
+
+/// A Watch is of one hold. It opens nothing once that hold is being taken
+/// back, or was seen ended, whatever shows the hold again before the answer.
+#[gpui::test]
+fn a_watch_opens_nothing_of_a_hold_taken_back_or_seen_ended(cx: &mut gpui::TestAppContext) {
+    let core = FakeCore::start("browser-watch-ended-hold");
+    let machine = core.connection().identity().installation_id.clone();
+    let mut here: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    let watched = Rc::new(Cell::new(0));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |_, _, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, _: &crate::desktop::views::WatchBrowser, _| sink.set(sink.get() + 1),
+            )
+            .detach();
+        })
+        .unwrap();
+    h.settle();
+    // The list is not read again meanwhile: what was read last is kept.
+    h.core
+        .route("GET", "/api/browsers", FakeReply::raw(500, ""));
+
+    // The hold ends, as pushed, while Watch is read. A change sent before
+    // it is answered with the browser as it was, hold and all.
+    let mut let_go = here.clone();
+    let_go["items"][0]["holder"] = Value::Null;
+    let pushed = agent_interface_roster::profiles::browsers::Change::Changed {
+        id: "instagram".into(),
+        machine: machine.clone(),
+        kind: serde_json::from_value(json!("holder")).unwrap(),
+        browser: Some(serde_json::from_value(let_go["items"][0].clone()).unwrap()),
+    };
+    let older = serde_json::from_value(held.clone()).unwrap();
+    let holds = |pane: &Pane| {
+        pane.model
+            .as_ref()
+            .is_some_and(|model| model.browsers.items[0].holder.is_some())
+    };
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.pushed(pushed, cx);
+            pane.browsed("access-browser-site", older, None, cx);
+            assert!(holds(pane));
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(watched.get(), 0);
+
+    // Take it back is sent, then Watch pressed on the hold it ends: the
+    // list still shows that hold when both are answered.
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::ok(json!({"revocation": "confirmed"})),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.take_back("instagram", &since, cx);
+            pane.watch_browser("instagram", &since, cx);
+        })
+        .unwrap();
+    h.settle();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            assert!(holds(pane));
+            // Nor once the take-back was accepted.
+            pane.watch_browser("instagram", &since, cx);
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(watched.get(), 0);
     h.finish();
 }
 
