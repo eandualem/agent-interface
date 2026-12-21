@@ -1429,6 +1429,13 @@ impl LiveTerminal {
             reconnect_task: None,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn bench_attached_target(target: Target, view: Entity<TerminalView>) -> Self {
+        let mut live = Self::bench_attached(view);
+        live.target = target;
+        live
+    }
 }
 
 impl Render for LiveTerminal {

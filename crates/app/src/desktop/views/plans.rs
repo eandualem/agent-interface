@@ -1919,7 +1919,7 @@ mod tests {
 }
 
 #[cfg(test)]
-pub(super) mod bench {
+pub(in crate::desktop) mod bench {
     use std::{hint::black_box, sync::Arc, time::Instant};
 
     use agent_interface_model::{View, ViewKind};

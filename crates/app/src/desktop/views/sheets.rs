@@ -3031,7 +3031,7 @@ mod tests {
 }
 
 #[cfg(test)]
-pub(super) fn bench_catalog_clone_ms(
+pub(in crate::desktop) fn bench_catalog_clone_ms(
     count: usize,
     warmups: usize,
     runs: usize,

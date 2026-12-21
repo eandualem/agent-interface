@@ -20,7 +20,7 @@ use crate::desktop::{
 
 /// A column the table can be sorted by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Column {
+pub(in crate::desktop) enum Column {
     /// The title, A to Z first.
     Title,
     /// Who wrote or keeps it, A to Z first.
@@ -45,7 +45,7 @@ impl Column {
 
 /// One document or workbook as the list shows it.
 #[derive(Clone, Debug)]
-pub(super) struct Entry {
+pub(in crate::desktop) struct Entry {
     /// Its stable identity: a document ID or a sheet ID.
     pub key: String,
     pub title: String,
@@ -71,7 +71,7 @@ pub(super) struct Entry {
 
 /// What the person chose to see.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Filter {
+pub(in crate::desktop) struct Filter {
     pub query: String,
     /// One author's items only.
     pub agent: Option<Agent>,
@@ -90,7 +90,7 @@ pub(super) struct Filter {
 
 /// An author in the toolbar: its stable ID, and the name its chip shows.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Agent {
+pub(in crate::desktop) struct Agent {
     pub name: String,
     pub id: String,
 }
@@ -135,7 +135,7 @@ impl Filter {
 
 /// Which entries go where, by index into the entries.
 #[derive(Debug, Default, PartialEq)]
-pub(super) struct Shown {
+pub(in crate::desktop) struct Shown {
     /// Cards, in the table's order. None in the archived view.
     pub pinned: Vec<usize>,
     /// Table rows, filtered and sorted.
@@ -154,7 +154,7 @@ pub(super) struct Shown {
 
 /// Place `entries` under `filter`: pinned ones as cards, the rest in the
 /// table, and archived ones only in the archived view.
-pub(super) fn show(entries: &[Entry], filter: &Filter) -> Shown {
+pub(in crate::desktop) fn show(entries: &[Entry], filter: &Filter) -> Shown {
     let mut order: Vec<usize> = (0..entries.len())
         .filter(|&i| entries[i].archived == filter.archived)
         .collect();

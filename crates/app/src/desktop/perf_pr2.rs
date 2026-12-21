@@ -717,11 +717,109 @@ fn perf_r2_fleet_sidebar_and_status() {
     }
 
     // 4) Multi-window start_bound redraw storm: two open_bound_browser windows on separate
-    //    FakeCores in one TestAppContext, pushing 20 alternating busy/idle SSE updates +
-    //    20 identical unchanged polls to window A without forcing draws.
+    //    FakeCores in one TestAppContext, each with clean MockTerminalBackend panes mounted,
+    //    pushing 20 alternating busy/idle incremental SSE updates + 20 unchanged resync polls
+    //    to window A without forcing draws.
     {
         use super::scenarios::{close_browser, open_bound_browser, route_default_core};
         use gpui::VisualTestContext;
+
+        type CleanPane = (
+            gpui::Entity<TerminalView>,
+            futures::channel::mpsc::UnboundedSender<()>,
+        );
+
+        const CLEAN_PANES: usize = 4;
+
+        fn mount_clean_terminals(
+            window: gpui::WindowHandle<super::Browser>,
+            vcx: &mut VisualTestContext,
+            panes: usize,
+        ) -> Vec<CleanPane> {
+            window
+                .update(vcx, |browser, _, cx| {
+                    let connection = {
+                        let space = browser
+                            .layout
+                            .as_ref()
+                            .unwrap()
+                            .model()
+                            .workspace()
+                            .unwrap();
+                        match browser.workspace_profiles.route(space) {
+                            super::workspace_profiles::Route::Bound(connection) => {
+                                connection.clone()
+                            }
+                            _ => panic!("expected bound workspace"),
+                        }
+                    };
+                    let leaves = {
+                        let model = browser.layout.as_mut().unwrap().model_mut();
+                        model.add_tab(Some("Clean".into()), "/work".into(), false);
+                        for _ in 1..panes {
+                            assert!(model.split(
+                                agent_interface_model::Direction::Right,
+                                "/work".into(),
+                                false,
+                            ));
+                        }
+                        model
+                            .tab()
+                            .unwrap()
+                            .tree
+                            .leaves()
+                            .into_iter()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(leaves.len(), panes);
+                    let mut mounted = Vec::with_capacity(panes);
+                    for leaf in leaves {
+                        let (backend, layout, pane) = make_terminal_fixture();
+                        let (tx, rx) = futures::channel::mpsc::unbounded();
+                        let view = cx.new(|cx| {
+                            TerminalView::embedded(
+                                backend,
+                                layout,
+                                pane,
+                                super::terminal::appearance(),
+                                rx,
+                                cx,
+                            )
+                        });
+                        let target = super::Target {
+                            directory: None,
+                            source: Ok(connection.tmux_socket().to_owned()),
+                            connection: Some(connection.clone()),
+                            leaf: leaf.clone(),
+                        };
+                        let live = cx.new(|_| {
+                            super::terminal::LiveTerminal::bench_attached_target(
+                                target,
+                                view.clone(),
+                            )
+                        });
+                        browser.terminals.insert(leaf.id, live);
+                        mounted.push((view, tx));
+                    }
+                    cx.notify();
+                    mounted
+                })
+                .unwrap()
+        }
+
+        fn sum_paints(views: &[CleanPane], vcx: &VisualTestContext) -> usize {
+            views
+                .iter()
+                .map(|(view, _)| view.read_with(vcx, |v, _| v.paint_count()))
+                .sum()
+        }
+
+        fn reset_paints(views: &[CleanPane], vcx: &VisualTestContext) {
+            for (view, _) in views {
+                view.read_with(vcx, |v, _| v.reset_paint_count());
+            }
+        }
 
         fn wait_quiet(
             vcx_a: &mut VisualTestContext,
@@ -779,6 +877,25 @@ fn perf_r2_fleet_sidebar_and_status() {
         let (dir_a, win_a, mut vcx_a) = open_bound_browser(&core_a, true, &mut cx);
         let (dir_b, win_b, mut vcx_b) = open_bound_browser(&core_b, true, &mut cx);
 
+        let views_a = mount_clean_terminals(win_a, &mut vcx_a, CLEAN_PANES);
+        let views_b = mount_clean_terminals(win_b, &mut vcx_b, CLEAN_PANES);
+        // Two warm draws install initial screens, stabilize LiveTerminal appearance/quiet_end,
+        // and establish cached pane cards before measurement.
+        draw_frame(&mut vcx_a, true);
+        draw_frame(&mut vcx_b, true);
+        draw_frame(&mut vcx_a, false);
+        draw_frame(&mut vcx_b, false);
+        vcx_a.run_until_parked();
+        vcx_b.run_until_parked();
+        assert!(
+            sum_paints(&views_a, &vcx_a) >= CLEAN_PANES,
+            "warm draw must paint mounted clean terminal panes in window A"
+        );
+        assert!(
+            sum_paints(&views_b, &vcx_b) >= CLEAN_PANES,
+            "warm draw must paint mounted clean terminal panes in window B"
+        );
+
         wait_quiet(&mut vcx_a, &mut vcx_b, |va, vb| {
             let a_ready = win_a
                 .read_with(va, |b, _| {
@@ -796,6 +913,30 @@ fn perf_r2_fleet_sidebar_and_status() {
                 .any(|r| r.path.starts_with("/api/stream"));
             a_ready && b_ready && stream_open
         });
+        // Settle the stream past its initial hello read before timing incremental updates.
+        for warm_state in ["busy", "idle"] {
+            let expected = super::agent_status::AgentState::from_runtime(warm_state);
+            let seq_before = win_a
+                .read_with(&vcx_a, |b, _| b.active_agents().unwrap().observed_seq())
+                .unwrap();
+            core_a.push_event(
+                "agent.state",
+                &serde_json::json!({
+                    "agent": "worker",
+                    "registration_id": REG_ID,
+                    "state": warm_state,
+                    "current_issue": null,
+                }),
+            );
+            wait_quiet(&mut vcx_a, &mut vcx_b, |va, _| {
+                win_a
+                    .read_with(va, |b, _| {
+                        let a = b.active_agents().unwrap();
+                        a.observed_seq() > seq_before && a.get("worker").state == expected
+                    })
+                    .unwrap()
+            });
+        }
         vcx_a.run_until_parked();
         vcx_b.run_until_parked();
 
@@ -805,6 +946,13 @@ fn perf_r2_fleet_sidebar_and_status() {
         win_b
             .read_with(&vcx_b, |b, _| b.render_count.store(0, Ordering::Relaxed))
             .unwrap();
+        reset_paints(&views_a, &vcx_a);
+        reset_paints(&views_b, &vcx_b);
+        let agents_reads_before = core_a
+            .requests()
+            .iter()
+            .filter(|r| r.method == "GET" && r.path == "/api/agents")
+            .count();
 
         let t0 = Instant::now();
         for step in 0..20usize {
@@ -819,6 +967,7 @@ fn perf_r2_fleet_sidebar_and_status() {
                     "agent": "worker",
                     "registration_id": REG_ID,
                     "state": state,
+                    "current_issue": null,
                 }),
             );
             wait_quiet(&mut vcx_a, &mut vcx_b, |va, _| {
@@ -837,14 +986,26 @@ fn perf_r2_fleet_sidebar_and_status() {
         let sse_renders_b = win_b
             .read_with(&vcx_b, |b, _| b.render_count.load(Ordering::Relaxed))
             .unwrap();
+        let sse_paints_a = sum_paints(&views_a, &vcx_a);
+        let sse_paints_b = sum_paints(&views_b, &vcx_b);
+        let sse_agents_reads = core_a
+            .requests()
+            .iter()
+            .filter(|r| r.method == "GET" && r.path == "/api/agents")
+            .count()
+            .saturating_sub(agents_reads_before);
         emit_perf(
             "perf_r2_fleet_sidebar_and_status/multi_window_sse_20_updates",
             0,
             &[sse_ms],
             serde_json::json!({
                 "updates": 20,
+                "clean_panes_per_window": CLEAN_PANES,
                 "renders_window_a": sse_renders_a,
                 "renders_window_b": sse_renders_b,
+                "terminal_paints_window_a": sse_paints_a,
+                "terminal_paints_window_b": sse_paints_b,
+                "agents_reads": sse_agents_reads,
             }),
         );
 
@@ -854,6 +1015,8 @@ fn perf_r2_fleet_sidebar_and_status() {
         win_b
             .read_with(&vcx_b, |b, _| b.render_count.store(0, Ordering::Relaxed))
             .unwrap();
+        reset_paints(&views_a, &vcx_a);
+        reset_paints(&views_b, &vcx_b);
 
         let t1 = Instant::now();
         for _ in 0..20usize {
@@ -876,19 +1039,26 @@ fn perf_r2_fleet_sidebar_and_status() {
         let poll_renders_b = win_b
             .read_with(&vcx_b, |b, _| b.render_count.load(Ordering::Relaxed))
             .unwrap();
+        let poll_paints_a = sum_paints(&views_a, &vcx_a);
+        let poll_paints_b = sum_paints(&views_b, &vcx_b);
         emit_perf(
             "perf_r2_fleet_sidebar_and_status/multi_window_unchanged_20_polls",
             0,
             &[poll_ms],
             serde_json::json!({
                 "polls": 20,
+                "clean_panes_per_window": CLEAN_PANES,
                 "renders_window_a": poll_renders_a,
                 "renders_window_b": poll_renders_b,
+                "terminal_paints_window_a": poll_paints_a,
+                "terminal_paints_window_b": poll_paints_b,
             }),
         );
 
         close_browser(win_a, &mut vcx_a);
         close_browser(win_b, &mut vcx_b);
+        drop(views_a);
+        drop(views_b);
         drop(core_a);
         drop(core_b);
         drop(dir_a);

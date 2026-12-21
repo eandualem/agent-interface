@@ -3705,7 +3705,7 @@ fn interaction_recipient(
 }
 
 #[cfg(test)]
-pub(super) mod bench {
+pub(in crate::desktop) mod bench {
     use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
 
     use agent_interface_roster::conversations::{self as stored, Kind};

@@ -853,7 +853,7 @@ mod tests {
 }
 
 #[cfg(test)]
-pub(super) fn bench_warm_draw_ms(
+pub(in crate::desktop) fn bench_warm_draw_ms(
     n_agents: usize,
     by_swarm: bool,
     warmups: usize,

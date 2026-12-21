@@ -402,6 +402,8 @@ struct Grid {
     hold_size: bool,
     paint_cache: GridPaintCache,
     a11y_cache: accessibility::A11yCache,
+    #[cfg(test)]
+    paint_count: std::sync::atomic::AtomicUsize,
 }
 
 impl TerminalView {
@@ -554,6 +556,8 @@ impl TerminalView {
                 hold_size: false,
                 paint_cache: GridPaintCache::default(),
                 a11y_cache: accessibility::A11yCache::default(),
+                #[cfg(test)]
+                paint_count: std::sync::atomic::AtomicUsize::new(0),
             })),
             input: (!embedded).then_some(input),
             initial_input: input,
@@ -798,6 +802,22 @@ impl TerminalView {
     /// Whether this terminal has keyboard focus.
     pub(crate) fn has_focus(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paint_count(&self) -> usize {
+        self.grid
+            .borrow()
+            .paint_count
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_paint_count(&self) {
+        self.grid
+            .borrow()
+            .paint_count
+            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Take the keys; false while there is no screen to type into.
@@ -1954,6 +1974,9 @@ impl Grid {
     }
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        #[cfg(test)]
+        self.paint_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let config = PaintConfig {
             appearance_gen: self.appearance_gen,
             font_size_bits: self.appearance.font_size.to_bits(),
