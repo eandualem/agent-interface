@@ -71,7 +71,11 @@ pub(super) struct Browsing {
     /// Why the hold Watch was pressed on, `(browser_id, since)`, could not
     /// be watched, until that hold is no longer shown.
     pub unwatched: Option<(String, String, &'static str)>,
-    /// Counts the presses of Watch: only the latest is answered.
+    /// The pane's reads begun when `unwatched` was said: one begun later
+    /// that finds an endpoint for that hold takes it back.
+    pub unwatched_at: u64,
+    /// Counts the presses of Watch, and what else a person does that an
+    /// answer must not interrupt: only the latest press is answered.
     pub watch_asked: u64,
     /// The hold Take it back was pressed on, `(browser_id, since)`, while
     /// that is sent: the next hold can be shown before the reply.
@@ -254,6 +258,19 @@ impl Browsing {
         }
     }
 
+    /// Take back why a hold could not be watched once `detail`, read by the
+    /// pane's read begun as `started`, after that was said, has an endpoint
+    /// for it.
+    pub fn endpoint_read(&mut self, detail: &Detail, started: u64) {
+        if started > self.unwatched_at
+            && detail.devtools.as_deref().is_some_and(watchable)
+            && let (Some((id, since, _)), Some(holder)) = (&self.unwatched, &detail.holder)
+            && (id, since) == (&detail.browser.id, &holder.since)
+        {
+            self.unwatched = None;
+        }
+    }
+
     /// Keep a detail that was read, unless another browser is shown by now.
     /// Says whether it changed what is shown.
     pub fn read(&mut self, detail: Option<Detail>) -> bool {
@@ -274,14 +291,6 @@ impl Browsing {
             self.done.retain(|id, done| {
                 done.browser != detail.browser.id || Some(id.as_str()) == signing_in
             });
-            // Read since Watch found nothing of this hold to watch, it has
-            // an endpoint by now.
-            if detail.devtools.as_deref().is_some_and(watchable)
-                && let (Some((id, since, _)), Some(holder)) = (&self.unwatched, &detail.holder)
-                && (id, since) == (&detail.browser.id, &holder.since)
-            {
-                self.unwatched = None;
-            }
             let changed = self.detail.as_ref() != Some(&detail) || !self.detail_fresh;
             self.detail = Some(detail);
             self.detail_fresh = true;
@@ -404,6 +413,7 @@ impl Pane {
             .map(|model| model.overview.agents.as_slice())
             .unwrap_or_default();
         let draft_id = self.browsing.allocate_draft_id();
+        self.browsing.watch_asked += 1;
         self.browsing.new = Some(NewBrowser {
             draft_id,
             id: None,
@@ -456,6 +466,7 @@ impl Pane {
             .map(|model| model.overview.agents.as_slice())
             .unwrap_or_default();
         let draft_id = self.browsing.allocate_draft_id();
+        self.browsing.watch_asked += 1;
         self.browsing.new = Some(NewBrowser {
             draft_id,
             id: Some(browser.id.clone()),
@@ -1077,9 +1088,9 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |pane, cx| {
-                // Watch was pressed again, or the person left the browsers,
-                // while it was read.
-                if pane.browsing.watch_asked != press || pane.shown != Shown::Browsers {
+                // Watch was pressed again, or the person went elsewhere or
+                // began a new browser, while it was read.
+                if pane.browsing.watch_asked != press {
                     return;
                 }
                 let why = match read {
@@ -1112,6 +1123,7 @@ impl Pane {
                     Err(_) => WATCH_NOT_READ,
                 };
                 pane.browsing.unwatched = Some((id, since, why));
+                pane.browsing.unwatched_at = pane.fetch_seq;
                 cx.notify();
             });
         })

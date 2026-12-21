@@ -828,6 +828,9 @@ impl Pane {
                                 model.browsers_read = false;
                             }
                             model.requests = requests;
+                            if let Some(detail) = &detail {
+                                pane.browsing.endpoint_read(detail, started_seq);
+                            }
                             if detail.is_some() {
                                 changed |= pane.browsing.read(detail);
                             } else if requested_detail {
@@ -884,6 +887,9 @@ impl Pane {
                     for name in &replaced {
                         pane.forget_forms(name);
                         changed = true;
+                    }
+                    if let Some(detail) = &detail {
+                        pane.browsing.endpoint_read(detail, started_seq);
                     }
                     if detail.is_some() {
                         changed |= pane.browsing.read(detail);
@@ -2580,6 +2586,7 @@ impl Pane {
             });
         }
         self.shown = shown;
+        self.browsing.watch_asked += 1;
         self.menu = None;
         self.revoking = None;
         self.adding = None;

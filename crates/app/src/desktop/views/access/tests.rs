@@ -5814,6 +5814,16 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     h.visual.run_until_parked();
     assert_eq!(watched.borrow().len(), 2);
     watched.borrow_mut().pop();
+    // Nor is a press once the person went elsewhere and came back.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.show(Shown::Agents, window, cx);
+            pane.show(Shown::Browsers, window, cx);
+        })
+        .unwrap();
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 1);
 
     // Its Chrome is not up: nothing is watched, the hold says so, and
     // Watch stays to ask again.
@@ -5839,17 +5849,17 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
         assert!(h.visual.debug_bounds(shown).is_some(), "{shown}");
     }
 
-    // Its card read it with an endpoint since: the hold no longer says so,
-    // with another card open again too.
+    // A read begun since finds an endpoint: the hold no longer says so. One
+    // begun before Watch found none does not take that back.
     let mut up = held.clone();
     up["devtools"] = json!(endpoint);
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            let open = pane.browsing.chosen.clone();
-            pane.browsing.choose(Some("instagram".into()));
-            pane.browsing
-                .read(Some(serde_json::from_value(up).unwrap()));
-            pane.browsing.choose(open);
+            let up = serde_json::from_value(up).unwrap();
+            let said = pane.browsing.unwatched_at;
+            pane.browsing.endpoint_read(&up, said);
+            assert!(pane.browsing.unwatched.is_some());
+            pane.browsing.endpoint_read(&up, said + 1);
             cx.notify();
         })
         .unwrap();
