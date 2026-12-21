@@ -1788,7 +1788,6 @@ mod tests {
         grid.total_rows = 3;
         grid.rows = vec![grid.rows[0].clone(), grid.rows[3].clone()];
         grid.columns = vec![grid.columns[2].clone(), grid.columns[5].clone()];
-        grid.cells.clear();
         grid.next_row_offset = Some(2);
         let open = Open {
             query: RangeQuery {

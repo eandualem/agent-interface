@@ -1817,7 +1817,6 @@ impl Browser {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::desktop::tests::BrowserHarness;
     use agent_interface_roster::Snapshot;
     use gpui::TestAppContext;

@@ -5827,10 +5827,14 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
             && !pane.held_of(devbox).reading
             && pane.restarts.get(&key) == Some(&(devbox.to_owned(), "editor".to_owned(), 8))
     });
-    assert!(harness.read(|_, cx| accounts.read(cx).polling_offline_restarts));
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.polling_offline_restarts);
+        assert!(pane.failures.is_empty());
+    });
 
     // Releasing the delayed offline failed reply for ID 7 must neither clobber ID 8 nor
-    // append a duplicate failure notice.
+    // re-add the stale failure notice cleared when retry 8 started.
     held.release();
     harness.wait_until(|_, cx| !accounts.read(cx).polling_offline_restarts);
     let (tracked, failures, untracked) = harness.read(|_, cx| {
@@ -5848,10 +5852,9 @@ fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failur
         Some((devbox.to_owned(), "editor".to_owned(), 8)),
         "stale offline reply for restart 7 must not clear active retry 8"
     );
-    assert_eq!(
-        failures.len(),
-        1,
-        "stale offline reply for restart 7 must not duplicate failure notice: {failures:?}"
+    assert!(
+        failures.is_empty(),
+        "stale offline reply for restart 7 must not re-add failure notice: {failures:?}"
     );
     assert!(
         untracked.is_empty(),
