@@ -3550,6 +3550,7 @@ fn upload_again(message: &mut Message) {
         .append(&mut message.uploaded_image_labels);
     for picked in &mut message.images {
         picked.uploaded = None;
+        picked.upload_request_id = uuid::Uuid::now_v7().simple().to_string();
     }
     message.request_id = uuid::Uuid::now_v7().simple().to_string();
 }
