@@ -2003,8 +2003,6 @@ Choosing an option again clears it. Enter in a note starts a new line.
 item your answer unblocks (choose it to open that agent's plan), and the
 sources it had: documents and sheets open in a pane, responses in
 **Responses**, and issues and pull requests on GitHub. Your answers stay.
-**Chat with** the agent's name opens what it
-has been doing in Interactions; going back from that agent returns here.
 
 Decision answers wait for you to submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or
@@ -2105,7 +2103,7 @@ one. Pictures are kept on this computer only, in the `pictures` folder beside
 the app's settings, at most 64 of them; past that the oldest goes, a pinned
 document's last. They show the page in the theme it was opened in.
 
-An open Document, or a Response opened from a link, has a
+An open Document has a
 conversation with its author: **Chat** at the right end of the reader's toolbar. Choose it, or press **C**, to open it
 as a card lifted beside the record, headed with who it is with and what it is
 about; choose **Chat** again, the card's minimize button, press **C**
@@ -2162,8 +2160,8 @@ Interface Core does not keep still disappear when you close the pane or quit
 the app. A message never changes the authored record.
 
 **Local draft recovery** saves your in-progress text in three places. Those are
-the chat box beside Documents, Responses, Sheets, Skills, Policies, and
-Interactions, Decision notes (preserving wording-changed checks without saving
+the chat box beside Documents and Sheets and in a recorded conversation
+opened from Interactions, Decision notes (preserving wording-changed checks without saving
 question text or unsubmitted option choices that have no note), and live
 Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
 join codes, account and Git identities, one-line fields, terminals, and browser
@@ -2203,13 +2201,7 @@ reinstalled or moved to another machine, direct retry is disabled. Check the
 conversation near the send time, individual decision history, or connection
 history, then decide whether to edit and send again or discard.
 
-A shared skill or policy opened in its reader has the same conversation once
-its snapshot has been read from the profile, so you can work on it with an
-agent. Agent Interface Core names a maintainer only when one has been set; until then,
-choose who to ask from the agents the skill reaches, the conversation's
-participants or the team. Skills kept in a repository or a CLI's own folder,
-the base brief, the setup brief, amendments, and policies opened from an
-agent's brief have no conversation.
+Responses, skills, policies and decisions have no conversation.
 
 Opening a document loads that exact revision. The reader toolbar shows a
 revision stepper (`< rev #N >`) to move between older and newer revisions in
@@ -2429,9 +2421,7 @@ again. A group can contain messages from different hours. A message, or
 several in a row, from one recorded conversation about a message shows as a
 conversation row, **Your conversation about …**; choosing it opens that
 conversation in the panel when the message it is about is still available and
-Agent Interface Core supports discussing it. Choose a message to read it. When Agent
-Interface Core supports a discussion for that message, **Chat** and **Ask about
-this message** open the conversation panel to discuss it; for a message with
+Agent Interface Core supports discussing it. Choose a message to read it; for a message with
 another agent, **Center …’s messages** shows that agent's messages in the same
 time window. A message's links open what they name; a link to a progress
 report, or to a conversation about a report or a plan, which Agent Interface Core
@@ -2448,8 +2438,8 @@ agent** searches the agents; each says its state, how many of its messages
 were not delivered and when it last spoke, and the newest opens by itself.
 The messages keep their groups, **Expand** and the timeline; in a narrow
 column a row shows the time, the other party and the state, without the text.
-A chosen message opens in the third column, and **Chat** opens the
-conversation in its place. In a narrow frame the agents step aside while a
+A chosen message opens in the third column, and a recorded conversation
+opens in its place. In a narrow frame the agents step aside while a
 message is open. Escape closes the open message, then the view. Narrower
 still, the agents and one agent's messages take turns.
 

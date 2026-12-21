@@ -1160,12 +1160,11 @@ native library navigation remains separate from this reader. Catalog policy
 rows retain `latest_revision_id` and open that exact revision when supplied.
 `Artifact::save_policy` sends `PUT /api/policies/{artifact_id}` with the draft
 text and the displayed revision as `replaces`. A matching policy response
-identifies the snapshot to read for text and discussion.
+identifies the snapshot to read for text.
 `Artifact::delete_policy`, `DELETE /api/policies/{artifact_id}` on the captured
 identity: it retires one of the owner's policies (answered with JSON `null`,
 closing the reader) or restores an edited built-in one (answered with the
-default `text`, shown in place while reading the returned revision to anchor
-discussion), while an unreadable success reply surfaces as `outcome_unknown`.
+default `text`, shown in place while reading the returned revision), while an unreadable success reply surfaces as `outcome_unknown`.
 The catalog's `built_in` hides both actions for an unedited built-in default,
 and `has_default` selects between **Restore default** and **Delete**.
 
@@ -1647,11 +1646,11 @@ response is the one chosen while its tab and search list it; one a refresh
 no longer brings, as when a correction moves it off an older page, stays as
 it was opened. A view narrower than the list and the reader's minimum shows
 one at a time. A Response opened by a link from Waiting on You opens in the
-Responses quick view's record reader, with its conversation, and draws its
-blocks the same way.
+Responses quick view's record reader and draws its blocks the same way.
 
-Every reader places one native conversation (`views/conversation.rs`) beside
-the authored content: a card lifted over the reader's right side with a
+A Document's reader and a Sheet place one native conversation
+(`views/conversation.rs`) beside the authored content; no other reader has
+one (the reader creates it only for `ReportContent::Document`): a card lifted over the reader's right side with a
 thread and a message box while open, and a **Chat** button at the end of the
 reader's toolbar that opens and closes it, counting new replies while closed.
 No authored HTML can reach it. It retains its thread and draft by provider,
@@ -1760,8 +1759,7 @@ verified connection when opened. Preview reads select an immutable provider
 revision and verify its digest; provider paths never become local file reads.
 Closing or reopening uses a new completion ticket, so an obsolete response cannot
 populate the next opening. The reader keeps its original metadata through catalog
-refreshes. Discussions are keyed by full origin, artifact and displayed revision,
-and retain that revision in outgoing message anchors and retries. Missing IDs and
+refreshes. A skill has no conversation. Missing IDs and
 repository/runtime-local previews show unavailable; they do not fall back to local
 SKILL.md files.
 
@@ -3017,13 +3015,12 @@ coverage. Quiet rows require the complete unfiltered message population and
 subtract every overlapping logical-message lifecycle, including pending spans.
 A failed state refresh retains earlier observations with a stale notice.
 
-The original is selectable plain text. Follow-up questions use the existing
-stored conversation component with kind `interaction`, pinned to the provider
-and immutable message ID. A closed discussion is a **Chat** button in the reader's toolbar
-from the first supported selection, before the thread is opened; it takes no width.
+The original is selectable plain text. The reader offers no Chat or Ask
+action. A conversation already recorded about a message opens from its
+conversation row or link in the existing stored conversation component with
+kind `interaction`, pinned to the provider and immutable message ID.
 The reader keeps direction, participants and navigation in one header, with the
-timestamp beneath; delivery evidence and technical attempts have separate sections,
-and the primary Ask action also opens the same retained discussion. Eligible
+timestamp beneath; delivery evidence and technical attempts have separate sections. Eligible
 recipients come from the recorded participants. The focused agent is selected by
 default for both sent and received messages when eligible; the owner can switch
 the recipient before sending. With no eligible focused agent, a sole participant
@@ -3609,9 +3606,9 @@ reads the captured artifact's catalog metadata and exact snapshot again.
 Matching text resolves an unconfirmed save. Otherwise the person must compare
 the current text before another Save can replace it. History reads one page
 at a time by exclusive cursor, displaying the author and date. Selecting a
-revision reads its verified text in isolation from the current discussion.
+revision reads its verified text in isolation.
 
-Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief (and setup brief when present) remain provider-owned read-only previews; amendments are listed from `GET /api/amendments` and fetched on demand from `GET /api/amendments/{name}`. None of those carry artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
+Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision; a policy has no conversation. The base brief (and setup brief when present) remain provider-owned read-only previews; amendments are listed from `GET /api/amendments` and fetched on demand from `GET /api/amendments/{name}`. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
 ### Bound native Team
 
