@@ -603,6 +603,15 @@ pub fn rule() -> Rgba {
     }
 }
 
+/// What an opened row and the lines under it stand on together: the text
+/// colour, barely there.
+pub fn surround() -> Rgba {
+    Rgba {
+        a: 0.028,
+        ..colors().text
+    }
+}
+
 /// [`rule`] a step stronger: the edge of what is in focus, and of chips.
 pub fn rule_strong() -> Rgba {
     Rgba {

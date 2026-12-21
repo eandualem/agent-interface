@@ -142,6 +142,19 @@ impl Quick {
         }
     }
 
+    /// The panel it is lifted in: which place it keeps, and the most it
+    /// takes until it is sized. Notes is a pad and Activity a wide clock, so
+    /// each has its own; the rest share one.
+    fn panel(self) -> (usize, Size<Pixels>) {
+        let t = tokens();
+        let (place, width, height) = match self {
+            Self::Notes => (1, t.size.notes_width, t.size.notes_height),
+            Self::Activity => (2, t.size.activity_width, t.size.activity_height),
+            _ => (0, t.size.quick_width, t.size.quick_height),
+        };
+        (place, size(px(width), px(height)))
+    }
+
     /// What it shows, as Settings says.
     pub(super) fn about(self) -> &'static str {
         match self {
@@ -149,7 +162,7 @@ impl Quick {
             Self::Responses => "Answers to what you asked, and follow-ups",
             Self::Notes => "Notes kept on this computer, to drop on an agent",
             Self::Plans => "Each agent's direction, what it is on now and what follows",
-            Self::Activity => "When agents worked and what was delivered",
+            Self::Activity => "When each agent worked, and what it ran",
             Self::Interactions => "Messages with each agent and how they were delivered",
             Self::Reviews => "Independent reviews, with each one's verdict and findings",
             Self::Usage => "Each CLI's accounts, and which agents run on them",
@@ -254,9 +267,9 @@ pub(super) struct QuickViews {
     note_drag: Option<Option<NoteUnder>>,
     /// The pane a note is being let go on, over an input in it.
     note_drop_pane: Option<String>,
-    /// Where the lifted panel was moved or sized to, in the window: the
-    /// views share one place and Notes has its own. None keeps it centred.
-    placed: [Option<Bounds<Pixels>>; 2],
+    /// Where the lifted panel was moved or sized to, in the window, by the
+    /// place each view keeps ([`Quick::panel`]). None keeps it centred.
+    placed: [Option<Bounds<Pixels>>; 3],
     /// A press moving or sizing the panel.
     gesture: Option<Gesture>,
     /// The panel's and its layer's bounds, as last drawn.
@@ -1519,16 +1532,11 @@ impl Browser {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let t = tokens();
-        if self.quick.open == Some(Quick::Notes) {
+        let open = self.quick.open?;
+        if open == Quick::Notes {
             let (pad, _) = self.quick.notes.as_ref()?;
-            let panel = self.lifted_panel(
-                &focus,
-                size(px(t.size.notes_width), px(t.size.notes_height)),
-                true,
-                pad.clone().into_any_element(),
-                Vec::new(),
-                cx,
-            );
+            let panel =
+                self.lifted_panel(&focus, open, pad.clone().into_any_element(), Vec::new(), cx);
             return Some(self.lifted_layer(panel, cx));
         }
         let pane = self.quick.shown()?;
@@ -1561,14 +1569,7 @@ impl Browser {
             pane.cached(gpui::StyleRefinement::default().size_full())
                 .into_any_element()
         };
-        let panel = self.lifted_panel(
-            &focus,
-            size(px(t.size.quick_width), px(t.size.quick_height)),
-            false,
-            content,
-            vec![actions.into_any_element()],
-            cx,
-        );
+        let panel = self.lifted_panel(&focus, open, content, vec![actions.into_any_element()], cx);
         Some(self.lifted_layer(panel, cx))
     }
 
@@ -1687,20 +1688,20 @@ impl Browser {
             .into_any_element()
     }
 
-    /// The lifted panel a quick view is drawn in, in the lifted colours: at
-    /// most `largest` and centred until it is moved by its header or sized
-    /// by its edges. `over` is drawn on top of `content`.
+    /// The lifted panel `quick` is drawn in, in the lifted colours: at most
+    /// its own size and centred until it is moved by its header or sized by
+    /// its edges. `over` is drawn on top of `content`.
     fn lifted_panel(
         &self,
         focus: &FocusHandle,
-        largest: Size<Pixels>,
-        notes: bool,
+        quick: Quick,
         content: AnyElement,
         over: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (t, c) = (tokens(), design::with_lifted(colors));
         let hairline = px(t.size.hairline);
+        let (place, largest) = quick.panel();
         let drawn = self.quick.drawn.clone();
         let measure = gpui::canvas(
             move |bounds, window, _| {
@@ -1722,7 +1723,7 @@ impl Browser {
         .right(-hairline)
         .bottom(-hairline);
         let [_, layer] = self.quick.drawn.get();
-        let placed = self.quick.placed[usize::from(notes)]
+        let placed = self.quick.placed[place]
             .zip(layer)
             .map(|(placed, layer)| (fitted(placed, inset(layer)), layer));
         let header = px(t.size.quick_header);
@@ -1851,8 +1852,11 @@ impl Browser {
 
     /// The panel moved or sized as the pointer, now at `at`, says.
     fn quick_gesture_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let ([_, Some(layer)], Some(gesture)) = (self.quick.drawn.get(), &mut self.quick.gesture)
-        else {
+        let ([_, Some(layer)], Some(gesture), Some(open)) = (
+            self.quick.drawn.get(),
+            &mut self.quick.gesture,
+            self.quick.open,
+        ) else {
             return;
         };
         let by = at - gesture.from;
@@ -1862,9 +1866,8 @@ impl Browser {
             }
             gesture.moved = true;
         }
-        let notes = self.quick.open == Some(Quick::Notes);
-        self.quick.placed[usize::from(notes)] =
-            Some(reshaped(gesture.start, gesture.grip, by, inset(layer)));
+        let (place, _) = open.panel();
+        self.quick.placed[place] = Some(reshaped(gesture.start, gesture.grip, by, inset(layer)));
         cx.notify();
     }
 

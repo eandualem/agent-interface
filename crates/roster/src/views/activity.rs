@@ -18,22 +18,19 @@ use crate::valid_agent;
 pub enum Span {
     /// The last hour.
     Hour,
-    /// Since the viewer's local midnight.
-    Today {
-        /// That midnight, in seconds since the Unix epoch.
-        midnight: u64,
-    },
+    /// The last 24 hours, in which a viewer's today begins.
+    Day,
     /// The last seven days.
     Week,
 }
 
 impl Span {
     /// Where the span starts when it ends at `now`, in seconds since the
-    /// Unix epoch. A day is never longer than 25 hours.
+    /// Unix epoch.
     pub fn start(self, now: u64) -> u64 {
         match self {
             Self::Hour => now.saturating_sub(3_600),
-            Self::Today { midnight } => midnight.clamp(now.saturating_sub(25 * 3_600), now),
+            Self::Day => now.saturating_sub(86_400),
             Self::Week => now.saturating_sub(7 * 86_400),
         }
     }
@@ -42,7 +39,7 @@ impl Span {
     fn pages(self) -> usize {
         match self {
             Self::Hour => 4,
-            Self::Today { .. } => 16,
+            Self::Day => 16,
             Self::Week => 96,
         }
     }
@@ -216,6 +213,50 @@ fn history(api: &Api<'_>, since: u64, pages: usize, known: Option<&History>) -> 
             History::Observed { changes, complete }
         }
         Err(error) => History::Failed(error),
+    }
+}
+
+/// Add the newest observation of each agent of `members` that works or waits
+/// on its person and has none in a complete `history`. Core records a state
+/// only when it changes, so that agent has been in its state since before
+/// the history read, and only this says since when. One that cannot be read
+/// is left out and asked for again with the next read.
+fn held_since_before(api: &Api<'_>, members: &[Member], history: &mut History) {
+    let History::Observed {
+        changes,
+        complete: true,
+    } = history
+    else {
+        return;
+    };
+    let mut held = Vec::new();
+    for member in members {
+        let active = matches!(
+            member.state.as_str(),
+            "busy" | "starting" | "waiting_for_human" | "blocked"
+        );
+        if !active || changes.iter().any(|change| change.agent == member.name) {
+            continue;
+        }
+        if !api.live() {
+            return;
+        }
+        let path = format!(
+            "/api/agents/states?since={}&agent={}&limit=1",
+            iso(0),
+            encode(&member.name)
+        );
+        if let Ok((newest, ..)) = api
+            .fetch(&path, VIEW_LIMIT)
+            .map_err(|_| UNAVAILABLE)
+            .and_then(|body| Change::page(&body))
+        {
+            held.extend(newest);
+        }
+    }
+    if !held.is_empty() {
+        changes.extend(held);
+        oldest_first(changes);
     }
 }
 
@@ -676,7 +717,7 @@ pub(super) fn read(
     let since = span.start(now());
     // History is an addition: when it cannot be read, the view still shows
     // the agents and what they ran, and says why.
-    let history = history(
+    let mut history = history(
         api,
         since.saturating_sub(HISTORY_LOOKBACK),
         span.pages(),
@@ -686,6 +727,7 @@ pub(super) fn read(
         return Err(UNAVAILABLE);
     }
     let members = Team::members(&api.get("/api/agents")?)?;
+    held_since_before(api, &members, &mut history);
     let ran = Ran::read(api, since as f64);
     if !api.live() {
         return Err(UNAVAILABLE);
@@ -712,20 +754,63 @@ mod tests {
     }
 
     #[test]
-    fn a_span_starts_an_hour_a_local_day_or_a_week_back() {
-        let now = 1_000_000;
-        assert_eq!(Span::Hour.start(now), now - 3_600);
-        assert_eq!(Span::Week.start(now), now - 7 * 86_400);
-        assert_eq!(
-            Span::Today {
-                midnight: now - 500
-            }
-            .start(now),
-            now - 500
+    fn an_agent_waiting_since_before_the_history_is_read_by_itself() {
+        use crate::{transport::tests::served_connection, views::tests::serve_requests};
+        use serde_json::json;
+
+        let now = now();
+        let ago = |seconds: u64| iso(now - seconds);
+        let agent = |name: &str, state: &str| json!({"name": name, "state": state});
+        let states = |id: i64, agent: &str, state: &str, at: String| {
+            json!({"items": [{"id": id, "agent": agent, "state": state, "at": at}],
+                   "has_more": false})
+        };
+        let agents = json!({"items": [
+            agent("seen", "busy"),
+            agent("waits", "waiting_for_human"),
+            agent("quiet", "idle"),
+            agent("gone", "offline"),
+        ]});
+        let ok = |value: serde_json::Value| (200, value.to_string());
+        let none = || ok(json!({"items": []}));
+        let day = 86_400;
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                ok(states(9, "seen", "busy", ago(60))),
+                ok(agents),
+                ok(states(3, "waits", "waiting_for_human", ago(3 * day))),
+                none(),
+                none(),
+                none(),
+                none(),
+            ],
         );
-        // A midnight left over from an earlier day does not stretch the day.
-        assert_eq!(Span::Today { midnight: 5 }.start(now), now - 25 * 3_600);
-        assert_eq!(Span::Today { midnight: now + 9 }.start(now), now);
+        let live = || true;
+        let read = read(&Api::new(&connection, &live), Span::Day, None).unwrap();
+        let requests = server.join().unwrap();
+
+        // Asked of the one agent that is active without an observation.
+        assert_eq!(
+            requests[2].0,
+            "GET /api/agents/states?since=1970-01-01T00:00:00Z&agent=waits&limit=1 HTTP/1.1"
+        );
+        let History::Observed { changes, complete } = read.history else {
+            panic!("the history was read");
+        };
+        assert!(complete);
+        let changes: Vec<_> = changes
+            .iter()
+            .map(|change| (change.agent.as_str(), change.at))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                ("waits", Some((now - 3 * day) as f64)),
+                ("seen", Some((now - 60) as f64)),
+            ]
+        );
     }
 
     #[test]

@@ -1445,6 +1445,63 @@ fn a_press_beside_a_quick_view_keeps_it_open(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
+/// Activity is lifted in a wider panel than the views that share one, still
+/// inside a small window, and is moved without moving them.
+#[gpui::test]
+fn activity_has_a_panel_of_its_own_size_and_place(cx: &mut TestAppContext) {
+    use crate::desktop::{design::tokens, quick::Quick};
+    let core = FakeCore::start("quick-activity-panel");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    let show = |vcx: &mut gpui::VisualTestContext, kind| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.open_quick(kind, window, cx)
+            })
+            .expect("open a quick view");
+        // Drawn once to measure the layer, and again to lie in it.
+        for _ in 0..2 {
+            vcx.run_until_parked();
+            vcx.refresh().expect("draw");
+        }
+        window
+            .read_with(vcx, |browser, _| browser.quick_panel_bounds())
+            .expect("read browser")
+            .expect("the panel is drawn")
+    };
+    let sizes = &tokens().size;
+    vcx.simulate_resize(gpui::size(gpui::px(1710.0), gpui::px(1076.0)));
+    let usage = show(&mut vcx, Quick::Usage);
+    let activity = show(&mut vcx, Quick::Activity);
+    assert_eq!(usage.size.width, gpui::px(sizes.quick_width));
+    assert_eq!(
+        activity.size,
+        gpui::size(
+            gpui::px(sizes.activity_width),
+            gpui::px(sizes.activity_height)
+        )
+    );
+
+    // Moved by its header.
+    let from = activity.origin + gpui::point(gpui::px(500.0), gpui::px(8.0));
+    let to = from - gpui::point(gpui::px(60.0), gpui::px(40.0));
+    vcx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(show(&mut vcx, Quick::Usage), usage);
+    let moved = show(&mut vcx, Quick::Activity);
+    assert_eq!(moved.origin, activity.origin - (from - to));
+
+    vcx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(600.0)));
+    let small = show(&mut vcx, Quick::Activity);
+    assert!(small.left() >= gpui::px(0.0) && small.right() <= gpui::px(900.0));
+    assert!(small.top() >= gpui::px(0.0) && small.bottom() <= gpui::px(600.0));
+    close_browser(window, &mut vcx);
+}
+
 /// Close typed over a quick view, when no menu binding takes it first,
 /// closes the view alone.
 #[gpui::test]

@@ -1357,22 +1357,35 @@ rows and 16 MiB of display work; policy sources are bounded while decoding for
 both team and agent views, and a brief past that limit ends the read. Excessive responses leave the last view stale. They poll
 every 30 seconds, as do an agent view's Skills and Policies sections. An agent
 view reads only the part its shown section needs.
-Activity (`roster::views::activity`) draws each standing agent's line over
-the last hour, the local day or seven days from `/api/agents/states`, the
-states Agent Interface Core observed. It reads from six hours before the span, so a state
-that began within those six hours is drawn from the span's start; an older
-one is not known. A whole read follows the `before_id` cursor for up to 4, 16
-or 96 pages of 500 by span, says so when that limit leaves the oldest
-observations unread, and stops when the view closes. The next read of the
-same span keeps a complete history and asks only for the states after its
-newest, reading whole again when those fill more than four pages. What the
-agents ran comes from `/api/agents`, `/api/swarms`, `/api/reviews`,
-`/api/command-runs` and each browser's `/api/browsers/{id}/sessions`, the
-paged lists followed back for at most three pages; a Core that does not
-serve command runs or browsers has none. Each part fails by itself: the
-view draws the rest and its foot names what could not be read. The app
-supplies the local midnight and asks again when the day rolls; it reads
-every ten seconds while shown.
+Activity (`roster::views::activity`) shows when agents worked over the last
+hour, today or seven days, from `/api/agents/states`, the states Agent
+Interface Core observed. Today is not the local day: it starts with the first
+work after the last four hours in which no standing agent worked, reaches
+back over that pause while the start is less than three hours ago, and is a
+day at most, so its read covers the last 24 hours and the view
+(`views::activity::timeline`) finds the start in what was read. A read begins
+six hours before the span, so a state that began within those six hours is
+drawn from the span's start. Core records a state only when it changes, so an
+agent that has worked or waited for longer has none there: the newest
+observation of each such agent is read by itself. A whole read follows the
+`before_id` cursor for up to 4, 16 or 96 pages of 500 by span, says so when
+that limit leaves the oldest observations unread, and stops when the view
+closes. The next read of the same span keeps a complete history and asks only
+for the states after its newest, reading whole again when those fill more
+than four pages. A longer span is drawn once its read lands and a shorter one
+at once, from what is held. What the agents ran comes from `/api/agents`,
+`/api/swarms`, `/api/reviews`, `/api/command-runs` and each browser's
+`/api/browsers/{id}/sessions`, the paged lists followed back for at most
+three pages; a Core that does not serve command runs or browsers has none.
+Core keeps a swarm's members only while it runs: until then the strip under
+an agent's line is when those members worked, and after it the swarm's whole
+run. Each part fails by itself: the view draws the rest and says what could
+not be read in a foot it has only then. It reads every ten seconds while
+shown. `timeline` holds the view's rules apart from its drawing: which agents
+have a row and in what order, which stretches join at the scale shown, where
+today starts, what folds and what the clock says.
+`model_name` turns a model's id into the name people use, such as
+`claude-opus-5-6` into Opus 5.6, and leaves an id it does not know as it is.
 Quick views (`quick.rs`) are Decisions, Responses, Notes, Plans, Activity,
 Interactions, Reviews, Usage, Team, Access, Skills and Policies, opened from the status
 row as one panel lifted over the panes; apart from Notes, these views open
@@ -1444,7 +1457,8 @@ their knowing. In a dark theme it is the window colour a step toward the text
 (the design's `#2f3035`), with darker wells and lighter rows laid over it; a
 light theme keeps its colours. A press in the panel's header moves it and its
 edges and corners size it, kept inside the space above the status row; the
-views share one place and Notes has its own, held for the session only.
+views share one size and place, while Notes and Activity each have their own
+(`Quick::panel`), held for the session only.
 While the window is visible, the status row reads open decisions and recent
 responses every 30 seconds for the items shown and refreshes them when a
 quick view closes. Decisions adds pending machine joins, site sign-ins and

@@ -1,23 +1,31 @@
 //! Activity: when each standing agent worked over the last hour, today or
-//! seven days, one line per agent by machine. A row opens to the swarms the
-//! agent ran, the reviews it asked for, the signed-in browsers it held and
-//! the commands run for it, each on its own line against the same clock.
+//! seven days, those that need the person or are working first, then by who
+//! worked last. An agent that did nothing in that time is not here. A row
+//! opens to the swarms the agent ran, the reviews it asked for, the
+//! signed-in browsers it held and the commands run for it, each on its own
+//! line against the same clock.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use agent_interface_roster::views::{
-    Activity, Change, CommandRun, History, Hold, Member, Outcome, ReviewRun, Span, SwarmRun, now,
+    Activity, CommandRun, History, Hold, Outcome, ReviewRun, Span, now,
 };
-use gpui::{AnyElement, Context, Rgba, SharedString, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, Render, Rgba, SharedString, Window, div, prelude::*, px};
 
-use super::{ViewPane, accounts::runtime_label, clock::Local, line as one_line, list, mono};
+use super::{ViewPane, accounts::runtime_label, clock::Local, list, mono};
 use crate::desktop::{
+    agent_groups::short_name,
     components::{self as ui, AgentState},
     design::{colors, tokens},
+    model_name::model_name,
+    pane_cards::cli_mark,
 };
+use timeline::{Lane, Mark, Swarm, Tone, by_agent, command, joined, labels, lanes, length, listed};
 
-/// How far back the view looks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+mod timeline;
+
+/// How far back the view looks, the shortest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Choice {
     Hour,
     Today,
@@ -27,30 +35,21 @@ pub(super) enum Choice {
 /// What a pane keeps of its Activity view.
 pub(super) struct State {
     choice: Choice,
-    /// The local midnight "Today" starts at, kept so the request stays the
-    /// same from one read to the next within a day.
-    midnight: u64,
-    /// The rows and lines that are open, by key.
-    open: HashSet<String>,
-    /// A read for a newly chosen span is under way: what is held was read
-    /// for another span, so no line is drawn from it.
-    reading: bool,
+    /// The choice what is held was read for.
+    held: Choice,
+    /// The rows and lines turned from how they come, by key: a running
+    /// swarm comes open, everything else closed.
+    turned: HashSet<String>,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
             choice: Choice::Today,
-            midnight: midnight(),
-            open: HashSet::new(),
-            reading: false,
+            held: Choice::Today,
+            turned: HashSet::new(),
         }
     }
-}
-
-/// This local day's midnight, in seconds since the Unix epoch.
-fn midnight() -> u64 {
-    Local::now().day_start().unwrap_or(0.0) as u64
 }
 
 impl State {
@@ -58,26 +57,25 @@ impl State {
     pub(super) fn span(&self) -> Span {
         match self.choice {
             Choice::Hour => Span::Hour,
-            Choice::Today => Span::Today {
-                midnight: self.midnight,
-            },
+            Choice::Today => Span::Day,
             Choice::Week => Span::Week,
         }
     }
 
-    /// Whether a new local day began since the span was last made, which
-    /// changes the request when "Today" is shown.
-    pub(super) fn day_rolled(&mut self) -> bool {
-        let midnight = midnight();
-        let rolled = midnight != self.midnight;
-        self.midnight = midnight;
-        rolled && self.choice == Choice::Today
+    /// The choice drawn: the one made, or what is held while a longer one
+    /// is still being read.
+    fn drawn(&self) -> Choice {
+        self.choice.min(self.held)
     }
 
-    /// A read for the span shown landed. True when lines were held back
-    /// for it, so the view is drawn again even if nothing else changed.
+    /// A read for the choice made landed. True when it was waited for, so
+    /// the view is drawn again even if nothing else changed.
     pub(super) fn landed(&mut self) -> bool {
-        std::mem::take(&mut self.reading)
+        std::mem::replace(&mut self.held, self.choice) != self.choice
+    }
+
+    fn open(&self, key: &str, comes_open: bool) -> bool {
+        self.turned.contains(key) != comes_open
     }
 }
 
@@ -87,485 +85,344 @@ impl ViewPane {
             return;
         }
         self.activity.choice = choice;
-        self.activity.midnight = midnight();
-        self.activity.reading = self.source.is_some();
         if let Some(source) = &self.source {
             source.set_request(self.request());
         }
         cx.notify();
     }
 
-    fn activity_flip(&mut self, key: &str, cx: &mut Context<Self>) {
-        if !self.activity.open.remove(key) {
-            self.activity.open.insert(key.to_owned());
+    fn activity_turn(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.activity.turned.remove(key) {
+            self.activity.turned.insert(key.to_owned());
         }
         cx.notify();
     }
 }
 
-/// What a stretch of an agent's line says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
-    Work,
-    You,
-}
-
-impl Tone {
-    fn of(state: &str) -> Option<Self> {
-        match AgentState::from_runtime(state) {
-            AgentState::Working | AgentState::Starting => Some(Self::Work),
-            AgentState::NeedsYou | AgentState::Blocked => Some(Self::You),
-            _ => None,
-        }
-    }
-
-    fn word(self) -> &'static str {
-        match self {
-            Self::Work => "working",
-            Self::You => "waiting on you",
-        }
-    }
-}
-
-/// A stretch of an agent's line: when it began and ended (none while it
-/// lasts), and what it says.
-type Stretch = (f64, Option<f64>, Tone);
-
-/// Where a stretch falls between `start` and `end`, as shares of that span;
-/// none when it lies outside.
-fn place(began: f64, ended: Option<f64>, start: f64, end: f64) -> Option<(f32, f32)> {
-    let to = ended.unwrap_or(end).min(end);
-    if to < start || began > end {
-        return None;
-    }
-    let share = |at: f64| ((at.clamp(start, end) - start) / (end - start).max(1.0)) as f32;
-    Some((share(began), share(to)))
-}
-
-/// The stretches an agent worked or waited on its person between `start`
-/// and `end`, from the states observed for it, oldest first: each state
-/// lasts until the next observation, the newest until now.
-fn stretches(changes: &[&Change], start: f64, end: f64) -> Vec<Stretch> {
-    let mut out: Vec<Stretch> = Vec::new();
-    for (index, change) in changes.iter().enumerate() {
-        let (Some(at), Some(tone)) = (change.at, Tone::of(&change.state)) else {
-            continue;
-        };
-        let next = changes.get(index + 1).and_then(|next| next.at);
-        if next.is_some_and(|next| next <= at) || place(at, next, start, end).is_none() {
-            continue;
-        }
-        match out.last_mut() {
-            Some((_, ended, last)) if *last == tone && *ended == Some(at) => *ended = next,
-            _ => out.push((at, next, tone)),
-        }
-    }
-    out
-}
-
-/// An agent that stands on its own, not one a swarm brought.
-fn standing(member: &Member) -> bool {
-    !matches!(
-        member.role.as_deref(),
-        Some("swarm_member" | "swarm_coordinator")
-    )
-}
-
-/// One standing agent's row: its line, and what it ran in the span.
-struct Lane<'a> {
-    member: &'a Member,
-    line: Vec<Stretch>,
-    swarms: Vec<&'a SwarmRun>,
-    reviews: Vec<&'a ReviewRun>,
-    /// The holds of each signed-in browser, by its name.
-    browsers: Vec<(&'a str, Vec<&'a Hold>)>,
-    /// The runs of each command, by the command as typed.
-    commands: Vec<(String, Vec<&'a CommandRun>)>,
-}
-
-impl Lane<'_> {
-    /// Whether the row opens to anything.
-    fn opens(&self) -> bool {
-        !(self.swarms.is_empty()
-            && self.reviews.is_empty()
-            && self.browsers.is_empty()
-            && self.commands.is_empty())
-    }
-
-    fn runs(&self) -> usize {
-        self.commands.iter().map(|(_, runs)| runs.len()).sum()
-    }
-}
-
-/// A command as typed, on one line: an argument that is empty or holds a
-/// space or a quote is quoted, so where each ends can be told.
-fn command(run: &CommandRun) -> String {
-    let mut typed = run.program.clone();
-    for argument in &run.argv {
-        typed.push(' ');
-        if argument.is_empty() || argument.contains(|ch: char| ch.is_whitespace() || ch == '"') {
-            typed.push_str(&format!("{argument:?}"));
-        } else {
-            typed.push_str(argument);
-        }
-    }
-    one_line(&typed)
-}
-
-/// `items`, newest first, under the name each has, in the order the names
-/// first appear in time.
-fn grouped<'a, T, K: PartialEq>(
-    items: impl DoubleEndedIterator<Item = &'a T>,
-    name: impl Fn(&'a T) -> K,
-) -> Vec<(K, Vec<&'a T>)> {
-    let mut groups: Vec<(K, Vec<&'a T>)> = Vec::new();
-    for item in items.rev() {
-        let name = name(item);
-        match groups.iter_mut().find(|(known, _)| *known == name) {
-            Some((_, group)) => group.push(item),
-            None => groups.push((name, vec![item])),
-        }
-    }
-    groups
-}
-
-/// The observed states of each agent, oldest first.
-fn by_agent(activity: &Activity) -> HashMap<&str, Vec<&Change>> {
-    let mut by_agent: HashMap<&str, Vec<&Change>> = HashMap::new();
-    if let History::Observed { changes, .. } = &activity.history {
-        for change in changes {
-            by_agent
-                .entry(change.agent.as_str())
-                .or_default()
-                .push(change);
-        }
-    }
-    by_agent
-}
-
-/// A row for every standing agent, by name, with what falls between `start`
-/// and `end`.
-fn lanes<'a>(
-    activity: &'a Activity,
-    changes: &HashMap<&str, Vec<&'a Change>>,
-    start: f64,
-    end: f64,
-) -> Vec<Lane<'a>> {
-    fn part<'a, T>(part: &'a Result<Vec<T>, &'static str>) -> &'a [T] {
-        part.as_deref().unwrap_or(&[])
-    }
-    let within = |began: f64, ended: Option<f64>| place(began, ended, start, end).is_some();
-    let mut lanes: Vec<Lane<'a>> = activity
-        .members
-        .iter()
-        .filter(|member| standing(member))
-        .map(|member| {
-            let name = member.name.as_str();
-            Lane {
-                member,
-                line: changes
-                    .get(name)
-                    .map(|changes| stretches(changes, start, end))
-                    .unwrap_or_default(),
-                swarms: part(&activity.ran.swarms)
-                    .iter()
-                    .filter(|swarm| swarm.initiator == name && within(swarm.began, swarm.ended))
-                    .collect(),
-                reviews: part(&activity.ran.reviews)
-                    .iter()
-                    .filter(|review| review.requester == name && within(review.began, review.ended))
-                    .collect(),
-                browsers: grouped(
-                    part(&activity.ran.holds)
-                        .iter()
-                        .filter(|hold| hold.agent == name && within(hold.began, hold.ended)),
-                    |hold| hold.browser.as_str(),
-                ),
-                commands: grouped(
-                    part(&activity.ran.commands)
-                        .iter()
-                        .filter(|run| run.agent == name && within(run.began, run.ended)),
-                    |run| (run.program.as_str(), run.argv.as_slice()),
-                )
-                .into_iter()
-                .filter_map(|(_, runs)| Some((command(runs.first()?), runs)))
-                .collect(),
-            }
-        })
-        .collect();
-    lanes.sort_by(|a, b| a.member.name.cmp(&b.member.name));
-    lanes
-}
-
-/// Where the clock's labels stand, as shares of the span, without "now" at
-/// its end.
-fn axis(choice: Choice, start: f64, end: f64) -> Vec<(f32, String)> {
-    let share = |at: f64| ((at - start) / (end - start).max(1.0)) as f32;
-    match choice {
-        Choice::Hour => ["60 min", "45", "30", "15"]
-            .iter()
-            .enumerate()
-            .map(|(index, label)| (index as f32 / 4.0, (*label).to_owned()))
-            .collect(),
-        // Whole hours from midnight, few enough to read apart.
-        Choice::Today => {
-            let hours = (end - start) / 3_600.0;
-            let step = [1.0, 2.0, 3.0, 4.0, 6.0, 12.0]
-                .into_iter()
-                .find(|step| hours / step <= 5.0)
-                .unwrap_or(24.0)
-                * 3_600.0;
-            (0..)
-                .map(|index| start + f64::from(index) * step)
-                .take_while(|at| *at < end)
-                .filter_map(|at| Some((share(at), Local::at(at)?.time())))
-                .collect()
-        }
-        // Each local day, where it began.
-        Choice::Week => {
-            let mut days: Vec<(f32, String)> = (0..8)
-                .filter_map(|back| {
-                    let day = Local::at(end - f64::from(back) * 86_400.0)?;
-                    let began = day.day_start()?;
-                    (began >= start && began < end).then(|| (share(began), day.weekday()))
-                })
-                .collect();
-            days.sort_by(|a, b| a.0.total_cmp(&b.0));
-            days.dedup_by(|a, b| a.1 == b.1);
-            days
-        }
-    }
-}
-
 /// What every line of one drawing shares.
 struct Frame {
-    start: f64,
-    end: f64,
-    /// The width of the name column.
+    window: timeline::Window,
+    /// How wide the name column and the time beside it are.
     name: f32,
-    /// Where the clock's faint lines stand.
-    grid: Vec<f32>,
-    now: Local,
-    /// No line is drawn: what is held was read for another span.
-    reading: bool,
+    time: f32,
+    now: Option<Local>,
 }
 
 impl Frame {
-    fn place(&self, began: f64, ended: Option<f64>) -> Option<(f32, f32)> {
-        if self.reading {
-            return None;
-        }
-        place(began, ended, self.start, self.end)
+    /// Where a mark lies on the time: its left edge and its width, `least`
+    /// at least, a hair short of what comes after it.
+    fn place(&self, began: f64, ended: Option<f64>, least: f32) -> (f32, f32) {
+        let (start, end) = (self.window.start, self.window.end);
+        let at = |time: f64| {
+            ((time.clamp(start, end) - start) / (end - start).max(1.0)) as f32 * self.time
+        };
+        let (from, to) = (at(began), at(ended.unwrap_or(end)));
+        let hair = tokens().size.hairline * 1.5;
+        (
+            from.min(self.time - least).max(0.0),
+            (to - from - hair).max(least),
+        )
     }
 
     /// "14:30", with its day when that is not today.
     fn clock(&self, at: f64) -> String {
-        match Local::at(at) {
-            Some(local) if local.same_day(&self.now) => local.time(),
-            Some(local) => format!("{} {}", local.weekday(), local.time()),
-            None => String::new(),
+        match (Local::at(at), &self.now) {
+            (Some(at), Some(now)) if at.same_day(now) => at.time(),
+            (Some(at), _) => format!("{} {}", at.weekday(), at.time()),
+            (None, _) => String::new(),
         }
     }
 
-    fn when(&self, began: f64, ended: Option<f64>) -> String {
-        format!(
-            "{} to {}",
-            self.clock(began),
-            ended.map_or_else(|| "now".to_owned(), |ended| self.clock(ended))
-        )
-    }
-
-    /// The time cell of a row, with the clock's faint lines.
-    fn cell(&self) -> gpui::Div {
-        let mut cell = div().relative().flex_1().min_w_0().h_full();
-        for share in &self.grid {
-            cell = cell.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(relative(*share))
-                    .w(px(tokens().size.hairline))
-                    .bg(ui::rule()),
-            );
+    /// Where `marks`, oldest first, lie: each as [`Self::place`] says, but cut
+    /// short of the one after it. One too short to see gets a sliver, and
+    /// what follows starts that little later where it still ends in time, so
+    /// many short ones never take more of the clock than they did.
+    fn placed(&self, marks: &[Mark], least: f32) -> Vec<(f32, f32)> {
+        let t = tokens();
+        let (hair, sliver) = (t.size.hairline * 1.5, t.space.s4);
+        let place = |mark: &Mark| self.place(mark.began, mark.ended, least);
+        // What was under way at once does lie over one another.
+        let follows = |mark: &Mark, next: &Mark| mark.ended.is_some_and(|at| at <= next.began);
+        let mut placed: Vec<(f32, f32)> = Vec::with_capacity(marks.len());
+        for (index, mark) in marks.iter().enumerate() {
+            let (mut left, width) = place(mark);
+            let mut right = left + width;
+            if let (Some((before, wide)), Some(last)) = (placed.last(), index.checked_sub(1))
+                && follows(&marks[last], mark)
+            {
+                let after = before + wide + hair;
+                if right - after >= sliver {
+                    left = left.max(after);
+                }
+            }
+            if let Some(next) = marks.get(index + 1).filter(|next| follows(mark, next)) {
+                right = right.min(place(next).0 - hair);
+            }
+            placed.push((left, (right - left).max(sliver)));
         }
-        cell
+        placed
+    }
+
+    /// `marks` as bars `height` tall, `top` under the row's edge; each says
+    /// when it was, and what where its row does not, when pointed at. Those
+    /// that need the person are drawn last, so nothing covers one.
+    fn bars(&self, id: &str, marks: &[Mark], top: f32, height: f32, least: f32) -> Vec<AnyElement> {
+        let t = tokens();
+        let placed = self.placed(marks, least);
+        let mut bars: Vec<_> = marks.iter().zip(placed).enumerate().collect();
+        bars.sort_by_key(|(_, (mark, _))| mark.tone == Tone::You);
+        let bars = bars.into_iter().map(|(index, (mark, (left, width)))| {
+            let color = tone_color(mark.tone);
+            let tip = When {
+                name: mark.name.clone().map(Into::into),
+                times: format!(
+                    "{} – {}",
+                    self.clock(mark.began),
+                    mark.ended
+                        .map_or_else(|| "now".to_owned(), |ended| self.clock(ended))
+                )
+                .into(),
+                length: length(mark.ended.unwrap_or(self.window.end) - mark.began).into(),
+            };
+            div()
+                .id(SharedString::from(format!("activity-{id}-{index}")))
+                .absolute()
+                .top(px(top))
+                .left(px(left))
+                .w(px(width))
+                .h(px(height))
+                .rounded(px(t.radius.key.min(height / 2.0).min(width / 2.0)))
+                .bg(color)
+                .hover(|el| el.bg(ui::mix(color, colors().text, 0.12)))
+                .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+                .into_any_element()
+        });
+        bars.collect()
     }
 }
 
-/// A mark on a time cell, saying what it is when pointed at.
-fn bar(
-    id: String,
-    at: (f32, f32),
-    top: f32,
-    height: f32,
-    color: Rgba,
-    tip: String,
-) -> impl IntoElement {
-    div()
-        .id(SharedString::from(id))
-        .absolute()
-        .top(px(top))
-        .left(relative(at.0))
-        .w(relative(at.1 - at.0))
-        .min_w(px(tokens().size.activity_strip))
-        .h(px(height))
-        .rounded(px(height / 2.0))
-        .bg(color)
-        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+/// What a bar says when pointed at: what it was, when, and how long it took.
+#[derive(Clone)]
+struct When {
+    name: Option<SharedString>,
+    times: SharedString,
+    length: SharedString,
 }
 
-/// The colour of something an agent ran that is not an agent: a browser, a
-/// command.
-fn plain() -> Rgba {
-    Rgba {
-        a: 0.5,
-        ..colors().text
+impl Render for When {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (t, c) = (tokens(), colors());
+        ui::text(ui::menu(), &t.text.status)
+            .min_w_0()
+            .max_w(px(t.size.plan_peek))
+            .flex_row()
+            .flex_wrap()
+            .gap_x(px(t.space.s8))
+            .px(px(t.space.s10))
+            .py(px(t.space.s6))
+            .rounded(px(t.radius.row))
+            .children(self.name.clone())
+            .child(self.times.clone())
+            .child(div().text_color(c.muted).child(self.length.clone()))
     }
 }
 
 fn tone_color(tone: Tone) -> Rgba {
+    let c = colors();
     match tone {
-        Tone::Work => colors().accent,
-        Tone::You => colors().attention,
+        Tone::Work => c.accent,
+        Tone::You => c.attention,
+        Tone::Ran => c.info,
+        Tone::Other => Rgba { a: 0.42, ..c.text },
     }
 }
 
-fn chevron(open: bool) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
-    div().flex_shrink_0().child(ui::icon(
-        if open {
-            "chevron-down"
-        } else {
-            "chevron-right"
-        },
-        t.size.icon,
-        c.muted,
-    ))
+/// The mark of a kind of thing agents run.
+#[derive(Clone, Copy)]
+enum Kind {
+    Swarm,
+    Review,
+    Browser,
+    Run,
 }
 
-/// A count beside its mark, in the muted mono of an agent's glance counts.
-fn counted(mark: impl IntoElement, count: usize) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
+impl Kind {
+    fn mark(self, size: f32) -> AnyElement {
+        let icon = match self {
+            Self::Swarm => "users",
+            Self::Review => return ui::review_mark(colors().muted, size).into_any_element(),
+            Self::Browser => "globe",
+            Self::Run => "terminal",
+        };
+        ui::icon(icon, size, colors().muted).into_any_element()
+    }
+
+    /// "1 swarm", "3 reviews".
+    fn count(self, count: usize) -> String {
+        let word = match self {
+            Self::Swarm => "swarm",
+            Self::Review => "review",
+            Self::Browser => "browser",
+            Self::Run => "run",
+        };
+        format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+    }
+}
+
+fn chevron(open: bool) -> gpui::Svg {
+    let name = if open {
+        "chevron-down"
+    } else {
+        "chevron-right"
+    };
+    ui::icon(name, tokens().size.icon, colors().muted)
+}
+
+/// Words on one line that end in an ellipsis where they do not fit.
+fn cut(words: impl Into<SharedString>) -> gpui::Div {
     div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(t.space.s2 + 1.0))
-        .child(mark)
-        .child(ui::text(
-            mono(count.to_string()).text_color(c.muted),
-            &t.text.key,
-        ))
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(words.into())
 }
 
-fn glance(name: &str) -> gpui::Svg {
-    ui::icon(name, tokens().size.glance_icon, colors().muted)
-}
+/// So much more readily that what stands beside it does not give way at all
+/// until this has.
+const MOST: f32 = 10_000.0;
 
-/// Muted words after a line's name.
-fn note(words: impl Into<SharedString>) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
-    ui::text(
-        div()
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .text_color(c.muted),
-        &t.text.meta,
-    )
-    .child(words.into())
+/// `el`, giving way `times` as readily as what stands beside it.
+fn gives(mut el: gpui::Div, times: f32) -> gpui::Div {
+    el.style().flex_shrink = Some(times);
+    el
 }
 
 /// A line under an opened agent.
-struct Sub {
-    /// Its id, and what opens under it when it opens.
+struct Line {
     key: String,
-    indent: f32,
-    height: f32,
+    /// It belongs to the line above that opened to it.
+    nested: bool,
     lead: Option<AnyElement>,
     word: String,
-    mono: bool,
-    note: Option<AnyElement>,
-    /// Whether it is open, when it opens.
+    note: String,
+    /// The note says something failed.
+    failed: bool,
+    /// Whether it is open, when it opens. Open, the lines under it say
+    /// what its own marks did.
     open: Option<bool>,
-    marks: gpui::Div,
+    marks: Vec<Mark>,
+    /// While what it belongs to runs, how long that has.
+    life: Option<f64>,
 }
 
-fn sub(sub: Sub, frame: &Frame, cx: &mut Context<ViewPane>) -> AnyElement {
-    let (t, c) = (tokens(), colors());
-    let word = if sub.mono {
-        ui::text(mono(sub.word), &t.text.key)
-    } else {
-        ui::text(
+impl Line {
+    fn new(key: String, kind: Kind, word: impl Into<String>) -> Self {
+        Self {
+            key,
+            nested: false,
+            lead: Some(kind.mark(tokens().size.activity_icon)),
+            word: word.into(),
+            note: String::new(),
+            failed: false,
+            open: None,
+            marks: Vec::new(),
+            life: None,
+        }
+    }
+
+    fn nested(key: String, word: impl Into<String>) -> Self {
+        Self {
+            nested: true,
+            lead: None,
+            ..Self::new(key, Kind::Swarm, word)
+        }
+    }
+
+    fn draw(self, frame: &Frame, cx: &mut Context<ViewPane>) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        // An agent of a swarm has its symbol first and stands a little closer.
+        let member = self.nested && self.lead.is_some();
+        let height = if member {
+            t.size.activity_member
+        } else {
+            t.size.activity_sub
+        };
+        let indent = if self.nested {
+            t.space.s28 + t.size.activity_icon + t.space.s8
+        } else {
+            t.space.s28
+        };
+        let left = ui::text(
             div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(sub.word),
+                .flex_shrink_0()
+                .w(px(frame.name))
+                .pl(px(indent))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .text_color(c.muted),
             &t.text.status,
         )
-    };
-    let left = div()
-        .flex_shrink_0()
-        .w(px(frame.name))
-        .pl(px(sub.indent))
-        .flex()
-        .items_center()
-        .gap(px(t.space.s8))
-        .children(sub.lead)
-        .child(word.min_w_0().text_color(c.text_2))
-        .children(sub.note)
+        .children(self.lead)
+        .child(ui::text(cut(self.word).text_color(c.text_2), &t.text.body))
+        .when(!self.note.is_empty(), |el| {
+            // A model gives way to the agent's name, anything else does not.
+            let note = gives(cut(self.note), if member { MOST } else { 0.0 });
+            el.child(note.when(self.failed, |el| el.text_color(c.attention_text)))
+        })
         .child(div().flex_1())
-        .children(sub.open.map(chevron));
-    let row = div()
-        .id(SharedString::from(format!("activity-{}", sub.key)))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(t.space.s12))
-        .h(px(sub.height))
-        .px(px(t.space.s14))
-        .rounded(px(t.radius.row))
-        .child(left)
-        .child(sub.marks);
-    match sub.open {
-        Some(_) => {
-            let key = sub.key;
-            row.cursor_pointer()
-                .hover(|el| el.bg(colors().hover))
-                .on_click(cx.listener(move |pane, _, _, cx| pane.activity_flip(&key, cx)))
-                .into_any_element()
+        .children(self.open.map(chevron));
+
+        let bar = t.size.activity_bar;
+        let top = (height - bar) / 2.0;
+        let mut time = div().relative().flex_1().min_w_0().h_full();
+        if let Some(began) = self.life {
+            let (from, width) = frame.place(began, None, bar);
+            time = time.child(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left(px(from))
+                    .w(px(width))
+                    .h(px(bar))
+                    .rounded(px(t.radius.key))
+                    .bg(ui::wash(false)),
+            );
         }
-        None => row.into_any_element(),
+        if self.open != Some(true) {
+            let least = bar - t.space.s2;
+            time = time.children(frame.bars(&self.key, &self.marks, top, bar, least));
+        }
+        let row = div()
+            .id(SharedString::from(format!("activity-{}", self.key)))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s16))
+            .h(px(height))
+            .px(px(t.space.s14))
+            .rounded(px(t.radius.row))
+            .child(left)
+            .child(time);
+        turns(row, self.open.is_some(), self.key, cx)
     }
 }
 
-/// The marks of several stretches on one line under an agent.
-fn marks<T>(
-    frame: &Frame,
-    key: &str,
-    items: &[&T],
-    stretch: impl Fn(&T) -> (f64, Option<f64>),
-    color: impl Fn(&T) -> Rgba,
-    tip: impl Fn(&T) -> String,
-) -> gpui::Div {
-    let t = tokens();
-    let height = t.size.activity_bar;
-    let mut cell = frame.cell();
-    for (index, item) in items.iter().enumerate() {
-        let (began, ended) = stretch(item);
-        if let Some(at) = frame.place(began, ended) {
-            cell = cell.child(bar(
-                format!("activity-{key}-{index}"),
-                at,
-                (t.size.activity_sub - height) / 2.0,
-                height,
-                color(item),
-                tip(item),
-            ));
-        }
+/// `row`, answering to the pointer only when it opens.
+fn turns(
+    row: gpui::Stateful<gpui::Div>,
+    opens: bool,
+    key: String,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    if !opens {
+        return row.into_any_element();
     }
-    cell
+    row.cursor_pointer()
+        .hover(|el| el.bg(colors().hover))
+        .on_click(cx.listener(move |pane, _, _, cx| pane.activity_turn(&key, cx)))
+        .into_any_element()
 }
 
 /// How a command stands: only an exit with code 0 passed.
@@ -595,549 +452,338 @@ fn verdict(review: &ReviewRun) -> (&'static str, bool) {
     }
 }
 
-/// Everything under an opened agent.
-fn opened(
-    pane: &ViewPane,
-    lane: &Lane<'_>,
-    changes: &HashMap<&str, Vec<&Change>>,
-    frame: &Frame,
-    cx: &mut Context<ViewPane>,
-) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
+/// The lines of an opened agent's swarms, by name: those running open to
+/// their agents, and older finished ones fold into one line.
+fn swarm_lines(pane: &ViewPane, lane: &Lane<'_>, frame: &Frame) -> Vec<Line> {
     let name = lane.member.name.as_str();
-    let is_open = |key: &str| pane.activity.open.contains(key);
-    let (first, second, third) = (
-        t.space.s28,
-        t.space.s28 + t.space.s20 + 1.0,
-        t.space.s28 + 2.0 * (t.space.s20 + 1.0),
-    );
-    let mut column = div().flex_shrink_0().flex().flex_col().pb(px(t.space.s8));
-
-    if !lane.swarms.is_empty() {
-        let swarm_tip = |swarm: &SwarmRun| {
-            let agents = match swarm.members.len() {
-                0 => String::new(),
-                1 => ", 1 agent".to_owned(),
-                count => format!(", {count} agents"),
-            };
-            format!(
-                "{}{agents}, {}",
-                swarm.name,
-                frame.when(swarm.began, swarm.ended)
-            )
-        };
-        let key = format!("{name}/swarms");
-        let open = is_open(&key);
-        column = column.child(sub(
-            Sub {
-                marks: marks(
-                    frame,
-                    &key,
-                    &lane.swarms,
-                    |swarm| (swarm.began, swarm.ended),
-                    |_| c.info,
-                    swarm_tip,
-                ),
-                indent: first,
-                height: t.size.activity_sub,
-                lead: Some(glance("users").into_any_element()),
-                word: "Swarms".into(),
-                mono: false,
-                note: Some(note(lane.swarms.len().to_string()).into_any_element()),
-                open: Some(open),
-                key,
-            },
-            frame,
-            cx,
-        ));
-        for swarm in lane.swarms.iter().filter(|_| open) {
-            let key = format!("{name}/swarms/{}", swarm.name);
-            let open = is_open(&key);
-            // Core keeps a swarm's members only while it runs.
-            let crew = !swarm.members.is_empty();
-            column = column.child(sub(
-                Sub {
-                    marks: marks(
-                        frame,
-                        &key,
-                        &[*swarm],
-                        |swarm| (swarm.began, swarm.ended),
-                        |_| c.info,
-                        swarm_tip,
-                    ),
-                    indent: second,
-                    height: t.size.activity_sub,
-                    lead: None,
-                    word: swarm.name.clone(),
-                    mono: false,
-                    note: crew
-                        .then(|| counted(glance("users"), swarm.members.len()).into_any_element()),
-                    open: crew.then_some(open),
-                    key: key.clone(),
-                },
-                frame,
-                cx,
-            ));
-            for member in swarm.members.iter().filter(|_| open) {
-                let height = t.size.activity_bar / 2.0;
-                let top = (t.size.activity_sub - t.space.s2 - height) / 2.0;
-                let key = format!("{key}/{}", member.name);
-                let mut cell = frame.cell();
-                if let Some((from, to)) = frame.place(swarm.began, swarm.ended) {
-                    cell = cell.child(
-                        div()
-                            .absolute()
-                            .top(px(top))
-                            .left(relative(from))
-                            .w(relative(to - from))
-                            .h(px(height))
-                            .rounded(px(height / 2.0))
-                            .bg(ui::rule()),
-                    );
-                }
-                let worked = changes
-                    .get(member.name.as_str())
-                    .map(|changes| stretches(changes, swarm.began.max(frame.start), frame.end))
-                    .unwrap_or_default();
-                for (index, (began, ended, tone)) in worked.into_iter().enumerate() {
-                    if let Some(at) = frame.place(began.max(swarm.began), ended) {
-                        cell = cell.child(bar(
-                            format!("activity-{key}-{index}"),
-                            at,
-                            top,
-                            height,
-                            tone_color(tone),
-                            format!("{}, {}", tone.word(), frame.when(began, ended)),
-                        ));
-                    }
-                }
-                let status = pane.agents.get(&member.name);
-                column = column.child(sub(
-                    Sub {
-                        marks: cell,
-                        indent: third,
-                        height: t.size.activity_sub - t.space.s2,
-                        lead: Some(
-                            ui::agent_symbol(ui::shown_state(status.state, status.stale))
-                                .into_any_element(),
-                        ),
-                        word: if member.role.is_empty() {
-                            member.name.clone()
-                        } else {
-                            member.role.replace('_', " ")
-                        },
-                        mono: false,
-                        note: member
-                            .model
-                            .clone()
-                            .map(|model| note(model).into_any_element()),
-                        open: None,
-                        key,
-                    },
-                    frame,
-                    cx,
-                ));
-            }
+    let more = format!("{name}/more");
+    let all = pane.activity.open(&more, false);
+    let swarms = listed(&lane.swarms, all);
+    let mut lines = Vec::new();
+    for swarm in swarms.running.iter().chain(&swarms.finished) {
+        let key = format!("{name}/swarms/{}", swarm.run.name);
+        let mut line = Line::new(key.clone(), Kind::Swarm, swarm.run.name.as_str());
+        line.marks = swarm.worked.clone();
+        if swarm.crew.is_empty() {
+            lines.push(line);
+            continue;
+        }
+        let open = pane.activity.open(&key, true);
+        line.note = swarm.crew.len().to_string();
+        line.open = Some(open);
+        lines.push(line);
+        if open {
+            lines.extend(crew_lines(pane, swarm, &key));
         }
     }
+    if swarms.folds {
+        let word = if all {
+            "Fewer".to_owned()
+        } else {
+            format!("{} more", swarms.folded.len())
+        };
+        let mut line = Line::new(more, Kind::Swarm, word);
+        line.open = Some(all);
+        let worked = swarms.folded.iter().flat_map(|swarm| &swarm.worked);
+        line.marks = joined(worked.cloned().collect(), frame.window.pause);
+        lines.push(line);
+    }
+    lines
+}
+
+/// A running swarm's agents, over how long the swarm has run.
+fn crew_lines(pane: &ViewPane, swarm: &Swarm<'_>, key: &str) -> Vec<Line> {
+    let lines = swarm.crew.iter().map(|(member, marks)| {
+        let status = pane.agents.get(&member.name);
+        let state = ui::shown_state(status.state, status.stale);
+        let mut line = Line::nested(
+            format!("{key}/{}", member.name),
+            short_name(&swarm.run.name, &member.name),
+        );
+        line.lead = Some(ui::agent_symbol_in(state, tokens().size.icon).into_any_element());
+        line.note = member.model.as_deref().map(model_name).unwrap_or_default();
+        line.marks = marks.clone();
+        line.life = Some(swarm.run.began);
+        line
+    });
+    lines.collect()
+}
+
+/// Everything under an opened agent.
+fn under(pane: &ViewPane, lane: &Lane<'_>, frame: &Frame) -> Vec<Line> {
+    let name = lane.member.name.as_str();
+    let mut lines = swarm_lines(pane, lane, frame);
 
     if !lane.reviews.is_empty() {
-        let review_color = |review: &ReviewRun| {
-            if verdict(review).1 {
-                c.attention
-            } else {
-                c.info
+        let mark = |review: &ReviewRun, named: bool| {
+            let (words, failed) = verdict(review);
+            Mark {
+                name: named.then(|| format!("{} · {words}", runtime_label(&review.runtime))),
+                ..Mark::new(
+                    review.began,
+                    review.ended,
+                    if failed { Tone::You } else { Tone::Ran },
+                )
             }
         };
-        let review_tip = |review: &ReviewRun| {
-            format!(
-                "{}, {}, {}",
-                runtime_label(&review.runtime),
-                verdict(review).0,
-                frame.when(review.began, review.ended)
-            )
-        };
         let key = format!("{name}/reviews");
-        let open = is_open(&key);
-        column = column.child(sub(
-            Sub {
-                marks: marks(
-                    frame,
-                    &key,
-                    &lane.reviews,
-                    |review| (review.began, review.ended),
-                    review_color,
-                    review_tip,
-                ),
-                indent: first,
-                height: t.size.activity_sub,
-                lead: Some(ui::review_mark(c.muted).into_any_element()),
-                word: "Reviews".into(),
-                mono: false,
-                note: Some(note(lane.reviews.len().to_string()).into_any_element()),
-                open: Some(open),
-                key: key.clone(),
-            },
-            frame,
-            cx,
-        ));
+        let open = pane.activity.open(&key, false);
+        let mut line = Line::new(key.clone(), Kind::Review, "Reviews");
+        line.note = lane.reviews.len().to_string();
+        line.open = Some(open);
+        line.marks = lane.reviews.iter().map(|one| mark(one, true)).collect();
+        lines.push(line);
         for (index, review) in lane.reviews.iter().enumerate().filter(|_| open) {
             let (words, failed) = verdict(review);
-            column = column.child(sub(
-                Sub {
-                    marks: marks(
-                        frame,
-                        &format!("{key}/{index}"),
-                        &[*review],
-                        |review| (review.began, review.ended),
-                        review_color,
-                        review_tip,
-                    ),
-                    indent: second,
-                    height: t.size.activity_sub,
-                    lead: None,
-                    word: runtime_label(&review.runtime).to_owned(),
-                    mono: false,
-                    note: Some(
-                        note(words)
-                            .when(failed, |el| el.text_color(c.attention_text))
-                            .into_any_element(),
-                    ),
-                    open: None,
-                    key: format!("{key}/{index}"),
-                },
-                frame,
-                cx,
-            ));
+            let word = runtime_label(&review.runtime);
+            let mut line = Line::nested(format!("{key}/{index}"), word);
+            line.note = words.into();
+            line.failed = failed;
+            line.marks = vec![mark(review, false)];
+            lines.push(line);
         }
     }
 
     if !lane.browsers.is_empty() {
-        let hold_tip =
-            |hold: &Hold| format!("{}, {}", hold.browser, frame.when(hold.began, hold.ended));
+        let mark = |hold: &Hold, named: bool| Mark {
+            name: named.then(|| hold.browser.clone()),
+            ..Mark::new(hold.began, hold.ended, Tone::Other)
+        };
         let key = format!("{name}/browser");
-        let open = is_open(&key);
-        let all: Vec<&Hold> = lane
-            .browsers
-            .iter()
-            .flat_map(|(_, holds)| holds.iter().copied())
-            .collect();
-        column = column.child(sub(
-            Sub {
-                marks: marks(
-                    frame,
-                    &key,
-                    &all,
-                    |hold| (hold.began, hold.ended),
-                    |_| plain(),
-                    hold_tip,
-                ),
-                indent: first,
-                height: t.size.activity_sub,
-                lead: Some(glance("globe").into_any_element()),
-                word: "Browser".into(),
-                mono: false,
-                note: Some(note(lane.browsers.len().to_string()).into_any_element()),
-                open: Some(open),
-                key: key.clone(),
-            },
-            frame,
-            cx,
-        ));
+        let open = pane.activity.open(&key, false);
+        let mut line = Line::new(key.clone(), Kind::Browser, "Browser");
+        line.open = Some(open);
+        let holds = lane.browsers.iter().flat_map(|(_, holds)| holds);
+        line.marks = holds.map(|hold| mark(hold, true)).collect();
+        lines.push(line);
         for (index, (browser, holds)) in lane.browsers.iter().enumerate().filter(|_| open) {
-            column = column.child(sub(
-                Sub {
-                    marks: marks(
-                        frame,
-                        &format!("{key}/{index}"),
-                        holds,
-                        |hold| (hold.began, hold.ended),
-                        |_| plain(),
-                        hold_tip,
-                    ),
-                    indent: second,
-                    height: t.size.activity_sub,
-                    lead: None,
-                    word: (*browser).to_owned(),
-                    mono: true,
-                    note: None,
-                    open: None,
-                    key: format!("{key}/{index}"),
-                },
-                frame,
-                cx,
-            ));
+            let mut line = Line::nested(format!("{key}/{index}"), *browser);
+            line.marks = holds.iter().map(|hold| mark(hold, false)).collect();
+            lines.push(line);
         }
     }
 
     if !lane.commands.is_empty() {
-        let run_color = |run: &CommandRun| {
-            if run.outcome == Outcome::Failed {
-                c.attention
+        let mark = |run: &CommandRun, named: bool| Mark {
+            name: Some(if named {
+                format!("{} · {}", command(run), run_word(run))
             } else {
-                plain()
-            }
-        };
-        let run_tip = |run: &CommandRun| {
-            format!(
-                "{}, {}, {}",
-                command(run),
-                run_word(run),
-                frame.when(run.began, run.ended)
+                run_word(run).to_owned()
+            }),
+            ..Mark::new(
+                run.began,
+                run.ended,
+                if run.outcome == Outcome::Failed {
+                    Tone::You
+                } else {
+                    Tone::Other
+                },
             )
         };
         let key = format!("{name}/runs");
-        let open = is_open(&key);
-        let all: Vec<&CommandRun> = lane
-            .commands
-            .iter()
-            .flat_map(|(_, runs)| runs.iter().copied())
-            .collect();
-        column = column.child(sub(
-            Sub {
-                marks: marks(
-                    frame,
-                    &key,
-                    &all,
-                    |run| (run.began, run.ended),
-                    run_color,
-                    run_tip,
-                ),
-                indent: first,
-                height: t.size.activity_sub,
-                lead: Some(glance("terminal").into_any_element()),
-                word: "Runs".into(),
-                mono: false,
-                note: Some(note(all.len().to_string()).into_any_element()),
-                open: Some(open),
-                key: key.clone(),
-            },
-            frame,
-            cx,
-        ));
+        let open = pane.activity.open(&key, false);
+        let mut line = Line::new(key.clone(), Kind::Run, "Runs");
+        line.note = lane.runs().to_string();
+        line.open = Some(open);
+        let runs = lane.commands.iter().flat_map(|(_, runs)| runs);
+        line.marks = runs.map(|run| mark(run, true)).collect();
+        lines.push(line);
         for (index, (typed, runs)) in lane.commands.iter().enumerate().filter(|_| open) {
-            column = column.child(sub(
-                Sub {
-                    marks: marks(
-                        frame,
-                        &format!("{key}/{index}"),
-                        runs,
-                        |run| (run.began, run.ended),
-                        run_color,
-                        run_tip,
-                    ),
-                    indent: second,
-                    height: t.size.activity_sub,
-                    lead: None,
-                    word: typed.clone(),
-                    mono: true,
-                    note: (runs.len() > 1).then(|| note(runs.len().to_string()).into_any_element()),
-                    open: None,
-                    key: format!("{key}/{index}"),
-                },
-                frame,
-                cx,
-            ));
+            let mut line = Line::nested(format!("{key}/{index}"), typed.as_str());
+            if runs.len() > 1 {
+                line.note = runs.len().to_string();
+            }
+            line.marks = runs.iter().map(|run| mark(run, false)).collect();
+            lines.push(line);
         }
     }
-    column
+    lines
 }
 
-/// One agent's row: its state now, its name over its CLI and model, what
-/// the row holds while it is closed, and its line.
+/// Under an agent's name: its CLI's mark, its model, the machine it runs on
+/// when that is another one, and, while its row is closed, how much of each
+/// kind is inside. Where that does not fit the machine's name is cut first,
+/// then whole counts give way, the last first.
+fn about(pane: &ViewPane, lane: &Lane<'_>, open: bool, scale: f32) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let member = lane.member;
+    let cli = runtime_label(&member.runtime).to_owned();
+    let model = member.model.as_deref().filter(|model| !model.is_empty());
+    let exact = match model {
+        Some(model) => format!("{cli} · {model}"),
+        None => cli.clone(),
+    };
+    let mark = cli_mark(&member.runtime, scale);
+    // A CLI without a mark here goes by its name.
+    let words = match (model.map(model_name), &mark) {
+        (Some(model), Some(_)) => model,
+        (Some(model), None) => format!("{cli} · {model}"),
+        (None, _) => cli,
+    };
+    let runs_on = div()
+        .id(SharedString::from(format!("activity-cli-{}", member.name)))
+        .min_w_0()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s6))
+        .children(mark.map(|mark| div().flex_shrink_0().child(mark)))
+        .child(cut(words))
+        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(exact.clone())).into());
+    let far = member.machine.as_ref().filter(|machine| {
+        pane.agents
+            .local_machine_id()
+            .is_some_and(|local| local != machine.id)
+    });
+    let inside = [
+        (Kind::Swarm, lane.swarms.len()),
+        (Kind::Review, lane.reviews.len()),
+        (Kind::Browser, lane.browsers.len()),
+        (Kind::Run, lane.runs()),
+    ];
+    let line = t.size.keycap;
+    let counts = inside
+        .into_iter()
+        .filter(|(_, count)| *count > 0 && !open)
+        .map(|(kind, count)| {
+            let words = kind.count(count);
+            div()
+                .id(SharedString::from(format!(
+                    "activity-{words}-{}",
+                    member.name
+                )))
+                .flex_shrink_0()
+                .h(px(line))
+                .pl(px(t.space.s10))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s4))
+                .child(kind.mark(t.size.glance_icon))
+                .child(ui::text(mono(count.to_string()), &t.text.clock))
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(words.clone())).into())
+        });
+    let far = far.map(|machine| {
+        let name = pane.agents.machine_display_name(machine);
+        let machine = div()
+            .min_w(px(t.space.s28 + t.space.s28))
+            .ml(px(t.space.s10))
+            .flex()
+            .items_center()
+            .gap(px(t.space.s6))
+            .child(ui::icon("server", t.size.glance_icon, c.muted))
+            .child(cut(name));
+        gives(machine, MOST * MOST)
+    });
+    // One line: a count that does not fit wraps to a second, hidden one. The
+    // empty first item lets the first count go too.
+    let counts = div()
+        .min_w_0()
+        .h(px(line))
+        .overflow_hidden()
+        .flex()
+        .flex_wrap()
+        .child(div().w(px(0.0)).h(px(line)))
+        .children(counts);
+    ui::text(
+        div().flex().items_center().text_color(c.muted),
+        &t.text.status,
+    )
+    .child(runs_on)
+    .children(far)
+    .child(gives(counts, MOST))
+}
+
+/// One agent's row, and what is under it while it is open.
 fn agent_row(
     pane: &ViewPane,
     lane: &Lane<'_>,
     frame: &Frame,
-    open: bool,
+    scale: f32,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let member = lane.member;
-    let status = pane.agents.get(&member.name);
+    let name = lane.member.name.as_str();
     let opens = lane.opens();
-    let runtime = runtime_label(&member.runtime);
-    let under = match member.model.as_deref() {
-        Some(model) if !model.is_empty() => format!("{runtime} · {model}"),
-        _ => runtime.to_owned(),
-    };
-    // The counts give way before the name does.
-    let hints = (opens && !open && frame.name >= t.size.activity_name).then(|| {
-        let slot = |mark: AnyElement, count: usize| {
-            div()
-                .flex_shrink_0()
-                .w(px(t.size.activity_hint))
-                .flex()
-                .children((count > 0).then(|| counted(mark, count)))
-        };
-        div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s2))
-            .child(slot(glance("users").into_any_element(), lane.swarms.len()))
-            .child(slot(
-                ui::review_mark(c.muted).into_any_element(),
-                lane.reviews.len(),
-            ))
-            .child(slot(
-                glance("globe").into_any_element(),
-                lane.browsers.len(),
-            ))
-            .child(slot(glance("terminal").into_any_element(), lane.runs()))
-    });
+    let open = opens && pane.activity.open(name, false);
     let left = div()
         .flex_shrink_0()
         .w(px(frame.name))
         .flex()
         .items_center()
-        .gap(px(t.space.s10))
-        .child(ui::agent_symbol(ui::shown_state(
-            status.state,
-            status.stale,
-        )))
+        .gap(px(t.space.s12))
+        .child(ui::agent_symbol(shown(pane, name)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    ui::text(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(c.text),
-                        &t.text.row,
-                    )
-                    .child(member.name.clone()),
-                )
-                .child(
-                    ui::text(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(c.muted),
-                        &t.text.meta,
-                    )
-                    .child(under),
-                ),
+                .child(ui::text(
+                    cut(name.to_owned()).text_color(c.text),
+                    &t.text.workspace,
+                ))
+                .child(about(pane, lane, open, scale)),
         )
-        .children(hints)
         .children(opens.then(|| chevron(open)));
 
-    // The line and the strip under it, centred in the row together.
+    // The line, and the strip under it when there is one, centred in the row.
     let (line, strip) = (t.size.activity_line, t.size.activity_strip);
-    let gap = t.space.s4 + 1.0;
-    let top = (t.size.activity_row - line - gap - strip) / 2.0;
-    let id = format!("activity-{}", member.name);
-    let mut cell = frame.cell().child(
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .top(px(top))
-            .h(px(line))
-            .rounded(px(line / 2.0))
-            .bg(ui::rule()),
-    );
-    for (index, (began, ended, tone)) in lane.line.iter().enumerate() {
-        if let Some(at) = frame.place(*began, *ended) {
-            cell = cell.child(bar(
-                format!("{id}-line-{index}"),
-                at,
-                top,
-                line,
-                tone_color(*tone),
-                format!("{}, {}", tone.word(), frame.when(*began, *ended)),
-            ));
-        }
-    }
-    // Under the line: when it had agents of its own running.
-    let ran = lane
-        .swarms
-        .iter()
-        .map(|swarm| (swarm.began, swarm.ended))
-        .chain(
-            lane.reviews
-                .iter()
-                .map(|review| (review.began, review.ended)),
-        );
-    for (began, ended) in ran {
-        if let Some((from, to)) = frame.place(began, ended) {
-            cell = cell.child(
-                div()
-                    .absolute()
-                    .top(px(top + line + gap))
-                    .left(relative(from))
-                    .w(relative(to - from))
-                    .min_w(px(strip))
-                    .h(px(strip))
-                    .rounded(px(strip / 2.0))
-                    .bg(c.info),
-            );
-        }
+    let gap = t.space.s2 + t.size.hairline;
+    let under_line = if lane.ran.is_empty() {
+        0.0
+    } else {
+        gap + strip
+    };
+    let top = (t.size.activity_row - line - under_line) / 2.0;
+    let mut time = div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .children(frame.bars(name, &lane.line, top, line, line - t.space.s4));
+    if !open {
+        let id = format!("{name}-ran");
+        time = time.children(frame.bars(&id, &lane.ran, top + line + gap, strip, strip));
     }
     let row = div()
-        .id(SharedString::from(id))
+        .id(SharedString::from(format!("activity-{name}")))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(t.space.s12))
+        .gap(px(t.space.s16))
         .h(px(t.size.activity_row))
         .px(px(t.space.s14))
-        .rounded(px(t.radius.row))
+        .rounded(px(t.radius.popover))
         .child(left)
-        .child(cell);
-    if !opens {
-        return row.into_any_element();
-    }
-    let key = member.name.clone();
-    row.cursor_pointer()
-        .hover(|el| el.bg(colors().hover))
-        .on_click(cx.listener(move |pane, _, _, cx| pane.activity_flip(&key, cx)))
-        .into_any_element()
-}
-
-/// The machines' headings and whose rows stand under each: this machine
-/// first, then the others by name, then agents never started anywhere.
-fn by_machine<'a, 'b>(
-    pane: &ViewPane,
-    lanes: &'b [Lane<'a>],
-) -> Vec<((u8, String), Vec<&'b Lane<'a>>)> {
-    let local = pane.agents.local_machine_id();
-    let mut groups: Vec<((u8, String), Vec<&'b Lane<'a>>)> = Vec::new();
-    for lane in lanes {
-        let heading = match &lane.member.machine {
-            Some(machine) if local.as_deref().is_none_or(|local| local == machine.id) => {
-                (0, pane.agents.machine_display_name(machine))
-            }
-            Some(machine) => (1, pane.agents.machine_display_name(machine)),
-            None => (2, "Never started".to_owned()),
-        };
-        match groups.iter_mut().find(|(known, _)| *known == heading) {
-            Some((_, group)) => group.push(lane),
-            None => groups.push((heading, vec![lane])),
+        .child(time);
+    let row = turns(row, opens, name.to_owned(), cx);
+    let mut group = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .rounded(px(t.radius.popover))
+        .child(row);
+    if open {
+        group = group.bg(ui::surround()).pb(px(t.space.s10));
+        for line in under(pane, lane, frame) {
+            group = group.child(line.draw(frame, cx));
         }
     }
-    groups.sort_by(|a, b| a.0.cmp(&b.0));
-    groups
+    group.into_any_element()
 }
 
-/// The clock above the rows: its labels over the lines they name.
-fn head(
-    pane: &ViewPane,
-    frame: &Frame,
-    labels: Vec<(f32, String)>,
-    width: f32,
-    cx: &Context<ViewPane>,
-) -> gpui::Div {
+/// An agent's state now, as its symbol shows it.
+fn shown(pane: &ViewPane, name: &str) -> AgentState {
+    let status = pane.agents.get(name);
+    ui::shown_state(status.state, status.stale)
+}
+
+/// The clock over the rows.
+fn head(pane: &ViewPane, choice: Choice, frame: &Frame, cx: &Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    // A narrow clock names only its ends, so its labels never run together.
-    let narrow = width < t.size.activity_axis;
-    let mut axis = ui::text(
+    let label = || div().absolute().top_0().h_full().flex().items_center();
+    // A mono glyph advances six tenths of its size.
+    let glyph = t.text.clock.size * 0.6;
+    let labels = labels(choice, &frame.window, frame.time, glyph, t.space.s8);
+    let clock = ui::text(
         div()
             .relative()
             .flex_1()
@@ -1145,55 +791,71 @@ fn head(
             .h_full()
             .font_family(t.font.mono.clone())
             .text_color(c.muted),
-        &t.text.key,
-    );
-    let label = || div().absolute().top_0().h_full().flex().items_center();
-    for (index, (share, text)) in labels.into_iter().enumerate() {
-        // A label that would run into "now" gives way to it.
-        // A mono glyph advances six tenths of its size.
-        let needs = t.size.activity_label + text.chars().count() as f32 * t.text.key.size * 0.6;
-        if (1.0 - share) * width < needs || (narrow && index > 0) {
-            continue;
-        }
-        axis = axis.child(label().left(relative(share)).child(text));
-    }
+        &t.text.clock,
+    )
+    .children(
+        labels
+            .into_iter()
+            .map(|(at, text)| label().left(px(at)).child(text)),
+    )
+    .child(label().right_0().child("now"));
     div()
         .relative()
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(t.space.s12))
-        .h(px(t.size.activity_sub))
-        .px(px(t.space.s8 + t.space.s14))
+        .gap(px(t.space.s16))
+        .h(px(t.size.activity_clock))
+        .px(px(t.space.s10 + t.space.s14))
         .child(super::listing::measure(&pane.axis, &cx.entity()))
         .child(div().flex_shrink_0().w(px(frame.name)))
-        .child(axis.child(label().right_0().child("now")))
+        .child(clock)
 }
 
-/// What the colours say, and what could not be read.
-fn foot(pane: &ViewPane, activity: &Activity, cx: &mut Context<ViewPane>) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
-    let swatch = |color: Rgba, height: f32, label: &'static str| {
+/// What the colours say, beside the title. Where the header is narrow whole
+/// names give way, the last first.
+fn legend() -> gpui::Div {
+    let t = tokens();
+    let tall = t.space.s20;
+    let swatch = |tone: Tone, height: f32, word: &'static str| {
         div()
             .flex_shrink_0()
+            .h(px(tall))
             .flex()
             .items_center()
             .gap(px(t.space.s6))
             .child(
                 div()
-                    .w(px(t.space.s10))
+                    .w(px(t.space.s12))
                     .h(px(height))
-                    .rounded(px(height / 2.0))
-                    .bg(color),
+                    .rounded(px(t.radius.key.min(height / 2.0)))
+                    .bg(tone_color(tone)),
             )
-            .child(label)
+            .child(word)
     };
-    let mut missing: Vec<String> = Vec::new();
+    // One line: what does not fit wraps to a second, hidden one.
+    div()
+        .flex_1()
+        .min_w_0()
+        .ml(px(t.space.s10))
+        .h(px(tall))
+        .overflow_hidden()
+        .flex()
+        .flex_wrap()
+        .gap_x(px(t.space.s16))
+        .child(swatch(Tone::Work, t.space.s8, "working"))
+        .child(swatch(Tone::You, t.space.s8, "waiting on you"))
+        .child(swatch(Tone::Ran, t.space.s4, "agents it ran"))
+}
+
+/// What could not be read.
+fn unread(pane: &ViewPane, activity: &Activity) -> Vec<String> {
+    let mut unread: Vec<String> = Vec::new();
     match &activity.history {
-        History::Failed(error) => missing.push(format!("States could not be read: {error}")),
+        History::Failed(error) => unread.push(format!("States could not be read: {error}")),
         History::Observed {
             complete: false, ..
-        } => missing.push("The oldest states were not read".into()),
+        } => unread.push("The oldest states were not read".into()),
         History::Observed { .. } => {}
     }
     for (what, failed) in [
@@ -1203,65 +865,88 @@ fn foot(pane: &ViewPane, activity: &Activity, cx: &mut Context<ViewPane>) -> gpu
         ("Runs", activity.ran.commands.is_err()),
     ] {
         if failed {
-            missing.push(format!("{what} could not be read"));
+            unread.push(format!("{what} could not be read"));
         }
     }
     if pane.agents.observed() && pane.agents.active().is_none() {
-        missing.push("Current agent status is unavailable".into());
+        unread.push("Current agent status is unavailable".into());
     }
-    let mut foot = ui::text(
-        div()
-            .flex_shrink_0()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(t.space.s16))
-            .gap_y(px(t.space.s4))
-            .px(px(t.space.s20))
-            .py(px(t.space.s10))
-            .border_t(px(t.size.hairline))
-            .border_color(ui::rule())
-            .text_color(c.muted),
-        &t.text.meta,
-    )
-    .child(swatch(c.accent, t.space.s4, "working"))
-    .child(swatch(c.attention, t.space.s4, "waiting on you"))
-    .child(swatch(c.info, t.size.activity_strip, "agents it ran"));
-    for words in missing {
-        foot = foot.child(
-            div()
-                .min_w_0()
-                .text_color(c.attention_text)
-                .child(super::selection::text(pane, &words, cx)),
-        );
-    }
-    foot
+    unread
 }
 
-pub(super) fn body(pane: &ViewPane, activity: &Activity, cx: &mut Context<ViewPane>) -> AnyElement {
+/// A foot that says what could not be read, only when something was not.
+fn foot(pane: &ViewPane, activity: &Activity, cx: &mut Context<ViewPane>) -> Option<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let unread = unread(pane, activity);
+    (!unread.is_empty()).then(|| {
+        ui::text(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_wrap()
+                .gap_x(px(t.space.s16))
+                .gap_y(px(t.space.s4))
+                .px(px(t.space.s24))
+                .py(px(t.space.s10))
+                .border_t(px(t.size.hairline))
+                .border_color(ui::rule())
+                .text_color(c.attention_text),
+            &t.text.status,
+        )
+        .children(unread.into_iter().map(|words| {
+            div()
+                .min_w_0()
+                .child(super::selection::text(pane, &words, cx))
+        }))
+    })
+}
+
+/// The one line there is without a row, when it is known that nobody worked.
+fn nobody(activity: &Activity, choice: Choice) -> Option<&'static str> {
+    if timeline::standing(activity).next().is_none() {
+        return Some("No agents yet.");
+    }
+    matches!(activity.history, History::Observed { complete: true, .. }).then_some(match choice {
+        Choice::Hour => "No agent worked in the last hour.",
+        Choice::Today => "No agent worked in the last 24 hours.",
+        Choice::Week => "No agent worked in the last 7 days.",
+    })
+}
+
+/// The view, on a display of `scale` pixels to a point.
+pub(super) fn body(
+    pane: &ViewPane,
+    activity: &Activity,
+    scale: f32,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let state = &pane.activity;
+    let choice = state.drawn();
     let end = now() as f64;
-    let start = state.span().start(end as u64) as f64;
+    let changes = by_agent(activity);
+    let start = timeline::start(choice, activity, &changes, end);
 
-    // The name column gives way in a narrow pane, so the lines keep room.
-    let inner = pane.axis.get() - 2.0 * (t.space.s8 + t.space.s14) - t.space.s12;
-    let name = if pane.axis.get() > 0.0 {
-        t.size.activity_name.min(inner * 0.45)
-    } else {
-        t.size.activity_name
+    // The name column gives way in a narrow panel, so the time keeps room.
+    let width = match pane.axis.get() {
+        drawn if drawn > 0.0 => drawn,
+        _ => t.size.activity_width,
     };
-    let labels = axis(state.choice, start, end);
+    let inner = width - 2.0 * (t.space.s10 + t.space.s14) - t.space.s16;
+    let name = t.size.activity_name.min(inner * 0.45);
+    let time = (inner - name).max(1.0);
+    let pixel = (end - start) / f64::from(time);
     let frame = Frame {
-        start,
-        end,
+        window: timeline::Window {
+            start,
+            end,
+            pause: pixel * f64::from(t.size.activity_pause),
+        },
         name,
-        grid: labels.iter().map(|(share, _)| *share).collect(),
-        now: Local::now(),
-        reading: state.reading,
+        time,
+        now: Local::at(end),
     };
     // Everything moves left as time passes: draw again a pixel later.
-    let pixel = (end - start) / f64::from((inner - name).max(1.0));
     super::rolls_in(pixel.clamp(1.0, 60.0));
 
     let mut segments = ui::segments();
@@ -1276,85 +961,54 @@ pub(super) fn body(pane: &ViewPane, activity: &Activity, cx: &mut Context<ViewPa
         );
     }
     let stale = div()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(t.space.s6))
         .child(ui::dot(c.muted))
         .child("stale");
     let header = ui::quick_header("Activity")
-        .child(div().flex_1())
+        .child(legend())
         .when(pane.error.is_some(), |el| el.child(stale))
         .child(segments);
 
-    let changes = by_agent(activity);
-    let lanes = lanes(activity, &changes, start, end);
-    let multi_machine = pane.agents.is_multi_machine(&activity.members);
-    let mut rows = list("activity-rows");
+    let lanes = lanes(activity, &changes, &frame.window, |name| shown(pane, name));
+    let mut rows = list("activity-rows")
+        .px(px(t.space.s10))
+        .pt_0()
+        .pb(px(t.space.s28))
+        .gap(px(t.space.s4));
     if lanes.is_empty() {
-        rows = rows.child(
+        rows = rows.children(nobody(activity, choice).map(|words| {
             ui::text(
                 div()
-                    .px(px(t.space.s14))
-                    .py(px(t.space.s10))
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .text_color(c.muted),
-                &t.text.status,
+                &t.text.row,
             )
-            .child("No agents yet."),
-        );
+            .child(words)
+        }));
     }
-    for ((rank, machine), group) in by_machine(pane, &lanes) {
-        if multi_machine {
-            rows = rows.child(
-                ui::text(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s8))
-                        .h(px(t.space.s28))
-                        .px(px(t.space.s14))
-                        .mt(px(t.space.s4))
-                        .text_color(c.muted),
-                    &t.text.label,
-                )
-                .child(glance(if rank == 0 { "laptop" } else { "server" }))
-                .child(machine.to_uppercase()),
-            );
-        }
-        for lane in group {
-            let open = lane.opens() && state.open.contains(&lane.member.name);
-            rows = rows.child(agent_row(pane, lane, &frame, open, cx));
-            if open {
-                rows = rows.child(opened(pane, lane, &changes, &frame, cx));
-            }
-        }
+    for lane in &lanes {
+        rows = rows.child(agent_row(pane, lane, &frame, scale, cx));
     }
     div()
         .size_full()
         .flex()
         .flex_col()
         .child(header)
-        .child(head(pane, &frame, labels, inner - name, cx))
+        .child(head(pane, choice, &frame, cx))
         .child(rows)
-        .child(foot(pane, activity, cx))
+        .children(foot(pane, activity, cx))
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use agent_interface_roster::views::Ran;
-
     use super::*;
-
-    fn change(id: i64, state: &str, at: f64) -> Change {
-        Change {
-            id,
-            agent: "lead".into(),
-            state: state.into(),
-            reason: None,
-            at: Some(at),
-        }
-    }
 
     #[test]
     fn only_what_core_confirms_reads_as_passed_or_running() {
@@ -1385,132 +1039,70 @@ mod tests {
     }
 
     #[test]
-    fn commands_with_different_arguments_are_listed_apart() {
-        let run = |argv: &[&str]| CommandRun {
-            agent: "lead".into(),
-            program: "git".into(),
-            argv: argv.iter().map(|argument| (*argument).to_owned()).collect(),
-            began: 10.0,
-            ended: Some(11.0),
-            ..CommandRun::default()
-        };
-        let activity = Activity {
-            members: vec![Member {
-                name: "lead".into(),
-                ..Member::default()
-            }],
-            ran: Ran {
-                commands: Ok(vec![
-                    run(&["add", "file one"]),
-                    run(&["add", "file", "one"]),
-                ]),
-                ..Ran::default()
-            },
-            ..Activity::default()
-        };
-        let lanes = lanes(&activity, &by_agent(&activity), 0.0, 100.0);
-        let names: Vec<&str> = lanes[0]
-            .commands
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect();
-        assert_eq!(names, ["git add file one", "git add \"file one\""]);
+    fn a_longer_choice_is_drawn_once_read_and_a_shorter_one_at_once() {
+        let mut state = State::default();
+        assert_eq!(state.drawn(), Choice::Today);
+        state.choice = Choice::Week;
+        assert_eq!(state.drawn(), Choice::Today);
+        assert!(state.landed());
+        assert_eq!(state.drawn(), Choice::Week);
+        assert!(!state.landed());
+        // What is held covers it.
+        state.choice = Choice::Hour;
+        assert_eq!(state.drawn(), Choice::Hour);
     }
 
     #[test]
-    fn a_line_draws_working_and_waiting_on_you_until_the_next_state_seen() {
-        let seen = [
-            // Began before the span, and seen again unchanged: one stretch.
-            change(1, "busy", 50.0),
-            change(2, "busy", 120.0),
-            change(3, "idle", 150.0),
-            change(4, "waiting_for_human", 160.0),
-            change(5, "busy", 180.0),
+    fn a_mark_keeps_its_least_width_and_stays_on_the_clock() {
+        let frame = Frame {
+            window: timeline::Window {
+                start: 100.0,
+                end: 200.0,
+                pause: 0.0,
+            },
+            name: 0.0,
+            time: 100.0,
+            now: None,
+        };
+        assert_eq!(frame.place(120.0, Some(150.0), 8.0), (20.0, 28.5));
+        // Begun before the clock does, and still going at its end.
+        assert_eq!(frame.place(50.0, None, 8.0), (0.0, 98.5));
+        assert_eq!(frame.place(120.0, Some(121.0), 8.0), (20.0, 8.0));
+        assert_eq!(frame.place(199.0, None, 8.0), (92.0, 8.0));
+        // Never under what comes next, and never too short to see.
+        let mark = |began, ended, tone| Mark::new(began, ended, tone);
+        let tenth = |at: f32| (at * 10.0).round() / 10.0;
+        let placed = |marks: &[Mark]| -> Vec<(f32, f32)> {
+            let placed = frame.placed(marks, 8.0);
+            let placed = placed
+                .iter()
+                .map(|(left, width)| (tenth(*left), tenth(*width)));
+            placed.collect()
+        };
+        let marks = [
+            mark(110.0, Some(115.0), Tone::Work),
+            mark(115.0, Some(115.5), Tone::You),
+            mark(115.5, Some(150.0), Tone::Work),
         ];
-        let seen: Vec<&Change> = seen.iter().collect();
-        assert_eq!(
-            stretches(&seen, 100.0, 200.0),
-            [
-                (50.0, Some(150.0), Tone::Work),
-                (160.0, Some(180.0), Tone::You),
-                // The newest state lasts until now.
-                (180.0, None, Tone::Work),
-            ]
-        );
-        // What ended before the span is not drawn.
-        assert_eq!(stretches(&seen, 155.0, 200.0).len(), 2);
-        assert_eq!(place(50.0, Some(150.0), 100.0, 200.0), Some((0.0, 0.5)));
-        assert_eq!(place(180.0, None, 100.0, 200.0), Some((0.8, 1.0)));
-        assert_eq!(place(10.0, Some(90.0), 100.0, 200.0), None);
-    }
-
-    #[test]
-    fn a_row_is_a_standing_agent_with_what_it_ran_in_the_span() {
-        let member = |name: &str, role: &str| Member {
-            name: name.into(),
-            role: Some(role.into()),
-            ..Member::default()
-        };
-        let swarm = |name: &str, began: f64, ended: Option<f64>| SwarmRun {
-            name: name.into(),
-            initiator: "lead".into(),
-            began,
-            ended,
-            members: Vec::new(),
-        };
-        let run = |agent: &str, program: &str, began: f64| CommandRun {
-            agent: agent.into(),
-            program: program.into(),
-            argv: vec!["test".into()],
-            began,
-            ended: Some(began + 5.0),
-            ..CommandRun::default()
-        };
-        let activity = Activity {
-            members: vec![
-                member("other", "main"),
-                member("lead", "main"),
-                member("lead-coder", "swarm_member"),
-                member("lead-coordinator", "swarm_coordinator"),
-            ],
-            history: History::default(),
-            ran: Ran {
-                swarms: Ok(vec![
-                    swarm("fix", 120.0, None),
-                    swarm("old", 10.0, Some(90.0)),
-                ]),
-                // A part that could not be read leaves the others.
-                reviews: Err("unavailable"),
-                // Newest first, as read.
-                commands: Ok(vec![
-                    run("lead", "cargo", 170.0),
-                    run("other", "cargo", 160.0),
-                    run("lead", "make", 150.0),
-                    run("lead", "cargo", 110.0),
-                ]),
-                holds: Ok(Vec::new()),
-            },
-        };
-        let lanes = lanes(&activity, &by_agent(&activity), 100.0, 200.0);
-        let names: Vec<&str> = lanes.iter().map(|lane| lane.member.name.as_str()).collect();
-        assert_eq!(names, ["lead", "other"]);
-        let lead = &lanes[0];
-        assert!(lead.opens());
-        let swarms: Vec<&str> = lead
-            .swarms
-            .iter()
-            .map(|swarm| swarm.name.as_str())
+        assert_eq!(placed(&marks), [(10.0, 4.0), (15.5, 4.0), (21.0, 27.5)]);
+        // Many in a moment stay in it.
+        let burst: Vec<Mark> = (0..20)
+            .map(|index| {
+                let began = 110.0 + f64::from(index) * 0.1;
+                let tone = [Tone::Work, Tone::You][index as usize % 2];
+                mark(began, Some(began + 0.1), tone)
+            })
             .collect();
-        assert_eq!(swarms, ["fix"]);
-        assert!(lead.reviews.is_empty());
-        // The runs of one command share a line, in the order commands first ran.
-        let commands: Vec<(&str, usize)> = lead
-            .commands
+        let end = placed(&burst)
             .iter()
-            .map(|(typed, runs)| (typed.as_str(), runs.len()))
-            .collect();
-        assert_eq!(commands, [("cargo test", 2), ("make test", 1)]);
-        assert_eq!(lead.runs(), 3);
-        assert_eq!(lanes[1].runs(), 1);
+            .map(|(left, width)| left + width)
+            .fold(0.0, f32::max);
+        assert!(end <= 12.0 + 8.0, "{end}");
+        // What was under way at once is not moved.
+        let marks = [
+            mark(110.0, Some(150.0), Tone::Ran),
+            mark(120.0, Some(130.0), Tone::Ran),
+        ];
+        assert_eq!(placed(&marks), [(10.0, 38.5), (20.0, 8.5)]);
     }
 }
