@@ -34,9 +34,9 @@ pub(super) struct Started {
     /// page while its pages are unknown; empty without a browser.
     pub browsers: Vec<(String, Option<String>)>,
     /// The rows of the signed-in browsers it holds: each one's label, the
-    /// browser's ID and its page's id, or one row without a page for a
-    /// browser whose pages are unknown.
-    pub held: Vec<(String, String, Option<String>)>,
+    /// hold (the browser's ID and since when) and its page's id, or one row
+    /// without a page for a browser whose pages are unknown.
+    pub held: Vec<(String, (String, String), Option<String>)>,
 }
 
 impl Started {
@@ -48,7 +48,11 @@ impl Started {
     /// How many browsers it has: its own, and each signed-in one it holds,
     /// whatever their pages.
     fn browser_count(&self) -> usize {
-        let held: HashSet<&str> = self.held.iter().map(|(_, id, _)| id.as_str()).collect();
+        let held: HashSet<&str> = self
+            .held
+            .iter()
+            .map(|(_, (id, _), _)| id.as_str())
+            .collect();
         usize::from(!self.browsers.is_empty()) + held.len()
     }
 }
@@ -150,8 +154,10 @@ pub(super) enum Row {
         swarm: Option<String>,
         label: String,
         page: Option<String>,
-        /// The signed-in browser it holds, by ID; none for its own browser.
-        named: Option<String>,
+        /// The hold of a signed-in browser, as its ID and since when, which
+        /// tells it from a later hold of the same browser; none for its own
+        /// browser.
+        named: Option<(String, String)>,
     },
     /// A swarm under its expanded initiator, with every member for its tab.
     Swarm {
@@ -408,12 +414,12 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
         started
             .held
             .into_iter()
-            .map(|(label, id, page)| Row::Browser {
+            .map(|(label, hold, page)| Row::Browser {
                 agent: agent.to_owned(),
                 swarm: swarm.map(str::to_owned),
                 label,
                 page,
-                named: Some(id),
+                named: Some(hold),
             }),
     );
 }
@@ -654,7 +660,7 @@ mod tests {
                     ("Docs".into(), Some("PAGE1".into())),
                     ("example.com".into(), Some("PAGE2".into())),
                 ],
-                held: vec![("Work".into(), "work".into(), None)],
+                held: vec![("Work".into(), ("work".into(), "T1".into()), None)],
             },
             _ => Started::default(),
         };
@@ -729,7 +735,7 @@ mod tests {
         );
         // Then the signed-in browser it holds, by its name.
         assert!(
-            matches!(&rows[7], Row::Browser { agent, label, page: None, named: Some(id), .. } if agent == "sw-coder" && label == "Work" && id == "work")
+            matches!(&rows[7], Row::Browser { agent, label, page: None, named: Some((id, _)), .. } if agent == "sw-coder" && label == "Work" && id == "work")
         );
 
         // Collapsing swarm hides its members and their children.

@@ -736,7 +736,7 @@ impl Browser {
                         page.as_deref().unwrap_or_default(),
                         named
                             .as_ref()
-                            .map(|id| format!("/held/{id}"))
+                            .map(|(id, _)| format!("/held/{id}"))
                             .unwrap_or_default()
                     )),
                     false,
@@ -744,10 +744,7 @@ impl Browser {
                 .children(symbol)
                 .children(label);
                 // A signed-in browser is opened in the hold listed here.
-                let named = named.as_ref().map(|id| {
-                    let held = self.held_browsers(cx).iter().find(|held| &held.id == id);
-                    (id.clone(), held.map(|held| held.since.clone()))
-                });
+                let named = named.clone();
                 let (agent_name, page) = (agent.clone(), page.clone());
                 match self.selected_navigation_origin() {
                     Some(origin) => row_el
@@ -757,16 +754,14 @@ impl Browser {
                                 return;
                             }
                             if let Some((id, since)) = &named {
-                                if let Some(since) = since {
-                                    browser.open_held_browser(
-                                        id,
-                                        since,
-                                        None,
-                                        page.as_deref(),
-                                        window,
-                                        cx,
-                                    );
-                                }
+                                browser.open_held_browser(
+                                    id,
+                                    since,
+                                    None,
+                                    page.as_deref(),
+                                    window,
+                                    cx,
+                                );
                                 return;
                             }
                             match browser.browser_route(&agent_name) {

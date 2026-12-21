@@ -1248,13 +1248,15 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
     window
         .read_with(&vcx, |browser, cx| {
             let name = held["browser"]["name"].as_str().unwrap();
+            let since = browser.held_browsers(cx)[0].since.clone();
+            let hold = (id.clone(), since);
             assert_eq!(
                 rows(browser, cx).unwrap(),
                 [
-                    (format!("Example · {name}"), id.clone(), Some("P1".into())),
+                    (format!("Example · {name}"), hold.clone(), Some("P1".into())),
                     (
                         format!("mail.example.com · {name}"),
-                        id.clone(),
+                        hold,
                         Some("P2".into())
                     ),
                 ]

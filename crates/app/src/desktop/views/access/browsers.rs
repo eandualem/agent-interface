@@ -23,6 +23,8 @@ use std::collections::HashMap;
 mod render;
 mod sites;
 
+#[cfg(test)]
+pub(super) use render::why_unwatched;
 pub(super) use render::{last_used, letter_mark, row_note, sites, when};
 
 /// The browsers view's own state.

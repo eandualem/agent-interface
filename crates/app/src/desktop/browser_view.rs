@@ -1908,7 +1908,7 @@ impl super::Browser {
     pub(super) fn held_browser_rows(
         &self,
         held: &super::site_requests::Held,
-    ) -> Vec<(String, String, Option<String>)> {
+    ) -> Vec<(String, (String, String), Option<String>)> {
         let pages = self
             .active_agents()
             .and_then(|agents| agents.profile_id())
@@ -1918,14 +1918,15 @@ impl super::Browser {
             })
             .and_then(Option::as_deref)
             .unwrap_or_default();
+        let hold = (held.id.clone(), held.since.clone());
         if pages.is_empty() {
-            return vec![(held.name.clone(), held.id.clone(), None)];
+            return vec![(held.name.clone(), hold, None)];
         }
         pages
             .iter()
             .map(|page| {
                 let label = format!("{} · {}", page_label(page), held.name);
-                (label, held.id.clone(), Some(page.id.clone()))
+                (label, hold.clone(), Some(page.id.clone()))
             })
             .collect()
     }
@@ -1939,16 +1940,13 @@ impl super::Browser {
         records: &BrowserRecords,
         cx: &mut Context<Self>,
     ) {
-        let held = self.held_browsers(cx);
         let mut listed: Vec<Listed> = tree
             .iter()
             .filter_map(|row| match row {
                 super::agent_groups::Row::Browser {
-                    named: Some(id), ..
-                } => held
-                    .iter()
-                    .find(|held| &held.id == id)
-                    .map(|held| Listed::Held(id.clone(), held.since.clone())),
+                    named: Some((id, since)),
+                    ..
+                } => Some(Listed::Held(id.clone(), since.clone())),
                 super::agent_groups::Row::Browser { agent, .. }
                     if records.route(agent) == Some(BrowserRoute::Clean) =>
                 {
