@@ -243,7 +243,7 @@ fn bound_shell_attaches_to_the_provider_session_and_never_creates_one() {
         ),
     ]);
     assert_eq!(
-        connect(refused).err().as_deref(),
+        connect(refused).err().map(|e| e.message).as_deref(),
         Some("The profile could not start this shell.")
     );
     provider.join().unwrap();

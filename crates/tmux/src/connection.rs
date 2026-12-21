@@ -40,6 +40,7 @@ pub struct Connection {
 /// Connect to an exact existing session on an explicit socket. This uses `-E`
 /// to preserve the session environment and `ignore-size`, so the session keeps
 /// its geometry until the caller declares a size. It never creates a helper, session, window or pane.
+/// [`crate::discovery::session_gone`] tells a missing session from other failures.
 /// Call on a worker: executable verification takes at most five seconds and
 /// each discovery query is bounded to three seconds.
 pub fn connect(socket: &Path, session: &str) -> io::Result<Connection> {
@@ -105,8 +106,7 @@ fn connect_selected(
     crate::preflight::check_executable(&tmux_binary()?)?;
     // tmux can read an ID-shaped name such as `$0` as an ID even after `=`.
     // Resolve the literal name by listing first, then target its numeric ID.
-    let resolved = crate::discovery::read_attachment_policy(socket, session)
-        .map_err(|_| io::Error::other("Session unavailable"))?;
+    let resolved = crate::discovery::read_attachment_policy(socket, session)?;
     let identity = format!("${}", resolved.session_id);
     let target = format!("{identity}:");
     let mut query = command(socket)?;

@@ -88,6 +88,10 @@ Older layout readers retain the agent name with a directory as its socket field,
 so replacing or detaching it clears the stream target. A restarted profile
 instance is resolved again for each workspace that shared its binding.
 Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
+A repaint that does not end within 15 seconds of the pane being shown, or a
+write the host does not take in time, counts as a lost connection. Showing the
+pane again starts that time anew, except while typed input waits for the
+repaint, so that it never arrives long after it was typed.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.
@@ -196,7 +200,11 @@ per tick): at once, then half as often after each failure, up to every 30
 seconds while shown and every two minutes while hidden. Showing the pane, or a
 change in its agent or restart state, resets the backoff. Retries never create
 a session, and ended run views or non-transient remote refusals do not arm the
-reconnect task. On reader EOF (`Shared::close`) or worker termination, the
+reconnect task. A local run view or sign-in has ended only when tmux says that
+its session is gone: its server lists its sessions without it, or nothing
+listens at its socket. It is asked as soon as the client is lost, and any other
+loss, such as a detached client or a query that timed out, is retried. On reader
+EOF (`Shared::close`) or worker termination, the
 backend emits an unconditional wake after releasing its lock so hidden views
 drain any waiting pre-hide update slot, receive their final frame, and emit
 `Disconnected` once without waiting for a draw or timer. Showing a hidden local pane sets aside any stale pre-hide update slot and
@@ -312,6 +320,17 @@ after each acknowledged input chunk and notifying the grid worker on successful
 pause/resume or write failure, so the grid worker performs zero blocking socket
 writes, keeps draining echoed output without deadlock, and never starts the
 repaint timeout before resume is actually sent.
+A remote terminal's modes are known only once a repaint ends, so the grid
+worker holds the key or paste the view is sending until then; the rest waits in
+the view's queue. If the stream ends first, or the repaint of a hidden view
+outlasts its timeout, that input and any after it in the same repaint are
+refused as not sent. A scroll or a click that reaches the worker during a
+repaint is dropped. One made after a held key or paste waits behind it in the
+view's queue and follows it: it is applied once the repaint ends, or dropped if
+that input is refused. A watched terminal refuses typed input at once. Input
+whose write fails part way is said to have perhaps arrived in part. No input is
+carried over to a later connection, but the pane goes on saying either of these
+after it reconnects, until it is clicked.
 Each view admits at most 64 outstanding input operations (plus a reserved slot
 and 64 bytes for a mouse release) and 8 MiB of normal payload; one separately
 tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots

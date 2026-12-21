@@ -591,6 +591,21 @@ impl TerminalView {
         }
     }
 
+    /// Go on saying what the `lost` view this one replaces said of input that
+    /// was not sent, or only in part, until the terminal is clicked.
+    pub(crate) fn keep_unsent(&mut self, lost: &Self) {
+        let shown = |said: &&str| {
+            [&lost.input_rejection, &lost.input_error]
+                .into_iter()
+                .flatten()
+                .any(|shown| shown.starts_with(*said))
+        };
+        self.input_rejection = [remote::SENT_IN_PART, remote::NOT_SENT]
+            .into_iter()
+            .find(shown)
+            .map(|said| format!("{said} Click the terminal to dismiss."));
+    }
+
     /// Use another font or colours. A new font size changes the cell size, so
     /// the session's size is declared again on the next frame.
     pub(crate) fn set_appearance(&mut self, appearance: &Appearance, cx: &mut Context<Self>) {
@@ -1504,6 +1519,7 @@ impl Render for TerminalView {
                         )
                     });
                     if view.program_press.is_some() { return; }
+                    view.input_rejection = None;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
                     if let Some(pane) = hit {
@@ -1530,7 +1546,6 @@ impl Render for TerminalView {
                                 .unwrap_or_else(|| Selection::new(pane, screen, row, col, event.click_count));
                             grid.selection = Some(selection);
                         }
-                        view.input_rejection = None;
                         window.focus(&view.focus, cx);
                     } else {
                         grid.selection = None;

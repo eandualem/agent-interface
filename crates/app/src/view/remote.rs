@@ -65,6 +65,20 @@ pub(crate) const CONNECTION_LOST: &str = "Remote terminal connection lost";
 pub(crate) const PROCESS_EXITED: &str = "Remote agent process exited";
 pub(crate) const ACCESS_ENDED: &str = "Remote terminal access ended";
 
+/// The error of input that never reached the connection.
+fn not_sent() -> io::Error {
+    io::Error::new(io::ErrorKind::NotConnected, NOT_SENT)
+}
+
+/// The error of input whose sending failed part way. It is never repeated.
+fn sent_in_part() -> io::Error {
+    io::Error::new(io::ErrorKind::NotConnected, SENT_IN_PART)
+}
+
+pub(super) const NOT_SENT: &str = "The terminal was not ready, so this input was not sent.";
+pub(super) const SENT_IN_PART: &str =
+    "The connection was lost while sending. A part of this input may have arrived.";
+
 pub(crate) struct Remote {
     /// What the grant lets this terminal do: one to watch takes no input.
     access: Access,
@@ -72,6 +86,8 @@ pub(crate) struct Remote {
     work: SyncSender<Work>,
     writer: SyncSender<WriteOp>,
     close: Arc<Close>,
+    /// What the last input was refused with, if it was.
+    refused: Mutex<Option<String>>,
 }
 
 impl Remote {
@@ -103,11 +119,14 @@ impl Remote {
                 let reason =
                     run(pending, size, access, &worker_state, &wake).unwrap_or_else(|error| {
                         match error.kind() {
-                            // The transport went away; the service may answer again.
+                            // The transport went away, or stalled during a repaint
+                            // or a write; the service may answer again.
                             io::ErrorKind::UnexpectedEof
                             | io::ErrorKind::ConnectionReset
                             | io::ErrorKind::ConnectionAborted
-                            | io::ErrorKind::BrokenPipe => CONNECTION_LOST.to_owned(),
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut => CONNECTION_LOST.to_owned(),
                             _ => error.to_string(),
                         }
                     });
@@ -134,6 +153,7 @@ impl Remote {
             work,
             writer: writer_tx,
             close,
+            refused: Mutex::default(),
         })
     }
 
@@ -167,9 +187,9 @@ impl Remote {
         let (tx, rx) = mpsc::channel();
         self.writer
             .send(WriteOp::Input(bytes.to_vec(), tx))
-            .map_err(|_| io::Error::other("Remote terminal stopped accepting input"))?;
-        rx.recv()
-            .map_err(|_| io::Error::other("Remote terminal stopped accepting input"))?
+            .map_err(|_| not_sent())?;
+        // The writer drops what it never began to write.
+        rx.recv().map_err(|_| not_sent())?
     }
 
     fn send_paste(&self, text: &str, placed: bool) -> io::Result<()> {
@@ -180,11 +200,35 @@ impl Remote {
                 has_newline: text.contains(['\r', '\n']),
                 reply: tx,
             })
-            .map_err(|_| io::Error::other("Remote terminal closed"))?;
-        let bracketed = rx
-            .recv()
-            .map_err(|_| io::Error::other("Remote terminal closed"))??;
-        stream_paste(text, bracketed, |chunk| self.write_input(chunk))
+            .map_err(|_| not_sent())?;
+        let bracketed = rx.recv().map_err(|_| not_sent())??;
+        let mut begun = false;
+        stream_paste(text, bracketed, |chunk| {
+            let sent = self.write_input(chunk);
+            if begun && sent.is_err() {
+                return Err(sent_in_part());
+            }
+            begun = true;
+            sent
+        })
+    }
+
+    fn send_input(&self, input: Input) -> io::Result<()> {
+        match input {
+            Input::Paste(text) => self.send_paste(&text, false),
+            Input::Place(text) => self.send_paste(&text, true),
+            other => {
+                let (tx, rx) = mpsc::channel();
+                self.work
+                    .send(Work::Input(other, tx))
+                    .map_err(|_| not_sent())?;
+                let bytes = rx.recv().map_err(|_| not_sent())??;
+                if !bytes.is_empty() && self.access == Access::Type {
+                    self.write_input(&bytes)?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -269,34 +313,22 @@ fn run_writer(
     while let Ok(op) = ops.recv() {
         match flush_viewport(&mut writer) {
             Ok(true) => {}
-            Ok(false) => {
-                if let WriteOp::Input(_, reply) = op {
-                    let _ = reply.send(Err(io::Error::other("Remote terminal closed")));
-                }
-                return;
-            }
+            Ok(false) => return,
             Err(error) => {
-                if let WriteOp::Input(_, reply) = op {
-                    let _ = reply.send(Err(io::Error::other(
-                        "Remote terminal stopped accepting input",
-                    )));
-                }
                 let _ = work.send(Work::WriteFailed(error));
                 return;
             }
         }
         if let WriteOp::Input(bytes, reply) = op {
             // A partial write cannot be retried without duplicating input.
-            let result = writer.input(&bytes);
-            let failed = result
-                .as_ref()
-                .err()
-                .map(|error| io::Error::new(error.kind(), error.to_string()));
-            let _ = reply.send(result);
-            if let Some(error) = failed {
+            if let Err(error) = writer.input(&bytes) {
+                // Before the answer, so that no later input reaches the worker
+                // first and clears what was said of this one.
                 let _ = work.send(Work::WriteFailed(error));
+                let _ = reply.send(Err(sent_in_part()));
                 return;
             }
+            let _ = reply.send(Ok(()));
             match flush_viewport(&mut writer) {
                 Ok(true) => {}
                 Ok(false) => return,
@@ -318,8 +350,17 @@ fn run(
 ) -> io::Result<String> {
     let mut terminal = Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
     let mut repaint = true;
-    // A healthy live or paused view may be silent indefinitely.
-    let mut repaint_deadline = Some(Instant::now() + REPAINT_TIMEOUT);
+    // Set when a repaint starts, and again when its hidden view is shown,
+    // unless input is held: that must not arrive long after it was typed. A
+    // healthy live or paused view may be silent indefinitely.
+    let mut repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
+    // The key or paste that waits for the repaint to end, as the repainted
+    // modes decide its bytes. The view sends the next one only once this one is
+    // answered. Dropped unanswered, it was not sent.
+    let mut held: Option<Work> = None;
+    // Whether this repaint refused input: none after it is taken before the
+    // repaint ends, or the program would get a part of what was typed.
+    let mut refusing = false;
     let mut write_failure: Option<(Instant, io::Error)> = None;
     let mut dirty = false;
     let mut paused = false;
@@ -333,11 +374,12 @@ fn run(
         {
             return Err(write_failure.take().unwrap().1);
         }
-        if repaint_deadline.is_some_and(|until| now >= until) {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Remote terminal repaint timed out",
-            ));
+        if repaint && now >= repaint_deadline {
+            if !paused {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            // A hidden view may wait for long, but its input does not.
+            refusing |= held.take().is_some();
         }
         if dirty && !repaint && now >= last + interval {
             publish(&mut terminal, size, access, state, wake)?;
@@ -345,14 +387,17 @@ fn run(
             last = now;
         }
         let deadline = [
-            repaint_deadline,
+            (repaint && (!paused || held.is_some())).then_some(repaint_deadline),
             write_failure.as_ref().map(|(until, _)| *until),
             (dirty && !repaint).then_some(last + interval),
         ]
         .into_iter()
         .flatten()
         .min();
-        let work = if let Some(until) = deadline {
+        let ready = if repaint { None } else { held.take() };
+        let work = if let Some(work) = ready {
+            work
+        } else if let Some(until) = deadline {
             match pending.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(work) => work,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -377,14 +422,14 @@ fn run(
                     Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
                 replacement.invalidate_history_after(&terminal);
                 terminal = replacement;
-                if !repaint && !paused {
-                    repaint_deadline = Some(Instant::now() + REPAINT_TIMEOUT);
+                if !repaint {
+                    repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
                 }
                 repaint = true;
             }
             Work::Wire(Ok(Event::RepaintEnd)) => {
-                repaint_deadline = None;
                 repaint = false;
+                refusing = false;
                 dirty = true;
             }
             Work::Wire(end) => {
@@ -418,9 +463,7 @@ fn run(
                     input => input,
                 };
                 let result = if write_failure.is_some() {
-                    Err(io::Error::other("Remote terminal stopped accepting input"))
-                } else if repaint {
-                    Err(io::Error::other("Waiting for terminal repaint"))
+                    Err(not_sent())
                 } else if access == Access::Watch && matches!(input, Input::Mouse(..)) {
                     // It selects in the view instead.
                     Ok(Vec::new())
@@ -429,6 +472,16 @@ fn run(
                         io::ErrorKind::PermissionDenied,
                         "Watch-only terminal",
                     ))
+                } else if repaint && !matches!(input, Input::Key(_)) {
+                    // A scroll or a click, dropped: the rest of the repaint
+                    // would leave the view in history, or the click on a
+                    // screen the person had not seen.
+                    Err(not_sent())
+                } else if repaint {
+                    if !refusing {
+                        held = Some(Work::Input(input, reply));
+                    }
+                    continue;
                 } else {
                     // Key and scroll inputs update the viewport before encoding; mark
                     // dirty on entry so even an encoder error cannot strand the
@@ -444,14 +497,21 @@ fn run(
                 reply,
             } => {
                 let result = if write_failure.is_some() {
-                    Err(io::Error::other("Remote terminal stopped accepting input"))
-                } else if repaint {
-                    Err(io::Error::other("Waiting for terminal repaint"))
+                    Err(not_sent())
                 } else if access == Access::Watch {
                     Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "Watch-only terminal",
                     ))
+                } else if repaint {
+                    if !refusing {
+                        held = Some(Work::PreparePaste {
+                            placed,
+                            has_newline,
+                            reply,
+                        });
+                    }
+                    continue;
                 } else if let Some(why) =
                     crate::panes::paste_refused(placed, has_newline, &terminal)
                 {
@@ -467,8 +527,9 @@ fn run(
             Work::Paused(hide) => {
                 if hide != paused {
                     paused = hide;
-                    repaint_deadline =
-                        (repaint && !paused).then(|| Instant::now() + REPAINT_TIMEOUT);
+                    if !paused && held.is_none() {
+                        repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
+                    }
                 }
             }
             Work::WriteFailed(error) => {
@@ -500,21 +561,25 @@ impl Backend for Remote {
         input: Input,
         _reservation: Option<Arc<InputReservation>>,
     ) -> io::Result<()> {
-        match input {
-            Input::Paste(text) => self.send_paste(&text, false),
-            Input::Place(text) => self.send_paste(&text, true),
-            other => {
-                let (tx, rx) = mpsc::channel();
-                self.work
-                    .send(Work::Input(other, tx))
-                    .map_err(|_| io::Error::other("Remote terminal closed"))?;
-                let bytes = rx
-                    .recv()
-                    .map_err(|_| io::Error::other("Remote terminal closed"))??;
-                if !bytes.is_empty() && self.access == Access::Type {
-                    self.write_input(&bytes)?;
+        let typed = matches!(input, Input::Key(_) | Input::Paste(_) | Input::Place(_));
+        let result = self.send_input(input);
+        let mut refused = self.refused.lock().unwrap();
+        match result {
+            // A dropped scroll or click says nothing itself, and leaves what
+            // was said of the typed input before it. So does any input after
+            // one that may have arrived in part, or that one would seem unsent.
+            Err(error)
+                if error.kind() == io::ErrorKind::NotConnected
+                    && (!typed || refused.as_deref() == Some(SENT_IN_PART)) =>
+            {
+                match &*refused {
+                    Some(said) => Err(io::Error::other(said.clone())),
+                    None => Ok(()),
                 }
-                Ok(())
+            }
+            result => {
+                *refused = result.as_ref().err().map(ToString::to_string);
+                result
             }
         }
     }

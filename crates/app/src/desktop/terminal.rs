@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod profile_isolation_tests;
 mod retry;
+#[cfg(test)]
+mod session_end_tests;
 
 pub(super) use retry::Observation;
 use retry::*;
@@ -200,8 +202,32 @@ fn bound_shell_folder(leaf: &Leaf) -> Option<&str> {
 
 const PROFILE_UNAVAILABLE: &str = "The workspace profile connection is unavailable.";
 const PROFILE_CHANGED: &str = "The workspace profile connection changed while attaching.";
+const SIGN_IN_ENDED: &str = "This sign-in has ended.";
 
-fn connect(target: Target) -> Result<Ready, String> {
+/// Why a pane did not attach.
+#[derive(Debug)]
+struct AttachError {
+    message: String,
+    /// Whether tmux said that the session is gone. Any other failure may pass.
+    gone: bool,
+}
+
+impl From<String> for AttachError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            gone: false,
+        }
+    }
+}
+
+impl From<&str> for AttachError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+fn connect(target: Target) -> Result<Ready, AttachError> {
     connect_selected(target, None, false)
 }
 
@@ -209,7 +235,7 @@ fn connect_selected(
     target: Target,
     selected: Option<SessionWindow>,
     reopened: bool,
-) -> Result<Ready, String> {
+) -> Result<Ready, AttachError> {
     if target.remote().is_some() {
         return Err("Remote terminal requires a profile stream".into());
     }
@@ -271,7 +297,10 @@ fn connect_selected(
         }
         None => agent_interface_tmux::connection::connect(&socket, &session),
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| AttachError {
+        gone: agent_interface_tmux::discovery::session_gone(&error),
+        message: error.to_string(),
+    })?;
     let (wake, updates) = mpsc::unbounded();
     let panes = Panes::start_in_session(
         connection.client,
@@ -948,6 +977,42 @@ impl LiveTerminal {
         }
     }
 
+    /// A run view or a sign-in that lost its client may be over, or may only
+    /// have been detached: ask tmux which. Unless it says that the session is
+    /// gone, the reconnect task attaches again.
+    fn check_end(&mut self, cx: &mut Context<Self>) {
+        // A connection under way finds out by itself.
+        if self.connecting {
+            return;
+        }
+        let (Some(socket), Some(attachment)) = (&self.socket, &self.target.leaf.attachment) else {
+            return;
+        };
+        let (socket, session) = (socket.clone(), attachment.session.clone());
+        let gone = cx.background_executor().spawn(async move {
+            agent_interface_tmux::discovery::read_attachment_policy(&socket, &session)
+                .is_err_and(|error| agent_interface_tmux::discovery::session_gone(&error))
+        });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            if gone.await {
+                let _ = this.update(cx, |terminal, cx| terminal.session_gone(cx));
+            }
+        }));
+    }
+
+    /// tmux said that this pane's session is gone. A run view or a sign-in
+    /// does not come back; any other session may.
+    fn session_gone(&mut self, cx: &mut Context<Self>) {
+        if self.target.is_run_view() {
+            self.error = Some(RUN_VIEW_ENDED.into());
+        } else if self.target.is_sign_in() {
+            self.error = Some(SIGN_IN_ENDED.into());
+            cx.emit(SignInEnded);
+        }
+        self.sync_reconnect_task(cx);
+        cx.notify();
+    }
+
     /// Open a remote pane again, or refresh its profile first when the open
     /// found the profile unavailable.
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
@@ -1101,6 +1166,9 @@ impl LiveTerminal {
                                 cx,
                             )
                         });
+                        if let Some(lost) = &terminal.view {
+                            view.update(cx, |view, cx| view.keep_unsent(lost.read(cx)));
+                        }
                         if terminal.hold_size {
                             view.update(cx, |view, cx| view.hold_size(true, cx));
                         }
@@ -1289,22 +1357,20 @@ impl LiveTerminal {
                             |terminal, _, event: &crate::view::Disconnected, cx| {
                                 tracing::warn!(event = "terminal_disconnected", pane_id = %terminal.target.leaf.id, attached = terminal.target.leaf.attachment.is_some(), has_failure = event.0.is_some(), "Terminal connection ended");
                                 terminal.error_is_end = true;
-                                terminal.error = Some(if terminal.target.is_run_view() {
-                                    RUN_VIEW_ENDED.into()
-                                } else {
+                                terminal.error = Some(
                                     event
                                         .0
                                         .clone()
-                                        .unwrap_or_else(|| "Session disconnected".into())
-                                });
+                                        .unwrap_or_else(|| "Session disconnected".into()),
+                                );
                                 terminal.restarts.disconnected();
                                 // A shell lost while shown, such as when its server
                                 // stops, gets the same one automatic restart.
                                 if terminal.target.leaf.attachment.is_none() {
                                     terminal.start(cx);
                                 }
-                                if terminal.target.is_sign_in() {
-                                    cx.emit(SignInEnded);
+                                if terminal.target.is_run_view() || terminal.target.is_sign_in() {
+                                    terminal.check_end(cx);
                                 }
                                 terminal.sync_reconnect_task(cx);
                                 cx.notify();
@@ -1315,7 +1381,7 @@ impl LiveTerminal {
                     // The view kept through a failed switch takes no more
                     // input, so the window it shows is connected again.
                     Err(error) if switching => {
-                        terminal.error = Some(error);
+                        terminal.error = Some(error.message);
                         terminal.error_is_end = false;
                         terminal.start(cx);
                     }
@@ -1336,19 +1402,11 @@ impl LiveTerminal {
                             );
                         } else {
                             terminal.restoring = false;
-                            // Only tmux can say the session is gone; a profile
-                            // connection that failed to verify may come back.
-                            let session_gone =
-                                error != PROFILE_UNAVAILABLE && error != PROFILE_CHANGED;
-                            terminal.error = Some(if session_gone && terminal.target.is_run_view() {
-                                RUN_VIEW_ENDED.into()
-                            } else {
-                                error
-                            });
+                            terminal.error = Some(error.message);
                             terminal.error_is_end = false;
                             terminal.restarts.attach_failed();
-                            if session_gone && terminal.target.is_sign_in() {
-                                cx.emit(SignInEnded);
+                            if error.gone {
+                                terminal.session_gone(cx);
                             }
                             terminal.sync_reconnect_task(cx);
                         }
@@ -1476,7 +1534,7 @@ impl Render for LiveTerminal {
             attached,
             agent,
             self.target.leaf.attachment.is_some(),
-            self.target.is_sign_in(),
+            self.error.as_deref() == Some(SIGN_IN_ENDED),
         );
         if let Some(view) = &self.view {
             let quiet_key = (view.entity_id(), drawn.quiet_end);
@@ -1800,6 +1858,7 @@ mod tests {
             connect(target.clone())
                 .err()
                 .expect("attachment must fail")
+                .message
                 .contains("different profile socket")
         );
         assert!(b.run(&["list-clients"]).unwrap().is_empty());
@@ -1843,6 +1902,7 @@ mod tests {
             connect(target)
                 .err()
                 .expect("attachment must fail")
+                .message
                 .contains("changed while attaching")
         );
         server.join().unwrap();
