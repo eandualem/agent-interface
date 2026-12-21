@@ -443,8 +443,9 @@ in, when it has words of its own. An amendment is not a policy: it is a short te
 the policies to the brief of every agent started in one runtime or with one
 model, and its row says which; set one with `agent-interface templates amend`.
 Open **Policies** → **Core roles** → **role-reviewer** to read the built-in
-review policy. It goes only to reviewers, including independent reviews and
-persistent agents with the reviewer role. Choose **reviewer** under **given to**
+review policy. By default it goes only to reviewers, including independent
+reviews and persistent agents with the reviewer role; adding a scope gives it
+to the agents that scope matches as well. Choose **reviewer** under **given to**
 to see what reviewers receive. Edits apply to independent reviews requested
 afterwards and to reviewer sessions started afterwards.
 
@@ -1661,7 +1662,8 @@ through a jump host or proxy can't be added.
 
 Each sign-in shows its state:
 
-- **Ready** works immediately.
+- **Ready** means Core can offer the key now. Only a sign-in attempt shows
+  whether the server accepts it.
 - **Configured (next launch)** takes effect when the agent next starts.
 - **Key not loaded**: load the key on the agent's machine, then check again.
   On a Mac, run `ssh-add --apple-load-keychain`; if the key's passphrase is
