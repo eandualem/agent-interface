@@ -2599,6 +2599,7 @@ impl Pane {
                     )
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::Restart { agent, selection } => {
+                    drop(agent);
                     // Older Core peers do not check whether the agent is still running
                     // at guarded admission; recheck the live snapshot before posting
                     // `start: true` so intentionally stopped work is never restarted.
@@ -2608,32 +2609,35 @@ impl Pane {
                             ..Refusal::default()
                         })));
                     };
-                    let still_restartable = latest
+                    let current = latest
                         .agents
                         .iter()
                         .find(|binding| {
                             binding.registration_id == selection.registration_id
                                 && binding.runtime == selection.runtime
                         })
-                        .is_some_and(|binding| {
+                        .filter(|binding| {
                             binding.mode == selection.mode
                                 && binding.next_account_id.as_deref()
                                     == Some(selection.next_account_id.as_str())
                                 && restartable(&latest, binding)
-                        });
-                    if !still_restartable {
+                        })
+                        .map(|binding| binding.agent.clone());
+                    let Some(current) = current else {
                         return Err(Failure::Refused(Box::new(Refusal {
                             message: words::RESTART_CHANGED.into(),
                             ..Refusal::default()
                         })));
-                    }
-                    connection.restart_on_account(&agent, &selection).map(|id| {
-                        let key = (selection.registration_id, selection.runtime);
-                        Sent {
-                            restart: Some((key, (agent, id))),
-                            ..Sent::default()
-                        }
-                    })
+                    };
+                    connection
+                        .restart_on_account(&current, &selection)
+                        .map(|id| {
+                            let key = (selection.registration_id, selection.runtime);
+                            Sent {
+                                restart: Some((key, (current, id))),
+                                ..Sent::default()
+                            }
+                        })
                 }
                 Change::Rename { account, label } => connection
                     .rename_account(&machine, &account, &label, expected, id)

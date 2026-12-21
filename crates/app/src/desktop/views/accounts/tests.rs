@@ -5588,3 +5588,108 @@ fn tracked_restart_on_offline_remote_machine_still_polls_and_settles_unfinished(
         "expected failure notice containing 'Its machine went offline.', got {failures:?}"
     );
 }
+
+#[gpui::test]
+fn restart_preflight_posts_to_renamed_agents_current_name(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::Selection;
+    use serde_json::json;
+
+    let local = "machine-usage-a3";
+    let mut initial: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    initial["machine"] = local.into();
+    let mut pending_agent = initial["agents"][1].clone();
+    pending_agent["agent"] = "editor".into();
+    pending_agent["registration_id"] = "r1".into();
+    initial["agents"] = json!([pending_agent]);
+
+    let mut renamed = initial.clone();
+    renamed["agents"][0]["agent"] = "writer".into();
+
+    let snapshot_path = format!("/api/runtime-accounts?machine={local}");
+    let mut harness = BoundViewHarness::open(
+        "usage-a3",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", &snapshot_path, FakeReply::ok(&initial));
+            core.route(
+                "POST",
+                "/api/agents/writer/restart",
+                FakeReply::ok(json!({"id": 7})),
+            );
+            core.route(
+                "POST",
+                "/api/agents/editor/restart",
+                FakeReply::refused(404, "not_found", "No agent named editor."),
+            );
+            core.route(
+                "GET",
+                "/api/agents/writer/restarts?limit=10&cursor=start",
+                FakeReply::ok(json!({
+                    "items": [{"id": 7, "status": "pending"}],
+                    "next_cursor": null
+                })),
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).writable(local))
+    });
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+
+    // Before the user clicks Restart now, r1 is renamed from "editor" to "writer".
+    harness
+        .core
+        .route("GET", &snapshot_path, FakeReply::ok(&renamed));
+    let since = harness.core.requests().len();
+    let restart = super::Change::Restart {
+        agent: "editor".into(),
+        selection: Selection {
+            registration_id: "r1".into(),
+            runtime: "codex".into(),
+            mode: "unsandboxed".into(),
+            next_account_id: "a".into(),
+        },
+    };
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(local.into(), restart, cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none() && (pane.notice.is_some() || !pane.restarts.is_empty())
+    });
+
+    let recorded = harness.core.requests();
+    let requests = &recorded[since..];
+    let posted_paths: Vec<&str> = requests
+        .iter()
+        .filter(|req| req.method == "POST")
+        .map(|req| req.path.as_str())
+        .collect();
+    let posted_writer = posted_paths.contains(&"/api/agents/writer/restart");
+    let posted_editor = posted_paths.contains(&"/api/agents/editor/restart");
+    let (notice, tracked) = harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        (
+            pane.notice.clone(),
+            pane.restarts
+                .get(&("r1".to_owned(), "codex".to_owned()))
+                .cloned(),
+        )
+    });
+    harness.finish();
+
+    assert!(
+        posted_writer && !posted_editor,
+        "expected POST /api/agents/writer/restart (not stale /api/agents/editor/restart), \
+         observed POST paths: {posted_paths:?}, notice: {notice:?}"
+    );
+    assert_eq!(notice, None);
+    assert_eq!(tracked, Some((local.to_owned(), "writer".to_owned(), 7)));
+}
