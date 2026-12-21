@@ -1287,7 +1287,7 @@ running-swarm filter also applies to swarms reporting a merged pull request.
 
 Each window remembers the swarms it has seen running; when a
 readable list stops naming one, it closes the tabs still named after that swarm
-whose every pane attaches to a session seen in that swarm, on its tmux server. A failed or partly unreadable list never counts as
+whose every pane attaches to a session seen in that swarm, on its tmux server or, for an agent on another machine, through the workspace's own profile. A failed or partly unreadable list never counts as
 a finish, and a swarm that ends while the app is closed leaves its tab. Its live model
 constructs each agent's status, label and ordering once per observation; windows,
 navigation badges, choosers and information views retain that connection's model.

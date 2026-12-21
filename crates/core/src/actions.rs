@@ -655,9 +655,10 @@ impl Layout {
 
     /// Remove the tabs of `workspace` that still show only a finished group:
     /// named `name`, with every pane attached to one of `sessions` on the
-    /// `source` server. A tab the person renamed or gave another pane is
-    /// theirs and stays. A removed selection moves to the first remaining
-    /// tab. No session is stopped.
+    /// `source` server or, on another machine, through the workspace's own
+    /// profile. A tab the person renamed or gave another pane is theirs and
+    /// stays. A removed selection moves to the first remaining tab. No session
+    /// is stopped.
     pub fn close_group_tabs(
         &mut self,
         workspace: &str,
@@ -679,9 +680,13 @@ impl Layout {
                 || tab.name != name
                 || !tab.tree.leaves().iter().all(|leaf| {
                     leaf.attachment.as_ref().is_some_and(|attachment| {
-                        // Session names are only unique within one server.
-                        attachment.source_socket.as_deref() == Some(source)
-                            && sessions.contains(&attachment.session.as_str())
+                        // Session names are only unique within one server
+                        // or profile.
+                        let own = match &attachment.remote_profile {
+                            Some(profile) => space.profile_id.as_ref() == Some(profile),
+                            None => attachment.source_socket.as_deref() == Some(source),
+                        };
+                        own && sessions.contains(&attachment.session.as_str())
                     })
                 })
         });
@@ -1224,6 +1229,26 @@ mod tests {
         ));
         let other_sock_id = model.tab().unwrap().id.clone();
 
+        // Panes on another machine carry the profile that opens them: the
+        // workspace's own closes, another profile's stays.
+        model.workspaces[0].profile_id = Some("profile-a".into());
+        let mut add_remote = |profile: &str| {
+            let coder = Attachment {
+                remote_profile: Some(profile.into()),
+                session: "coder".into(),
+                source_socket: None,
+            };
+            assert!(model.add_group_tab(
+                "sw-1".into(),
+                att("lead", "/sock-a"),
+                vec![coder],
+                "/".into(),
+            ));
+            model.tab().unwrap().id.clone()
+        };
+        let remote_id = add_remote("profile-a");
+        let other_profile_id = add_remote("profile-b");
+
         assert!(model.close_group_tabs(&ws, "sw-1", "/sock-a", &["lead", "coord", "coder", "rev"]));
         let remaining: Vec<&str> = model
             .workspace()
@@ -1237,6 +1262,8 @@ mod tests {
         assert!(remaining.contains(&modified_id.as_str()));
         assert!(remaining.contains(&pinned_id.as_str()));
         assert!(remaining.contains(&other_sock_id.as_str()));
+        assert!(!remaining.contains(&remote_id.as_str()));
+        assert!(remaining.contains(&other_profile_id.as_str()));
     }
 
     #[test]

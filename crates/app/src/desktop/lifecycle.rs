@@ -940,8 +940,10 @@ impl Browser {
     }
 
     /// Show a swarm in a tab of its own, named after it: the initiator in the
-    /// left half and the members tiled in the right half. A tab already
-    /// carrying the swarm's name is shown instead. Nothing is started.
+    /// left half and the members tiled in the right half, each opened through
+    /// its own machine. A tab already carrying the swarm's name is shown
+    /// instead, its panes that hold a remote agent as a local session
+    /// repaired. Nothing is started.
     pub(super) fn open_swarm_tab(
         &mut self,
         (initiator, name, members): (&str, &str, &[String]),
@@ -967,6 +969,21 @@ impl Browser {
         else {
             return;
         };
+        let source = self.swarm_source(space);
+        let wanted: Vec<Attachment> = match self.workspace_profiles.route(space) {
+            workspace_profiles::Route::Bound(connection) => std::iter::once(initiator)
+                .chain(members.iter().map(String::as_str))
+                .map(|session| {
+                    let machine = self.agent_target(session);
+                    super::pane_open::profile_attachment(
+                        connection,
+                        session.to_owned(),
+                        machine.and_then(|target| target.remote_profile),
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         // A tab kept from an earlier swarm of the same name, pinned for
         // example, is not this swarm's unless it shows its members.
         let existing = space
@@ -982,9 +999,26 @@ impl Browser {
                         })
                     })
             })
-            .map(|tab| tab.id.clone());
+            .map(|tab| {
+                // Only from local to remote: an unread roster names no machine,
+                // and a pane on another tmux server is not this swarm's.
+                let wrong: Vec<(String, Attachment)> = tab
+                    .tree
+                    .leaves()
+                    .into_iter()
+                    .filter_map(|leaf| {
+                        let shown = leaf.attachment.as_ref()?;
+                        let local = shown.remote_profile.is_none()
+                            && (shown.source_socket.is_none() || shown.source_socket == source);
+                        let remote = wanted.iter().find(|wanted| {
+                            wanted.session == shown.session && wanted.remote_profile.is_some()
+                        })?;
+                        local.then(|| (leaf.id.clone(), remote.clone()))
+                    })
+                    .collect();
+                (tab.id.clone(), tab.focus.clone(), wrong)
+            });
         let key = (space.id.clone(), name.to_owned());
-        let source = self.swarm_source(space);
         let cwd = self.launch_directory();
         self.close_menus();
         if let Some(focus) = &self.navigation {
@@ -993,11 +1027,25 @@ impl Browser {
         let Some(layout) = &mut self.layout else {
             return;
         };
-        if let Some(tab) = existing {
+        if let Some((tab, focus, wrong)) = existing {
             // Even the tab it was begun from: going there leaves the draft.
             self.draft = None;
-            self.reset_focus |= layout.model_mut().choose_tab(&tab);
-            cx.notify();
+            if wrong.is_empty() {
+                self.reset_focus |= layout.model_mut().choose_tab(&tab);
+                cx.notify();
+                return;
+            }
+            let (base, mut proposed) = layout.save_snapshot();
+            proposed.choose_tab(&tab);
+            for (pane, attachment) in wrong {
+                if proposed.choose_pane(&pane) {
+                    proposed.attach(Some(attachment));
+                }
+            }
+            proposed.choose_pane(&focus);
+            self.creation_from = Some(Selection::capture(layout.model()));
+            self.pending_save = Some((base, proposed));
+            self.save(cx);
             return;
         }
         let (Some(source), Some(cwd)) = (source, cwd) else {
@@ -1005,20 +1053,14 @@ impl Browser {
             cx.notify();
             return;
         };
-        let attachment = |session: &str| Attachment {
-            remote_profile: None,
-            session: session.into(),
-            source_socket: Some(source.clone()),
+        let mut wanted = wanted.into_iter();
+        let Some(lead) = wanted.next() else {
+            return;
         };
         // The tab shows these sessions whether or not a later read lists them.
         watch_swarm(&mut self.watched_swarms, key, &source, initiator, members);
         let (base, mut proposed) = layout.save_snapshot();
-        if !proposed.add_group_tab(
-            name.into(),
-            attachment(initiator),
-            members.iter().map(|member| attachment(member)).collect(),
-            cwd,
-        ) {
+        if !proposed.add_group_tab(name.into(), lead, wanted.collect(), cwd) {
             return;
         }
         // The new tab is not in the displayed model yet; select it once saved.
