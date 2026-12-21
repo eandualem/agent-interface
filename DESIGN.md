@@ -340,7 +340,9 @@ Views follow five rules:
   look first. A row is a state, a name and a CLI; Resume sits on a stopped
   agent's row, the rest (its card, a new session, Restart, Stop) in the menu
   at the row's end, and what the row no longer spells out (state in words,
-  what it waits on, tags, machine, folder) is the tip on its name.
+  what it waits on, tags, machine, folder) is the tip on its name. Stop, in a
+  menu or on an agent's card, asks in its place: Stop agent or Keep. The
+  question ends with its menu, or once the agent is no longer running.
 
 Agent states always pair a shape with a colour, so they read without colour.
 Core's states use five visual categories (`AgentState::from_runtime`):

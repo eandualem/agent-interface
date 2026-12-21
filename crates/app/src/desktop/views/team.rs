@@ -8,7 +8,8 @@ use agent_interface_roster::views::{Member, Team};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
 use super::{
-    Grouping, TeamAgentAction, ViewEvent, ViewPane, accounts::runtime_label, home, line, since,
+    Grouping, TeamAgentAction, TeamMenu, ViewEvent, ViewPane, accounts::runtime_label, home, line,
+    since,
 };
 use crate::desktop::{
     agent_groups::{self, MachinePresence},
@@ -444,10 +445,29 @@ fn agent_row(
             .on_click(act(TeamAgentAction::Start { resume: true }))
     });
     let has_card = row_event(&name, registration.as_deref(), true).is_some();
-    let menu_open = pane.team_menu.as_ref() == Some(&id);
+    let menu = pane.team_menu.as_ref().filter(|menu| menu.row == id);
+    let menu_open = menu.is_some();
+    let stopping = menu
+        .and_then(|menu| menu.stopping.as_ref())
+        .is_some_and(|(asked, under)| *asked == name && *under == registration);
+    // Stop asks for a confirm in its place.
+    let ask = |ask: bool| {
+        let agent = (name.clone(), registration.clone());
+        cx.listener(move |pane: &mut ViewPane, _: &gpui::ClickEvent, _, cx| {
+            cx.stop_propagation();
+            if let Some(menu) = &mut pane.team_menu
+                && !pane.team_actions_in_flight.contains(&agent.0)
+            {
+                menu.stopping = ask.then(|| agent.clone());
+                cx.notify();
+            }
+        })
+    };
     let more = (can_act || has_card).then(|| {
         let key = id.clone();
-        let button = ui::icon_button(format!("{id}-more"), "ellipsis")
+        let selector = format!("{id}-more");
+        let button = ui::icon_button(selector.clone(), "ellipsis")
+            .debug_selector(move || selector)
             .occlude()
             .when(menu_open, |el| el.bg(c.selected))
             .tooltip(|_, cx| {
@@ -457,8 +477,11 @@ fn agent_row(
             .on_click(cx.listener(move |pane, _, _, cx| {
                 cx.stop_propagation();
                 let dismissed = ui::just_dismissed(&mut pane.team_menu_dismissed, key.clone());
-                pane.team_menu =
-                    (pane.team_menu.as_ref() != Some(&key) && !dismissed).then(|| key.clone());
+                let open = pane.team_menu.as_ref().is_some_and(|menu| menu.row == key);
+                pane.team_menu = (!open && !dismissed).then(|| TeamMenu {
+                    row: key.clone(),
+                    stopping: None,
+                });
                 cx.notify();
             }));
         div()
@@ -492,10 +515,14 @@ fn agent_row(
                     );
                 }
                 if can_act {
-                    let item = |suffix: &str, label: &'static str, action| {
-                        ui::menu_item(format!("{id}-{suffix}"), None, label, None)
+                    let entry = |suffix: &str, label: &'static str| {
+                        let id = format!("{id}-{suffix}");
+                        ui::menu_item(id.clone(), None, label, None)
+                            .debug_selector(move || id)
                             .when(busy, |el| el.opacity(0.4))
-                            .on_click(act(action))
+                    };
+                    let item = |suffix: &str, label: &'static str, action| {
+                        entry(suffix, label).on_click(act(action))
                     };
                     menu = if state == AgentState::Offline {
                         menu.child(item(
@@ -504,8 +531,16 @@ fn agent_row(
                             TeamAgentAction::Start { resume: false },
                         ))
                     } else {
-                        menu.child(item("restart", "Restart", TeamAgentAction::Restart))
-                            .child(item("stop", "Stop", TeamAgentAction::Stop))
+                        let menu = menu.child(item("restart", "Restart", TeamAgentAction::Restart));
+                        if stopping {
+                            menu.child(
+                                item("stop-confirm", "Stop agent", TeamAgentAction::Stop)
+                                    .text_color(c.attention_text),
+                            )
+                            .child(entry("stop-keep", "Keep").on_click(ask(false)))
+                        } else {
+                            menu.child(entry("stop", "Stop").on_click(ask(true)))
+                        }
                     };
                 }
                 // Leftward from the row's end, so it stays over the view.
@@ -777,6 +812,7 @@ mod tests {
         harness.finish();
     }
 
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn team_stop_action_posts_expected_registration_with_stopped_notice(
         cx: &mut gpui::TestAppContext,
@@ -793,18 +829,16 @@ mod tests {
         );
 
         let since = harness.core.requests().len();
-        harness.update(|pane, _, cx| {
-            pane.run_team_action(
-                "coord".into(),
-                Some(REG_ID.into()),
-                TeamAgentAction::Stop,
-                cx,
-            );
-        });
+        harness.click("team--coord-more");
+        harness.click("team--coord-stop");
+        assert_eq!(harness.posts(since), 0, "Stop alone only asks");
+
+        harness.click("team--coord-stop-confirm");
         let req = harness.drive_until_request(since, "POST", &stop_path);
         assert!(req.body.is_empty());
         harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
         harness.draw();
+        assert_eq!(harness.posts(since), 1);
         assert_eq!(
             harness.read(|pane, _| pane.team_notice.clone()),
             Some("Stopped coord.".into())

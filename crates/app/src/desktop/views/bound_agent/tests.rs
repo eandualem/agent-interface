@@ -217,6 +217,44 @@ mod view_tests {
         }
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn stopping_from_the_card_takes_a_confirm(cx: &mut gpui::TestAppContext) {
+        let inspect_path = format!("/api/agents/builder/inspect?expected_registration_id={REG}");
+        let stop_path = format!("/api/agents/builder/stop?expected_registration_id={REG}");
+        let route_path = stop_path.clone();
+        let mut harness = BoundViewHarness::open(
+            "bound-agent-stop",
+            bound_agent_view(),
+            move |core| {
+                core.route("GET", &inspect_path, FakeReply::ok(inspect_builder()));
+                let stopped = json!({"ok": true, "session": "builder"});
+                core.route("POST", &route_path, FakeReply::ok(stopped));
+            },
+            cx,
+        );
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent
+                .as_ref()
+                .is_some_and(|c| c.read(cx).snapshot.is_some())
+        });
+        harness.draw();
+
+        let since = harness.core.requests().len();
+        harness.click("bound-agent-stop");
+        assert_eq!(harness.posts(since), 0, "Stop alone only asks");
+
+        harness.click("bound-agent-stop-confirm");
+        harness.drive_until_request(since, "POST", &stop_path);
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent
+                .as_ref()
+                .is_some_and(|c| !c.read(cx).action_in_flight)
+        });
+        assert_eq!(harness.posts(since), 1);
+        harness.finish();
+    }
+
     #[gpui::test]
     fn bound_agent_card_switches_section_to_policies_fetching_instructions(
         cx: &mut gpui::TestAppContext,

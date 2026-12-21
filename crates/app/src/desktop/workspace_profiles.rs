@@ -824,6 +824,7 @@ impl Browser {
             self.roster_updates =
                 Some(cx.observe_global::<agent_status::Sources>(|browser, cx| {
                     browser.follow_restarts(cx);
+                    browser.follow_agent_stop();
                     // A changed roster already redraws every window; a hidden
                     // window draws its closed tabs when it shows.
                     if browser.close_finished_swarm_tabs(cx) && !browser.window_hidden {
