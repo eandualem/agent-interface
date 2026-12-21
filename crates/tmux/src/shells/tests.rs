@@ -124,9 +124,11 @@ while :; do sleep 60; done
             "stale-server-data",
         ])
         .unwrap();
-    server
-        .run(&["set-environment", "-gu", "FIXTURE_SECRET"])
-        .unwrap();
+    // The server holds what the test runner had, which an agent's session
+    // gives its own marker; only what the snapshot carries is under test.
+    for name in ["FIXTURE_SECRET", "AGENT_INTERFACE_CORE_AGENT"] {
+        server.run(&["set-environment", "-gu", name]).unwrap();
+    }
     let request = Request {
         id: "000000000001".into(),
         cwd: Some(cwd.clone()),

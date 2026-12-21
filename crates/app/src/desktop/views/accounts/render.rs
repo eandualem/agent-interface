@@ -1117,19 +1117,27 @@ impl Pane {
                 )
                 .child(caption_text(&caption)),
             )
-            // Some models' own limit, beside the account's.
-            .children(words::scoped(&account.quota, now).into_iter().map(|line| {
-                ui::text(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(c.attention_text),
-                    &t.text.meta,
-                )
-                .child(line)
-            }))
+            // Some models' own limit, beside the account's: in the
+            // attention colour only while Core's alert about it stands,
+            // since Core knows whether any agent uses those models.
+            .children(
+                words::scoped_limits(&account.quota, now)
+                    .into_iter()
+                    .map(|(group, line)| {
+                        let alerted =
+                            words::limit_alerted(&self.alerts.list, &self.chosen, account, group);
+                        ui::text(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(if alerted { c.attention_text } else { c.muted }),
+                            &t.text.meta,
+                        )
+                        .child(line)
+                    }),
+            )
     }
 
     fn detail(
@@ -1265,13 +1273,13 @@ impl Pane {
                 .text_color(c.muted),
             &t.text.meta,
         )
-        .child(
+        .children(login.map(|login| {
             div()
                 .flex_shrink_0()
                 .when(hinted, |el| el.font_family(t.font.mono.clone()))
-                .child(selection::text(self, login, cx)),
-        )
-        .child("on")
+                .child(selection::text(self, login, cx))
+        }))
+        .children(login.map(|_| "on"))
         .child(ui::machine_tag(&place, false))
         .children(words::added_from(account.origin));
         let quota = &account.quota;
