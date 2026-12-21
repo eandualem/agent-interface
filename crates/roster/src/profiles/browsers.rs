@@ -34,6 +34,19 @@ const SIGN_IN_START: Duration = Duration::from_secs(90);
 const SIGN_IN_FINISH: Duration = Duration::from_secs(135);
 const ONE_ORDER: Duration = Duration::from_secs(60);
 
+#[cfg(test)]
+pub(crate) const SIGN_IN_FINISH_WAIT: Duration = SIGN_IN_FINISH;
+
+#[cfg(test)]
+thread_local! {
+    static LAST_CHANGE_WAIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn last_change_wait() -> Option<Duration> {
+    LAST_CHANGE_WAIT.with(std::cell::Cell::get)
+}
+
 /// Where a browser stands, the first of these that holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -614,7 +627,7 @@ impl Connection {
 
     /// Check the browser `id`'s sign-in now. Runs on an I/O worker.
     pub fn check_browser(&self, id: &str) -> Result<Detail, Failure> {
-        self.browser_change("POST", browser_path(id, "/check")?, None)
+        self.browser_change_within("POST", browser_path(id, "/check")?, None, SIGN_IN_FINISH)
     }
 
     /// Set what the browser `id`'s holder may do there, as a change to the
@@ -794,6 +807,8 @@ impl Connection {
         path: String,
         body: Option<serde_json::Value>,
     ) -> Result<Detail, Failure> {
+        #[cfg(test)]
+        LAST_CHANGE_WAIT.with(|wait| wait.set(Some(super::CHANGE_WAIT)));
         detail(&self.send_change(method, &path, body)?)
     }
 
@@ -804,6 +819,8 @@ impl Connection {
         body: Option<serde_json::Value>,
         wait: Duration,
     ) -> Result<Detail, Failure> {
+        #[cfg(test)]
+        LAST_CHANGE_WAIT.with(|recorded| recorded.set(Some(wait)));
         detail(&self.send_change_within(method, &path, body, wait)?)
     }
 }

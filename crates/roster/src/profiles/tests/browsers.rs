@@ -433,3 +433,18 @@ fn a_site_record_missing_who_may_use_it_is_refused() {
         assert!(serde_json::from_value::<Detail>(held).is_err(), "{field}");
     }
 }
+
+#[test]
+fn check_browser_uses_sign_in_finish_wait_budget() {
+    let (dir, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(dir.path(), &socket);
+    let server = serve(listener, vec![(200, identity), (200, fixture("browser"))]);
+    let c = profile.connect().unwrap();
+    c.check_browser("youtube").unwrap();
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("post /api/browsers/youtube/check "));
+    assert_eq!(
+        crate::profiles::browsers::last_change_wait(),
+        Some(crate::profiles::browsers::SIGN_IN_FINISH_WAIT)
+    );
+}
