@@ -1063,6 +1063,25 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
     assert!(!words::own_rule_shown(&from_cli));
     from_cli.handoff = page.strategies[2].handoff.clone();
     assert!(words::own_rule_shown(&from_cli));
+    // The row itself, not only its tooltip, says how a move stands.
+    let rows: Vec<_> = page.strategies.iter().map(words::strategy_row).collect();
+    let row = |text: &str, attention| (text.to_owned(), attention);
+    assert_eq!(
+        rows,
+        [
+            row("Tell me", false),
+            row(
+                "Saving its work \u{b7} Move to Claude Code \u{b7} Personal (opus)",
+                false
+            ),
+            row("Last action failed \u{b7} Move to Team", true),
+            row("Stop and wait", false),
+        ]
+    );
+    // A failure needs the person though the account could be moved to.
+    let mut failed = page.strategies[2].clone();
+    failed.target_unavailable = None;
+    assert!(words::strategy_row(&failed).1);
     // An agent that changed CLI, or is on the account already, can't move
     // there either.
     let mut stuck = page.strategies[2].clone();

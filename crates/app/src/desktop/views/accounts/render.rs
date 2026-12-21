@@ -2585,15 +2585,16 @@ impl Pane {
         let plannable = self.plannable(&entry.registration_id);
         let open = plannable && self.planning.as_ref() == Some(&key);
         let saving = self.strategies.saving.as_ref() == Some(&key);
+        let (text, attention) = words::strategy_row(entry);
         let line = self.strategy_trigger(
             format!("agent-strategy-{}", entry.registration_id),
             &key,
             plannable,
-            entry.target_unavailable.is_some(),
+            attention,
             if saving {
                 "Saving\u{2026}".to_owned()
             } else {
-                words::strategy_short(&entry.strategy, entry.target.as_ref())
+                text
             },
             words::strategy_line(entry),
             cx,

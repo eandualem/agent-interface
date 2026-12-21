@@ -606,7 +606,8 @@ follows the CLI in everything shows only a small arrow under **ACCOUNT**;
 choose it to give the agent an account of its own or, under **When it runs
 out…**, a rule of its own. A rule set for the agent alone is then shown
 beside its name; so is any rule whose automatic move is under way, failed or
-can't be made, and, with a version of Core that does not say where a rule
+can't be made, with how the move stands before the rule (**Last action
+failed**), and, with a version of Core that does not say where a rule
 comes from, any rule that acts. Point at a row to read the agent's mode, what is left on
 the account it runs on, and where it moves at its next start. Agents that
 used nothing this week on any of the CLI's accounts and have nothing of their

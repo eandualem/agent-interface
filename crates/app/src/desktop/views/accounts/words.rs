@@ -2166,6 +2166,32 @@ pub(super) fn lines(account: &Account, now: DateTime<Utc>) -> Vec<Line> {
     lines
 }
 
+/// [`strategy_short`] for an agent's row, after how an automatic action under
+/// way or last made stands, so a narrow row cuts the rule before the news; and
+/// whether that needs the person. [`strategy_line`] says the whole of it.
+pub(super) fn strategy_row(entry: &AgentStrategy) -> (String, bool) {
+    let rule = strategy_short(&entry.strategy, entry.target.as_ref());
+    let handoff = entry.handoff.as_ref();
+    let state = handoff.map(|handoff| handoff.state);
+    let news = match state {
+        Some(HandoffState::Saving) => "Saving its work",
+        Some(HandoffState::Starting) => "Taking action",
+        Some(HandoffState::Failed) => "Last action failed",
+        Some(HandoffState::Done)
+            if handoff.is_some_and(|handoff| handoff.save_skipped.is_some()) =>
+        {
+            "Work not saved"
+        }
+        Some(HandoffState::Done | HandoffState::Unknown) | None => "",
+    };
+    let attention = entry.target_unavailable.is_some() || state == Some(HandoffState::Failed);
+    if news.is_empty() {
+        (rule, attention)
+    } else {
+        (format!("{news} \u{b7} {rule}"), attention)
+    }
+}
+
 /// What a CLI or an agent does when its account runs out, in a few words
 /// for a select: "Tell me", "Stop and wait", "Move to Claude Code 3".
 pub(super) fn strategy_short(strategy: &Strategy, target: Option<&Target>) -> String {
