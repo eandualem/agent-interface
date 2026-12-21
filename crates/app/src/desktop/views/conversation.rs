@@ -947,49 +947,6 @@ impl Conversation {
         conversation
     }
 
-    /// Keep a shared library discussion anchored to the snapshot actually read.
-    pub fn about_snapshot(
-        snapshot: &agent_interface_roster::library_snapshots::Snapshot,
-        candidates: Vec<String>,
-        visible: Rc<Cell<bool>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let kind = match snapshot.artifact.kind() {
-            agent_interface_roster::library_snapshots::Kind::Skill => Kind::Skill,
-            agent_interface_roster::library_snapshots::Kind::Policy => Kind::Policy,
-        };
-        let target = ReferenceTarget {
-            connection: snapshot.artifact.connection().clone(),
-            kind,
-            id: snapshot.artifact.id().to_owned(),
-        };
-        let mut conversation = Self::about_reference_with_revision(
-            target,
-            Some(snapshot.revision_id.clone()),
-            Some(snapshot.label.clone()),
-            visible,
-            window,
-            cx,
-        );
-        conversation.open = false;
-        conversation.candidates = candidates;
-        if conversation
-            .recipient
-            .as_ref()
-            .is_some_and(|saved| !conversation.candidates.contains(saved))
-        {
-            conversation.recipient = None;
-            conversation.presented_draft = conversation.draft_state(cx);
-        }
-        conversation.fixed_anchor = Some(stored::Anchor {
-            revision_id: Some(snapshot.revision_id.clone()),
-            label: Some(snapshot.label.clone()),
-            ..Default::default()
-        });
-        conversation
-    }
-
     /// Discussion stays anchored to the original message, independently of the ledger window.
     #[allow(clippy::too_many_arguments)]
     pub fn about_interaction(

@@ -111,7 +111,7 @@ other windows open. Command-O (Ctrl+Shift+O on Linux), or **Open another** in
 Settings, chooses another folder containing `layouts.db`.
 
 You can select and copy text in decisions, including expanded details and
-history, account dialogs, usage figures, agent details and activity records.
+history, account dialogs, usage figures and agent details.
 Text in these views, skills, policies and record readers supports drag selection,
 double-click word selection, and Command-C to copy (Control-C on Linux).
 Command-A selects the document text (Control-A on Linux). **Copy Markdown** in
@@ -221,9 +221,13 @@ by an edge or corner to size it; it stays where you put it until you quit.
 
 **Notes** opens the notes pad, in any workspace, with or without a profile.
 Notes are kept on this computer as you type, beside the settings, and the
-newest edited comes first. Search the list, start a note with **+** (or, when
-no note matches, press Enter in the search to start one named as you typed),
-and delete one with the bin; **Undo** brings it back for a few seconds. The panel button beside
+newest edited comes first. The list shows each note's name. Search the list,
+start a note with **New note** (or, when no note matches, press Enter in the
+search to start one named as you typed), and delete one with the bin beside
+its name, which shows on the open note and on any other under the pointer;
+**Undo** brings it back for a few seconds. A long note scrolls under its name,
+which stays in place: a line under the name and a fade mark text above, a fade
+at the foot marks text below, and a thumb at the edge shows where you are. The panel button beside
 **Notes** hides the list, leaving the open note's name as a chip to drag. To
 send a note to an agent, drag it from the list (or the chip) onto the agent in
 the Agents section: it goes through Agent Interface Core as a message from the app,
@@ -490,35 +494,60 @@ can’t tell you what the current session has loaded.
 the preview can’t tell you, or the app doesn’t recognize the source.
 
 Other quick views in the status row show the rest of a profile's state:
-**Team** groups agents by folder, tag, swarm or (on multi-machine
-profiles) machine, where an offline row offers **Resume** and **Start** while
-other states offer **Restart** and **Stop**, and Option-click (Alt-click on
-Linux) opens a registered agent's card in a pane, with its status,
+**Team** groups agents by lead (a card for each agent others answer to,
+with those agents beneath it), tag, swarm or (on multi-machine profiles)
+machine. A row shows an agent's state, name and CLI; hover over its name for
+its state in words, what it waits on, its tags, machine and folder. A stopped
+agent's row offers **Resume**, and the menu at a row's end holds **Open its
+card**, **Start a new session** for a stopped agent, and **Restart** and
+**Stop** for a running one. Option-click (Alt-click on
+Linux) also opens a registered agent's card in a pane, with its status,
 background runs, connections, skills, next-start policies and usage;
-**Activity** shows a timeline of the last hour above recent deliveries and
-events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
-**Usage** shows the accounts each CLI is signed in to on the profile's
-machines. Check the profile and machine above the accounts before signing
-in. To see a different profile, choose **Switch profile…**, then **Open Usage**
-on that profile in **Settings → Profiles**. If the machine list fails to load,
-**Retry** asks Core for it again. Until then, Usage keeps the last list or
-shows just this machine if it has no list yet.
+**Activity** draws one line for each standing agent over **Last hour**,
+**Today** (since midnight) or **7 days**: where it worked and where it waited
+on you, with a thin strip under the line while swarms or reviews it started
+were running. A row opens to what the agent ran in that time, under
+**Swarms** (each opens to its members while it runs), **Reviews**,
+**Browser** (the signed-in browsers it held) and **Runs** (commands run for
+it with your sign-ins), failed ones in the attention colour; closed, the row
+counts them. Point at any mark to read what it is and when. With more than
+one machine the agents stand under their machines; and
+**Usage** shows the accounts each CLI is signed in to on one of the
+profile's machines at a time. The machine shown is named beside **Usage** in
+the header; choose it to list the profile's machines, each with how many
+accounts it keeps and how many need you, and pick another. Both tabs follow
+that machine. The same menu names the profile: check it and the machine
+before signing in. To see a different profile, choose **Switch profile…**,
+then **Open Usage** on that profile in **Settings → Profiles**. If the machine
+list fails to load, **Retry** asks Core for it again. Until then, Usage keeps
+the last list or shows just this machine if it has no list yet.
 
-The **Accounts** tab lists accounts by CLI with how much of the session and
-the week is left and which agents use each one. **Last known** shows an
-older reading. Select the account to see its login as the CLI reports it (or
-**Signed in** or **Signed out** when Core has no name for it and knows which)
-and when Core checked it. When a provider limits some models apart from the rest, an
-account is **Low** only when its overall allowance is, or, where it has
-none, when every group of models is. A single model's limit that is low or
-used up gets its own line under the account. Core raises an alert for it,
-naming the model when known and the agents set to use it, only while an agent is set to
-use those models; the line is highlighted while that alert stands. **Refresh** asks Core to
-check this machine's accounts with their providers. Core may reuse recent
-readings. **Rename** changes the account's name: Agent Interface Core names a new
-account after its CLI, and you can rename it at any time. **Not reported** means
-the provider has no reading for that window. Core may still be able to show
-each agent's share of usage. Several agents can use the same account.
+The **Accounts** tab lists the machine's accounts under each CLI, one line
+each: what is left of the session, what is left of the week, and when it
+resets. A figure turns to the accent colour when little is left and to the
+attention colour when nothing is; a faded one is an older reading. Point at a
+figure or a reset to read the whole of it, the exact time included. When a
+provider limits some models apart from the rest, each group of models has a
+line of its own under the account, named as the provider names it. Core
+raises an alert for a group that is low or used up, naming the model when
+known and the agents set to use it, only while an agent is set to use those
+models; the group's name is in the attention colour while that alert stands.
+An account with nothing to show says why in a few words (**No limits
+reported**, **Not read yet**, **Not read**, **Signed out**), with the rest in
+its tooltip. In a narrow pane the figures are written under the name instead.
+
+Click an account to open it in place: its login as the CLI reports it (or
+**Signed in** or **Signed out** when Core has no name for it and knows which),
+what to do when it is signed out, when Core checked it, and each agent's
+share of its use this week. Several agents can use the same account, and Core
+may show their shares where the provider reports no limit. Click it again, or
+press Escape, to close it. The **⋯** at the end of an account's line holds
+what you can do with it: **Make default**, **Rename** (Agent Interface Core
+names a new account after its CLI, and you can rename it at any time),
+**Renew login** or **Sign in again**, and **Remove**, which asks once more
+under the account's line before anything is deleted. **Refresh**, the arrows
+in the header, asks Core to check this machine's accounts with their
+providers. Core may reuse recent readings.
 Agent Interface Core doesn't take over a login a CLI already had on a
 machine. Where a CLI's agents have no account Core keeps yet, the CLI's
 accounts say **Sign in to … once** on that machine and whether its agents
@@ -558,20 +587,28 @@ an agent with no default and no account of its own shows **No managed account
 selected**, and one running before Core has confirmed its account shows
 **Current account unknown**.
 
-On the Agents tab, above each machine's agents, **By CLI · When an account
-gives out** lists any per-CLI settings Agent Interface Core has for that
-machine. Click a CLI's line to choose what its agents do when an account gives
-out (**Only tell me**, or **Move to** another account of the same CLI or
-another CLI and model) or **Clear setting** to remove the CLI's saved rule.
-Moving automatically is offered only for CLIs whose accounts Core manages on
-that machine (OpenCode and unmanaged CLIs allow only **Only tell me** and
-**Clear setting**). Offline machines show their CLI settings read-only and say why. Any notices
-from Core about updated saved strategies appear once above all machines.
+The **Agents** tab lists the machine's agents under each CLI. Beside a CLI's
+name, **when it runs out** says in a few words what its agents do when an
+account gives out; choose it to change that (**Only tell me**, or **Move to**
+another account of the same CLI or another CLI and model) or **Clear
+setting** to remove the CLI's saved rule. Moving automatically is offered
+only for CLIs whose accounts Core manages on that machine (OpenCode and
+unmanaged CLIs allow only **Only tell me** and **Clear setting**). An offline
+machine shows its CLI settings read-only and says why. Any notices from Core
+about updated saved strategies appear once at the top. Under **ACCOUNT**, on
+the CLI's line, is its default account: choose it to make another one the
+default.
 
-Under each agent's account, the Agents tab says what the agent does when
-its account gives out and, when Core reports it, whether that setting is set
-for this agent, inherited from its CLI setting, or the default. Click the line
-to change it: **Only tell me**, or **Move to** another account of its CLI or
+Each agent's row has its symbol and name, the account it is kept on when
+that is not the default, and its share of the week's use. An agent that
+follows the CLI in everything shows only a small arrow under **ACCOUNT**;
+choose it to give the agent an account of its own or, under **When it runs
+out…**, a rule of its own. A rule set for the agent alone is then shown
+beside its name. Point at a row to read the agent's mode, what is left on
+the account it runs on, and where it moves at its next start. Agents that
+used nothing this week and have nothing of their own set are folded into
+one line at the foot of the CLI; click it to list them. In the rule's menu
+choose **Only tell me**, or **Move to** another account of its CLI or
 to another CLI and model, from the accounts Agent Interface Core says it can
 move to. An agent still set to stop and wait by an older version of Core says
 so on its line until you choose again. When Core supports per-CLI settings,
@@ -589,16 +626,18 @@ saved as you make it. If Core refuses one, the notice above the tabs says why,
 and the line shows the strategy as Core has it.
 
 Each CLI has one **Default** per profile and machine. The first account you
-add becomes the default. On **Accounts**, choose another account and
-**Make default** to change it. You can also remove the account. A
-temporary substitute leaves the default in place.
+add becomes the default. On **Accounts**, open another account's **⋯** menu
+and choose **Make default** to change it, or choose it as the CLI's default
+on **Agents**. **Remove** is in the same menu. A temporary substitute leaves
+the default in place.
 
 To reuse a login, open **Agents** or choose **Assign accounts** in the
-profile’s settings. Find the agent under its machine and CLI. Where Core
-manages a CLI's accounts in both modes, sandboxed and unsandboxed agents
-choose from the same list; the tab says so only once every listed machine
-has answered and that holds on each, and otherwise each agent's own line
-says what applies to it.
+profile’s settings. Choose the agent's machine in the header and find the
+agent under its CLI. Where Core manages a CLI's accounts in both modes,
+sandboxed and unsandboxed agents choose from the same list; the tooltip of
+**ACCOUNT** says so only when that holds for every CLI with agents on the
+machine shown, and otherwise each agent's own tooltip says what applies to
+it.
 
 - **Use default** shows the default’s name. Choose it to clear an assignment
   and follow future changes.
@@ -606,17 +645,18 @@ says what applies to it.
   today’s default and the default changes later.
 
 Neither choice requires signing in again. Changes apply at the next start.
-When the running account differs, the row shows both accounts, and **Left
-now** shows what is left on the account the agent runs on now (or starts on
-next when stopped). If Core
-cannot verify the current account, the row says so. **Restart now**, when
-available, starts a fresh session. Leave the agent running to keep its
-current session. While a change to the agent's mode also waits for a restart,
+When the running account differs, the row marks the chosen account **after
+restart**, and its tooltip names both accounts and what is left on the one
+the agent runs on now (or starts on next when stopped). If Core
+cannot verify the current account, the tooltip says so. **Restart now**, in
+the same menu when available, starts a fresh session. Leave the agent running
+to keep its current session. While a change to the agent's mode also waits for a restart,
 **Restart now** isn't offered: choose **Restart** in the agent's own menu to
 apply both, or undo the mode change.
 
-Only use **Add account** for a new login. Where supported, choose which
-machine keeps the login, then the CLI. The app opens the provider's
+Only use **Add account** for a new login: the button in the header, or the
+**+** beside a CLI's name on **Accounts**, which starts with that CLI already
+chosen. Where supported, choose which machine keeps the login, then the CLI. The app opens the provider's
 sign-in page in your browser. The new account is named after its CLI:
 use **Rename** in Usage afterwards to change it. An account added from the
 terminal or from an agent's pane appears in Usage by itself and says where
@@ -630,8 +670,9 @@ either entering a device code on the provider's page, or pasting the code or
 callback address the provider's page gives back and choosing **Send code**
 (if it isn't accepted, the code stays in the field to correct). Remote
 sign-in never reads the clipboard automatically. To renew an existing
-account, open Usage and select its machine. If the CLI reports renewal
-support there, choose **Renew login** or, if signed out, **Sign in again**;
+account, open Usage and choose its machine. If the CLI reports renewal
+support there, open the account's **⋯** menu and choose **Renew login** or,
+if signed out, **Sign in again**;
 you do not need to stop running agents first. You can renew remotely when
 that machine supports remote sign-in for the CLI; otherwise sign in on that
 machine itself. If renewal is unavailable (for example, when the machine
@@ -673,9 +714,9 @@ ends; if the same trouble begins again, it is a new alert.
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Interface Core's push stream is connected or no
-workspace window can be seen. Team, Activity
+workspace window can be seen. Team
 and the answer and document lists are read again three seconds after
-each read, and Skills and Policies after 30; Usage reads its accounts every
+each read, Activity after ten, and Skills and Policies after 30; Usage reads its accounts every
 10 seconds while shown, and at once when Agent Interface Core reports a change; an
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
@@ -1997,16 +2038,18 @@ request stays open there until you deny it or the agent withdraws it; ask the
 agent to request the command again. Core can also refuse a command meant for
 GitHub, where repository access under **Access** applies instead.
 
-Each decision card says who asks and what it is about, the question and a short
-outline, and the options; the recommended one says so.
-Choose an option, write a note, or both; a note alone is your own answer.
-Choosing an option again clears it. Enter in a note starts a new line.
-**Details** opens what the agent wrote under the question in place, the plan
-item your answer unblocks (choose it to open that agent's plan), and the
-sources it had: documents and sheets open in a pane, responses in
-**Responses**, and issues and pull requests on GitHub. Your answers stay.
-**Chat with** the agent's name opens what it
-has been doing in Interactions; going back from that agent returns here.
+Each decision card says who asks and what it is about, then the question. The
+first card is open; choose a card's top line to open or fold it. A folded card
+keeps its question and one line of its outline, and a check once it has an
+answer. An open card shows, in order, what the agent wrote: its outline, its
+background, and the options, each with what the agent says it sets in motion;
+the recommended one says so. Choose an option, write a note, or both; a note
+alone is your own answer. Choosing an option again clears it. Enter in a note
+starts a new line. Under the background are the plan item your answer
+unblocks (choose it to open that agent's plan) and **Sources the agent had**:
+documents and sheets open in a pane, responses in **Responses**, and issues
+and pull requests on GitHub. **Hide context** puts the background and these
+away, and **More context** brings them back. Your answers stay.
 
 Decision answers wait for you to submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or
@@ -2107,7 +2150,7 @@ one. Pictures are kept on this computer only, in the `pictures` folder beside
 the app's settings, at most 64 of them; past that the oldest goes, a pinned
 document's last. They show the page in the theme it was opened in.
 
-An open Document, or a Response opened from a link, has a
+An open Document has a
 conversation with its author: **Chat** at the right end of the reader's toolbar. Choose it, or press **C**, to open it
 as a card lifted beside the record, headed with who it is with and what it is
 about; choose **Chat** again, the card's minimize button, press **C**
@@ -2164,8 +2207,8 @@ Interface Core does not keep still disappear when you close the pane or quit
 the app. A message never changes the authored record.
 
 **Local draft recovery** saves your in-progress text in three places. Those are
-the chat box beside Documents, Responses, Sheets, Skills, Policies, and
-Interactions, Decision notes (preserving wording-changed checks without saving
+the chat box beside Documents and Sheets and in a recorded conversation
+opened from Interactions, Decision notes (preserving wording-changed checks without saving
 question text or unsubmitted option choices that have no note), and live
 Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
 join codes, account and Git identities, one-line fields, terminals, and browser
@@ -2205,13 +2248,7 @@ reinstalled or moved to another machine, direct retry is disabled. Check the
 conversation near the send time, individual decision history, or connection
 history, then decide whether to edit and send again or discard.
 
-A shared skill or policy opened in its reader has the same conversation once
-its snapshot has been read from the profile, so you can work on it with an
-agent. Agent Interface Core names a maintainer only when one has been set; until then,
-choose who to ask from the agents the skill reaches, the conversation's
-participants or the team. Skills kept in a repository or a CLI's own folder,
-the base brief, the setup brief, amendments, and policies opened from an
-agent's brief have no conversation.
+Responses, skills, policies and decisions have no conversation.
 
 Opening a document loads that exact revision. The reader toolbar shows a
 revision stepper (`< rev #N >`) to move between older and newer revisions in
@@ -2370,27 +2407,32 @@ that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
 reads them every 20 seconds while it is shown.
 
-Agents are grouped by what they need:
+Agents are grouped by how they are, each group on its own card:
 
 - **Needs you**: the agent waits on a decision from you, or for you in its
   terminal. **Decide** opens the decision.
-- **Stopped**: it is not working, has work left, and nothing holds that work.
-  The row says for how long, and **Resume** starts an offline agent again in
-  its last session.
 - **Working**: it is working now.
-- **Waiting**: it waits on other work, or on its own runs. Choose **waits
-  on** to go to that work.
-- **State not known**: it has work left, and the app cannot say how it is.
-- **Nothing under way**: agents with no work left or planned, by name.
+- **Waiting**: it waits on other work, or on its own runs. Choose the
+  **Waits on** line to go to that work.
+- **Idle**: it is running and not working.
+- **Stopped**: it is not running, or is no longer registered. The row says
+  for how long, and **Resume** starts an offline agent again in its last
+  session.
+- **State not known**: the app cannot say how it is.
 
-Each row shows the agent's name, the work it is on, and a track of its
-current direction. Finished work is left of the line they all share, what is
-on now sits on it, and what comes next is on the right. A track shows the
-last nine finished; its line runs on where there are more. Rest the pointer
-on a mark for its title, or click it to open the agent there.
+Each row shows the agent's name and the work it is on. Under the work is the
+step it is on (**Now** while it works, **Next** while it does not) or what
+it waits on, in the agent's own words; long
+text wraps instead of being cut. At the end is a track of its current
+direction. Finished work is left of the line they all share, what is on now
+sits on it, and what comes next is on the right. A track shows the last nine
+finished; its line runs on where there are more. Rest the pointer on a mark
+for its title, or click it to open the agent there.
 
-Choose a row to open the agent in its place, and again to close it. It shows
-its current direction: finished work folded into one line, then the rest, with
+Choose a row to open the agent in its place, and again to close it. First is
+**Where this is going, and why**, the agent's explanation of the whole plan.
+Then its current direction, with how much of it is done: finished work folded
+into one line, then the rest, each with how many of its steps are done, and
 the steps of the item it is on. Choose another item to see its steps. Choose
 the direction's title, the open item or a step with an arrow beside it to
 read what the agent wrote: what it is for, why it is needed, what waits on it,
@@ -2401,8 +2443,7 @@ its page on GitHub, and a link no longer found says so.
 
 Below the work, **more directions** lists the agent's other open directions
 and **finished directions** those it closed; choose one to see its work.
-**Older** reads further back. **Where this is going, and why** is the agent's
-explanation of the whole plan. A link to work under an older finished
+**Older** reads further back. A link to work under an older finished
 direction reads back through up to 20 more pages of finished directions until
 it finds it, and says so if it is no longer in the plan, was not found in
 those pages while older ones remain, or could not be read.
@@ -2431,9 +2472,7 @@ again. A group can contain messages from different hours. A message, or
 several in a row, from one recorded conversation about a message shows as a
 conversation row, **Your conversation about …**; choosing it opens that
 conversation in the panel when the message it is about is still available and
-Agent Interface Core supports discussing it. Choose a message to read it. When Agent
-Interface Core supports a discussion for that message, **Chat** and **Ask about
-this message** open the conversation panel to discuss it; for a message with
+Agent Interface Core supports discussing it. Choose a message to read it; for a message with
 another agent, **Center …’s messages** shows that agent's messages in the same
 time window. A message's links open what they name; a link to a progress
 report, or to a conversation about a report or a plan, which Agent Interface Core
@@ -2450,8 +2489,8 @@ agent** searches the agents; each says its state, how many of its messages
 were not delivered and when it last spoke, and the newest opens by itself.
 The messages keep their groups, **Expand** and the timeline; in a narrow
 column a row shows the time, the other party and the state, without the text.
-A chosen message opens in the third column, and **Chat** opens the
-conversation in its place. In a narrow frame the agents step aside while a
+A chosen message opens in the third column, and a recorded conversation
+opens in its place. In a narrow frame the agents step aside while a
 message is open. Escape closes the open message, then the view. Narrower
 still, the agents and one agent's messages take turns.
 

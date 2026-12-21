@@ -15,6 +15,7 @@ use serde_json::value::RawValue;
 
 use crate::{valid_agent, within_depth};
 
+mod activity;
 pub mod agent_plans;
 pub mod bound;
 pub mod content;
@@ -33,6 +34,10 @@ pub use documents::{
     DocumentRevision, MediaReference, StagedAsset, StagedDocument,
 };
 
+pub use activity::{
+    Activity, Change, CommandRun, History, Hold, Part as RanPart, Ran, ReviewRun, Span,
+    SwarmMember, SwarmRun,
+};
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
@@ -73,8 +78,8 @@ pub enum Request {
     Team,
     /// Agent chooser rows from the roster independently of swarm discovery.
     Members,
-    /// Recent deliveries and inbound events.
-    Activity,
+    /// When agents worked and what they ran over a span of time.
+    Activity(Span),
     /// Retained answers or documents, one page at a time.
     Reports(ReportQuery, Option<String>),
     /// Refresh an open answer independently of its former list page.
@@ -96,10 +101,14 @@ impl Request {
         matches!(self, Self::Document(_))
     }
 
-    /// Whether a poll can reuse its last read when nothing changed: the
-    /// newest responses, read whole, answer by answer.
+    /// Whether a poll can reuse its last read: the newest responses, read
+    /// whole, answer by answer, come back when nothing changed, and Activity
+    /// reads only the state history after what it holds.
     pub fn reusable(&self) -> bool {
-        matches!(self, Self::Reports(ReportQuery::Responses(None), _))
+        matches!(
+            self,
+            Self::Reports(ReportQuery::Responses(None), _) | Self::Activity(_)
+        )
     }
 }
 
@@ -232,7 +241,11 @@ fn usage_path() -> String {
     format!("/api/usage?refresh=false&limit=1000&since={since}")
 }
 
-fn read_using(api: &Api<'_>, request: &bound::Request) -> Result<Data, &'static str> {
+fn read_using(
+    api: &Api<'_>,
+    request: &bound::Request,
+    known: Option<&Activity>,
+) -> Result<Data, &'static str> {
     match request {
         bound::Request::Members => Ok(Data::Team(Team {
             members: Team::members(&api.get("/api/agents")?)?,
@@ -242,20 +255,7 @@ fn read_using(api: &Api<'_>, request: &bound::Request) -> Result<Data, &'static 
             &api.get("/api/agents")?,
             &api.get("/api/swarms")?,
         )?)),
-        bound::Request::Activity => {
-            // History is an addition: when it cannot be read, the timeline
-            // still shows deliveries and states now, and says why.
-            let changes = history(api, now().saturating_sub(3_600 + HISTORY_LOOKBACK));
-            if !api.live() {
-                return Err(UNAVAILABLE);
-            }
-            Ok(Data::Activity(Activity::decode(
-                &api.get("/api/deliveries?limit=200")?,
-                &api.get("/api/events?limit=200")?,
-                &api.get("/api/agents")?,
-                changes,
-            )?))
-        }
+        bound::Request::Activity(span) => Ok(Data::Activity(activity::read(api, *span, known)?)),
         bound::Request::Skills => Ok(Data::Skills(Box::new(SkillLibrary::read(api)?))),
         bound::Request::Policies => {
             let agents = library::agents(api)?;
@@ -302,6 +302,15 @@ pub struct Member {
     pub registration_id: Option<String>,
     /// The CLI it runs in.
     pub runtime: String,
+    /// Its model: the one its CLI reported while running, else the saved one.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub model: Option<String>,
+    /// Its role below the owner, such as `main` or `swarm_member`.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub role: Option<String>,
+    /// The agent it answers to, absent when it answers to the owner.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub superior: Option<String>,
     /// The repository it owns, or empty.
     pub repo: String,
     /// Its registered workspace folder, or empty.
@@ -621,250 +630,14 @@ impl Usage {
     }
 }
 
-/// One recent record: a delivery attempt or an inbound event.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Entry {
-    /// When it happened, in seconds since the Unix epoch.
-    pub at: Option<f64>,
-    /// Its kind, such as `direct_message` or `comment_created`.
-    pub kind: String,
-    /// Where it came from and went.
-    pub route: String,
-    /// What Core did with it.
-    pub outcome: String,
-    /// A short preview.
-    pub preview: String,
-    /// Whether it is an inbound event rather than a delivery.
-    pub inbound: bool,
-    /// The agent a delivery went to; empty for an inbound event.
-    pub agent: String,
-}
-
-/// Recent deliveries and events, newest first, each agent's state now, and
-/// the state changes Core observed in the last hour.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Activity {
-    /// The records.
-    pub entries: Vec<Entry>,
-    /// The configured agents with their current states.
-    pub members: Vec<Member>,
-    /// The state changes Core observed.
-    pub history: History,
-}
-
-/// The state history an activity read found.
-#[derive(Clone, Debug, PartialEq)]
-pub enum History {
-    /// It could not be read this time.
-    Failed(&'static str),
-    /// Observations, oldest first, read from up to `HISTORY_LOOKBACK`
-    /// before the hour so a state that began then is drawn from the hour's
-    /// start. `complete` is false when the page limit stopped the read
-    /// before its oldest observation, so earlier states may be missing.
-    Observed {
-        /// The observations, oldest first.
-        changes: Vec<Change>,
-        /// Whether the read reached the oldest observation it asked for.
-        complete: bool,
-    },
-}
-
-impl Default for History {
-    fn default() -> Self {
-        Self::Observed {
-            changes: Vec::new(),
-            complete: true,
-        }
-    }
-}
-
-/// A state Core observed for an agent. `at` is when it was observed, not
-/// the exact moment it changed; changes between observations can be missed.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Change {
-    /// Core's order of observations: a later one has a larger id.
-    pub id: i64,
-    /// Agent name.
-    pub agent: String,
-    /// Its state, as Core reports it.
-    pub state: String,
-    /// Why it is waiting or blocked, when reported.
-    pub reason: Option<String>,
-    /// When it was observed, in seconds since the Unix epoch.
-    pub at: Option<f64>,
-}
-
-impl Change {
-    /// One page of state history: its changes, whether more exist, and the
-    /// cursor for the next page.
-    fn page(body: &[u8]) -> Result<(Vec<Self>, bool, Option<i64>), &'static str> {
-        #[derive(Deserialize, Default)]
-        #[serde(default)]
-        struct Raw {
-            id: i64,
-            agent: String,
-            state: String,
-            reason: Option<String>,
-            at: String,
-        }
-        let document = document(body)?;
-        let changes = items::<Raw>(&document)?
-            .into_iter()
-            .filter(|raw| valid_agent(&raw.agent))
-            .map(|raw| Self {
-                id: raw.id,
-                at: epoch_seconds(&raw.at),
-                agent: raw.agent,
-                state: raw.state,
-                reason: raw.reason,
-            })
-            .collect();
-        let more = document.get("has_more").map(|raw| raw.get()) == Some("true");
-        let next = document
-            .get("next_before_id")
-            .and_then(|raw| serde_json::from_str(raw.get()).ok());
-        Ok((changes, more, next))
-    }
-}
-
-/// The most pages of state history one refresh reads.
-const HISTORY_PAGES: usize = 4;
-
-/// How far before the hour history is read, so a state that began earlier
-/// is drawn from the hour's start.
-const HISTORY_LOOKBACK: u64 = 6 * 3_600;
-
-/// State changes observed since `since`, oldest first, following Core's
-/// cursor and stopping when the read is no longer wanted.
-fn history(api: &Api<'_>, since: u64) -> History {
-    let mut changes = Vec::new();
-    let mut before: Option<i64> = None;
-    let mut complete = false;
-    for _ in 0..HISTORY_PAGES {
-        if !api.live() {
-            break;
-        }
-        let cursor = before
-            .map(|id| format!("&before_id={id}"))
-            .unwrap_or_default();
-        let path = format!("/api/agents/states?since={}&limit=500{cursor}", iso(since));
-        let body = match api.fetch(&path, VIEW_LIMIT) {
-            Ok(body) => body,
-            Err(_) => return History::Failed(UNAVAILABLE),
-        };
-        let (page, more, next) = match Change::page(&body) {
-            Ok(page) => page,
-            Err(error) => return History::Failed(error),
-        };
-        changes.extend(page);
-        before = next;
-        if !more || before.is_none() {
-            complete = true;
-            break;
-        }
-    }
-    oldest_first(&mut changes);
-    History::Observed { changes, complete }
-}
-
-/// Oldest first; of observations at one time, the later one last.
-fn oldest_first(changes: &mut [Change]) {
-    changes.sort_by(|a, b| {
-        a.at.unwrap_or(0.0)
-            .total_cmp(&b.at.unwrap_or(0.0))
-            .then(a.id.cmp(&b.id))
-    });
-}
-
+/// A delivery as an agent's card lists it.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Delivery {
     kind: String,
-    repo: String,
-    issue_number: Option<u64>,
-    session_name: String,
     outcome: String,
     preview: String,
     created_at: String,
-}
-
-impl From<Delivery> for Entry {
-    fn from(delivery: Delivery) -> Self {
-        let route = match delivery.issue_number {
-            Some(issue) if !delivery.repo.is_empty() => {
-                format!("{}#{issue} → {}", delivery.repo, delivery.session_name)
-            }
-            _ => format!("→ {}", delivery.session_name),
-        };
-        Self {
-            at: epoch_seconds(&delivery.created_at),
-            kind: delivery.kind,
-            route,
-            outcome: delivery.outcome,
-            preview: delivery.preview,
-            inbound: false,
-            agent: delivery.session_name,
-        }
-    }
-}
-
-impl Activity {
-    fn decode(
-        deliveries: &[u8],
-        events: &[u8],
-        agents: &[u8],
-        history: History,
-    ) -> Result<Self, &'static str> {
-        #[derive(Deserialize, Default)]
-        #[serde(default)]
-        struct Event {
-            source: String,
-            repo: String,
-            event_type: String,
-            issue_number: Option<u64>,
-            sender: String,
-            summary: String,
-            received_at: String,
-            outcome: Option<String>,
-        }
-        let mut entries: Vec<Entry> = items::<Delivery>(&document(deliveries)?)?
-            .into_iter()
-            .map(Entry::from)
-            .collect();
-        entries.extend(
-            items::<Event>(&document(events)?)?
-                .into_iter()
-                .map(|event| {
-                    let place = match event.issue_number {
-                        Some(issue) => format!("{}#{issue}", event.repo),
-                        None => event.repo,
-                    };
-                    Entry {
-                        at: epoch_seconds(&event.received_at),
-                        kind: event.event_type,
-                        route: [event.source, place, event.sender]
-                            .into_iter()
-                            .filter(|part| !part.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" · "),
-                        outcome: event.outcome.unwrap_or_default(),
-                        preview: event.summary,
-                        inbound: true,
-                        agent: String::new(),
-                    }
-                }),
-        );
-        entries.sort_by(|a, b| b.at.unwrap_or(0.0).total_cmp(&a.at.unwrap_or(0.0)));
-        let members = items::<Member>(&document(agents)?)?
-            .into_iter()
-            .filter(|member| valid_agent(&member.name) && member.configured != Some(false))
-            .collect();
-        Ok(Self {
-            entries,
-            members,
-            history,
-        })
-    }
 }
 
 /// One entry of the shared skills store.

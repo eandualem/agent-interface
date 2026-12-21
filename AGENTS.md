@@ -5,6 +5,7 @@ Native desktop app in Rust reimplementing [tmux-workspaces](https://github.com/e
 ## Architecture & documentation
 
 - Keep `ARCHITECTURE.md` accurate (crate boundaries, process/data ownership, technical tradeoffs).
+- **Interface work follows `DESIGN.md`:** read its Principles before adding or changing any view, and keep the guide accurate in the same change.
 - `docs/` holds user-facing documentation only; architecture, design internals, developer specs, and benchmark guides live at repository root.
 - Keep development research, acceptance worklists, and run receipts in `.agent-interface/memory/`, never tracked.
 - **Security threat model:** Read `SECURITY.md` (and Agent Interface Core's `contributing/security.md`) before implementing or reviewing access, execution-mode, revocation, or remote-join UX so intended defaults are separated from real defects.

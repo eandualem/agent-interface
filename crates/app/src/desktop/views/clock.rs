@@ -43,6 +43,18 @@ impl Local {
         format!("{:02}:{:02}", self.0.hour(), self.0.minute())
     }
 
+    /// "Mon".
+    pub fn weekday(&self) -> String {
+        self.0.format("%a").to_string()
+    }
+
+    /// When this local day began, in seconds since the Unix epoch.
+    pub fn day_start(&self) -> Option<f64> {
+        Zone.from_local_datetime(&self.0.date_naive().and_time(NaiveTime::MIN))
+            .earliest()
+            .map(|midnight| midnight.timestamp() as f64)
+    }
+
     /// A precise local stamp for simultaneous messages.
     pub fn seconds(&self) -> String {
         self.0.format("%H:%M:%S").to_string()

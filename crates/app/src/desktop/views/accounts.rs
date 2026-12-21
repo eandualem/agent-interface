@@ -58,14 +58,6 @@ impl Tab {
             Self::Agents => "Agents",
         }
     }
-
-    /// What the header says the tab shows.
-    pub(super) fn line(self) -> &'static str {
-        match self {
-            Self::Accounts => "defaults and usage by machine",
-            Self::Agents => "choose an account for each agent",
-        }
-    }
 }
 
 /// A change the owner asked for, sent to Core with the configuration
@@ -328,6 +320,17 @@ impl Strategies {
     }
 }
 
+/// A menu of the view's own that is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Popup {
+    /// The profile's machines, from the header.
+    Machines,
+    /// What can be done with an account, by its ID.
+    Account(String),
+    /// A CLI's default account: its machine and the CLI.
+    Default(String, String),
+}
+
 /// One thing the owner changes of a strategy; the rest is sent as it stands.
 #[derive(Clone, Debug, PartialEq)]
 enum Plan {
@@ -350,6 +353,8 @@ pub(in crate::desktop) struct Pane {
     selection: std::cell::RefCell<super::selection::Selection>,
     connection: Connection,
     visible: Rc<Cell<bool>>,
+    /// The agents' states, for the symbol beside each.
+    agents: crate::desktop::agent_status::LiveAgents,
     /// The profile's machines.
     machines: Machines,
     migration: Migrations,
@@ -362,10 +367,10 @@ pub(in crate::desktop) struct Pane {
     modelling: Option<Modelling>,
     /// Each machine's accounts, by machine ID.
     held: HashMap<String, Held>,
-    /// The machine the Accounts tab shows, by ID.
+    /// The machine both tabs show, by ID.
     chosen: String,
     pub(in crate::desktop) tab: Tab,
-    /// The account shown on the right of the Accounts tab.
+    /// The account whose row opens on the Accounts tab, while `opened`.
     selected: Option<String>,
     /// An account just made or asked to show, shown once a read has it;
     /// a sign-in binds it to its CLI so a matching ID on another CLI is not
@@ -375,20 +380,20 @@ pub(in crate::desktop) struct Pane {
     /// CLI.
     menu: Option<(String, String, String)>,
     dismissed: Option<((String, String, String), std::time::Instant)>,
+    /// The machines, an account's or a default account's menu, when open.
+    popup: Option<Popup>,
+    popup_dismissed: Option<(Popup, std::time::Instant)>,
+    /// The CLIs, by machine, whose agents that used nothing this week are
+    /// listed with the rest on the Agents tab.
+    unfolded: HashSet<(String, String)>,
     /// The change in flight, and the machine it is for; the controls wait
     /// while it is.
     sending: Option<(String, Change)>,
     /// What Core said about the last change it did not make.
     notice: Option<String>,
     /// The `(machine, account_id)` whose Remove refusal `notice` holds, so
-    /// it renders inline at that account's footer instead of the top strip.
+    /// it renders in that account's open row instead of the top strip.
     notice_remove: Option<(String, String)>,
-    /// Scroll position of the open account detail column, keyed to the drawn
-    /// `(machine, account_id)` so a newly selected account starts at the top.
-    detail_scroll: (Option<(String, String)>, gpui::ScrollHandle),
-    /// Scroll the detail column to the bottom once so a newly shown inline
-    /// Remove refusal and footer stay inside the viewport.
-    scroll_remove_notice: bool,
     /// Why restarts Core took failed, beside any refusal.
     failures: Vec<String>,
     /// Restarts held whose history could not be read last time, by agent.
@@ -414,7 +419,7 @@ pub(in crate::desktop) struct Pane {
     narrow: bool,
     #[cfg(test)]
     geometry: Option<tests::Geometry>,
-    /// Narrow, whether the shown account takes the place of the list.
+    /// Whether the selected account's row is open.
     opened: bool,
     _poll: Option<Task<()>>,
     _stream: Option<Stream>,
@@ -450,6 +455,7 @@ impl Pane {
     pub(super) fn new(
         connection: Connection,
         visible: Rc<Cell<bool>>,
+        agents: crate::desktop::agent_status::LiveAgents,
         cx: &mut Context<Self>,
     ) -> Self {
         let chosen = connection.identity().installation_id.clone();
@@ -457,6 +463,7 @@ impl Pane {
             selection: Default::default(),
             connection,
             visible,
+            agents,
             machines: Machines::default(),
             migration: Migrations::default(),
             alerts: Alerts::default(),
@@ -470,11 +477,12 @@ impl Pane {
             selected: None,
             menu: None,
             dismissed: None,
+            popup: None,
+            popup_dismissed: None,
+            unfolded: HashSet::new(),
             sending: None,
             notice: None,
             notice_remove: None,
-            detail_scroll: (None, gpui::ScrollHandle::new()),
-            scroll_remove_notice: false,
             failures: Vec::new(),
             untracked: HashMap::new(),
             unseen: false,
@@ -505,13 +513,11 @@ impl Pane {
     fn set_notice(&mut self, notice: String) {
         self.notice = Some(notice);
         self.notice_remove = None;
-        self.scroll_remove_notice = false;
     }
 
     fn clear_notice(&mut self) {
         self.notice = None;
         self.notice_remove = None;
-        self.scroll_remove_notice = false;
     }
 
     /// The machine the app runs on, by ID.
@@ -569,18 +575,8 @@ impl Pane {
         list
     }
 
-    fn several(&self) -> bool {
-        self.machines
-            .list
-            .iter()
-            .any(|machine| machine.id != self.local())
-    }
-
-    /// The Accounts selection does not limit the Agents tab.
+    /// The machine shown, by its own name too where it is this one.
     fn machine_scope(&self) -> String {
-        if self.tab == Tab::Agents && self.several() {
-            return "All machines".into();
-        }
         if self.chosen != self.local() {
             return self.machine_name(&self.chosen);
         }
@@ -644,6 +640,9 @@ impl Pane {
         self.showing = None;
         self.opened = false;
         self.menu = None;
+        self.popup = None;
+        self.planning = None;
+        self.modelling = None;
         self.removing = None;
         self.renaming = None;
         self.clear_notice();
@@ -667,7 +666,7 @@ impl Pane {
 
     /// Whether one of its menus is open.
     pub(in crate::desktop) fn menu_open(&self) -> bool {
-        self.menu.is_some() || self.planning.is_some()
+        self.menu.is_some() || self.planning.is_some() || self.popup.is_some()
     }
 
     /// Show `tab`, closing what was open over the last one; the Usage view
@@ -676,10 +675,11 @@ impl Pane {
         if self.tab != tab {
             self.tab = tab;
             self.menu = None;
+            self.popup = None;
             self.planning = None;
             self.modelling = None;
             self.removing = None;
-            // Every machine's agents show there, each with its strategy.
+            // The agents show there, each with its strategy.
             if tab == Tab::Agents {
                 self.read_all(cx);
                 self.read_strategies(cx);
@@ -1851,6 +1851,7 @@ impl Pane {
             return true;
         }
         if self.menu.take().is_some()
+            || self.popup.take().is_some()
             || self.planning.take().is_some()
             || self.modelling.take().is_some()
             || self.removing.take().is_some()
@@ -1859,7 +1860,7 @@ impl Pane {
             cx.notify();
             return true;
         }
-        if self.narrow && std::mem::take(&mut self.opened) {
+        if std::mem::take(&mut self.opened) {
             cx.notify();
             return true;
         }
@@ -2567,6 +2568,17 @@ impl Pane {
         cx.notify();
     }
 
+    /// Open the account `id`'s row, or close it when it is the one open.
+    fn toggle_account(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.opened && self.selected.as_ref() == Some(&id) {
+            self.opened = false;
+            self.removing = None;
+            cx.notify();
+        } else {
+            self.select(id, cx);
+        }
+    }
+
     /// Show the account `id` of `machine` on the Accounts tab: at once, or
     /// when a read has it.
     pub(in crate::desktop) fn show_account(
@@ -2720,7 +2732,6 @@ impl Pane {
                             pane.held_of(&machine).snapshot.as_ref(),
                         ));
                         pane.notice_remove = removed.map(|account| (machine.clone(), account));
-                        pane.scroll_remove_notice = pane.notice_remove.is_some();
                         pane.unseen = true;
                     }
                 }

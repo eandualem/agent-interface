@@ -714,6 +714,15 @@ impl NameField {
             .fold(px(0.), |sum, height| sum + height)
     }
 
+    /// Where a multiline field's lines stand in it, once drawn: how far they
+    /// are scrolled, how much of them shows and how tall they are, so what
+    /// holds the field can show where a person is in them.
+    pub fn scrolled(&self) -> Option<(f32, f32, f32)> {
+        let shown = self.bounds?.size.height;
+        let one = px(1.);
+        Some((self.scroll / one, shown / one, self.feedback_height() / one))
+    }
+
     /// The wheel scrolls a multiline field's lines that do not fit, with no
     /// bar; one whose lines fit leaves it to what is around it.
     fn scroll_wheel(&mut self, event: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {

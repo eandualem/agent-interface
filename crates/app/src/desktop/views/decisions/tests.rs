@@ -242,20 +242,33 @@ mod view_tests {
         }
     }
 
+    /// The first card is open as it comes, with the agent's background and
+    /// what each option sets in motion; folding it or hiding its context
+    /// takes exactly that out of what is shown, and so of what is copied.
     #[gpui::test]
-    fn copying_a_decision_includes_only_visible_details(cx: &mut gpui::TestAppContext) {
+    fn a_card_shows_and_copies_what_is_unfolded(cx: &mut gpui::TestAppContext) {
         let mut harness = WaitingHarness::open(cx, "copy-decision");
-        for expanded in [false, true] {
-            if expanded {
-                harness
-                    .window
-                    .update(&mut harness.visual, |pane, _, cx| {
-                        pane.reports.waiting.open.insert(DECISION_BUILDS.to_owned());
-                        cx.notify();
-                    })
-                    .unwrap();
-                draw_window(&mut harness.visual);
-            }
+        // As it comes, unfolded, folded, context hidden.
+        for (open, context) in [
+            (None, true),
+            (Some(true), true),
+            (Some(false), true),
+            (Some(true), false),
+        ] {
+            harness
+                .window
+                .update(&mut harness.visual, |pane, _, cx| {
+                    let waiting = &mut pane.reports.waiting;
+                    if let Some(open) = open {
+                        waiting.open.insert(DECISION_BUILDS.to_owned(), open);
+                    }
+                    if !context {
+                        waiting.context_hidden.insert(DECISION_BUILDS.to_owned());
+                    }
+                    cx.notify();
+                })
+                .unwrap();
+            draw_window(&mut harness.visual);
             harness
                 .window
                 .update(&mut harness.visual, |pane, window, cx| {
@@ -274,8 +287,22 @@ mod view_tests {
                         .read_from_clipboard()
                         .and_then(|item| item.text())
                         .unwrap();
+                    let unfolded = open != Some(false);
                     assert!(text.contains("Resume the paused builds tonight?"));
-                    assert_eq!(text.contains("What is happening"), expanded);
+                    assert_eq!(
+                        text.contains("What is happening"),
+                        unfolded && context,
+                        "{open:?} {context}"
+                    );
+                    // An option's explanation stands on the option, once.
+                    assert_eq!(
+                        text.matches("The installer moves by one day.").count(),
+                        usize::from(unfolded),
+                        "{open:?} {context}"
+                    );
+                    // A later card stays folded until opened.
+                    assert!(text.contains("Who should the changelog be written for?"));
+                    assert!(!text.contains("People who use the app"));
                 })
                 .unwrap();
         }

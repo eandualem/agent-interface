@@ -1972,17 +1972,14 @@ impl Interactions {
         if self.selection.borrow_mut().key(key, cx) {
             return true;
         }
-        if key.modifiers.alt && !key.modifiers.control && !key.modifiers.platform {
-            if let Ok(n) = key.key.parse::<usize>()
-                && (1..=4).contains(&n)
-            {
-                self.change_window(Preset::ALL[n - 1], cx);
-                return true;
-            }
-            if key.key == "enter" {
-                self.ask(window, cx);
-                return true;
-            }
+        if key.modifiers.alt
+            && !key.modifiers.control
+            && !key.modifiers.platform
+            && let Ok(n) = key.key.parse::<usize>()
+            && (1..=4).contains(&n)
+        {
+            self.change_window(Preset::ALL[n - 1], cx);
+            return true;
         }
         if key.modifiers.modified() {
             return false;

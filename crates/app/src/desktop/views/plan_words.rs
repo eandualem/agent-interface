@@ -11,39 +11,38 @@ use crate::desktop::{
     components::Step,
 };
 
-/// What an agent needs, by which Plans groups them, in the order shown.
+/// How an agent is, by which Plans groups them, in the order shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Group {
     NeedsYou,
-    /// Not working, with work left and nothing holding it.
-    Stopped,
     Working,
     /// Held by other work, or by its own runs.
     Waiting,
-    /// With work left, while the roster does not say how the agent is.
+    Idle,
+    /// Not running, or no longer registered.
+    Stopped,
+    /// The roster does not say how the agent is.
     Unknown,
-    /// No work left or planned.
-    Quiet,
 }
 
 impl Group {
     pub const ALL: [Self; 6] = [
         Self::NeedsYou,
-        Self::Stopped,
         Self::Working,
         Self::Waiting,
+        Self::Idle,
+        Self::Stopped,
         Self::Unknown,
-        Self::Quiet,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::NeedsYou => "NEEDS YOU",
-            Self::Stopped => "STOPPED",
             Self::Working => "WORKING",
             Self::Waiting => "WAITING",
+            Self::Idle => "IDLE",
+            Self::Stopped => "STOPPED",
             Self::Unknown => "STATE NOT KNOWN",
-            Self::Quiet => "NOTHING UNDER WAY",
         }
     }
 }
@@ -67,11 +66,11 @@ pub(super) fn group(plan: &Plan, status: Option<&Status>) -> Group {
     match status {
         _ if held => Group::Waiting,
         Some(status) if status.waiting_on_runs().is_some() => Group::Waiting,
-        _ if work.is_none() => Group::Quiet,
         Some(status) if status.stale => Group::Unknown,
         None => Group::Stopped,
         Some(status) => match status.state {
-            AgentState::Idle | AgentState::Offline => Group::Stopped,
+            AgentState::Idle => Group::Idle,
+            AgentState::Offline => Group::Stopped,
             _ => Group::Unknown,
         },
     }
@@ -83,15 +82,12 @@ pub(super) fn working(status: Option<&Status>) -> bool {
     status.is_some_and(|status| status.state.working() && !status.stale)
 }
 
-/// How an agent with work left is not working: "stopped 3h", "idle".
-pub(super) fn stopped(status: Option<&Status>) -> String {
+/// What a stopped agent's row adds: for how long, when the roster says, or
+/// that it is no longer registered.
+pub(super) fn stopped(status: Option<&Status>) -> Option<String> {
     match status {
-        None => "no longer registered".into(),
-        Some(status) if status.state == AgentState::Offline => match held_for(status) {
-            Some(seconds) => format!("stopped {}", lasting(seconds)),
-            None => "stopped".into(),
-        },
-        Some(_) => "idle".into(),
+        None => Some("no longer registered".into()),
+        Some(status) => held_for(status).map(lasting),
     }
 }
 
@@ -112,15 +108,16 @@ fn waits_on_you(direction: &Node) -> bool {
         .any(|node| node.shown_as == Shown::WaitingOnYou)
 }
 
-/// The first decision `direction`, or work in it, waits on.
-pub(super) fn decision(direction: &Node) -> Option<&str> {
+/// The first decision `direction`, or work in it, waits on: its ID and its
+/// question.
+pub(super) fn decision(direction: &Node) -> Option<(&str, &str)> {
     std::iter::once(direction)
         .chain(direction.below())
         .filter(|node| node.shown_as == Shown::WaitingOnYou)
         .flat_map(|node| &node.waits_on)
         .filter(|dependency| dependency.state == DependencyState::Open)
         .find_map(|dependency| match &dependency.on {
-            On::Decision { decision_id } => Some(decision_id.as_str()),
+            On::Decision { decision_id } => Some((decision_id.as_str(), dependency.title.as_str())),
             _ => None,
         })
 }
@@ -305,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn agents_are_grouped_by_what_they_need() {
+    fn agents_are_grouped_by_how_they_are() {
         let of = |work: Value, state: AgentState| {
             let plan = plan(json!([direction("d", "now", work)]));
             group(&plan, Some(&Status::new(state)))
@@ -314,7 +311,7 @@ mod tests {
         let left = json!([node("1", "done"), node("2", "now")]);
         assert_eq!(of(left.clone(), Working), Group::Working);
         assert_eq!(of(left.clone(), Offline), Group::Stopped);
-        assert_eq!(of(left.clone(), Idle), Group::Stopped);
+        assert_eq!(of(left.clone(), Idle), Group::Idle);
         assert_eq!(of(left.clone(), NeedsYou), Group::NeedsYou);
         // What is not known is not called stopped.
         assert_eq!(of(left, Unavailable), Group::Unknown);
@@ -326,13 +323,14 @@ mod tests {
         let held = json!([node("1", "waiting_on_agent"), node("2", "outline")]);
         assert_eq!(of(held, Idle), Group::Waiting);
         let free = json!([node("1", "waiting_on_agent"), node("2", "next")]);
-        assert_eq!(of(free, Idle), Group::Stopped);
+        assert_eq!(of(free, Idle), Group::Idle);
 
-        assert_eq!(of(json!([node("1", "done")]), Offline), Group::Quiet);
+        // With nothing left, still by how the agent is.
+        assert_eq!(of(json!([node("1", "done")]), Offline), Group::Stopped);
 
         // Also without work left of its own.
         let blocked = plan(json!([direction("d", "waiting_on_agent", json!([]))]));
         assert_eq!(group(&blocked, Some(&Status::new(Idle))), Group::Waiting);
-        assert_eq!(group(&plan(json!([])), None), Group::Quiet);
+        assert_eq!(group(&plan(json!([])), None), Group::Stopped);
     }
 }

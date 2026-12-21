@@ -1160,12 +1160,11 @@ native library navigation remains separate from this reader. Catalog policy
 rows retain `latest_revision_id` and open that exact revision when supplied.
 `Artifact::save_policy` sends `PUT /api/policies/{artifact_id}` with the draft
 text and the displayed revision as `replaces`. A matching policy response
-identifies the snapshot to read for text and discussion.
+identifies the snapshot to read for text.
 `Artifact::delete_policy`, `DELETE /api/policies/{artifact_id}` on the captured
 identity: it retires one of the owner's policies (answered with JSON `null`,
 closing the reader) or restores an edited built-in one (answered with the
-default `text`, shown in place while reading the returned revision to anchor
-discussion), while an unreadable success reply surfaces as `outcome_unknown`.
+default `text`, shown in place while reading the returned revision), while an unreadable success reply surfaces as `outcome_unknown`.
 The catalog's `built_in` hides both actions for an unedited built-in default,
 and `has_default` selects between **Restore default** and **Delete**.
 
@@ -1339,14 +1338,22 @@ rows and 16 MiB of display work; policy sources are bounded while decoding for
 both team and agent views, and a brief past that limit ends the read. Excessive responses leave the last view stale. They poll
 every 30 seconds, as do an agent view's Skills and Policies sections. An agent
 view reads only the part its shown section needs.
-The Activity timeline draws the last hour from `/api/agents/states`, the
-states Agent Interface Core observed. It reads from six hours before the hour, so a state
-that began within those six hours is drawn from the hour's start; an older
-one is not known. It follows the `before_id` cursor for up to four pages of
-500, says so when that limit leaves the oldest observations unread, and stops
-when the view closes. Deliveries are ticks and
-each agent's state now sits beside its lane. When history fails to load, the
-timeline still shows deliveries and current states, and the legend says so.
+Activity (`roster::views::activity`) draws each standing agent's line over
+the last hour, the local day or seven days from `/api/agents/states`, the
+states Agent Interface Core observed. It reads from six hours before the span, so a state
+that began within those six hours is drawn from the span's start; an older
+one is not known. A whole read follows the `before_id` cursor for up to 4, 16
+or 96 pages of 500 by span, says so when that limit leaves the oldest
+observations unread, and stops when the view closes. The next read of the
+same span keeps a complete history and asks only for the states after its
+newest, reading whole again when those fill more than four pages. What the
+agents ran comes from `/api/agents`, `/api/swarms`, `/api/reviews`,
+`/api/command-runs` and each browser's `/api/browsers/{id}/sessions`, the
+paged lists followed back for at most three pages; a Core that does not
+serve command runs or browsers has none. Each part fails by itself: the
+view draws the rest and its foot names what could not be read. The app
+supplies the local midnight and asks again when the day rolls; it reads
+every ten seconds while shown.
 Quick views (`quick.rs`) are Decisions, Responses, Notes, Plans, Activity,
 Interactions, Reviews, Usage, Team, Access, Skills and Policies, opened from the status
 row as one panel lifted over the panes; apart from Notes, these views open
@@ -1647,11 +1654,11 @@ response is the one chosen while its tab and search list it; one a refresh
 no longer brings, as when a correction moves it off an older page, stays as
 it was opened. A view narrower than the list and the reader's minimum shows
 one at a time. A Response opened by a link from Waiting on You opens in the
-Responses quick view's record reader, with its conversation, and draws its
-blocks the same way.
+Responses quick view's record reader and draws its blocks the same way.
 
-Every reader places one native conversation (`views/conversation.rs`) beside
-the authored content: a card lifted over the reader's right side with a
+A Document's reader and a Sheet place one native conversation
+(`views/conversation.rs`) beside the authored content; no other reader has
+one (the reader creates it only for `ReportContent::Document`): a card lifted over the reader's right side with a
 thread and a message box while open, and a **Chat** button at the end of the
 reader's toolbar that opens and closes it, counting new replies while closed.
 No authored HTML can reach it. It retains its thread and draft by provider,
@@ -1760,8 +1767,7 @@ verified connection when opened. Preview reads select an immutable provider
 revision and verify its digest; provider paths never become local file reads.
 Closing or reopening uses a new completion ticket, so an obsolete response cannot
 populate the next opening. The reader keeps its original metadata through catalog
-refreshes. Discussions are keyed by full origin, artifact and displayed revision,
-and retain that revision in outgoing message anchors and retries. Missing IDs and
+refreshes. A skill has no conversation. Missing IDs and
 repository/runtime-local previews show unavailable; they do not fall back to local
 SKILL.md files.
 
@@ -2923,13 +2929,15 @@ last read and says so; a failed read of the plan in focus, or of a finished
 direction's work, keeps what was read and says so too. Finished directions
 read with their work are kept by node, and older pages while the first page
 still ends where they began: a direction finished since moves the pages, which
-are then read again. The roster's agents name those without a plan, and say
-how each agent is. `plan_words::group` puts each plan in a group from that and
-the plan: needs you, stopped, working, waiting, state not known, or nothing
-under way. A registered agent is called working or stopped only on a fresh
-state, so an unavailable roster never reads as stopped agents. Its state counts
+are then read again. The roster says how each agent is. `plan_words::group`
+puts each plan in a group from that and the plan: needs you, working, waiting,
+idle, stopped, or state not known. A registered agent is called working, idle
+or stopped only on a fresh state, so an unavailable roster never reads as
+stopped agents. A row's second line is the step its work is on
+(`current_step`, which the fleet serves only while a step is active) or what
+it waits on. Its state counts
 for a plan only while its registration is the plan's author: an agent no longer
-registered is listed as stopped when it left work, also when another agent has
+registered is listed as stopped, also when another agent has
 taken its name.
 `plan_tree` draws the groups and opens one agent in its place. An opened agent
 is a list of lines (`Line`); each has at most one action (`Act`), which a click
@@ -3017,13 +3025,12 @@ coverage. Quiet rows require the complete unfiltered message population and
 subtract every overlapping logical-message lifecycle, including pending spans.
 A failed state refresh retains earlier observations with a stale notice.
 
-The original is selectable plain text. Follow-up questions use the existing
-stored conversation component with kind `interaction`, pinned to the provider
-and immutable message ID. A closed discussion is a **Chat** button in the reader's toolbar
-from the first supported selection, before the thread is opened; it takes no width.
+The original is selectable plain text. The reader offers no Chat or Ask
+action. A conversation already recorded about a message opens from its
+conversation row or link in the existing stored conversation component with
+kind `interaction`, pinned to the provider and immutable message ID.
 The reader keeps direction, participants and navigation in one header, with the
-timestamp beneath; delivery evidence and technical attempts have separate sections,
-and the primary Ask action also opens the same retained discussion. Eligible
+timestamp beneath; delivery evidence and technical attempts have separate sections. Eligible
 recipients come from the recorded participants. The focused agent is selected by
 default for both sent and received messages when eligible; the owner can switch
 the recipient before sending. With no eligible focused agent, a sole participant
@@ -3609,9 +3616,9 @@ reads the captured artifact's catalog metadata and exact snapshot again.
 Matching text resolves an unconfirmed save. Otherwise the person must compare
 the current text before another Save can replace it. History reads one page
 at a time by exclusive cursor, displaying the author and date. Selecting a
-revision reads its verified text in isolation from the current discussion.
+revision reads its verified text in isolation.
 
-Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief (and setup brief when present) remain provider-owned read-only previews; amendments are listed from `GET /api/amendments` and fetched on demand from `GET /api/amendments/{name}`. None of those carry artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
+Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision; a policy has no conversation. The base brief (and setup brief when present) remain provider-owned read-only previews; amendments are listed from `GET /api/amendments` and fetched on demand from `GET /api/amendments/{name}`. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
 ### Bound native Team
 
@@ -3638,12 +3645,12 @@ transferring the default badge. The binding write names
 a registration and runtime. A null account follows the default, while an
 explicit ID stays fixed even if it currently matches the default. That both
 execution modes share the same list is a claim the Agents tab makes only on
-evidence: every listed machine has a snapshot, and on each every runtime with
+evidence: the machine shown has a snapshot in which every runtime with
 agents reports `capabilities.managed` with both `sandboxed` and `unsandboxed`
 in `managed_modes`; a machine that never answered withholds it. A binding's
 `mode` is the one its agent starts in next. `live_mode` and
 `mode_pending_until_restart` are optional there: a Core that sends neither
-leaves the MODE column showing `mode` alone, which in that Core is the
+leaves the agent's row saying `mode` alone, which in that Core is the
 running session's. Where sent, `live_mode` is the
 running session's (null while it does not run; any other value this version
 can't read is a mode not known, never a session that does not run), and
@@ -3652,7 +3659,7 @@ running mode is not known is shown as that, with a plain shield, rather than
 as the mode set. Core carries the same three on each `GET /api/agents` item,
 the agent's card and its access record, and `profiles::access::Confinement`
 reads them one way for the pane header's shield, the card's Mode fact, the
-Runs row and the Agents tab's MODE column. What an agent's running session
+Runs row and the tooltip of an agent's row on the Agents tab. What an agent's running session
 can reach, such as whether a dropped file is uploaded or read in place, goes
 by `Confinement::for_files()`, not by the mode it starts in next: the running
 mode, and sandboxed whenever that is not known for sure (a `live_mode` this
@@ -3662,8 +3669,10 @@ independently of launch support. A running account comes from the verified
 binding, never from its next selection.
 The local machine (`installation_id`) is always listed. Failed reads of
 `GET /api/profile/machines` leave the last list and selection in place with
-a retry action. Accounts follows the selected machine and Agents follows
-all online machines. Usage reads every 10 seconds while shown and
+a retry action. One machine is shown at a time, chosen in the Usage header
+(`Pane::machine_select`, drawn by `views::usage`'s toolbar), and both tabs
+follow it; every online machine is still read, for the menu's counts and the
+alerts. Usage reads every 10 seconds while shown and
 again on each `account.changed` event from `GET /api/stream`, which says
 only that the machine's accounts changed. The same stream
 (`kinds=account.changed,account.alert,account.strategy,account.cli_strategy,resync`,
@@ -3722,9 +3731,14 @@ came from beside its machine; a signed-out account that can't be signed in
 to again leads with `renew.reason`; and under a CLI's accounts,
 `pool_notes` follows Core's reason with what `confinement_reason`,
 `opencode_unconfined` and `caveats` say of running it there. A caveat this
-version does not know says nothing. An account's headline (figure, bar,
-**Low**, the pane badge) reads its `default` quota group, or without one the
-first group that isn't low; another group that is low is a line of its own
+version does not know says nothing. The Accounts tab draws every quota group
+of an account as a line (`words::lines`): the group's window under a day in
+the session column, its longer one in the week column, and the date the line
+works again, which is none while a spent window has no reset or the provider
+has stopped the account with nothing spent on that line. Whether an account
+needs attention, and what a pane's badge says, reads one window
+(`words::tightest`): its `default` quota group, or without one the
+first group that isn't low; another group that is low is said apart there
 (`words::scoped`), and an alert's `group_id` is named from the machine's
 snapshot. Core counts usage by registration and mode; `words::shares` sums
 the modes, so an agent is listed once. Above those notes Usage says what a

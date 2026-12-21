@@ -198,8 +198,8 @@ pub(super) struct WatchBrowser {
 /// How the team view groups agents.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Grouping {
-    /// By workspace folder, coordinators first.
-    Folder,
+    /// By the agent each answers to.
+    Lead,
     Tag,
     Swarm,
     Machine,
@@ -233,15 +233,6 @@ impl TeamAgentAction {
             Self::Restart => connection.restart_agent(name, false).message(),
         }
     }
-}
-
-/// Which records the activity view lists.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Records {
-    All,
-    Deliveries,
-    GitHub,
-    Held,
 }
 
 /// Which kind of Workspace section a pane shows.
@@ -358,9 +349,14 @@ pub(super) struct ViewPane {
     error: Option<&'static str>,
     grouping: Grouping,
     team_notice: Option<String>,
+    /// The Team row whose menu is open, and the one a press outside just
+    /// closed.
+    team_menu: Option<SharedString>,
+    team_menu_dismissed: Option<(SharedString, std::time::Instant)>,
     team_actions_in_flight: HashSet<String>,
-    records: Records,
-    /// The width the Activity timeline's axis was last drawn at.
+    /// The Activity view's span and open rows.
+    activity: activity::State,
+    /// The width the Activity view's clock row was last drawn at.
     axis: listing::Width,
     /// The shown section of an agent's view.
     section: AgentSection,
@@ -1011,6 +1007,7 @@ impl ViewPane {
                 .interactions
                 .as_ref()
                 .is_some_and(|interactions| interactions.read(cx).menu_open())
+            || self.team_menu.is_some()
     }
 
     /// Whether its page is shown now: not hidden under something nor parked.
@@ -1145,10 +1142,12 @@ impl ViewPane {
             read_at: None,
             clock: Clock::default(),
             error: None,
-            grouping: Grouping::Folder,
+            grouping: Grouping::Lead,
+            team_menu: None,
+            team_menu_dismissed: None,
             team_notice: None,
             team_actions_in_flight: HashSet::new(),
-            records: Records::All,
+            activity: activity::State::default(),
             axis: listing::Width::default(),
             // The agent card's Opened event sets the section its reader lists.
             section: AgentSection::default(),
@@ -1331,7 +1330,8 @@ impl ViewPane {
         // So does Usage, through its accounts.
         if pane.view.kind == ViewKind::Usage {
             let visible = pane.visible.clone();
-            let accounts = cx.new(|cx| accounts::Pane::new(connection, visible, cx));
+            let agents = pane.agents.clone();
+            let accounts = cx.new(|cx| accounts::Pane::new(connection, visible, agents, cx));
             pane._search.push(
                 cx.subscribe(&accounts, |pane, _, show: &accounts::ShowTab, cx| {
                     pane.show_usage_tab(show.0, cx)
@@ -1399,6 +1399,8 @@ impl ViewPane {
         // everything else is live.
         let every = Duration::from_secs(match pane.view.kind {
             ViewKind::Skills | ViewKind::Policies => 30,
+            // Its lines move a pixel in no less.
+            ViewKind::Activity => 10,
             _ => 3,
         });
         let (wake, mut woken) = mpsc::unbounded();
@@ -1413,6 +1415,13 @@ impl ViewPane {
         pane._updates = Some(cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
                 let updated = this.update(cx, |pane, cx| {
+                    // "Today" starts at a new midnight: ask for that day.
+                    if pane.view.kind == ViewKind::Activity
+                        && pane.activity.day_rolled()
+                        && let Some(source) = &pane.source
+                    {
+                        source.set_request(pane.request());
+                    }
                     if let Some((request, update)) =
                         pane.source.as_ref().and_then(Source::take_update)
                     {
@@ -1421,6 +1430,7 @@ impl ViewPane {
                         if request != pane.request() {
                             return;
                         }
+                        let landed = update.is_ok() && pane.activity.landed();
                         let mut served = false;
                         let mut update = update;
                         if let Ok(Data::Document(document)) = &mut update {
@@ -1478,7 +1488,7 @@ impl ViewPane {
                         // pane's feed, which is kept and drawn on return.
                         let drawn = pane.feeds_drawn();
                         // A read that lands while hidden is kept and drawn on show.
-                        if (served || changed) && drawn && pane.visible.get() {
+                        if (served || changed || landed) && drawn && pane.visible.get() {
                             cx.notify();
                         }
                         if pane.visible.get()
@@ -1508,7 +1518,7 @@ impl ViewPane {
     fn request(&self) -> Request {
         match self.view.kind {
             ViewKind::Team => Request::Team,
-            ViewKind::Activity => Request::Activity,
+            ViewKind::Activity => Request::Activity(self.activity.span()),
             ViewKind::Skills => Request::Skills,
             ViewKind::Policies => Request::Policies,
             ViewKind::Reports => reports_request(
@@ -1850,9 +1860,9 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// Open the conversation with the agent whose author ID is `author_id`,
-    /// in Interactions, from Waiting on You: backing out of it comes back.
-    fn chat_with(&mut self, author_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open the messages of the agent whose author ID is `author_id`, in
+    /// Interactions, from a past decision: backing out of it comes back.
+    fn messages_with(&mut self, author_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.show_interactions(window, cx);
         if let Some(view) = self
             .interactions
@@ -2037,7 +2047,7 @@ impl ViewPane {
                 .into_iter()
                 .find(|source| source.path.as_ref() == path)
         {
-            self.open_policy(source.clone(), library.members.clone().into(), cx);
+            self.open_policy(source.clone(), cx);
             return;
         }
         if let Target::Policy(path) = &target
@@ -2048,25 +2058,20 @@ impl ViewPane {
                 .iter()
                 .find(|source| source.path.as_ref() == path)
         {
-            self.open_policy(source.clone(), [agent.name.clone()].into(), cx);
+            self.open_policy(source.clone(), cx);
             return;
         }
         self.open_with_skill(target, None, cx);
     }
 
-    fn open_policy(
-        &mut self,
-        source: views::Source,
-        candidates: std::sync::Arc<[String]>,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_policy(&mut self, source: views::Source, cx: &mut Context<Self>) {
         if self.editing_policy() {
             return;
         }
         let Some(connection) = &self.connection else {
             return;
         };
-        let bound = bound_snapshot::Open::capture_policy(connection, source, candidates);
+        let bound = bound_snapshot::Open::capture_policy(connection, source);
         let initial = bound
             .policy()
             .and_then(|source| source.text.clone())
@@ -2090,7 +2095,7 @@ impl ViewPane {
     fn open_with_skill(
         &mut self,
         target: Target,
-        captured: Option<(Option<views::Skill>, std::sync::Arc<[String]>)>,
+        captured: Option<Option<views::Skill>>,
         cx: &mut Context<Self>,
     ) {
         // Its shelf is listed beside it, whichever list opened it.
@@ -2103,35 +2108,23 @@ impl ViewPane {
             let Target::Skill(path) = &target else {
                 return None;
             };
-            let (record, team) = match &captured {
-                Some((record, team)) => (record.as_ref(), team.clone()),
+            let record = match &captured {
+                Some(record) => record.as_ref(),
                 None => match &self.data {
-                    Some(Data::Skills(library)) => (
-                        library.store.items.iter().find(|skill| &skill.path == path),
-                        library
-                            .agents
-                            .iter()
-                            .map(|agent| agent.name.clone())
-                            .collect::<Vec<_>>()
-                            .into(),
-                    ),
-                    // An agent's skill is offered to that agent.
-                    Some(Data::Agent(agent)) => (
-                        agent
-                            .skills
-                            .as_ref()
-                            .and_then(|loadout| loadout.as_ref().ok())
-                            .and_then(|loadout| {
-                                loadout.skills.iter().find(|skill| &skill.path == path)
-                            }),
-                        [agent.name.clone()].into(),
-                    ),
-                    _ => (None, std::sync::Arc::from([])),
+                    Some(Data::Skills(library)) => {
+                        library.store.items.iter().find(|skill| &skill.path == path)
+                    }
+                    Some(Data::Agent(agent)) => agent
+                        .skills
+                        .as_ref()
+                        .and_then(|loadout| loadout.as_ref().ok())
+                        .and_then(|loadout| {
+                            loadout.skills.iter().find(|skill| &skill.path == path)
+                        }),
+                    _ => None,
                 },
             };
-            Some(bound_snapshot::Open::capture_skill(
-                connection, record, &team,
-            ))
+            Some(bound_snapshot::Open::capture_skill(connection, record))
         });
         self.open = Some(Open {
             target,
@@ -2533,6 +2526,11 @@ impl ViewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Escape closes a Team row's open menu first.
+        if key.key == "escape" && self.team_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if self
             .open
             .as_ref()
@@ -2970,6 +2968,8 @@ impl ViewPane {
             .reports
             .open
             .as_ref()
+            // A conversation is about a document; an answer has none.
+            .filter(|item| matches!(item.content, views::ReportContent::Document(_)))
             .zip(self.connection.as_ref())
             .map(|(item, connection)| {
                 let key = format!(
@@ -3003,36 +3003,6 @@ impl ViewPane {
                     created
                 }
             });
-        // Bound skill/policy discussions retain the exact displayed artifact revision.
-        if self.conversation.is_none()
-            && let Some(bound) = self
-                .open
-                .as_ref()
-                .filter(|open| open.policy_mode.is_none())
-                .and_then(|open| open.bound.as_ref())
-            && let Some(snapshot) = &bound.snapshot
-        {
-            let key = bound_snapshot::key(snapshot);
-            let conversation = if let Some(existing) = self.conversations.get(&key, |_| false, cx) {
-                existing
-            } else {
-                let candidates = bound.candidates.to_vec();
-                let created = cx.new(|cx| {
-                    conversation::Conversation::about_snapshot(
-                        snapshot,
-                        candidates,
-                        self.visible.clone(),
-                        window,
-                        cx,
-                    )
-                });
-                let keep = created.clone();
-                self.conversations
-                    .insert(key, created.clone(), None, |entity| *entity == keep, cx);
-                created
-            };
-            self.conversation = Some(conversation);
-        }
         // Only the shown conversation reads Core.
         if previous != self.conversation {
             for (conversation, active) in [(previous, false), (self.conversation.clone(), true)] {
@@ -3122,9 +3092,7 @@ impl ViewPane {
                             .into_any_element()
                     }
                     Some(Data::Team(data)) => team::body(self, data, cx),
-                    Some(Data::Activity(data)) => {
-                        activity::body(self, data, f32::from(window.viewport_size().width), cx)
-                    }
+                    Some(Data::Activity(data)) => activity::body(self, data, cx),
                     Some(Data::Skills(data)) => skills::body(self, data, cx),
                     Some(Data::Agent(data)) => agent::body(self, data, cx),
                     Some(Data::Policies(data)) => policies::body(self, data, cx),
