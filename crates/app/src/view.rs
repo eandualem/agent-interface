@@ -1519,6 +1519,7 @@ impl Render for TerminalView {
                         )
                     });
                     if view.program_press.is_some() { return; }
+                    view.input_rejection = None;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
                     if let Some(pane) = hit {
@@ -1545,7 +1546,6 @@ impl Render for TerminalView {
                                 .unwrap_or_else(|| Selection::new(pane, screen, row, col, event.click_count));
                             grid.selection = Some(selection);
                         }
-                        view.input_rejection = None;
                         window.focus(&view.focus, cx);
                     } else {
                         grid.selection = None;
