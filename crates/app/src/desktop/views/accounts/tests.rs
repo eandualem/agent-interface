@@ -829,8 +829,7 @@ fn a_spent_model_limit_is_said_apart_from_the_account() {
 /// when an agent is set to use those models.
 #[test]
 fn a_model_limit_warns_only_while_its_alert_stands() {
-    let mut account = snapshot().account("a").unwrap().clone();
-    account.quota = capped_model();
+    let account = snapshot().account("a").unwrap().clone();
     let mut alert: agent_interface_roster::profiles::runtime_accounts::Alert =
         serde_json::from_value(serde_json::json!({
             "id": "1", "kind": "exhausted", "state": "active", "machine_id": "here",
@@ -4273,6 +4272,8 @@ fn an_account_without_a_login_name_says_whether_it_is_signed_in() {
     let mut account = desktop.account("a").unwrap().clone();
     assert_eq!(words::login(&account), Some("p•••@example.org"));
     account.hint = Some("   ".into());
+    assert_eq!(words::login(&account), Some("Signed in"));
+    account.hint = None;
     for (state, said) in [
         (QuotaState::Healthy, Some("Signed in")),
         (QuotaState::Limited, Some("Signed in")),
