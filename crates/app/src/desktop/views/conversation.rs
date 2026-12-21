@@ -2394,12 +2394,19 @@ impl Conversation {
             .iter()
             .map(|picked| picked.uploaded.clone())
             .collect();
-        let uploads: Vec<(usize, &'static str, Arc<Vec<u8>>)> = message
+        let uploads: Vec<(usize, &'static str, Arc<Vec<u8>>, String)> = message
             .images
             .iter()
             .enumerate()
             .filter(|(_, picked)| picked.uploaded.is_none())
-            .map(|(at, picked)| (at, picked.media_type, picked.bytes.clone()))
+            .map(|(at, picked)| {
+                (
+                    at,
+                    picked.media_type,
+                    picked.bytes.clone(),
+                    picked.upload_request_id.clone(),
+                )
+            })
             .collect();
         let unuploaded_labels: Vec<String> = message
             .images
@@ -2472,8 +2479,8 @@ impl Conversation {
             cx.default_global::<ImageSends>().begin(thread.clone());
         }
         let worker = cx.background_executor().spawn(async move {
-            for (at, media_type, bytes) in uploads {
-                match target.upload(media_type, bytes.to_vec()) {
+            for (at, media_type, bytes, upload_request_id) in uploads {
+                match target.upload(media_type, bytes.to_vec(), &upload_request_id) {
                     stored::Upload::Kept(id) => kept[at] = Some(id),
                     // The message was never posted, so nothing was sent.
                     stored::Upload::Refused(why) => {

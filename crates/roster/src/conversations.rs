@@ -427,8 +427,8 @@ impl Client {
     }
 
     /// Upload an image of type `media_type` for a message to name, on an I/O
-    /// worker.
-    pub fn upload(&self, media_type: &str, bytes: Vec<u8>) -> Upload {
+    /// worker. Pass the same `request_id` when retrying an uncertain upload.
+    pub fn upload(&self, media_type: &str, bytes: Vec<u8>, request_id: &str) -> Upload {
         let Some(path) = base(self.kind, &self.id).map(|base| base + "/attachments") else {
             return Upload::Unknown;
         };
@@ -438,9 +438,14 @@ impl Client {
         if bytes.len() > IMAGE_LIMIT {
             return Upload::Refused("An image can be at most 10 MB.".into());
         }
-        let response = self
-            .connection
-            .upload(&path, bytes, media_type, LIMIT, IMAGE_WAIT);
+        let response = self.connection.upload(
+            &path,
+            bytes,
+            (!request_id.is_empty()).then_some(request_id),
+            media_type,
+            LIMIT,
+            IMAGE_WAIT,
+        );
         uploaded(response.map_err(Error::Connection))
     }
 
@@ -633,6 +638,10 @@ fn uploaded(response: Result<crate::transport::local::Response, Error>) -> Uploa
     let code = refusal["error"]
         .as_str()
         .or_else(|| refusal["detail"]["code"].as_str());
+    let reason = refusal["detail"]["reason"].as_str();
+    let message = refusal["detail"]["message"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty());
     match (response.status, code) {
         // This app sends no image over 10 MB, the most Core takes, so a
         // smaller limit or a body refused as not text is an Agent Interface Core
@@ -647,6 +656,14 @@ fn uploaded(response: Result<crate::transport::local::Response, Error>) -> Uploa
         (401 | 403, _) => {
             Upload::Refused("Agent Interface Core did not let this app send images.".into())
         }
+        (507, Some("storage_full")) => {
+            Upload::Refused(message.unwrap_or("Attachment storage is full.").into())
+        }
+        (503, Some("unavailable")) if reason == Some("image_upload_busy") => Upload::Refused(
+            message
+                .unwrap_or("Another image upload is in progress. Try again in a moment.")
+                .into(),
+        ),
         // An Agent Interface Core without images has no such route.
         (404 | 405, _) if refusal["detail"]["code"] != "not_found" => Upload::Refused(
             "This Agent Interface Core cannot take images. Update it to send them.".into(),
@@ -818,7 +835,7 @@ mod tests {
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
         assert!(matches!(
-            client.upload("application/pdf", b"%PDF".to_vec()),
+            client.upload("application/pdf", b"%PDF".to_vec(), "req-pdf"),
             Upload::Refused(msg) if msg.contains("PNG, JPEG, GIF and WebP")
         ));
         assert_no_io(&listener);
@@ -830,7 +847,7 @@ mod tests {
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
         assert!(matches!(
-            client.upload("image/png", vec![0u8; IMAGE_LIMIT + 1]),
+            client.upload("image/png", vec![0u8; IMAGE_LIMIT + 1], "req-big"),
             Upload::Refused(msg) if msg.contains("10 MB")
         ));
         assert_no_io(&listener);
@@ -845,7 +862,7 @@ mod tests {
         );
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
-        let uploaded = client.upload("image/png", b"\x89PNG".to_vec());
+        let uploaded = client.upload("image/png", b"\x89PNG".to_vec(), "req-42");
         let requests = server.join().unwrap();
         assert_eq!(uploaded, Upload::Kept("att-42".into()));
         assert_eq!(
@@ -861,7 +878,7 @@ mod tests {
         let server = crate::views::tests::serve_requests(listener, vec![(413, "{}".into())]);
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
-        let result = client.upload("image/png", b"\x89PNG".to_vec());
+        let result = client.upload("image/png", b"\x89PNG".to_vec(), "req-413");
         server.join().unwrap();
         assert_eq!(
             result,
@@ -877,7 +894,7 @@ mod tests {
         let server = crate::views::tests::serve_requests(listener, vec![(415, "{}".into())]);
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
-        let result = client.upload("image/png", b"\x89PNG".to_vec());
+        let result = client.upload("image/png", b"\x89PNG".to_vec(), "req-415");
         server.join().unwrap();
         assert_eq!(
             result,
@@ -942,5 +959,64 @@ mod tests {
             .expect("valid ~1.5 MiB conversation page should not fail LIMIT");
         assert_eq!(large.entries.len(), 25);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn upload_maps_structured_refusals_and_sends_request_id() {
+        let resp = |status, body: &str| {
+            uploaded(Ok(crate::transport::local::Response {
+                status,
+                body: body.as_bytes().to_vec(),
+                sheet_warnings: None,
+            }))
+        };
+        // (a) 507 storage_full is a refusal, not Unknown.
+        assert_eq!(
+            resp(
+                507,
+                r#"{"detail":{"code":"storage_full","message":"Attachment storage is full."}}"#
+            ),
+            Upload::Refused("Attachment storage is full.".into())
+        );
+        // (b) 503 unavailable/image_upload_busy is a refusal, not Unknown.
+        assert_eq!(
+            resp(
+                503,
+                r#"{"detail":{"code":"unavailable","reason":"image_upload_busy","message":"Another upload is in progress."}}"#
+            ),
+            Upload::Refused("Another upload is in progress.".into())
+        );
+
+        // (c) Upload request includes X-Agent-Interface-Request-Id and keeps the
+        // same key across a retry after an uncertain 504.
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = crate::views::tests::serve_requests(
+            listener,
+            vec![
+                (504, "{}".into()),
+                (201, r#"{"attachment_id":"att-99"}"#.into()),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
+        assert_eq!(
+            client.upload("image/png", b"\x89PNG".to_vec(), "upload-key-99"),
+            Upload::Unknown
+        );
+        assert_eq!(
+            client.upload("image/png", b"\x89PNG".to_vec(), "upload-key-99"),
+            Upload::Kept("att-99".into())
+        );
+        let requests = server.join().unwrap();
+        for request in &requests {
+            assert!(
+                request
+                    .1
+                    .to_ascii_lowercase()
+                    .contains("x-agent-interface-request-id: upload-key-99\r\n"),
+                "expected x-agent-interface-request-id header in upload request: {}",
+                request.1
+            );
+        }
     }
 }
