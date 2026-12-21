@@ -318,17 +318,16 @@ impl Pane {
                         .and_then(|d| d.holder.as_ref())
                         .is_some_and(|read| read.since == holder.since);
                 let known = read && !endpoint;
-                let unwatched = match &holder.agent {
-                    Some(_) if !here => Some(WATCHED_ELSEWHERE),
-                    Some(_) if known => Some(NOTHING_TO_WATCH),
-                    Some(_) => self
-                        .browsing
-                        .unwatched
-                        .as_ref()
-                        .filter(|(id, since, _)| *id == browser.id && *since == holder.since)
-                        .map(|(_, _, why)| *why),
-                    None => None,
-                };
+                let asked = self
+                    .browsing
+                    .unwatched
+                    .as_ref()
+                    .filter(|(id, since, _)| *id == browser.id && *since == holder.since)
+                    .map(|(_, _, why)| *why);
+                let unwatched = holder
+                    .agent
+                    .as_ref()
+                    .and_then(|_| why_unwatched(here, known, asked));
                 head = head.children(unwatched.map(|why| {
                     let selector = format!("access-browser-unwatched-{id}");
                     div().debug_selector(move || selector).child(why)
@@ -1852,4 +1851,19 @@ fn warning_note(note: String) -> Div {
     )
     .child(ui::icon("triangle-alert", t.size.icon - 1.0, c.accent_text).mt(px(t.space.s2)))
     .child(div().flex_1().min_w_0().child(note))
+}
+
+/// Why an agent's hold is not watched: on another machine, else what the
+/// last Watch asked of it found, else that the detail shown has no endpoint.
+/// What Watch found comes first: a read that failed is not hidden behind an
+/// older detail without an endpoint.
+pub(in crate::desktop::views::access) fn why_unwatched(
+    here: bool,
+    known: bool,
+    asked: Option<&'static str>,
+) -> Option<&'static str> {
+    if !here {
+        return Some(WATCHED_ELSEWHERE);
+    }
+    asked.or(known.then_some(NOTHING_TO_WATCH))
 }

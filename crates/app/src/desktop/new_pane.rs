@@ -586,7 +586,10 @@ impl NewPane {
                     .held
                     .iter()
                     .filter(|held| held.agent == name && local(name))
-                    .map(|held| (held.name.clone(), held.id.clone(), None))
+                    .map(|held| {
+                        let hold = (held.id.clone(), held.since.clone());
+                        (held.name.clone(), hold, None)
+                    })
                     .collect(),
             },
             |name| {
@@ -1025,15 +1028,12 @@ impl NewPane {
                         None => cx.emit(NewPaneEvent::Attach(name)),
                     }
                 }
-                // The hold listed, which may be another's by the time the
-                // pane is ready for it.
+                // The hold the row listed, which may have ended, or be
+                // another's, by the time the pane is ready for it.
                 agent_groups::Row::Browser {
-                    named: Some(id), ..
-                } => {
-                    if let Some(held) = self.held.iter().find(|held| held.id == id) {
-                        cx.emit(NewPaneEvent::HeldBrowser(id, held.since.clone()));
-                    }
-                }
+                    named: Some((id, since)),
+                    ..
+                } => cx.emit(NewPaneEvent::HeldBrowser(id, since)),
                 agent_groups::Row::Browser { agent, .. } => cx.emit(NewPaneEvent::Browser(agent)),
                 agent_groups::Row::Swarm {
                     initiator,

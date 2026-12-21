@@ -5894,3 +5894,18 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     );
     h.finish();
 }
+
+#[test]
+fn a_watch_that_could_not_be_read_says_so_over_an_older_detail_without_an_endpoint() {
+    use browsers::{NOTHING_TO_WATCH, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    assert_eq!(
+        why_unwatched(true, true, Some(WATCH_NOT_READ)),
+        Some(WATCH_NOT_READ)
+    );
+    assert_eq!(why_unwatched(true, true, None), Some(NOTHING_TO_WATCH));
+    assert_eq!(why_unwatched(true, false, None), None);
+    assert_eq!(
+        why_unwatched(false, true, Some(WATCH_NOT_READ)),
+        Some(WATCHED_ELSEWHERE)
+    );
+}
