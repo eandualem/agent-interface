@@ -183,7 +183,7 @@ def main():
             # Keep the actual ABI and library requirements alongside the artifact.
             (resources / "ELF-REQUIREMENTS.txt").write_text(output("readelf", "-d", "--version-info", str(executable)) + "\n")
         archive = dist / f"agent-interface-{target}.tar.gz"
-        with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT, compresslevel=6) as tar:
+        with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
             for path in sorted(bundle.rglob("*")):
                 if path.is_symlink():
                     raise SystemExit("Packages must not contain symlinks.")
