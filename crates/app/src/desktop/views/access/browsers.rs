@@ -76,9 +76,14 @@ pub(super) struct Browsing {
     /// The pane's reads begun when `unwatched` was said: one begun later
     /// that finds an endpoint for that hold takes it back.
     pub unwatched_at: u64,
-    /// Counts the presses of Watch, and what else a person does that an
-    /// answer must not interrupt: only the latest press is answered.
+    /// Counts the presses of Watch and everything an answer must not
+    /// interrupt or outlive: leaving Browsers, an edit to a draft, a change
+    /// sent, the hold read as ended. Only the latest press is answered,
+    /// and only while none of those came after it.
     pub watch_asked: u64,
+    /// The hold whose Watch is being read, `(browser_id, since)`: the
+    /// answer opens nothing once that hold is no longer listed.
+    pub watch_pending: Option<(String, String)>,
     /// The hold Take it back was pressed on, `(browser_id, since)`, while
     /// that is sent: the next hold can be shown before the reply.
     pub pending_take_back: Option<(String, String)>,
@@ -317,6 +322,14 @@ impl Pane {
                 .any(|b| &b.id == id && held_since(b) == Some(since))
         {
             self.browsing.taking_back = None;
+        }
+        if let Some((id, since)) = &self.browsing.watch_pending
+            && !items
+                .iter()
+                .any(|b| &b.id == id && held_since(b) == Some(since))
+        {
+            self.browsing.watch_pending = None;
+            self.browsing.watch_asked += 1;
         }
         if let Some((id, since, _)) = &self.browsing.unwatched
             && !items
@@ -1076,15 +1089,13 @@ pub(super) const NOTHING_TO_WATCH: &str = "Nothing to watch yet";
 pub(super) const WATCH_NOT_READ: &str = "Could not be read to watch";
 
 impl Pane {
-    /// Take the browser `id` back from the hold begun at `since`. A Watch
-    /// of that hold still being read is no longer answered: it would open
-    /// what is being ended.
+    /// Take the browser `id` back from the hold begun at `since`. Sending
+    /// it ends a Watch of that hold still being read, as any change does.
     pub(super) fn take_back(&mut self, id: &str, since: &str, cx: &mut Context<Self>) {
         // As `send` does: one change at a time.
         if self.sending.is_some() {
             return;
         }
-        self.browsing.watch_asked += 1;
         self.browsing.pending_take_back = Some((id.to_owned(), since.to_owned()));
         self.send(
             "access-browser-take-back".into(),
@@ -1102,6 +1113,7 @@ impl Pane {
         let (id, since) = (id.to_owned(), since.to_owned());
         self.browsing.watch_asked += 1;
         let press = self.browsing.watch_asked;
+        self.browsing.watch_pending = Some((id.clone(), since.clone()));
         let asked = id.clone();
         let read = cx
             .background_executor()
@@ -1109,12 +1121,13 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |pane, cx| {
-                // Watch was pressed again, or the person went elsewhere,
-                // began a new browser or a site's address, or took the
-                // browser back, while it was read.
+                // While it was read, Watch was pressed again, the person
+                // went elsewhere, edited a draft or sent a change, or the
+                // hold was read as ended.
                 if pane.browsing.watch_asked != press {
                     return;
                 }
+                pane.browsing.watch_pending = None;
                 let why = match read {
                     Ok(detail) => {
                         let ours = detail.browser.id == id

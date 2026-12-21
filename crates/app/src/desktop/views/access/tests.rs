@@ -5841,6 +5841,21 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     h.visual.run_until_parked();
     assert_eq!(watched.borrow().len(), 2);
     watched.borrow_mut().pop();
+    // An edit to the address makes a Watch pressed before it stale too.
+    let asked = |h: &mut AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.browsing.watch_asked)
+            .unwrap()
+    };
+    let before = asked(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.site_field
+                .update(cx, |field, cx| field.set_value("example.com", cx));
+        })
+        .unwrap();
+    h.visual.run_until_parked();
+    assert!(asked(&mut h) > before);
 
     // Its Chrome is not up: nothing is watched, the hold says so, and
     // Watch stays to ask again.
@@ -5936,6 +5951,28 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
         pane.sending.is_none()
     });
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 1);
+
+    // Nor does one whose hold was read as ended while it was read.
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.model.as_mut().unwrap().browsers.items[0].holder = None;
+            pane.keep_browser();
+        })
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "GET",
+        "/api/browsers/instagram",
+        TEST_TIMEOUT,
+    );
+    h.visual.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(50));
     h.visual.run_until_parked();
     assert_eq!(watched.borrow().len(), 1);
     h.finish();
