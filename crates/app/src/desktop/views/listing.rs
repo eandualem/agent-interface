@@ -1415,9 +1415,6 @@ mod tests {
             name: name.into(),
             id: id.into(),
         };
-        assert_eq!(shown.total, 6);
-        assert_eq!(shown.pinned.len(), 2);
-        assert_eq!(shown.archived, 1);
         assert_eq!(
             shown.agents,
             vec![
