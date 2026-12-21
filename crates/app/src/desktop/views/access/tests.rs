@@ -5856,6 +5856,22 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
         .unwrap();
     h.visual.run_until_parked();
     assert!(asked(&mut h) > before);
+    // So does any press of the pointer or a key in Access: a choice in a
+    // draft is not lost to a Watch pressed before it.
+    let before = asked(&mut h);
+    h.visual.simulate_mouse_down(
+        gpui::point(gpui::px(300.), gpui::px(300.)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    assert!(asked(&mut h) > before);
+    let before = asked(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.key(&gpui::Keystroke::parse("down").unwrap(), window, cx);
+        })
+        .unwrap();
+    assert!(asked(&mut h) > before);
 
     // Its Chrome is not up: nothing is watched, the hold says so, and
     // Watch stays to ask again.
@@ -5953,6 +5969,21 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     });
     h.visual.run_until_parked();
     assert_eq!(watched.borrow().len(), 1);
+
+    // A list read meanwhile that still shows the hold, here as the owner's
+    // own, leaves the Watch to be answered.
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let holder = &mut pane.model.as_mut().unwrap().browsers.items[0].holder;
+            holder.as_mut().unwrap().agent = None;
+            pane.watch_browser("instagram", &since, cx);
+            pane.keep_browser();
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        watched.borrow().len() > 1
+    });
+    watched.borrow_mut().pop();
 
     // Nor does one whose hold was read as ended while it was read.
     let cursor = h.core.request_cursor();
