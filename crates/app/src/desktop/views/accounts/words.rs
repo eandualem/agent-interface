@@ -301,6 +301,14 @@ fn least(group: &Group) -> Option<(&Window, f64)> {
 /// account still works, each said apart from what is left on the account:
 /// "Opus 0% left · week resets Sun 20 Dec".
 pub(super) fn scoped(quota: &Quota, now: DateTime<Utc>) -> Vec<String> {
+    scoped_limits(quota, now)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect()
+}
+
+/// [`scoped`], each line with its group's ID, which an alert names.
+pub(super) fn scoped_limits(quota: &Quota, now: DateTime<Utc>) -> Vec<(&str, String)> {
     let Some(groups) = &quota.groups else {
         return Vec::new();
     };
@@ -324,13 +332,28 @@ pub(super) fn scoped(quota: &Quota, now: DateTime<Utc>) -> Vec<String> {
                 })
             };
             let when = format!("{} {reset}", period(window));
-            Some(format!(
-                "{name} {}% left · {}",
-                left.round() as i64,
-                when.trim_end()
+            Some((
+                group.id.as_str(),
+                format!("{name} {}% left · {}", left.round() as i64, when.trim_end()),
             ))
         })
         .collect()
+}
+
+/// Whether one of `alerts`, those that stand, is about the limit of
+/// `group` on `account` on `machine`. Core raises it only while an agent is
+/// set to use those models, which the account's figures do not say.
+pub(super) fn limit_alerted(
+    alerts: &[Alert],
+    machine: &str,
+    account: &Account,
+    group: &str,
+) -> bool {
+    alerts.iter().any(|alert| {
+        alert.machine_id == machine
+            && alert.account_id == account.id
+            && alert.group_id.as_deref() == Some(group)
+    })
 }
 
 /// The window an account is read by, in the groups it is judged by: the
@@ -815,15 +838,17 @@ pub(super) fn added_from(origin: Origin) -> Option<&'static str> {
     }
 }
 
-/// Who the account is signed in as, or an accurate fallback when Core gave no
-/// optional login hint.
-pub(super) fn login(account: &Account) -> &str {
-    account
-        .hint
-        .as_deref()
-        .map(str::trim)
-        .filter(|hint| !hint.is_empty())
-        .unwrap_or("Login not reported")
+/// Who the account is signed in as, when Core knows a name to show, else
+/// whether it is signed in. Nothing while neither is known: an account
+/// exists only once its login was verified, so no name is not no login.
+pub(super) fn login(account: &Account) -> Option<&str> {
+    let hint = account.hint.as_deref().map(str::trim);
+    hint.filter(|hint| !hint.is_empty())
+        .or(match account.quota.state {
+            QuotaState::Healthy | QuotaState::Limited => Some("Signed in"),
+            QuotaState::SignedOut => Some("Signed out"),
+            QuotaState::Unknown => None,
+        })
 }
 
 /// When a signed-out account was last read: "last known Wed 16 Dec".
@@ -1252,13 +1277,9 @@ pub(super) fn alert(alert: &Alert, group: Option<&str>, machine: &str, local: bo
             .iter()
             .map(|dependent| dependent.agent.as_str())
             .collect();
-        // Core names who uses the account, not who uses those models.
-        let used = if scoped {
-            "The account is used"
-        } else {
-            "Used"
-        };
-        text.push_str(&format!(" {used} by {}.", named(&agents)));
+        // For some models' limit Core names only the agents set to use
+        // those models.
+        text.push_str(&format!(" Used by {}.", named(&agents)));
     }
     text
 }

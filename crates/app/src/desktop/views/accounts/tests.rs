@@ -752,12 +752,12 @@ fn an_alert_says_whose_account_where_and_what_is_the_matter() {
     assert_eq!(name, Some("Fable"));
     assert_eq!(
         words::alert(&scoped, name, "srv1", false),
-        "Work (Claude Code) on srv1 has nothing left for Fable this week. The account is used by guide."
+        "Work (Claude Code) on srv1 has nothing left for Fable this week. Used by guide."
     );
     assert_eq!(words::alert_group(&scoped, None), None);
     assert_eq!(
         words::alert(&scoped, None, "srv1", false),
-        "Work (Claude Code) on srv1 has nothing left for some of its models this week. The account is used by guide."
+        "Work (Claude Code) on srv1 has nothing left for some of its models this week. Used by guide."
     );
 }
 
@@ -822,6 +822,30 @@ fn a_spent_model_limit_is_said_apart_from_the_account() {
     }
     assert_eq!(words::state_tag(&quota), None);
     assert_eq!(words::scoped(&quota, now), [fable]);
+}
+
+/// A model's spent limit is a warning only while Core's alert about that
+/// limit stands for the account on the machine shown: Core raises it only
+/// when an agent is set to use those models.
+#[test]
+fn a_model_limit_warns_only_while_its_alert_stands() {
+    let mut account = snapshot().account("a").unwrap().clone();
+    account.quota = capped_model();
+    let mut alert: agent_interface_roster::profiles::runtime_accounts::Alert =
+        serde_json::from_value(serde_json::json!({
+            "id": "1", "kind": "exhausted", "state": "active", "machine_id": "here",
+            "account_id": account.id, "runtime": account.runtime, "account_label": null,
+            "window_id": "week", "group_id": "fable", "dependents": [],
+            "at": "2026-12-18T12:00:00Z", "dismissible": true, "stale": false
+        }))
+        .unwrap();
+    let alerted = |alerts: &[_], machine| words::limit_alerted(alerts, machine, &account, "fable");
+    assert!(!alerted(&[], "here"));
+    assert!(alerted(std::slice::from_ref(&alert), "here"));
+    assert!(!alerted(std::slice::from_ref(&alert), "elsewhere"));
+    // The account's own alert is not the model's.
+    alert.group_id = Some("default".into());
+    assert!(!alerted(&[alert], "here"));
 }
 
 const ALERTS: &str = include_str!(
@@ -4241,19 +4265,23 @@ fn a_pane_shows_its_account_in_usage(cx: &mut gpui::TestAppContext) {
     app.close();
 }
 
+/// Without a name from Core the line says only what the account's state
+/// shows, and never that a signed-in account has no login.
 #[test]
-fn missing_optional_login_hint_uses_neutral_fallback() {
+fn an_account_without_a_login_name_says_whether_it_is_signed_in() {
     let desktop = snapshot();
-    let personal = desktop.account("a").unwrap();
-    assert_eq!(words::login(personal), "p•••@example.org");
-    assert_eq!(
-        words::login(desktop.account("b").unwrap()),
-        "Login not reported"
-    );
-
-    let mut blank = personal.clone();
-    blank.hint = Some("   ".into());
-    assert_eq!(words::login(&blank), "Login not reported");
+    let mut account = desktop.account("a").unwrap().clone();
+    assert_eq!(words::login(&account), Some("p•••@example.org"));
+    account.hint = Some("   ".into());
+    for (state, said) in [
+        (QuotaState::Healthy, Some("Signed in")),
+        (QuotaState::Limited, Some("Signed in")),
+        (QuotaState::SignedOut, Some("Signed out")),
+        (QuotaState::Unknown, None),
+    ] {
+        account.quota.state = state;
+        assert_eq!(words::login(&account), said);
+    }
 }
 
 const CLI_STRATEGIES_FIXTURE: &str = include_str!(
