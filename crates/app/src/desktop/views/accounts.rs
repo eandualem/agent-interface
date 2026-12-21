@@ -769,24 +769,34 @@ impl Pane {
         }
         self.polling_offline_restarts = true;
         let connection = self.connection.clone();
-        let executor = cx.background_executor().clone();
         let histories: Vec<_> = restarts
             .into_iter()
             .map(|(machine, key, agent, id)| {
                 let connection = connection.clone();
-                executor.spawn(async move {
-                    let restarted = connection.agent_restart(&agent, id);
-                    (machine, key, agent, restarted)
-                })
+                let (done, reply) = futures::channel::oneshot::channel();
+                let started = std::thread::Builder::new()
+                    .name("accounts-offline-restart".into())
+                    .spawn(move || {
+                        let restarted = connection.agent_restart(&agent, id);
+                        let _ = done.send((machine, key, agent, id, restarted));
+                    });
+                if let Err(error) = started {
+                    tracing::debug!(
+                        event = "accounts_offline_restart_poll",
+                        %error,
+                        "offline restart history poll thread did not start"
+                    );
+                }
+                reply
             })
             .collect();
         cx.spawn(async move |this, cx| {
             let restarts = futures::future::join_all(histories).await;
             let _ = this.update(cx, |pane, cx| {
                 pane.polling_offline_restarts = false;
-                for (machine, key, agent, restarted) in restarts {
+                for (machine, key, agent, id, restarted) in restarts.into_iter().flatten() {
                     if let Some(failed) =
-                        pane.follow_restart(&machine, key, &agent, restarted, false)
+                        pane.follow_restart(&machine, key, &agent, id, restarted, false)
                     {
                         pane.failures.push(failed);
                         pane.unseen = true;
@@ -1941,7 +1951,7 @@ impl Pane {
                 let connection = connection.clone();
                 executor.spawn(async move {
                     let restarted = connection.agent_restart(&agent, id);
-                    (key, agent, restarted)
+                    (key, agent, id, restarted)
                 })
             })
             .collect();
@@ -1966,9 +1976,9 @@ impl Pane {
                 let behind = pane.apply(&machine, read, counted);
                 // Against the bindings just read, so a name reused since is
                 // not taken for the agent's. Every failure is named.
-                for (key, agent, restarted) in restarts {
+                for (key, agent, id, restarted) in restarts {
                     if let Some(failed) =
-                        pane.follow_restart(&machine, key, &agent, restarted, fresh)
+                        pane.follow_restart(&machine, key, &agent, id, restarted, fresh)
                     {
                         pane.failures.push(failed);
                         pane.unseen = true;
@@ -2073,9 +2083,16 @@ impl Pane {
         machine: &str,
         key: (String, String),
         agent: &str,
+        id: i64,
         restarted: Result<Option<Restarted>, Failure>,
         fresh: bool,
     ) -> Option<String> {
+        if !matches!(
+            self.restarts.get(&key),
+            Some((on, _, tracked_id)) if on == machine && *tracked_id == id
+        ) {
+            return None;
+        }
         // Held while unreadable, so no second restart, and said so.
         if restarted.is_ok() {
             self.untracked.remove(&key);

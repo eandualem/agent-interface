@@ -5693,3 +5693,192 @@ fn restart_preflight_posts_to_renamed_agents_current_name(cx: &mut gpui::TestApp
     assert_eq!(notice, None);
     assert_eq!(tracked, Some((local.to_owned(), "writer".to_owned(), 7)));
 }
+
+#[gpui::test]
+fn stale_offline_restart_reply_does_not_clobber_active_retry_or_duplicate_failure(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::Selection;
+    use serde_json::json;
+
+    let local = "machine-usage-a2-race";
+    let devbox = "devbox-a2-race";
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    let on = |machine: &str| {
+        let mut snapshot = fixture.clone();
+        snapshot["machine"] = machine.into();
+        snapshot
+    };
+    let machines = |state: &str| {
+        json!({"machines": [
+            {"id": local, "name": "macbook", "home": true, "state": "online"},
+            {"id": devbox, "name": "devbox", "home": false, "state": state},
+        ]})
+    };
+    let restarts_path = "/api/agents/editor/restarts?limit=10&cursor=start";
+    let key = ("r2".to_owned(), "codex".to_owned());
+    let mut harness = BoundViewHarness::open(
+        "usage-a2-race",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", "/api/profile/machines", FakeReply::ok(machines("online")));
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={local}"),
+                FakeReply::ok(on(local)),
+            );
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={devbox}"),
+                FakeReply::ok(on(devbox)),
+            );
+            core.route("POST", "/api/agents/editor/restart", FakeReply::ok(json!({"id": 7})));
+            core.route(
+                "GET",
+                restarts_path,
+                FakeReply::ok(json!({
+                    "items": [{"id": 7, "status": "pending"}],
+                    "next_cursor": null
+                })),
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).writable(devbox))
+    });
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.machines.reading && !pane.held_of(local).reading && !pane.held_of(devbox).reading
+    });
+
+    let restart = super::Change::Restart {
+        agent: "editor".into(),
+        selection: Selection {
+            registration_id: "r2".into(),
+            runtime: "codex".into(),
+            mode: "unsandboxed".into(),
+            next_account_id: "a".into(),
+        },
+    };
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| pane.send(devbox.into(), restart.clone(), cx))
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none()
+            && !pane.held_of(devbox).reading
+            && pane.restarts.get(&key) == Some(&(devbox.to_owned(), "editor".to_owned(), 7))
+    });
+
+    // Remote machine goes offline, then an offline history poll for ID 7 stalls in flight.
+    harness.core.route("GET", "/api/profile/machines", FakeReply::ok(machines("offline")));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.machines.reading && pane.offline(devbox)
+    });
+
+    let failed_id_7 = json!({
+        "items": [{
+            "id": 7,
+            "status": "failed",
+            "result": {"reason": "Its machine went offline."}
+        }],
+        "next_cursor": null
+    });
+    let held = harness.core.enqueue_held("GET", restarts_path, FakeReply::ok(&failed_id_7));
+    harness.core.route("GET", restarts_path, FakeReply::ok(&failed_id_7));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.poll(cx)));
+    held.wait_arrived();
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.polling_offline_restarts
+            && !pane.machines.reading
+            && !pane.held_of(local).reading
+            && !pane.held_of(devbox).reading
+    });
+
+    // Machine reconnects while the offline poll is still held; online read settles ID 7 failed.
+    harness.core.route("GET", "/api/profile/machines", FakeReply::ok(machines("online")));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.machines.reading
+            && !pane.offline(devbox)
+            && !pane.held_of(devbox).reading
+            && pane.restarts.is_empty()
+    });
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.polling_offline_restarts);
+        assert_eq!(pane.failures.len(), 1);
+    });
+
+    // User starts retry ID 8 for the same (registration_id, runtime) key.
+    harness.core.route("POST", "/api/agents/editor/restart", FakeReply::ok(json!({"id": 8})));
+    harness.core.route(
+        "GET",
+        restarts_path,
+        FakeReply::ok(json!({
+            "items": [
+                {"id": 8, "status": "pending"},
+                {
+                    "id": 7,
+                    "status": "failed",
+                    "result": {"reason": "Its machine went offline."}
+                }
+            ],
+            "next_cursor": null
+        })),
+    );
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| pane.send(devbox.into(), restart, cx))
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none()
+            && !pane.held_of(devbox).reading
+            && pane.restarts.get(&key) == Some(&(devbox.to_owned(), "editor".to_owned(), 8))
+    });
+    assert!(harness.read(|_, cx| accounts.read(cx).polling_offline_restarts));
+
+    // Releasing the delayed offline failed reply for ID 7 must neither clobber ID 8 nor
+    // append a duplicate failure notice.
+    held.release();
+    harness.wait_until(|_, cx| !accounts.read(cx).polling_offline_restarts);
+    let (tracked, failures, untracked) = harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        (
+            pane.restarts.get(&key).cloned(),
+            pane.failures.clone(),
+            pane.untracked.clone(),
+        )
+    });
+    harness.finish();
+
+    assert_eq!(
+        tracked,
+        Some((devbox.to_owned(), "editor".to_owned(), 8)),
+        "stale offline reply for restart 7 must not clear active retry 8"
+    );
+    assert_eq!(
+        failures.len(),
+        1,
+        "stale offline reply for restart 7 must not duplicate failure notice: {failures:?}"
+    );
+    assert!(
+        untracked.is_empty(),
+        "stale offline reply for restart 7 must not mark retry untracked: {untracked:?}"
+    );
+}
