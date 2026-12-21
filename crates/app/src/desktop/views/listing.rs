@@ -5,7 +5,7 @@
 //! Nothing here is hidden or archived because of its age; only the person
 //! moves an item to the archive, and restoring it brings it back as it was.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui::{
     AnyElement, Div, Entity, IntoElement, ParentElement, ScrollHandle, SharedString, Stateful,
@@ -182,14 +182,15 @@ pub(in crate::desktop) fn show(entries: &[Entry], filter: &Filter) -> Shown {
         .into_iter()
         .partition(|&i| !filter.archived && entries[i].pinned);
     let mut agents: Vec<(Agent, usize)> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
     for &i in &rest {
-        match agents
-            .iter_mut()
-            .find(|(agent, _)| agent.id == entries[i].author)
-        {
-            Some((_, count)) => *count += 1,
-            None => agents.push((Agent::of(&entries[i]), 1)),
-        }
+        let entry = &entries[i];
+        let slot = *index.entry(entry.author.as_str()).or_insert_with(|| {
+            let slot = agents.len();
+            agents.push((Agent::of(entry), 0));
+            slot
+        });
+        agents[slot].1 += 1;
     }
     agents.sort();
     // A chosen agent with nothing left here keeps its chip, so the filter
