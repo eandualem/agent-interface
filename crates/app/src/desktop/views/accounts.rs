@@ -381,6 +381,15 @@ pub(in crate::desktop) struct Pane {
     sending: Option<(String, Change)>,
     /// What Core said about the last change it did not make.
     notice: Option<String>,
+    /// The `(machine, account_id)` whose Remove refusal `notice` holds, so
+    /// it renders inline at that account's footer instead of the top strip.
+    notice_remove: Option<(String, String)>,
+    /// Scroll position of the open account detail column, keyed to the drawn
+    /// `(machine, account_id)` so a newly selected account starts at the top.
+    detail_scroll: (Option<(String, String)>, gpui::ScrollHandle),
+    /// Scroll the detail column to the bottom once so a newly shown inline
+    /// Remove refusal and footer stay inside the viewport.
+    scroll_remove_notice: bool,
     /// Why restarts Core took failed, beside any refusal.
     failures: Vec<String>,
     /// Restarts held whose history could not be read last time, by agent.
@@ -462,6 +471,9 @@ impl Pane {
             dismissed: None,
             sending: None,
             notice: None,
+            notice_remove: None,
+            detail_scroll: (None, gpui::ScrollHandle::new()),
+            scroll_remove_notice: false,
             failures: Vec::new(),
             untracked: HashMap::new(),
             unseen: false,
@@ -486,6 +498,18 @@ impl Pane {
             });
         }));
         pane
+    }
+
+    fn set_notice(&mut self, notice: String) {
+        self.notice = Some(notice);
+        self.notice_remove = None;
+        self.scroll_remove_notice = false;
+    }
+
+    fn clear_notice(&mut self) {
+        self.notice = None;
+        self.notice_remove = None;
+        self.scroll_remove_notice = false;
     }
 
     /// The machine the app runs on, by ID.
@@ -620,7 +644,7 @@ impl Pane {
         self.menu = None;
         self.removing = None;
         self.renaming = None;
-        self.notice = None;
+        self.clear_notice();
         self.failures.clear();
         self.keep_selection();
         let chosen = self.chosen.clone();
@@ -904,7 +928,7 @@ impl Pane {
                         }
                     }
                     Err(failure) => {
-                        pane.notice = Some(words::refusal(failure, None));
+                        pane.set_notice(words::refusal(failure, None));
                         pane.unseen = true;
                         // Whatever Core answered, its list says what stands.
                         pane.read_alerts(cx);
@@ -1170,7 +1194,7 @@ impl Pane {
         let agent = entry.agent.clone();
         let registration_id = registration_id.to_owned();
         self.strategies.saving = Some(StrategyTarget::Agent(registration_id.clone()));
-        self.notice = None;
+        self.clear_notice();
         self.failures.clear();
         let connection = self.connection.clone();
         let (name, asked) = (agent.clone(), choice.strategy.clone());
@@ -1252,7 +1276,7 @@ impl Pane {
             machine_id: machine_id.clone(),
             source_runtime: source_runtime.clone(),
         });
-        self.notice = None;
+        self.clear_notice();
         self.failures.clear();
         let connection = self.connection.clone();
         let (machine, runtime, asked) = (
@@ -1351,7 +1375,7 @@ impl Pane {
                         row.valid_targets = refused.valid_targets.clone();
                     }
                 }
-                self.notice = Some(words::strategy_refusal(failure, agent, asked, moved_cli));
+                self.set_notice(words::strategy_refusal(failure, agent, asked, moved_cli));
                 self.unseen = true;
             }
         }
@@ -1406,7 +1430,7 @@ impl Pane {
                         row.valid_targets = refused.valid_targets.clone();
                     }
                 }
-                self.notice = Some(words::cli_strategy_refusal(failure, source_runtime, asked));
+                self.set_notice(words::cli_strategy_refusal(failure, source_runtime, asked));
                 self.unseen = true;
             }
         }
@@ -1573,7 +1597,7 @@ impl Pane {
             return;
         };
         if model.chars().count() > words::MODEL_LIMIT {
-            self.notice = Some(words::MODEL_LONG.into());
+            self.set_notice(words::MODEL_LONG.into());
             cx.notify();
             return;
         }
@@ -1581,7 +1605,7 @@ impl Pane {
             match &modelling.target {
                 StrategyTarget::Agent(registration_id) => {
                     if !self.plannable(registration_id) {
-                        self.notice = Some(words::MODEL_WAITS.into());
+                        self.set_notice(words::MODEL_WAITS.into());
                         cx.notify();
                         return;
                     }
@@ -1600,7 +1624,7 @@ impl Pane {
                         return;
                     }
                     if !self.cli_plannable(machine_id, source_runtime) {
-                        self.notice = Some(words::MODEL_WAITS.into());
+                        self.set_notice(words::MODEL_WAITS.into());
                         cx.notify();
                         return;
                     }
@@ -1613,7 +1637,7 @@ impl Pane {
                         .cli_strategy(machine_id, source_runtime)
                         .is_some_and(|entry| valid_cli_target(entry, &moved))
                     {
-                        self.notice = Some(words::MODEL_TARGET_GONE.into());
+                        self.set_notice(words::MODEL_TARGET_GONE.into());
                         cx.notify();
                         return;
                     }
@@ -2173,7 +2197,7 @@ impl Pane {
             Some(after) if now != Some(after) => {
                 // Another change came between: what is left isn't sent over it.
                 self.pinning = None;
-                self.notice = Some(words::PINNING_STOPPED.into());
+                self.set_notice(words::PINNING_STOPPED.into());
                 self.unseen = true;
                 cx.notify();
                 return;
@@ -2509,8 +2533,12 @@ impl Pane {
         if !self.writable(&machine) {
             return;
         }
+        let removed = match &change {
+            Change::Remove(account) => Some(account.clone()),
+            _ => None,
+        };
         self.sending = Some((machine.clone(), change.clone()));
-        self.notice = None;
+        self.clear_notice();
         self.failures.clear();
         self.menu = None;
         self.removing = None;
@@ -2616,6 +2644,8 @@ impl Pane {
                             failure,
                             pane.held_of(&machine).snapshot.as_ref(),
                         ));
+                        pane.notice_remove = removed.map(|account| (machine.clone(), account));
+                        pane.scroll_remove_notice = pane.notice_remove.is_some();
                         pane.unseen = true;
                     }
                 }
@@ -2665,7 +2695,7 @@ impl Pane {
         };
         let unchanged = label.is_empty() || label == renaming.from;
         if !unchanged && !self.writable(&self.chosen) {
-            self.notice = Some(words::RENAME_WAITS.into());
+            self.set_notice(words::RENAME_WAITS.into());
             cx.notify();
             return;
         }

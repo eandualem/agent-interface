@@ -65,6 +65,11 @@ pub struct Invitation {
     pub expires_at: String,
     /// Service state, retained verbatim for forward compatibility.
     pub state: String,
+    /// Why an `expired` request ended; absent on older services, on requests
+    /// without evidence, and on every non-expired request. Read as absent when
+    /// out of form.
+    #[serde(default, deserialize_with = "lenient")]
+    pub ended: Option<RequestEnded>,
     /// The generation issued on acceptance.
     pub generation: Option<String>,
     /// When this home sent or received it; absent on services from before
@@ -83,6 +88,32 @@ pub struct Invitation {
     /// `display_name` when set.
     #[serde(default)]
     pub local_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+/// Why an `expired` request ended, when the service kept a reason.
+pub struct RequestEnded {
+    /// What ended the request.
+    pub reason: RequestEndReason,
+    /// Permanent refusal detail; only present for `Refused`, currently only
+    /// `payload_too_large`.
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+/// Why an `expired` request ended.
+pub enum RequestEndReason {
+    /// The request's deadline passed without an answer.
+    Lapsed,
+    /// Another request between the profiles took its place.
+    Superseded,
+    /// The relay permanently refused the request.
+    Refused,
+    /// A reason this client does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Invitation {
