@@ -1,5 +1,5 @@
 use super::*;
-use crate::profiles::peers::{Decision, Direction, Policy};
+use crate::profiles::peers::{Decision, Direction, Policy, ReviewError};
 
 #[test]
 fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
@@ -56,7 +56,7 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
     review.direction = Direction::Incoming;
     assert!(matches!(
         c.review_peer_message(&review, Decision::Revise("change"), "other-key"),
-        Err(AddError::Connection(Error::Invalid))
+        Err(ReviewError::Other(AddError::Connection(Error::Invalid)))
     ));
     c.disconnect_peer("gen", "disconnect-key").unwrap();
     c.withdraw_peer_request("req", "withdraw-key").unwrap();
@@ -269,23 +269,4 @@ fn a_request_refused_for_want_of_pro_says_which_feature() {
         c.invite_peer("peer", None, "invite-key"),
         Err(AddError::NeedsPro(crate::pro::Feature::Connections))
     ));
-}
-
-#[test]
-fn watch_peers_maps_404_stream_to_unsupported() {
-    let (dir, listener, socket) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(dir.path(), &socket);
-    let server = serve(listener, vec![(200, identity), (404, json!({}))]);
-    let c = profile.connect().unwrap();
-    let mut cursor = None;
-    let err = c
-        .watch_peers_with_cancel(&mut cursor, &crate::StreamCancel::new(), &mut || {})
-        .unwrap_err();
-    let requests = server.join().unwrap();
-    assert!(
-        requests[1].starts_with("get /api/stream?kinds=peer.connections.changed,resync "),
-        "{}",
-        requests[1]
-    );
-    assert_eq!(err, Error::Unsupported);
 }

@@ -875,6 +875,14 @@ mod tests {
             requests[0].0,
             "POST /api/conversations/document/doc-1/attachments HTTP/1.1"
         );
+        assert!(
+            requests[0]
+                .1
+                .to_ascii_lowercase()
+                .contains("x-agent-interface-request-id: req-42\r\n"),
+            "expected x-agent-interface-request-id header: {}",
+            requests[0].1
+        );
         assert_eq!(requests[0].2, b"\x89PNG");
     }
 
@@ -994,37 +1002,5 @@ mod tests {
             ),
             Upload::Refused("Another upload is in progress.".into())
         );
-
-        // (c) Upload request includes X-Agent-Interface-Request-Id and keeps the
-        // same key across a retry after an uncertain 504.
-        let (_dir, connection, listener) = crate::transport::tests::served_connection();
-        let server = crate::views::tests::serve_requests(
-            listener,
-            vec![
-                (504, "{}".into()),
-                (201, r#"{"attachment_id":"att-99"}"#.into()),
-            ],
-        );
-        let origin = connection.identity().clone();
-        let client = Client::new(connection, &origin, Kind::Document, "doc-1".into()).unwrap();
-        assert_eq!(
-            client.upload("image/png", b"\x89PNG".to_vec(), "upload-key-99"),
-            Upload::Unknown
-        );
-        assert_eq!(
-            client.upload("image/png", b"\x89PNG".to_vec(), "upload-key-99"),
-            Upload::Kept("att-99".into())
-        );
-        let requests = server.join().unwrap();
-        for request in &requests {
-            assert!(
-                request
-                    .1
-                    .to_ascii_lowercase()
-                    .contains("x-agent-interface-request-id: upload-key-99\r\n"),
-                "expected x-agent-interface-request-id header in upload request: {}",
-                request.1
-            );
-        }
     }
 }

@@ -599,13 +599,9 @@ mod tests {
         use std::time::{Duration, Instant};
 
         allow_external_wakes(cx);
+        let stream_path = "/api/stream?kinds=peer.connections.changed,resync";
         let core = FakeCore::start("peer-inbox-404");
-        core.route(
-            "GET",
-            "/api/stream?kinds=peer.connections.changed,resync",
-            FakeReply::raw(404, ""),
-        );
-        core.route("GET", "/api/peer-connections", FakeReply::raw(404, ""));
+        core.route("GET", stream_path, FakeReply::raw(404, ""));
         let inbox = cx.new(|cx| Inbox::new(core.connection(), cx));
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -617,13 +613,24 @@ mod tests {
             std::thread::yield_now();
         }
         let error = inbox.read_with(cx, |inbox, _| inbox.error.clone());
+        let requests = core.requests();
         drop(inbox);
         cx.run_until_parked();
         drop(core);
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.method == "GET" && r.path == stream_path),
+            "expected GET {stream_path} request, saw: {requests:?}"
+        );
+        assert!(
+            !requests.iter().any(|r| r.path == "/api/peer-connections"),
+            "expected zero /api/peer-connections requests before hello, saw: {requests:?}"
+        );
         assert_eq!(
             error.as_deref(),
             Some(UNSUPPORTED),
-            "expected UNSUPPORTED on 404 stream/overview instead of Reconnecting loop"
+            "expected UNSUPPORTED on 404 stream instead of Reconnecting loop"
         );
     }
 }

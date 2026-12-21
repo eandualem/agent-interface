@@ -292,7 +292,7 @@ impl Change {
                     DecisionKind::Revise(note) => api::Decision::Revise(note),
                 };
                 connection
-                    .review_peer_message_checked(message, action, key)
+                    .review_peer_message(message, action, key)
                     .map(drop)
             }
             Self::Share(share, action) => {

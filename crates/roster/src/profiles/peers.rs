@@ -640,26 +640,9 @@ impl Connection {
         )
     }
 
-    /// Apply an explicit review action without changing or resending the original text.
+    /// Apply an explicit review action without changing or resending the original text,
+    /// distinguishing an exact `409` `detail.code == "request_conflict"` from ordinary refusals.
     pub fn review_peer_message(
-        &self,
-        message: &Message,
-        decision: Decision<'_>,
-        key: &str,
-    ) -> Result<Message, AddError> {
-        self.review_peer_message_checked(message, decision, key)
-            .map_err(|error| match error {
-                ReviewError::RequestConflict(msg) if msg.is_empty() => {
-                    AddError::Connection(Error::Refused(409))
-                }
-                ReviewError::RequestConflict(msg) => AddError::Refused(msg),
-                ReviewError::Other(other) => other,
-            })
-    }
-
-    /// Like [`Self::review_peer_message`], but distinguishes an exact
-    /// `409` `detail.code == "request_conflict"` from ordinary refusals.
-    pub fn review_peer_message_checked(
         &self,
         message: &Message,
         decision: Decision<'_>,

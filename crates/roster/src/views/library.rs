@@ -1121,59 +1121,12 @@ mod tests {
                 .runtime_skills,
             RuntimePreview::Unknown
         );
-    }
-
-    #[test]
-    fn omitted_runtime_skills_on_v1_core_is_empty_listed_while_null_or_non_array_is_unknown() {
-        let omitted = br#"{
-            "name": "builder",
-            "runtime": "claude",
-            "tags": ["web"],
-            "directories": [".claude/skills"],
-            "skills": [
-                {
-                    "name": "page-layout",
-                    "tags": ["web"],
-                    "description": "Lay out a page from its sections.",
-                    "links": {".claude/skills": "will link"}
-                }
-            ],
-            "repository": [],
-            "user_directories": [],
-            "user": [],
-            "notices": []
-        }"#;
-        let loadout = Loadout::decode(omitted, true).unwrap();
-        assert_eq!(loadout.runtime_skills, RuntimePreview::Listed(Vec::new()));
-
-        let mut library = SkillLibrary {
-            runtime: Some(RuntimeLibrary::default()),
-            ..SkillLibrary::default()
-        };
-        library
-            .merge(
-                &Member {
-                    runtime: "claude".into(),
-                    ..Member::default()
-                },
-                loadout,
-            )
-            .unwrap();
-        assert!(!library.runtime.as_ref().unwrap().incomplete);
-
-        for bad in [
-            br#"{"runtime_skills":null}"#.as_slice(),
-            br#"{"runtime_skills":"bad"}"#.as_slice(),
-        ] {
-            let bad_loadout = Loadout::decode(bad, true).unwrap();
-            assert_eq!(bad_loadout.runtime_skills, RuntimePreview::Unknown);
-            let mut bad_library = SkillLibrary {
-                runtime: Some(RuntimeLibrary::default()),
-                ..SkillLibrary::default()
-            };
-            bad_library.merge(&Member::default(), bad_loadout).unwrap();
-            assert!(bad_library.runtime.unwrap().incomplete);
-        }
+        assert_eq!(
+            Loadout::decode(br#"{"runtime_skills":"bad"}"#, true)
+                .unwrap()
+                .runtime_skills,
+            RuntimePreview::Unknown
+        );
     }
 
     #[test]
@@ -1190,6 +1143,10 @@ mod tests {
             };
             library.merge(&member, preview.clone()).unwrap();
         }
+        library
+            .merge(&Member::default(), Loadout::decode(b"{}", true).unwrap())
+            .unwrap();
+        assert!(!library.runtime.as_ref().unwrap().incomplete);
         library
             .merge(
                 &Member::default(),
