@@ -469,6 +469,10 @@ fn run(
                         io::ErrorKind::PermissionDenied,
                         "Watch-only terminal",
                     ))
+                } else if access == Access::Watch && repaint {
+                    // A scroll, dropped: the rest of the repaint would leave
+                    // the view in history.
+                    Ok(Vec::new())
                 } else if repaint {
                     if !refusing {
                         held = Some(Work::Input(input, reply));

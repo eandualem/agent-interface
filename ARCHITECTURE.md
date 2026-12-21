@@ -322,9 +322,11 @@ A remote terminal's modes are known only once a repaint ends, so the grid
 worker holds the one input the view is sending until then; the rest waits in
 the view's queue. If the stream ends first, or the repaint of a hidden view
 outlasts its timeout, that input and any after it in the same repaint are
-refused as not sent. Input whose write fails part way is said to have perhaps
-arrived in part. No input is carried over to a later connection, but the pane
-goes on saying either of these after it reconnects, until it is clicked.
+refused as not sent. A watched terminal holds nothing: a scroll during a repaint
+is dropped, and typed input is refused at once. Input whose write fails part way
+is said to have perhaps arrived in part. No input is carried over to a later
+connection, but the pane goes on saying either of these after it reconnects,
+until it is clicked.
 Each view admits at most 64 outstanding input operations (plus a reserved slot
 and 64 bytes for a mouse release) and 8 MiB of normal payload; one separately
 tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots
