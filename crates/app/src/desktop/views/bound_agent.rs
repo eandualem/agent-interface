@@ -893,15 +893,21 @@ impl Card {
                             if self.confirming_stop {
                                 header
                                     .child(
-                                        ui::segment("bound-agent-stop-confirm", "Stop agent", false)
-                                            .debug_selector(|| "bound-agent-stop-confirm".into())
-                                            .text_color(c.attention_text)
-                                            .on_click(cx.listener(|card, _, _, cx| {
+                                        ui::segment(
+                                            "bound-agent-stop-confirm",
+                                            "Stop agent",
+                                            false,
+                                        )
+                                        .debug_selector(|| "bound-agent-stop-confirm".into())
+                                        .text_color(c.attention_text)
+                                        .on_click(
+                                            cx.listener(|card, _, _, cx| {
                                                 card.run_lifecycle(
                                                     super::TeamAgentAction::Stop,
                                                     cx,
                                                 );
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         ui::segment("bound-agent-stop-keep", "Keep", false)
