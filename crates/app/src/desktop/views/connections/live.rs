@@ -1976,6 +1976,7 @@ mod tests {
                     display_name: None,
                     expires_at: "2026-11-23T00:00:00Z".into(),
                     state: "accepted".into(),
+                    ended: None,
                     generation: Some("gen_1".into()),
                     requested_at: None,
                     answered_at: None,
