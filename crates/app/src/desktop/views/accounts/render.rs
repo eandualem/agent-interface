@@ -434,15 +434,29 @@ fn tipped(element: Stateful<Div>, tip: impl Into<SharedString>) -> Stateful<Div>
 /// A menu of the view's own under the control that opens it, kept inside
 /// the window.
 fn dropdown(menu: impl IntoElement) -> impl IntoElement {
+    dropdown_from(gpui::Anchor::TopLeft, menu)
+}
+
+/// The menu of a control at a line's end: it opens leftward from the
+/// control's right edge, so it stays over the view rather than past it.
+fn dropdown_at_end(menu: impl IntoElement) -> impl IntoElement {
+    dropdown_from(gpui::Anchor::TopRight, menu)
+}
+
+fn dropdown_from(corner: gpui::Anchor, menu: impl IntoElement) -> impl IntoElement {
     let t = tokens();
     gpui::deferred(
         div()
             .absolute()
             .top(relative(1.))
             .mt(px(t.space.s4))
-            .left_0()
+            .map(|el| match corner {
+                gpui::Anchor::TopRight => el.right_0(),
+                _ => el.left_0(),
+            })
             .child(
                 gpui::anchored()
+                    .anchor(corner)
                     .snap_to_window_with_margin(px(t.space.s8))
                     .child(menu),
             ),
@@ -1014,7 +1028,9 @@ impl Pane {
                     "Make default, rename, sign in again, remove",
                 ))
                 .when(menu_open, |el| {
-                    el.child(dropdown(self.account_menu(account, pool, snapshot, cx)))
+                    el.child(dropdown_at_end(
+                        self.account_menu(account, pool, snapshot, cx),
+                    ))
                 })
         };
         let group = |at: usize, line: &words::Line| {
