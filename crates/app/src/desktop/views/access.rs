@@ -595,6 +595,8 @@ impl Pane {
                         if let Some(new) = &mut pane.browsing.new {
                             new.error = None;
                         }
+                        // A Watch being read would close Access over it.
+                        pane.browsing.watch_asked += 1;
                         cx.notify();
                     }
                 },
@@ -609,6 +611,7 @@ impl Pane {
                 NameEvent::Cancel => pane.close_add_site(window, cx),
                 NameEvent::Changed(_) => {
                     pane.browsing.site_draft += 1;
+                    pane.browsing.watch_asked += 1;
                     if let Some((_, error)) = &mut pane.browsing.adding_site {
                         *error = None;
                     }
@@ -1588,6 +1591,9 @@ impl Pane {
             return;
         }
         self.sending = Some(key);
+        // A Watch being read would close Access over the change, and its
+        // answer may be of what the change ends.
+        self.browsing.watch_asked += 1;
         self.notice = None;
         self.menu = None;
         self.revoking = None;
