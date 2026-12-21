@@ -511,6 +511,18 @@ impl Card {
         cx.notify();
     }
 
+    /// End the question whether to stop the agent.
+    pub(super) fn keep_running(&mut self) {
+        self.confirming_stop = false;
+    }
+
+    /// After a roster update, end the question if the agent is no longer
+    /// running.
+    pub(super) fn follow_stop(&mut self) {
+        self.confirming_stop &=
+            super::stop_stands(&self.agents, &self.name, Some(&self.registration));
+    }
+
     fn run_lifecycle(&mut self, action: super::TeamAgentAction, cx: &mut Context<Self>) {
         if self.action_in_flight || self.removal == Removal::Done {
             return;
@@ -911,9 +923,8 @@ impl Card {
                                     )
                                     .child(
                                         ui::segment("bound-agent-stop-keep", "Keep", false)
-                                            .debug_selector(|| "bound-agent-stop-keep".into())
                                             .on_click(cx.listener(|card, _, _, cx| {
-                                                card.confirming_stop = false;
+                                                card.keep_running();
                                                 cx.notify();
                                             })),
                                     )

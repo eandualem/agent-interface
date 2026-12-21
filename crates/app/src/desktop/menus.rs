@@ -279,7 +279,6 @@ impl Browser {
                 );
                 menu = menu.child(
                     ui::menu_item("agent-action-stop-keep", None, "Keep", None)
-                        .debug_selector(|| "agent-action-stop-keep".into())
                         .on_click(ask(false)),
                 );
             } else {

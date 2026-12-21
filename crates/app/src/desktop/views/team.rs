@@ -833,6 +833,22 @@ mod tests {
         harness.click("team--coord-stop");
         assert_eq!(harness.posts(since), 0, "Stop alone only asks");
 
+        // The quick view is closed by its key, then opened again.
+        harness.update(|pane, _, cx| {
+            let _ = pane.set_visible(false, true, cx);
+            let _ = pane.set_visible(true, false, cx);
+            pane.wake(cx);
+        });
+        harness.draw();
+        assert!(
+            harness
+                .visual
+                .debug_bounds("team--coord-stop-confirm")
+                .is_none(),
+            "a Team view shown again must not still ask"
+        );
+
+        harness.click("team--coord-stop");
         harness.click("team--coord-stop-confirm");
         let req = harness.drive_until_request(since, "POST", &stop_path);
         assert!(req.body.is_empty());

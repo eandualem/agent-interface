@@ -958,8 +958,13 @@ impl ViewPane {
         {
             conversation.update(cx, |conversation, cx| conversation.read_now(cx));
         }
+        // A question to stop an agent ends when its view is left.
+        if let Some(menu) = &mut self.team_menu {
+            menu.stopping = None;
+        }
         if let Some(card) = &self.bound_agent {
             card.update(cx, |card, cx| {
+                card.keep_running();
                 card.refresh(cx);
                 if card.shown {
                     cx.notify();
@@ -1257,7 +1262,10 @@ impl ViewPane {
         // An agent that is no longer running ends the question to stop it. A
         // changed roster already redraws every window.
         pane._search
-            .push(cx.observe_global::<agent_status::Sources>(|pane, _| {
+            .push(cx.observe_global::<agent_status::Sources>(|pane, cx| {
+                if let Some(card) = &pane.bound_agent {
+                    card.update(cx, |card, _| card.follow_stop());
+                }
                 if let Some(menu) = &mut pane.team_menu
                     && let Some((name, registration)) = &menu.stopping
                     && !stop_stands(&pane.agents, name, registration.as_deref())
