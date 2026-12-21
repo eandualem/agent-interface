@@ -983,8 +983,8 @@ by site for the agents' Browsers rows, but only of a browser whose listed
 that reads them again on `browser.request.changed` and `resync`, and on
 every `browser.changed`. The same source keeps this machine's signed-in
 browsers that agents hold (`GET /api/browsers?machine=`, each with its
-holder and since when), read on those events and again shortly after a
-failed read, for the agents panel, the new-pane chooser and the Browser
+holder and since when), read on those events on their own, whether or not
+the requests can be read, and again shortly after a failed read, for the agents panel, the new-pane chooser and the Browser
 views watching them. The pane applies each reply as Agent Interface Core returns
 it and reads again; it never changes anything ahead of Core's answer, leaves
 authority checks to Agent Interface Core rather than client-side role filters, renders

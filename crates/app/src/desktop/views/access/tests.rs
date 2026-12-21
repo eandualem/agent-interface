@@ -5804,7 +5804,16 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
         !watched.borrow().is_empty()
     });
-    assert_eq!(*watched.borrow(), [endpoint]);
+    assert_eq!(*watched.borrow(), std::slice::from_ref(&endpoint));
+    // Pressed again before it is read, only the latest press is answered.
+    press(&mut h);
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        watched.borrow().len() > 1
+    });
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 2);
+    watched.borrow_mut().pop();
 
     // Its Chrome is not up: nothing is watched, the hold says so, and
     // Watch stays to ask again.
@@ -5829,6 +5838,27 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     ] {
         assert!(h.visual.debug_bounds(shown).is_some(), "{shown}");
     }
+
+    // Its card read it with an endpoint since: the hold no longer says so,
+    // with another card open again too.
+    let mut up = held.clone();
+    up["devtools"] = json!(endpoint);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let open = pane.browsing.chosen.clone();
+            pane.browsing.choose(Some("instagram".into()));
+            pane.browsing
+                .read(Some(serde_json::from_value(up).unwrap()));
+            pane.browsing.choose(open);
+            cx.notify();
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-unwatched-instagram")
+            .is_none()
+    );
 
     // Held on another machine, it can be watched only there.
     h.core

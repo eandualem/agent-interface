@@ -782,6 +782,10 @@ impl Browser {
                                 Some(super::super::browser_view::BrowserRoute::Session)
                                     if page.is_none() =>
                                 {
+                                    // The latest click: a browser still
+                                    // asked for from here opens no more.
+                                    let asker = super::super::browser_view::asker(None);
+                                    *browser.clean_asks.entry(asker).or_default() += 1;
                                     browser.open_agent_browser(&agent_name, window, cx)
                                 }
                                 _ => {}

@@ -321,8 +321,6 @@ impl Pane {
                 let unwatched = match &holder.agent {
                     Some(_) if !here => Some(WATCHED_ELSEWHERE),
                     Some(_) if known => Some(NOTHING_TO_WATCH),
-                    // An earlier press found none; it has one by now.
-                    Some(_) if read => None,
                     Some(_) => self
                         .browsing
                         .unwatched

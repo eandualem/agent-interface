@@ -1412,6 +1412,26 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
     read_held(&mut vcx);
     watching(&mut vcx, true);
 
+    // A hold Access read that ends before the list is read again is ended
+    // by a list the same as the one before, with nothing drawn.
+    let watch = super::super::views::WatchBrowser {
+        since: Some("2028-01-01T00:00:00Z".to_owned()),
+        target: Some("P2".to_owned()),
+        ..watch
+    };
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.watch_browser(core.profile_id(), &watch, window, cx);
+            assert_eq!(seen(browser), Some(("P2".into(), false)));
+        })
+        .expect("watch a hold that ends at once");
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |browser, _| {
+            assert_eq!(seen(browser), Some(("P2".into(), true)));
+        })
+        .expect("read the watched browser");
+
     close_browser(window, &mut vcx);
     drop(core);
     drop(dir);

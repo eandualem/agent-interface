@@ -71,6 +71,8 @@ pub(super) struct Browsing {
     /// Why the hold Watch was pressed on, `(browser_id, since)`, could not
     /// be watched, until that hold is no longer shown.
     pub unwatched: Option<(String, String, &'static str)>,
+    /// Counts the presses of Watch: only the latest is answered.
+    pub watch_asked: u64,
     /// The hold Take it back was pressed on, `(browser_id, since)`, while
     /// that is sent: the next hold can be shown before the reply.
     pub pending_take_back: Option<(String, String)>,
@@ -272,6 +274,14 @@ impl Browsing {
             self.done.retain(|id, done| {
                 done.browser != detail.browser.id || Some(id.as_str()) == signing_in
             });
+            // Read since Watch found nothing of this hold to watch, it has
+            // an endpoint by now.
+            if detail.devtools.as_deref().is_some_and(watchable)
+                && let (Some((id, since, _)), Some(holder)) = (&self.unwatched, &detail.holder)
+                && (id, since) == (&detail.browser.id, &holder.since)
+            {
+                self.unwatched = None;
+            }
             let changed = self.detail.as_ref() != Some(&detail) || !self.detail_fresh;
             self.detail = Some(detail);
             self.detail_fresh = true;
@@ -1058,6 +1068,8 @@ impl Pane {
     pub(super) fn watch_browser(&mut self, id: &str, since: &str, cx: &mut Context<Self>) {
         let connection = self.connection.clone();
         let (id, since) = (id.to_owned(), since.to_owned());
+        self.browsing.watch_asked += 1;
+        let press = self.browsing.watch_asked;
         let asked = id.clone();
         let read = cx
             .background_executor()
@@ -1065,6 +1077,11 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |pane, cx| {
+                // Watch was pressed again, or the person left the browsers,
+                // while it was read.
+                if pane.browsing.watch_asked != press || pane.shown != Shown::Browsers {
+                    return;
+                }
                 let why = match read {
                     Ok(detail) => {
                         let ours = detail.browser.id == id

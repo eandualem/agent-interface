@@ -1768,7 +1768,7 @@ impl Listed {
 /// What counts the asks to show a browser in the empty pane `pane`, as its
 /// chooser asks, else where a browser is shown by itself: no agent or
 /// browser is named so.
-fn asker(pane: Option<&str>) -> String {
+pub(super) fn asker(pane: Option<&str>) -> String {
     format!("\0{}", pane.unwrap_or_default())
 }
 

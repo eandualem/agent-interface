@@ -34,16 +34,7 @@ const READ_AGAIN: Duration = Duration::from_secs(5);
 /// those being signed in, by request ID, whether every one of those
 /// sign-ins could be read, the names of other machines asking, and this
 /// machine's browsers that agents hold, none when they could not be read.
-type Read = Result<
-    (
-        Vec<Request>,
-        HashMap<String, SignIn>,
-        bool,
-        Machines,
-        Option<Vec<Held>>,
-    ),
-    Error,
->;
+type Read = Result<(Vec<Request>, HashMap<String, SignIn>, bool, Machines), Error>;
 
 /// A signed-in browser on this machine that an agent holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,14 +196,19 @@ impl SiteRequests {
         self._read_again = None;
         self.asked += 1;
         let (c, answered, asked) = (self.service.clone(), self.answered, self.asked);
-        let read = cx.background_executor().spawn(async move { read(&c) });
+        // The held browsers are read on their own: only their list says
+        // whether a hold ended.
+        let read = cx
+            .background_executor()
+            .spawn(async move { (read(&c), held(&c)) });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let (result, held) = read.await;
             let _ = this.update(cx, |requests, cx| {
                 requests.reading = false;
                 // Begun before an answer, it may show the request unanswered.
                 if requests.answered == answered {
-                    requests.read(result, asked, cx);
+                    requests.read_held(held, asked, cx);
+                    requests.read(result, cx);
                 } else {
                     requests.dirty = true;
                 }
@@ -224,25 +220,35 @@ impl SiteRequests {
         .detach();
     }
 
-    fn read(&mut self, result: Read, asked: u64, cx: &mut Context<Self>) {
+    /// Keep the held browsers read by the read begun as `asked`. Those that
+    /// could not be read stay as last known, and are read again shortly: no
+    /// event follows a hold that already changed. A list that is the same
+    /// is told of too: it may be the one a watch waits for.
+    fn read_held(&mut self, held: Option<Vec<Held>>, asked: u64, cx: &mut Context<Self>) {
+        let Some(held) = held else {
+            return self.read_again(cx);
+        };
+        self.held_as_of = asked;
+        self.held_read = true;
+        self.held = held;
+        cx.notify();
+    }
+
+    fn read(&mut self, result: Read, cx: &mut Context<Self>) {
         let current = matches!(
             result,
-            Ok((_, _, true, _, _)) | Err(Error::Unsupported | Error::Refused(403 | 404))
+            Ok((_, _, true, _)) | Err(Error::Unsupported | Error::Refused(403 | 404))
         );
         if self.current.replace(current) != Some(current) {
             cx.notify();
         }
-        let (open, mut sign_ins, whole, machines, held) = match result {
+        let (open, mut sign_ins, whole, machines) = match result {
             Ok(read) => read,
             // A service without requests, or one that doesn't show them to
             // this app, has none to answer here.
-            Err(Error::Unsupported | Error::Refused(403 | 404)) => (
-                Vec::new(),
-                HashMap::new(),
-                true,
-                HashMap::new(),
-                Some(Vec::new()),
-            ),
+            Err(Error::Unsupported | Error::Refused(403 | 404)) => {
+                (Vec::new(), HashMap::new(), true, HashMap::new())
+            }
             Err(_) => return self.read_again(cx),
         };
         if !whole {
@@ -258,19 +264,6 @@ impl SiteRequests {
             self.read_again(cx);
         }
         self.notes.retain(|id, _| open.iter().any(|r| &r.id == id));
-        // Browsers that could not be read stay as last known, and are read
-        // again shortly: no event follows a hold that already changed.
-        match held {
-            Some(held) => {
-                self.held_as_of = asked;
-                if !std::mem::replace(&mut self.held_read, true) || held != self.held {
-                    self.held = held;
-                    cx.notify();
-                }
-            }
-            None if whole => self.read_again(cx),
-            None => {}
-        }
         if self.open != open || self.sign_ins != sign_ins || self.machines != machines {
             self.open = open;
             self.sign_ins = sign_ins;
@@ -412,7 +405,7 @@ fn read(c: &Connection) -> Read {
     {
         machines = listed.into_iter().map(|m| (m.id, m.name)).collect();
     }
-    Ok((open, sign_ins, whole, machines, held(c)))
+    Ok((open, sign_ins, whole, machines))
 }
 
 /// This machine's signed-in browsers that agents hold, by name; none when
@@ -797,6 +790,22 @@ mod tests {
         core.wait_for_request(cursor, "DELETE", &decline);
         entity.read_with(cx, |requests, _| {
             assert!(!requests.notes.contains_key(PENDING));
+        });
+
+        // A service that shows this app no requests still says what is held:
+        // only the list of browsers does.
+        core.route(
+            "GET",
+            "/api/browser-requests?state=open",
+            FakeReply::raw(404, ""),
+        );
+        let asked = entity.read_with(cx, |requests, _| requests.asked);
+        entity.update(cx, |requests, cx| requests.refresh(cx));
+        wait(cx, &entity, |r| !r.reading && r.asked > asked);
+        entity.read_with(cx, |requests, _| {
+            assert!(requests.open.is_empty());
+            assert_eq!(requests.held.len(), 1);
+            assert!(requests.held_as_of > asked);
         });
         drop(entity);
         cx.run_until_parked();
