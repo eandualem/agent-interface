@@ -5824,6 +5824,23 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
         .unwrap();
     h.visual.run_until_parked();
     assert_eq!(watched.borrow().len(), 1);
+    // Nor one whose answer would close Access over a site's address begun
+    // since. The next press is answered, and alone.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.open_add_site("instagram", window, cx);
+            pane.close_add_site(window, cx);
+        })
+        .unwrap();
+    h.visual.run_until_parked();
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        watched.borrow().len() > 1
+    });
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 2);
+    watched.borrow_mut().pop();
 
     // Its Chrome is not up: nothing is watched, the hold says so, and
     // Watch stays to ask again.
@@ -5853,6 +5870,7 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     // begun before Watch found none does not take that back.
     let mut up = held.clone();
     up["devtools"] = json!(endpoint);
+    let answered = up.clone();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
             let up = serde_json::from_value(up).unwrap();
@@ -5892,6 +5910,34 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
             .debug_bounds("access-browser-unwatched-instagram")
             .is_some()
     );
+
+    // A Watch being read when the browser is taken back opens nothing: the
+    // hold it would show is the one being ended.
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&answered));
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::ok(json!({"revocation": "confirmed"})),
+    );
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.take_back("instagram", &since, cx);
+        })
+        .unwrap();
+    for (method, path) in [
+        ("GET", "/api/browsers/instagram"),
+        ("DELETE", "/api/browsers/instagram/hold"),
+    ] {
+        drive_until_request(&h.core, &mut h.visual, cursor, method, path, TEST_TIMEOUT);
+    }
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 1);
     h.finish();
 }
 

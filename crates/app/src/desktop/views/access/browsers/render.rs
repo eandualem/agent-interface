@@ -364,21 +364,9 @@ impl Pane {
                                 "Take it back",
                                 Button::Secondary,
                             ))
-                            .on_click(cx.listener(
-                                move |pane, _, _, cx| {
-                                    // As `send` does: one change at a time.
-                                    if pane.sending.is_some() {
-                                        return;
-                                    }
-                                    pane.browsing.pending_take_back =
-                                        Some((id.clone(), since.clone()));
-                                    pane.send(
-                                        "access-browser-take-back".into(),
-                                        Change::Browser(BrowserChange::TakeBack(id.clone())),
-                                        cx,
-                                    );
-                                },
-                            )),
+                            .on_click(
+                                cx.listener(move |pane, _, _, cx| pane.take_back(&id, &since, cx)),
+                            ),
                         ),
                     );
                 }

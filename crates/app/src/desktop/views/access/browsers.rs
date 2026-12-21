@@ -869,6 +869,8 @@ impl Pane {
     pub(super) fn open_add_site(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.browsing.adding_site = Some((id.to_owned(), None));
         self.browsing.site_draft += 1;
+        // A Watch still being read would close Access over the address.
+        self.browsing.watch_asked += 1;
         self.site_field.update(cx, |field, cx| field.clear(cx));
         let field = self.site_field.read(cx).focus.clone();
         self.enter_field(field, window, cx);
@@ -1074,6 +1076,23 @@ pub(super) const NOTHING_TO_WATCH: &str = "Nothing to watch yet";
 pub(super) const WATCH_NOT_READ: &str = "Could not be read to watch";
 
 impl Pane {
+    /// Take the browser `id` back from the hold begun at `since`. A Watch
+    /// of that hold still being read is no longer answered: it would open
+    /// what is being ended.
+    pub(super) fn take_back(&mut self, id: &str, since: &str, cx: &mut Context<Self>) {
+        // As `send` does: one change at a time.
+        if self.sending.is_some() {
+            return;
+        }
+        self.browsing.watch_asked += 1;
+        self.browsing.pending_take_back = Some((id.to_owned(), since.to_owned()));
+        self.send(
+            "access-browser-take-back".into(),
+            Change::Browser(BrowserChange::TakeBack(id.to_owned())),
+            cx,
+        );
+    }
+
     /// Watch the browser `id`, held since `since`. Its endpoint is read at
     /// the press, as it changes with every hold; when there is none, the
     /// hold says why beside Watch. Nothing is watched of another hold, or of
@@ -1090,8 +1109,9 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |pane, cx| {
-                // Watch was pressed again, or the person went elsewhere or
-                // began a new browser, while it was read.
+                // Watch was pressed again, or the person went elsewhere,
+                // began a new browser or a site's address, or took the
+                // browser back, while it was read.
                 if pane.browsing.watch_asked != press {
                     return;
                 }
