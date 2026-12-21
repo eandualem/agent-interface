@@ -314,6 +314,13 @@ fn merge_overview(
     if record.revision == shown.revision {
         let omitted_context = record.restart_context.is_none();
         needs_verify = preserve_safer_statuses(shown, &mut record, omitted_context);
+        // `GET /api/agents` omits detail-only fields (SSH grants, development
+        // access, extras, restart_context), so a same-revision overview must not
+        // clear an incomplete record until an authoritative detail/change apply.
+        if !shown.complete() {
+            record.mark_incomplete();
+            needs_verify = true;
+        }
         if record.consequences.is_empty() {
             record.consequences = std::mem::take(&mut shown.consequences);
             record.warning = record.warning.or_else(|| shown.warning.take());
@@ -2164,5 +2171,45 @@ mod tests {
         let locked = model.agent("worker").unwrap();
         assert!(!locked.access.writable());
         assert!(locked.access.restart_context.is_none());
+    }
+
+    #[test]
+    fn same_revision_overview_does_not_clear_incomplete_state() {
+        let mut model = Model::default();
+        let mut deployer = agent("deployer", Some(Role::Main), None, Mode::Sandboxed);
+        deployer.registration_id = Some("reg-deployer-1".into());
+        deployer.access.revision = 5;
+
+        model.read_overview_seq(
+            Overview {
+                agents: vec![deployer.clone()],
+                ..Overview::default()
+            },
+            1,
+        );
+        assert!(model.agent("deployer").unwrap().access.writable());
+
+        // An unconfirmed mutation or failed detail read marks the record incomplete.
+        assert!(model.apply_for_seq("deployer", None, 2));
+        assert!(!model.agent("deployer").unwrap().access.writable());
+
+        // A later overview poll at the same revision omits detail-only fields
+        // (SSH grants, development_access, extras, restart_context) and must not
+        // clear incomplete state.
+        model.read_overview_seq(
+            Overview {
+                agents: vec![deployer.clone()],
+                ..Overview::default()
+            },
+            3,
+        );
+        assert!(
+            !model.agent("deployer").unwrap().access.writable(),
+            "same-revision overview poll must not clear mark_incomplete()"
+        );
+
+        // Only an authoritative detail/mutation apply clears incomplete.
+        assert!(model.apply_access_seq(deployer.access, 4));
+        assert!(model.agent("deployer").unwrap().access.writable());
     }
 }
