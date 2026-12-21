@@ -1257,12 +1257,19 @@ when a new picture arrives. When the browser closes the view says
 ### A signed-in browser an agent holds
 
 While an agent on this computer holds one of your signed-in browsers (the
-machine's default or a named one), the agent lists a row for it, by the
-browser's name, and an empty pane's chooser lists it under that agent too.
-The row appears when the hold starts and goes when the agent lets the browser
-go or you take it back. Clicking it opens the same Browser view on the
-agent's page, and you can watch and use the page as above; the view doesn't
-resize it and has no **Open in Chrome**.
+machine's default or a named one), the agent lists one row for each of the
+browser's open pages, named by the page's title (or its site) and then the
+browser's name, and an empty pane's chooser lists the browser under that
+agent too. Until Agent Interface Core lists its pages, or while it has none,
+there is one row with the browser's name. The rows follow the pages as the
+agent opens and closes them; they appear when the hold starts and go when the
+agent lets the browser go or you take it back.
+
+Clicking a row opens the same Browser view on that page, and you can watch
+and use the page as above; the view doesn't resize it and has no **Open in
+Chrome**. A page you chose stays the page you watch, as with a clean browser.
+The browser's row in the chooser, and **Watch** below, show the page the
+agent is using, or the page you chose from a row while it is open.
 
 **Access**, **Browsers** offers the same view: a browser an agent is using on
 this computer has **Watch** on its card, whether or not the card is open. The

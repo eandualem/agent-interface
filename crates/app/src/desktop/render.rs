@@ -1660,7 +1660,7 @@ impl Browser {
             new_pane::NewPaneEvent::Browser(_) | new_pane::NewPaneEvent::HeldBrowser(_)
                 if !placed => {}
             new_pane::NewPaneEvent::HeldBrowser(id) => {
-                browser.open_held_browser(id, Some(&pane), window, cx)
+                browser.open_held_browser(id, Some(&pane), None, window, cx)
             }
             new_pane::NewPaneEvent::Browser(agent) => {
                 match browser.browser_route(agent) {

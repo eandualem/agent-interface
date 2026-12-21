@@ -1719,6 +1719,31 @@ fn clean_key(profile: &str, agent: &str) -> String {
     format!("agent-browser:{profile}/{agent}")
 }
 
+/// The key a Browser pane holds for the named browser `id` of `profile`:
+/// their IDs are only unique within a profile.
+fn named_key(profile: &str, id: &str) -> String {
+    format!("named-browser:{profile}/{id}")
+}
+
+/// A browser whose rows the agents panel lists, so its pages are read.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Listed {
+    /// This agent's clean browser.
+    Clean(String),
+    /// The signed-in browser with this ID, which an agent holds.
+    Held(String),
+}
+
+impl Listed {
+    /// The key a Browser pane holds for it in `profile`.
+    fn key(&self, profile: &str) -> String {
+        match self {
+            Self::Clean(agent) => clean_key(profile, agent),
+            Self::Held(id) => named_key(profile, id),
+        }
+    }
+}
+
 /// What a page's row says: its title, else its address's host, else its
 /// address.
 fn page_label(page: &BrowserPage) -> String {
@@ -1850,21 +1875,49 @@ impl super::Browser {
         }
     }
 
-    /// Note the clean browsers whose rows `tree` lists, as `records` routes
-    /// them, so their pages are read; one not read yet is read now.
-    pub(super) fn listed_clean_browsers(
+    /// The rows of the signed-in browser `held`: one for each page as last
+    /// read, named with the browser, else one for the browser.
+    pub(super) fn held_browser_rows(
+        &self,
+        held: &super::site_requests::Held,
+    ) -> Vec<(String, String, Option<String>)> {
+        let pages = self
+            .active_agents()
+            .and_then(|agents| agents.profile_id())
+            .and_then(|profile| self.browser_pages.get(&named_key(profile, &held.id)))
+            .and_then(Option::as_deref)
+            .unwrap_or_default();
+        if pages.is_empty() {
+            return vec![(held.name.clone(), held.id.clone(), None)];
+        }
+        pages
+            .iter()
+            .map(|page| {
+                let label = format!("{} · {}", page_label(page), held.name);
+                (label, held.id.clone(), Some(page.id.clone()))
+            })
+            .collect()
+    }
+
+    /// Note the browsers whose rows `tree` lists, an agent's clean browser
+    /// as `records` routes it or a signed-in one it holds, so their pages
+    /// are read; one not read yet is read now.
+    pub(super) fn listed_browsers(
         &mut self,
         tree: &[super::agent_groups::Row],
         records: &BrowserRecords,
         cx: &mut Context<Self>,
     ) {
-        let mut listed: Vec<String> = tree
+        let mut listed: Vec<Listed> = tree
             .iter()
             .filter_map(|row| match row {
+                super::agent_groups::Row::Browser {
+                    named: Some(id), ..
+                } => Some(Listed::Held(id.clone())),
                 super::agent_groups::Row::Browser { agent, .. }
                     if records.route(agent) == Some(BrowserRoute::Clean) =>
                 {
-                    Some(agent.clone())
+                    Some(Listed::Clean(agent.clone()))
                 }
                 _ => None,
             })
@@ -1874,12 +1927,7 @@ impl super::Browser {
         let keys: HashSet<String> = self
             .active_agents()
             .and_then(|agents| agents.profile_id())
-            .map(|profile| {
-                listed
-                    .iter()
-                    .map(|agent| clean_key(profile, agent))
-                    .collect()
-            })
+            .map(|profile| listed.iter().map(|listed| listed.key(profile)).collect())
             .unwrap_or_default();
         // Pages no row lists are not kept, nor is what a read of them under
         // way finds, so a browser opened anew is read anew.
@@ -1901,7 +1949,7 @@ impl super::Browser {
         }
     }
 
-    /// Read the pages of the clean browsers whose rows are listed, from the
+    /// Read the pages of the browsers whose rows are listed, from the
     /// active workspace's profile, each on its own and one read at a time
     /// for each. What cannot be read keeps what was read before, or is
     /// unknown, and is read again on the next turn. With `unread`, only
@@ -1933,8 +1981,8 @@ impl super::Browser {
             return;
         };
         let profile = connection.identity().profile_id.clone();
-        for agent in self.page_rows.clone() {
-            let key = clean_key(&profile, &agent);
+        for listed in self.page_rows.clone() {
+            let key = listed.key(&profile);
             if self.pages_reading.contains_key(&key)
                 || (unread && self.browser_pages.contains_key(&key))
             {
@@ -1947,7 +1995,14 @@ impl super::Browser {
             cx.spawn(async move |this, cx| {
                 let read = cx
                     .background_executor()
-                    .spawn(async move { connection.agent_browser(&agent) })
+                    .spawn(async move {
+                        match listed {
+                            Listed::Clean(agent) => connection
+                                .agent_browser(&agent)
+                                .map(|read| read.pages.filter(|_| read.open)),
+                            Listed::Held(id) => connection.browser(&id).map(|read| read.pages),
+                        }
+                    })
                     .await;
                 let _ = this.update(cx, |browser, cx| {
                     // No other read of it starts while this one is counted.
@@ -1957,9 +2012,9 @@ impl super::Browser {
                         return;
                     }
                     let pages = match read {
-                        Ok(read) => read.pages.filter(|_| read.open),
+                        Ok(pages) => pages,
                         Err(error) => {
-                            tracing::debug!(event = "clean_browser_pages_failed", ?error);
+                            tracing::debug!(event = "browser_pages_failed", ?error);
                             browser.browser_pages.entry(key).or_insert(None);
                             return;
                         }
@@ -2130,13 +2185,16 @@ impl super::Browser {
     /// Show the signed-in browser `id` that an agent of the active
     /// workspace's profile holds, through the DevTools endpoint the service
     /// gives the owner while its Chrome runs: in the empty pane `pane` when
-    /// its chooser asked, else as an agent's browser is shown. Nothing is
-    /// shown once the workspace or the library changed, or the agent let it
-    /// go, while the service was asked.
+    /// its chooser asked, else as an agent's browser is shown. It shows
+    /// `page` when a row chose one, and only that page; else the page the
+    /// service says its holder is on. Nothing is shown once the workspace or
+    /// the library changed, or the agent let it go, while the service was
+    /// asked.
     pub(super) fn open_held_browser(
         &mut self,
         id: &str,
         pane: Option<&str>,
+        page: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2160,7 +2218,11 @@ impl super::Browser {
         };
         let connection = connection.clone();
         let profile = connection.identity().profile_id.clone();
-        let (id, pane) = (id.to_owned(), pane.map(str::to_owned));
+        let (id, pane, page) = (
+            id.to_owned(),
+            pane.map(str::to_owned),
+            page.map(str::to_owned),
+        );
         let generation = self.library_generation;
         cx.spawn_in(window, async move |this, cx| {
             let asked = id.clone();
@@ -2192,18 +2254,22 @@ impl super::Browser {
                     tracing::warn!(event = "held_browser_without_endpoint");
                     return;
                 };
+                let key = named_key(&profile, &id);
+                // Shown without a page, as a chooser shows it, it keeps the
+                // page another pane chose while that page is still open.
+                let chosen = page
+                    .or_else(|| browser.kept_page(&key, &endpoint, detail.pages.as_deref(), cx));
                 let watched = Watched {
                     name: detail.browser.name,
                     endpoint,
                     session: detail
                         .holder
                         .and_then(|holder| holder.agent_browser_session),
-                    target: None,
-                    strict: false,
+                    strict: chosen.is_some(),
+                    target: chosen.or(detail.target),
                     clean: None,
                     ended: false,
                 };
-                let key = format!("named-browser:{profile}/{id}");
                 browser.watch(key, watched, pane.as_deref(), window, cx);
             });
         })
@@ -2228,7 +2294,7 @@ impl super::Browser {
             clean: None,
             ended: false,
         };
-        let key = format!("named-browser:{profile}/{}", watch.id);
+        let key = named_key(profile, &watch.id);
         self.watch(key, watched, None, window, cx);
     }
 
@@ -2456,23 +2522,8 @@ impl super::Browser {
                 }
                 // Shown without a page, as a chooser shows it, it keeps the
                 // page another pane chose while that page is still open.
-                let chosen = page.or_else(|| {
-                    let watched = browser.watched_browsers.get(&key)?;
-                    let target = watched.target.as_ref()?;
-                    let closed = browser.browser_views.values().any(|view| {
-                        let view = view.read(cx);
-                        view.agent == key && view.page_closed()
-                    });
-                    (watched.strict
-                        && !watched.ended
-                        && !closed
-                        && watched.endpoint == endpoint
-                        && read
-                            .pages
-                            .as_ref()
-                            .is_none_or(|pages| pages.iter().any(|listed| &listed.id == target)))
-                    .then(|| target.clone())
-                });
+                let chosen =
+                    page.or_else(|| browser.kept_page(&key, &endpoint, read.pages.as_deref(), cx));
                 let watched = Watched {
                     name: agent.clone(),
                     endpoint,
@@ -2490,6 +2541,30 @@ impl super::Browser {
             });
         })
         .detach();
+    }
+
+    /// The page a person chose of the browser watched as `key`, while it is
+    /// still that browser at `endpoint` and the page is open, among `pages`
+    /// when the service lists them.
+    fn kept_page(
+        &self,
+        key: &str,
+        endpoint: &str,
+        pages: Option<&[BrowserPage]>,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        let watched = self.watched_browsers.get(key)?;
+        let target = watched.target.as_ref()?;
+        let closed = self.browser_views.values().any(|view| {
+            let view = view.read(cx);
+            view.agent == key && view.page_closed()
+        });
+        (watched.strict
+            && !watched.ended
+            && !closed
+            && watched.endpoint == endpoint
+            && pages.is_none_or(|pages| pages.iter().any(|listed| &listed.id == target)))
+        .then(|| target.clone())
     }
 
     /// Stop watching the clean browser held as `key`: its views say it was

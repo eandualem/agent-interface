@@ -586,7 +586,7 @@ impl NewPane {
                     .held
                     .iter()
                     .filter(|held| held.agent == name && local(name))
-                    .map(|held| (held.name.clone(), held.id.clone()))
+                    .map(|held| (held.name.clone(), held.id.clone(), None))
                     .collect(),
             },
             |name| {

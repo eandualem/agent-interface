@@ -1149,7 +1149,17 @@ const HELD_BROWSER_FIXTURE: &str =
 fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext) {
     let core = FakeCore::start("held-browser");
     route_default_core(&core);
-    let held: Value = serde_json::from_str(HELD_BROWSER_FIXTURE).expect("parse held browser");
+    // The roster's worker, on this machine, is the one that holds it: the
+    // agents panel reads the pages of the browsers it lists.
+    let machine = core.connection().identity().installation_id.clone();
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents");
+    for item in agents["items"].as_array_mut().unwrap() {
+        item["machine"]["id"] = json!(machine);
+    }
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let mut held: Value = serde_json::from_str(HELD_BROWSER_FIXTURE).expect("parse held browser");
+    held["browser"]["holder"]["agent"] = json!("worker");
+    held["holder"]["agent"] = json!("worker");
     let id = held["browser"]["id"].as_str().unwrap().to_owned();
     core.route(
         "GET",
@@ -1181,13 +1191,13 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
         browser
             .held_browsers(cx)
             .iter()
-            .any(|held| held.id == id && held.agent == "writer")
+            .any(|held| held.id == id && held.agent == "worker")
     });
     let key = format!("named-browser:{}/{id}", core.profile_id());
     let mut open_at = |endpoint: &str| {
         window
             .update(&mut vcx, |browser, window, cx| {
-                browser.open_held_browser(&id, None, window, cx);
+                browser.open_held_browser(&id, None, None, window, cx);
             })
             .expect("open the held browser");
         wait_until(&mut vcx, window, |browser, _| {
@@ -1202,6 +1212,64 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
     let (second, reply) = hold("second");
     core.route("GET", &detail, reply);
     open_at(&second);
+
+    // The service lists its pages and the one its holder is on: the agent
+    // gets a row for each, named with the browser, and a row's page is the
+    // only one its view shows.
+    let mut paged = held.clone();
+    paged["devtools"] = json!(second);
+    paged["pages"] = json!([
+        { "id": "P1", "url": "https://example.com/", "title": "Example" },
+        { "id": "P2", "url": "https://mail.example.com/inbox", "title": "" },
+    ]);
+    paged["target"] = json!("P1");
+    core.route("GET", &detail, FakeReply::ok(&paged));
+    let rows = |browser: &Browser, cx: &gpui::App| {
+        let held = browser.held_browsers(cx).first().cloned()?;
+        Some(browser.held_browser_rows(&held))
+    };
+    // Its rows are listed once its agent is opened, and its pages are read
+    // while they are.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.expanded_agents.insert("worker".into());
+            cx.notify();
+        })
+        .expect("open the worker's rows");
+    wait_until(&mut vcx, window, |browser, cx| {
+        rows(browser, cx).is_some_and(|rows| rows.len() == 2)
+    });
+    window
+        .read_with(&vcx, |browser, cx| {
+            let name = held["browser"]["name"].as_str().unwrap();
+            assert_eq!(
+                rows(browser, cx).unwrap(),
+                [
+                    (format!("Example · {name}"), id.clone(), Some("P1".into())),
+                    (
+                        format!("mail.example.com · {name}"),
+                        id.clone(),
+                        Some("P2".into())
+                    ),
+                ]
+            );
+        })
+        .expect("read the held browser's rows");
+    let mut open_page = |page: Option<&str>, shown: (&str, bool)| {
+        window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_held_browser(&id, None, page, window, cx);
+            })
+            .expect("open the held browser");
+        wait_until(&mut vcx, window, |browser, _| {
+            browser.watched_browsers.get(&key).is_some_and(|watched| {
+                (watched.target.as_deref(), watched.strict) == (Some(shown.0), shown.1)
+            })
+        });
+    };
+    // Opened as a browser, it shows the page its holder is on.
+    open_page(None, ("P1", false));
+    open_page(Some("P2"), ("P2", true));
 
     close_browser(window, &mut vcx);
     drop(core);

@@ -223,7 +223,7 @@ impl Browser {
                         held: held
                             .iter()
                             .filter(|held| held.agent == name)
-                            .map(|held| (held.name.clone(), held.id.clone()))
+                            .flat_map(|held| self.held_browser_rows(held))
                             .collect(),
                     },
                     |name| {
@@ -233,7 +233,7 @@ impl Browser {
                     &self.expanded_agents,
                     &self.collapsed_swarms,
                 );
-                self.listed_clean_browsers(&tree, &records, cx);
+                self.listed_browsers(&tree, &records, cx);
                 if tree.is_empty() {
                     rows = rows.child(quiet("No active agents".into(), None));
                 } else {
@@ -752,7 +752,13 @@ impl Browser {
                                 return;
                             }
                             if let Some(id) = &named {
-                                return browser.open_held_browser(id, None, window, cx);
+                                return browser.open_held_browser(
+                                    id,
+                                    None,
+                                    page.as_deref(),
+                                    window,
+                                    cx,
+                                );
                             }
                             match browser.browser_route(&agent_name) {
                                 Some(super::super::browser_view::BrowserRoute::Clean) => browser

@@ -33,8 +33,10 @@ pub(super) struct Started {
     /// Its browser's rows: each page's label and id, or one row without a
     /// page while its pages are unknown; empty without a browser.
     pub browsers: Vec<(String, Option<String>)>,
-    /// The signed-in browsers it holds: each one's name and ID.
-    pub held: Vec<(String, String)>,
+    /// The rows of the signed-in browsers it holds: each one's label, the
+    /// browser's ID and its page's id, or one row without a page for a
+    /// browser whose pages are unknown.
+    pub held: Vec<(String, String, Option<String>)>,
 }
 
 impl Started {
@@ -394,13 +396,18 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
                 named: None,
             }),
     );
-    rows.extend(started.held.into_iter().map(|(label, id)| Row::Browser {
-        agent: agent.to_owned(),
-        swarm: swarm.map(str::to_owned),
-        label,
-        page: None,
-        named: Some(id),
-    }));
+    rows.extend(
+        started
+            .held
+            .into_iter()
+            .map(|(label, id, page)| Row::Browser {
+                agent: agent.to_owned(),
+                swarm: swarm.map(str::to_owned),
+                label,
+                page,
+                named: Some(id),
+            }),
+    );
 }
 
 /// Offline agents whose running swarms still have a listed member. Listing
@@ -639,7 +646,7 @@ mod tests {
                     ("Docs".into(), Some("PAGE1".into())),
                     ("example.com".into(), Some("PAGE2".into())),
                 ],
-                held: vec![("Work".into(), "work".into())],
+                held: vec![("Work".into(), "work".into(), None)],
             },
             _ => Started::default(),
         };
