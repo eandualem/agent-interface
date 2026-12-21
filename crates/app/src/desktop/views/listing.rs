@@ -1406,7 +1406,15 @@ mod tests {
             entry("k5", "Bob one", "bob", "b1", 150.0, false, false),
             entry("k6", "Bob two", "bob", "b1", 175.0, false, false),
             entry("k7", "Pinned other", "zoe", "z1", 500.0, true, false),
-            entry("k8", "Pinned same", "alice-pinned", "a1", 600.0, true, false),
+            entry(
+                "k8",
+                "Pinned same",
+                "alice-pinned",
+                "a1",
+                600.0,
+                true,
+                false,
+            ),
             entry("k9", "Archived", "yara", "y1", 700.0, false, true),
         ];
 
