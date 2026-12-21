@@ -352,8 +352,8 @@ fn run(
     // unless input is held: that must not arrive long after it was typed. A
     // healthy live or paused view may be silent indefinitely.
     let mut repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
-    // The input that waits for the repaint to end, as the repainted modes
-    // decide its bytes. The view sends the next one only once this one is
+    // The key or paste that waits for the repaint to end, as the repainted
+    // modes decide its bytes. The view sends the next one only once this one is
     // answered. Dropped unanswered, it was not sent.
     let mut held: Option<Work> = None;
     // Whether this repaint refused input: none after it is taken before the
@@ -470,10 +470,11 @@ fn run(
                         io::ErrorKind::PermissionDenied,
                         "Watch-only terminal",
                     ))
-                } else if access == Access::Watch && repaint {
-                    // A scroll, dropped: the rest of the repaint would leave
-                    // the view in history.
-                    Ok(Vec::new())
+                } else if repaint && !matches!(input, Input::Key(_)) {
+                    // A scroll or a click, dropped: the rest of the repaint
+                    // would leave the view in history, or the click on a
+                    // screen the person had not seen.
+                    Err(not_sent())
                 } else if repaint {
                     if !refusing {
                         held = Some(Work::Input(input, reply));

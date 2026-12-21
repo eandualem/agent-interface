@@ -321,11 +321,11 @@ pause/resume or write failure, so the grid worker performs zero blocking socket
 writes, keeps draining echoed output without deadlock, and never starts the
 repaint timeout before resume is actually sent.
 A remote terminal's modes are known only once a repaint ends, so the grid
-worker holds the one input the view is sending until then; the rest waits in
+worker holds the key or paste the view is sending until then; the rest waits in
 the view's queue. If the stream ends first, or the repaint of a hidden view
 outlasts its timeout, that input and any after it in the same repaint are
-refused as not sent. A watched terminal holds nothing: a scroll during a repaint
-is dropped, and typed input is refused at once. Input whose write fails part way
+refused as not sent. A scroll or a click during a repaint is dropped, and a
+watched terminal refuses typed input at once. Input whose write fails part way
 is said to have perhaps arrived in part. No input is carried over to a later
 connection, but the pane goes on saying either of these after it reconnects,
 until it is clicked.

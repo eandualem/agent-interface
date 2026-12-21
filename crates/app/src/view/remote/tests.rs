@@ -546,11 +546,7 @@ fn input_during_a_repaint_is_sent_once_and_in_order_when_it_ends() {
 
 #[test]
 fn input_held_when_the_stream_ends_is_refused_and_never_sent() {
-    for (input, typed) in [
-        (key("a"), true),
-        (Input::Paste("a".into()), true),
-        (Input::Scroll(Scroll::Lines(-1)), false),
-    ] {
+    for input in [key("a"), Input::Paste("a".into())] {
         let (end_tx, end) = mpsc::channel::<()>();
         let (_dir, profile, server) = fixture("type", move |mut stream| {
             end.recv_timeout(WAIT).unwrap();
@@ -574,11 +570,8 @@ fn input_held_when_the_stream_ends_is_refused_and_never_sent() {
             "answered during the repaint"
         );
         end_tx.send(()).unwrap();
-        // Only what was typed is said to be lost.
-        match answer.recv_timeout(WAIT).unwrap() {
-            Err(refused) => assert!(typed && refused.contains("not sent"), "{refused}"),
-            Ok(()) => assert!(!typed),
-        }
+        let refused = answer.recv_timeout(WAIT).unwrap().unwrap_err();
+        assert!(refused.contains("not sent"), "{refused}");
         server.join().unwrap();
     }
 }
