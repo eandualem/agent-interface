@@ -635,6 +635,42 @@ fn a_hidden_repaint_refuses_input_after_its_time_and_keeps_the_stream() {
 }
 
 #[test]
+fn a_scroll_during_a_repaint_costs_no_key_typed_after_it() {
+    let (seen_tx, seen) = mpsc::channel();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        for wanted in ["pause", "resume"] {
+            assert_eq!(command(&mut stream), json!({ "type": wanted }));
+            seen_tx.send(()).unwrap();
+        }
+        // Time for the key to be typed before the repaint ends.
+        thread::sleep(Duration::from_millis(500));
+        stream
+            .get_mut()
+            .write_all(b"{\"type\":\"repaint_end\"}\n")
+            .unwrap();
+        let data = STANDARD.encode(b"a");
+        assert_eq!(
+            command(&mut stream),
+            json!({"type": "input", "data_b64": data})
+        );
+    });
+    let (remote, _woken) = open(&profile);
+    let queue = crate::view::input_queue(Arc::clone(&remote), |_| {});
+    let scroll = Input::Scroll(Scroll::Lines(-1));
+    queue.try_send((PANE, scroll)).unwrap();
+    remote.set_visible(false);
+    seen.recv_timeout(WAIT).unwrap();
+    // Past the limit, and shown again.
+    thread::sleep(REPAINT_TIMEOUT);
+    remote.set_visible(true);
+    seen.recv_timeout(WAIT).unwrap();
+    remote
+        .send_reserved_input(PANE, key("a"), None)
+        .expect("the key was refused");
+    server.join().unwrap();
+}
+
+#[test]
 fn a_watched_terminal_refuses_input_at_once_during_a_repaint() {
     let (_dir, profile, server) = fixture("watch", |mut stream| {
         let mut sent = String::new();
