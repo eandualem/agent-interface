@@ -1776,6 +1776,125 @@ mod tests {
         assert!(!unresolved_mutation(false, &api::Error::Refused(422)));
     }
 
+    #[test]
+    fn view_order_paging_label_and_header_row_id_heading_semantics() {
+        let record: Record = serde_json::from_str(
+            r#"{
+                "sheet_id": "019a7e200b107c229d345e6f7a8b9c01",
+                "title": "Opportunity tracker",
+                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "author_name": "example-agent",
+                "created_at": "2026-11-11T09:00:00Z",
+                "current_revision_id": "019a7e214c007b118c214d50e6f7a812",
+                "agent_name": "example-agent",
+                "revision_id": "019a7e200b117a108b203c40d5e6f711",
+                "parent_revision_id": null,
+                "updated_at": "2026-11-11T09:00:00Z",
+                "editor_kind": "agent",
+                "editor_id": "019a7b201f007a528b136c4d2e9f0a17",
+                "editor_name": "example-agent",
+                "calculation_engine": "ironcalc",
+                "calculation_version": "0.9.1",
+                "content_sha256": "5f0c1e1b9b7d4a3c2e8f6a9d0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c",
+                "tabs": [
+                    {
+                        "tab_id": "dd01fcfa08e254d49cdd3d91819966ed",
+                        "name": "Opportunities",
+                        "row_count": 5,
+                        "column_count": 6,
+                        "view": {
+                            "header_row_id": "f07649606b1c53d489f4ff7f9f333993",
+                            "sort": [],
+                            "filters": []
+                        }
+                    },
+                    {
+                        "tab_id": "ae6e262b083c5562b8a279943bb70ec6",
+                        "name": "Summary",
+                        "row_count": 1,
+                        "column_count": 1,
+                        "view": {
+                            "header_row_id": null,
+                            "sort": [],
+                            "filters": []
+                        }
+                    }
+                ],
+                "origin": null
+            }"#,
+        )
+        .unwrap();
+        let grid: Grid = serde_json::from_str(
+            r#"{
+                "sheet_id": "019a7e200b107c229d345e6f7a8b9c01",
+                "revision_id": "019a7e200b117a108b203c40d5e6f711",
+                "tab_id": "dd01fcfa08e254d49cdd3d91819966ed",
+                "order": "view",
+                "total_rows": 3,
+                "total_columns": 6,
+                "rows": [
+                    {"row_id": "f07649606b1c53d489f4ff7f9f333993", "index": 1},
+                    {"row_id": "9cc15604e9a5535c8b07a143c088249b", "index": 4}
+                ],
+                "columns": [
+                    {"column_id": "c7137ba4645457f1bd56198dc4c4939a", "index": 3},
+                    {"column_id": "0780d6cd56a4540c82177357e1545eb7", "index": 6}
+                ],
+                "cells": [],
+                "next_row_offset": 2,
+                "origin": null
+            }"#,
+        )
+        .unwrap();
+        let open = Open {
+            query: RangeQuery {
+                sheet_id: record.sheet_id.clone(),
+                revision_id: record.revision_id.clone(),
+                tab_id: grid.tab_id.clone(),
+                row_offset: 0,
+                row_limit: 200,
+                column_offset: 0,
+                column_limit: 100,
+                order: Order::View,
+            },
+            record: record.clone(),
+            grid: grid.clone(),
+            pages: PageTrail::default(),
+        };
+        let label = grid::paging_label(&open);
+        assert!(
+            label.starts_with("rows 1–2 of 3"),
+            "view-order paging label should count view positions (rows 1–2 of 3), got: {label}"
+        );
+
+        // Summary tab has header_row_id: null -> row 1 must not be styled as heading.
+        let mut summary_grid = grid.clone();
+        summary_grid.tab_id = record.tabs[1].tab_id.clone();
+        let summary_open = Open {
+            query: RangeQuery {
+                tab_id: summary_grid.tab_id.clone(),
+                ..open.query.clone()
+            },
+            record: record.clone(),
+            grid: summary_grid.clone(),
+            pages: PageTrail::default(),
+        };
+        assert!(
+            !grid::is_heading_row(&summary_open, &summary_grid.rows[0]),
+            "row 1 must not be heading when tab.view.header_row_id is null"
+        );
+
+        // Non-row-1 header_row_id marks that row as heading, not row 1.
+        let mut non_row1_record = record;
+        non_row1_record.tabs[0].view.header_row_id = Some(grid.rows[1].row_id.clone());
+        let non_row1_open = Open {
+            record: non_row1_record,
+            ..open
+        };
+        assert!(!grid::is_heading_row(&non_row1_open, &grid.rows[0]));
+        assert!(grid::is_heading_row(&non_row1_open, &grid.rows[1]));
+    }
+
     mod view_tests {
         use super::*;
         use crate::desktop::views::{
