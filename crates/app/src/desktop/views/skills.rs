@@ -960,20 +960,31 @@ mod tests {
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn runtime_skills_keep_notices_for_empty_and_missing_lists(cx: &mut gpui::TestAppContext) {
-        for (modern, missing) in [(true, false), (true, true), (false, false)] {
+        // Omitted `runtime_skills` on a runtime_skills_v1 Core is an empty list;
+        // explicit `null` remains unknown.
+        for (modern, shape, expect_unknown) in [
+            (true, Some(json!([])), false),
+            (true, None, false),
+            (true, Some(serde_json::Value::Null), true),
+            (false, None, false),
+        ] {
             let mut harness = BoundViewHarness::open_skills(
                 View::of(ViewKind::Skills),
                 modern,
-                |core, preview| {
+                move |core, preview| {
                     core.route(
                         "GET",
                         "/api/agents",
                         FakeReply::ok(json!({"items":[{"name":"builder"}]})),
                     );
-                    if missing {
-                        preview.as_object_mut().unwrap().remove("runtime_skills");
-                    } else if modern {
-                        preview["runtime_skills"] = json!([]);
+                    match shape {
+                        None => {
+                            preview.as_object_mut().unwrap().remove("runtime_skills");
+                        }
+                        Some(value) if modern => {
+                            preview["runtime_skills"] = value;
+                        }
+                        Some(_) => {}
                     }
                 },
                 cx,
@@ -1001,7 +1012,7 @@ mod tests {
             );
             assert_eq!(
                 harness.visual.debug_bounds("runtime-unknown").is_some(),
-                missing
+                expect_unknown
             );
             assert!(harness.read(|pane, _| pane.open.is_none() && pane.targets().is_empty()));
             harness.finish();

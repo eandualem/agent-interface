@@ -37,35 +37,12 @@ pub(super) fn released(layout: &Layout, ids: Vec<String>) -> Vec<String> {
 /// says is not there has nothing to lose; one that cannot be read counts as
 /// running. Runs on an I/O worker.
 pub(super) fn running(socket: &Path, ids: &[String]) -> bool {
-    let Ok(tmux) = agent_interface_tmux::connection::tmux_binary() else {
-        return true;
-    };
     ids.iter().any(|id| {
-        let listed = Command::new(&tmux)
-            .arg("-S")
-            .arg(socket)
-            .args(["list-panes", "-s", "-t", &format!("=shell-{id}:"), "-F"])
-            .arg("#{pane_pid}")
-            .output();
-        match listed {
-            Ok(listed) if listed.status.success() => String::from_utf8_lossy(&listed.stdout)
-                .split_whitespace()
-                .any(|pid| !shell_in_foreground(pid)),
-            Ok(listed) => !absent(&String::from_utf8_lossy(&listed.stderr)),
+        match agent_interface_tmux::discovery::live_pane_pids(socket, &format!("shell-{id}")) {
+            Ok(pids) => pids.iter().any(|pid| !shell_in_foreground(pid)),
             Err(_) => true,
         }
     })
-}
-
-/// Whether tmux's `error` says the session or its server is not there.
-fn absent(error: &str) -> bool {
-    [
-        "can't find session",
-        "no server running",
-        "No such file or directory",
-    ]
-    .iter()
-    .any(|absent| error.contains(absent))
 }
 
 /// Whether the terminal of the process `pid` has that process's own group
@@ -102,5 +79,51 @@ mod tests {
             source_socket: None,
         })));
         assert!(released(&model, vec![closed]).is_empty());
+    }
+
+    #[test]
+    fn dead_remain_on_exit_shell_pane_is_not_counted_as_running() {
+        use std::time::{Duration, Instant};
+
+        let server = agent_interface_test_support::TmuxServer::start().unwrap();
+        server
+            .run(&["set-option", "-g", "remain-on-exit", "on"])
+            .unwrap();
+        server
+            .run(&[
+                "new-session",
+                "-d",
+                "-s",
+                "shell-0123456789ab",
+                "/bin/sh",
+                "-c",
+                "exit 0",
+            ])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let dead = server
+                .run(&[
+                    "display-message",
+                    "-p",
+                    "-t",
+                    "=shell-0123456789ab:",
+                    "#{pane_dead}",
+                ])
+                .unwrap();
+            if dead.trim() == "1" {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for remain-on-exit pane to die"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let socket = server.socket().unwrap();
+        assert!(
+            !running(socket.as_path(), &["0123456789ab".into()]),
+            "dead remain-on-exit shell pane must not be counted as running"
+        );
     }
 }

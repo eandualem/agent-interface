@@ -140,9 +140,12 @@ impl Loadout {
         let preview = document(body)?;
         let mut loadout: Self = serde_json::from_slice(body).map_err(|_| super::UNREADABLE)?;
         if runtime_skills {
-            let rows = preview
-                .get("runtime_skills")
-                .and_then(|raw| super::stream_lenient_objects::<RuntimeSkill>(raw.get()));
+            // Core omits `runtime_skills` when the list is empty; an explicit
+            // `null` or non-array value remains unreadable (`Unknown`).
+            let rows = match preview.get("runtime_skills") {
+                None => Some(Vec::new()),
+                Some(raw) => super::stream_lenient_objects::<RuntimeSkill>(raw.get()),
+            };
             if !super::bounded_groups(
                 rows.iter()
                     .flatten()
@@ -1110,6 +1113,18 @@ mod tests {
         assert_eq!(Loadout::decode(fixture, false).unwrap(), preview);
         assert_eq!(
             Loadout::decode(b"{}", true).unwrap().runtime_skills,
+            RuntimePreview::Listed(Vec::new())
+        );
+        assert_eq!(
+            Loadout::decode(br#"{"runtime_skills":null}"#, true)
+                .unwrap()
+                .runtime_skills,
+            RuntimePreview::Unknown
+        );
+        assert_eq!(
+            Loadout::decode(br#"{"runtime_skills":"bad"}"#, true)
+                .unwrap()
+                .runtime_skills,
             RuntimePreview::Unknown
         );
     }
@@ -1130,6 +1145,13 @@ mod tests {
         }
         library
             .merge(&Member::default(), Loadout::decode(b"{}", true).unwrap())
+            .unwrap();
+        assert!(!library.runtime.as_ref().unwrap().incomplete);
+        library
+            .merge(
+                &Member::default(),
+                Loadout::decode(br#"{"runtime_skills":null}"#, true).unwrap(),
+            )
             .unwrap();
         let runtime = library.runtime.unwrap();
         assert!(runtime.incomplete);

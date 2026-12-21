@@ -46,6 +46,45 @@ pub fn has_live_panes(socket: &Path) -> io::Result<bool> {
     .is_empty())
 }
 
+/// PIDs of live (non-dead) panes in exact `session` on `socket`. An absent
+/// server or missing session returns an empty list; other failures return an
+/// error so callers can treat an unreadable shell as busy. Starts no server.
+pub fn live_pane_pids(socket: &Path, session: &str) -> io::Result<Vec<String>> {
+    if names(session).as_slice() != [session] {
+        return Err(unavailable());
+    }
+    let mut command = command(socket).ok_or_else(unavailable)?;
+    command.args([
+        "list-panes",
+        "-s",
+        "-t",
+        &format!("={session}:"),
+        "-f",
+        "#{==:#{pane_dead},0}",
+        "-F",
+        "#{pane_pid}",
+    ]);
+    let output = capture(command, TIMEOUT).map_err(|_| unavailable())?;
+    let stdout = std::str::from_utf8(&output.stdout).map_err(|_| unavailable())?;
+    let stderr = std::str::from_utf8(&output.stderr).map_err(|_| unavailable())?;
+    if !output.status.success() {
+        return if !socket.try_exists().map_err(|_| unavailable())?
+            || [
+                "can't find session",
+                "no server running",
+                "No such file or directory",
+            ]
+            .iter()
+            .any(|absent| stderr.contains(absent))
+        {
+            Ok(Vec::new())
+        } else {
+            Err(unavailable())
+        };
+    }
+    Ok(stdout.split_whitespace().map(str::to_owned).collect())
+}
+
 fn list(socket: &Path, args: &[&str]) -> io::Result<String> {
     let mut command = command(socket).ok_or_else(unavailable)?;
     command.args(args);

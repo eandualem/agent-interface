@@ -1145,6 +1145,32 @@ fn restart_history_stops_at_older_ids_and_refuses_pages_without_progress() {
 }
 
 #[test]
+fn restart_history_accepts_older_core_array_response() {
+    let array = json!([
+        {"id": 9, "status": "completed"},
+        {"id": 7, "status": "completed"}
+    ]);
+    let (c, server) = served(vec![(200, array.clone()), (200, array)]);
+    assert_eq!(
+        c.agent_restart("coder", 7),
+        Ok(Some(Restarted {
+            status: RestartStatus::Completed,
+            result: RestartResult::default(),
+        }))
+    );
+    assert_eq!(c.agent_restart("coder", 99), Ok(None));
+    let requests = server.join().unwrap();
+    assert!(
+        requests[1]
+            .starts_with("GET /api/agents/coder/restarts?limit=10&cursor=start HTTP/1.1\r\n")
+    );
+    assert!(
+        requests[2]
+            .starts_with("GET /api/agents/coder/restarts?limit=10&cursor=start HTTP/1.1\r\n")
+    );
+}
+
+#[test]
 fn a_restart_onto_the_next_account_names_the_binding_and_is_followed_by_its_id() {
     let stale = json!({"detail": {
         "reason": "stale_selection",

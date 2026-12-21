@@ -121,13 +121,60 @@ struct RemoteTerminalConfig {
 }
 
 type RouteHandler = std::sync::Arc<dyn Fn(&RecordedRequest) -> FakeReply + Send + Sync + 'static>;
+type ReplyGate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
+/// Handle to a one-shot [`FakeCore`] reply that blocks on its own server thread
+/// until released, allowing other requests to proceed concurrently.
+pub(in crate::desktop) struct HeldReply {
+    arrived: std::sync::mpsc::Receiver<()>,
+    gate: ReplyGate,
+}
+
+impl HeldReply {
+    /// Wait until [`FakeCore`] has accepted the matching request.
+    pub fn wait_arrived(&self) {
+        self.arrived
+            .recv_timeout(FakeCore::WAIT_TIMEOUT)
+            .expect("timed out waiting for held FakeCore request to arrive");
+    }
+
+    /// Release the held response so the client receives it.
+    pub fn release(self) {
+        self.wake();
+    }
+
+    fn wake(&self) {
+        let (lock, condvar) = &*self.gate;
+        let mut released = lock.lock().expect("lock held reply gate");
+        if !*released {
+            *released = true;
+            condvar.notify_all();
+        }
+    }
+}
+
+impl Drop for HeldReply {
+    fn drop(&mut self) {
+        self.wake();
+    }
+}
+
+enum QueuedReply {
+    Immediate(FakeReply),
+    Held {
+        reply: FakeReply,
+        arrived: std::sync::mpsc::Sender<()>,
+        gate: ReplyGate,
+    },
+}
 
 #[derive(Default)]
 struct ServerState {
     routes: std::collections::HashMap<RouteKey, FakeReply>,
     route_fns: std::collections::HashMap<RouteKey, RouteHandler>,
     prefixes: Vec<(String, String, FakeReply)>,
-    queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<FakeReply>>,
+    queues: std::collections::HashMap<RouteKey, std::collections::VecDeque<QueuedReply>>,
+    held_gates: Vec<ReplyGate>,
     recorded: Vec<RecordedRequest>,
     peer_stream: bool,
     remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
@@ -452,7 +499,29 @@ impl FakeCore {
             .queues
             .entry(RouteKey::new(method, path))
             .or_default()
-            .push_back(reply);
+            .push_back(QueuedReply::Immediate(reply));
+    }
+
+    /// One-shot reply held on its own server thread until [`HeldReply::release`]
+    /// is called, so subsequent requests to [`FakeCore`] are not blocked.
+    pub fn enqueue_held(&self, method: &str, path: &str, reply: FakeReply) -> HeldReply {
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let mut state = self.shared.0.lock().expect("lock fake core state");
+        state.held_gates.push(std::sync::Arc::clone(&gate));
+        state
+            .queues
+            .entry(RouteKey::new(method, path))
+            .or_default()
+            .push_back(QueuedReply::Held {
+                reply,
+                arrived: arrived_tx,
+                gate: std::sync::Arc::clone(&gate),
+            });
+        HeldReply {
+            arrived: arrived_rx,
+            gate,
+        }
     }
 
     /// Snapshot of all non-boilerplate requests recorded so far.
@@ -532,6 +601,19 @@ impl Drop for FakeCore {
         ) {
             let _ = sock.shutdown(std::net::Shutdown::Both);
         }
+        for gate in std::mem::take(
+            &mut self
+                .shared
+                .0
+                .lock()
+                .expect("lock fake core state")
+                .held_gates,
+        ) {
+            let (lock, condvar) = &*gate;
+            let mut released = lock.lock().expect("lock held reply gate");
+            *released = true;
+            condvar.notify_all();
+        }
         let threads: Vec<_> =
             std::mem::take(&mut *self.sse_threads.lock().expect("lock fake core sse threads"));
         for handle in threads {
@@ -609,6 +691,11 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
 
     enum Action {
         Reply(FakeReply),
+        Held {
+            reply: FakeReply,
+            arrived: std::sync::mpsc::Sender<()>,
+            gate: ReplyGate,
+        },
         Dynamic(RouteHandler),
         HoldPeerStream(String),
         UpgradeRemoteTerminal {
@@ -651,7 +738,19 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         let (action, is_boilerplate) = if let Some(upgrade) = remote_upgrade {
             (upgrade, false)
         } else if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
-            (Action::Reply(queued), false)
+            let action = match queued {
+                QueuedReply::Immediate(reply) => Action::Reply(reply),
+                QueuedReply::Held {
+                    reply,
+                    arrived,
+                    gate,
+                } => Action::Held {
+                    reply,
+                    arrived,
+                    gate,
+                },
+            };
+            (action, false)
         } else if let Some(handler) = state.route_fns.get(&key).cloned() {
             (Action::Dynamic(handler), false)
         } else if let Some(exact) = state.routes.get(&key).cloned() {
@@ -707,6 +806,30 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         Action::Reply(reply) => {
             let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
             drop(stream);
+        }
+        Action::Held {
+            reply,
+            arrived,
+            gate,
+        } => {
+            if let Ok(handle) = std::thread::Builder::new()
+                .name("fake-held-reply".into())
+                .spawn(move || {
+                    let _ = arrived.send(());
+                    let (lock, condvar) = &*gate;
+                    let mut released = lock.lock().expect("lock held reply gate");
+                    while !*released {
+                        released = condvar.wait(released).expect("wait on held reply gate");
+                    }
+                    let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+                    drop(stream);
+                })
+            {
+                sse_threads
+                    .lock()
+                    .expect("lock fake core sse threads")
+                    .push(handle);
+            }
         }
         Action::UpgradeRemoteTerminal {
             agent,

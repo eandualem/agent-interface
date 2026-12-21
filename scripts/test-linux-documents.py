@@ -139,7 +139,16 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             subprocess.run(['xrdb', '-merge'], input=f'Xft.dpi: {DPI}\n', text=True, env=env, check=True)
             wm = subprocess.Popen(['xfwm4', '--compositor=on', '--sm-client-disable'],
                                   env=env, stdout=wm_log, stderr=subprocess.STDOUT)
-            wait_for(lambda: '_GTK_FRAME_EXTENTS' in command('xprop', '-root', '_NET_SUPPORTED'), 'window manager')
+
+            def wm_ready():
+                rc = wm.poll()
+                if rc is not None:
+                    wm_log.flush()
+                    log = (OUTPUT / 'wm.txt').read_text(errors='replace').strip()
+                    raise AssertionError(f'xfwm4 exited with code {rc}: {log}')
+                return '_GTK_FRAME_EXTENTS' in command('xprop', '-root', '_NET_SUPPORTED')
+
+            wait_for(wm_ready, 'window manager')
             app = subprocess.Popen([str(ROOT / 'target/debug/agent-interface-desktop'), '--data-dir', str(library)],
                                    env=env, stdout=app_log, stderr=subprocess.STDOUT)
             window = wait_for(lambda: command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid), check=False),

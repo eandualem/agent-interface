@@ -265,15 +265,17 @@ impl Change {
         }
     }
 
-    fn send(&self, connection: &Connection, key: &str) -> Result<(), AddError> {
+    fn send(&self, connection: &Connection, key: &str) -> Result<(), api::ReviewError> {
         match self {
-            Self::Invite(id, name) => connection.invite_peer(id, name.as_deref(), key).map(drop),
-            Self::Answer(id, accept, name) => connection
+            Self::Invite(id, name) => {
+                Ok(connection.invite_peer(id, name.as_deref(), key).map(drop)?)
+            }
+            Self::Answer(id, accept, name) => Ok(connection
                 .answer_peer(id, *accept, name.as_deref(), key)
-                .map(drop),
-            Self::Withdraw(id) => connection.withdraw_peer_request(id, key).map(drop),
-            Self::Remove(Selection::Request(id)) => connection.remove_peer_request(id, key),
-            Self::Remove(Selection::Peer(g)) => connection.remove_peer(&g.generation, key),
+                .map(drop)?),
+            Self::Withdraw(id) => Ok(connection.withdraw_peer_request(id, key).map(drop)?),
+            Self::Remove(Selection::Request(id)) => Ok(connection.remove_peer_request(id, key)?),
+            Self::Remove(Selection::Peer(g)) => Ok(connection.remove_peer(&g.generation, key)?),
             Self::Gates(generation, changes) => {
                 for (direction, policy, key) in changes {
                     connection.set_peer_gate(generation, *direction, *policy, key)?;
@@ -289,29 +291,36 @@ impl Change {
                     DecisionKind::Decline => api::Decision::Decline,
                     DecisionKind::Revise(note) => api::Decision::Revise(note),
                 };
-                Ok(connection
+                connection
                     .review_peer_message(message, action, key)
-                    .map(drop)?)
+                    .map(drop)
             }
             Self::Share(share, action) => {
                 let (generation, id) = (&share.connection.generation, &share.share_id);
                 match action {
                     ShareAction::Keep => connection
                         .review_peer_share(generation, id, api::Verdict::Keep, key)
-                        .map(drop),
+                        .map(drop)?,
                     ShareAction::Decline => connection
                         .review_peer_share(generation, id, api::Verdict::Decline, key)
-                        .map(drop),
-                    ShareAction::Delete => connection.delete_peer_share(generation, id, key),
+                        .map(drop)?,
+                    ShareAction::Delete => connection.delete_peer_share(generation, id, key)?,
                 }
+                Ok(())
             }
             Self::KeepAs(share, owner) => {
                 let (generation, id) = (&share.connection.generation, &share.share_id);
                 match connection.keep_peer_share_as(generation, id, owner.as_deref(), key) {
                     Ok(_) => Ok(()),
-                    Err(api::KeepError::Refused(reason)) => Err(AddError::Refused(reason)),
-                    Err(api::KeepError::Busy) => Err(AddError::Refused(KEEP_BUSY.into())),
-                    Err(api::KeepError::Connection(error)) => Err(AddError::Connection(error)),
+                    Err(api::KeepError::Refused(reason)) => {
+                        Err(api::ReviewError::Other(AddError::Refused(reason)))
+                    }
+                    Err(api::KeepError::Busy) => {
+                        Err(api::ReviewError::Other(AddError::Refused(KEEP_BUSY.into())))
+                    }
+                    Err(api::KeepError::Connection(error)) => {
+                        Err(api::ReviewError::Other(AddError::Connection(error)))
+                    }
                 }
             }
         }
@@ -1586,7 +1595,9 @@ impl Pane {
                     Some(restore_draft.clone()),
                     None,
                 );
-                return Err(AddError::Refused(drafts::not_saved(was_uncertain).into()));
+                return Err(api::ReviewError::Other(AddError::Refused(
+                    drafts::not_saved(was_uncertain).into(),
+                )));
             }
             let result = change.send(&service, &key);
             if let Some((profile_id, draft_key, _, restore_draft, edit_gen)) = &revise_ctx {
@@ -1598,9 +1609,14 @@ impl Pane {
                             .collect();
                         drafts::settle_accepted_on_worker(profile_id, draft_key, &key, &clear_gens);
                     }
-                    Err(AddError::Connection(
+                    Err(api::ReviewError::RequestConflict(_)) if was_uncertain => {
+                        drafts::settle_conflict_after_uncertain_on_worker(
+                            profile_id, draft_key, &key,
+                        );
+                    }
+                    Err(api::ReviewError::Other(AddError::Connection(
                         Error::Invalid | Error::Unavailable | Error::Refused(500..=599),
-                    )) => {
+                    ))) => {
                         drafts::settle_uncertain_on_worker(profile_id, draft_key, &key);
                     }
                     Err(_) if was_uncertain => {
@@ -1651,10 +1667,37 @@ impl Pane {
                         }
                         pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
+                    Err(api::ReviewError::RequestConflict(reason)) if is_revise && was_uncertain => {
+                        if let Some(pending) = &mut pane.live.retry {
+                            pending.was_uncertain = true;
+                            pending.replay_conflicted = true;
+                            pending.error = Some(if reason.is_empty() {
+                                format!(
+                                    "May have been sent ({description}: request ID conflict). Check history before retrying."
+                                )
+                            } else {
+                                format!("May have been sent ({description}: {reason})")
+                            });
+                        }
+                        pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
+                    }
+                    Err(api::ReviewError::RequestConflict(reason)) => {
+                        pane.live.retry = None;
+                        let reason = if reason.is_empty() {
+                            "Request ID conflict.".to_owned()
+                        } else {
+                            reason
+                        };
+                        pane.live.notice =
+                            Some(Notice::refused(format!("{description}: {reason}")));
+                        pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
+                    }
                     // The service said why it refused; nothing was changed.
                     // A request says so in its popover. A refused retry after
                     // prior uncertainty never clears the uncertain Revise record.
-                    Err(AddError::Refused(reason)) if is_revise && was_uncertain => {
+                    Err(api::ReviewError::Other(AddError::Refused(reason)))
+                        if is_revise && was_uncertain =>
+                    {
                         if let Some(pending) = &mut pane.live.retry {
                             pending.was_uncertain = true;
                             pending.error = Some(format!(
@@ -1663,7 +1706,7 @@ impl Pane {
                         }
                         pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
-                    Err(AddError::Refused(reason)) => {
+                    Err(api::ReviewError::Other(AddError::Refused(reason))) => {
                         pane.live.retry = None;
                         if let Some(id) = &invite {
                             pane.resumed(id, Err(None), cx);
@@ -1675,7 +1718,7 @@ impl Pane {
                         pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
                     // A request is held, and the popover offers Pro.
-                    Err(AddError::NeedsPro(feature)) => {
+                    Err(api::ReviewError::Other(AddError::NeedsPro(feature))) => {
                         pane.live.retry = None;
                         match &invite {
                             Some(id) => {
@@ -1693,7 +1736,7 @@ impl Pane {
                         }
                         pane.live.inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
-                    Err(AddError::Connection(error)) => {
+                    Err(api::ReviewError::Other(AddError::Connection(error))) => {
                         if let Some(id) = &invite {
                             pane.resumed(id, Err(None), cx);
                         }
@@ -3556,6 +3599,106 @@ mod tests {
                 Some(DraftData::ConnectionRevise { note: ref saved, .. }) if saved == note
             ));
             harness.finish();
+        }
+
+        #[gpui::test]
+        fn revise_retry_request_conflict_blocks_retry_and_marks_draft_conflicted(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let mut harness = open_connections("conn-revise-conflict", |_| {}, cx);
+            let profile_id = harness.core.profile_id().to_owned();
+            select_example_peer(&mut harness);
+            let pending_msg = harness.read(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .live
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .history
+                    .as_ref()
+                    .unwrap()
+                    .items[0]
+                    .clone()
+            });
+            let review_path = format!(
+                "/api/peer-connections/{}/messages/{}/review",
+                pending_msg.connection.generation, pending_msg.message_id
+            );
+            harness
+                .core
+                .enqueue("POST", &review_path, FakeReply::raw(504, ""));
+            harness.core.enqueue(
+                "POST",
+                &review_path,
+                FakeReply::json(
+                    409,
+                    json!({
+                        "detail": {
+                            "code": "request_conflict",
+                            "message": "Request ID was already used with a different payload."
+                        }
+                    }),
+                ),
+            );
+
+            let since = harness.core.requests().len();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| {
+                    p.show_form(Form::Revise(pending_msg.clone()), window, cx);
+                    p.input
+                        .update(cx, |f, cx| f.set_value("Clarify the version range.", cx));
+                    p.submit_live_form(window, cx);
+                });
+            });
+            harness.drive_until_request(since, "POST", &review_path);
+            harness.wait_until(|pane, cx| {
+                let p = pane.connections.as_ref().unwrap().read(cx);
+                !p.live.sending && p.live.retry.is_some()
+            });
+
+            // Retry the uncertain Revise and receive 409 request_conflict.
+            let since_retry = harness.core.requests().len();
+            harness.update(|pane, _, cx| {
+                let conn = pane.connections.clone().unwrap();
+                conn.update(cx, |p, cx| p.send_live(cx));
+            });
+            harness.drive_until_request(since_retry, "POST", &review_path);
+            harness
+                .wait_until(|pane, cx| !pane.connections.as_ref().unwrap().read(cx).live.sending);
+
+            let revise_key = DraftKey::ConnectionRevise {
+                generation: pending_msg.connection.generation.clone(),
+                message_id: pending_msg.message_id.clone(),
+            };
+            let (needs_history, lost) = harness.read(|pane, cx| {
+                let p = pane.connections.as_ref().unwrap().read(cx);
+                (
+                    p.lost_revise_needs_history(&pending_msg.message_id),
+                    p.lost_decision(&pending_msg.message_id),
+                )
+            });
+            let replay_conflicted = crate::desktop::drafts::get(&profile_id, &revise_key)
+                .and_then(|record| record.outgoing)
+                .is_some_and(|outgoing| outgoing.replay_conflicted);
+            harness.finish();
+
+            assert!(
+                needs_history,
+                "409 request_conflict on Revise retry must set lost_revise_needs_history() == true"
+            );
+            let (_, can_retry) = lost.expect("lost decision notice shown after request_conflict");
+            assert!(
+                !can_retry,
+                "409 request_conflict on Revise retry must disable can_retry"
+            );
+            assert!(
+                replay_conflicted,
+                "409 request_conflict on Revise retry must persist replay_conflicted == true"
+            );
         }
     }
 }

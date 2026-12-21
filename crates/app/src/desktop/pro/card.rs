@@ -139,7 +139,15 @@ pub(in crate::desktop) fn card(
             ));
         }
         Load::Absent => return Some(bare(absent(gate), actions)),
-        Load::Failed(_) => return Some(bare(unreachable(gate, mine), actions)),
+        Load::Failed {
+            reason,
+            unreachable: is_unreachable,
+        } => {
+            return Some(bare(
+                unreachable(reason, *is_unreachable, gate, mine),
+                actions,
+            ));
+        }
         Load::Ready(status) => status,
     };
     let body = match &session.step {
@@ -517,20 +525,19 @@ fn absent(_gate: &Gate) -> Div {
 }
 
 /// 11: the plan could not be read: a real failure, coral icon only.
-fn unreachable(gate: &Gate, mine: bool) -> Div {
+fn unreachable(reason: &str, is_unreachable: bool, gate: &Gate, mine: bool) -> Div {
     let c = colors();
     let kept = gate.kept.clone().filter(|_| mine);
+    let title = if is_unreachable {
+        "Can't reach Agent Interface Core"
+    } else {
+        "Couldn't read the Pro plan"
+    };
     frame(Tone::Neutral)
-        .child(head(
-            "link-2-off",
-            c.attention,
-            "Can't reach Agent Interface Core",
-        ))
+        .child(head("link-2-off", c.attention, title))
         .child(line(match kept {
-            Some(kept) => {
-                format!("The plan couldn't be read, so nothing was started or changed. {kept}")
-            }
-            None => "The plan couldn't be read, so nothing was started or changed.".to_owned(),
+            Some(kept) => format!("{reason} {kept}"),
+            None => reason.to_owned(),
         }))
         .child(
             row().child(

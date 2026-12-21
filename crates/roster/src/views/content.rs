@@ -240,6 +240,14 @@ pub fn agent_peek(
         })
         .flatten()
         .unwrap_or_default();
+    // An unreadable or slow /inspect leaves the plan readable, while a binding
+    // refusal still stops the read (matching reports.rs).
+    if matches!(
+        api.error.get(),
+        Some(crate::profiles::Error::Invalid | crate::profiles::Error::Unavailable)
+    ) {
+        api.error.set(None);
+    }
     let result = super::agent_plans::read_plan(&api, registration, None);
     let plan = finish(&api, result)?;
     Ok(AgentPeek {
@@ -336,5 +344,68 @@ mod tests {
 
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /api/responses/1 HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn agent_peek_keeps_plan_when_inspect_transport_fails() {
+        use agent_interface_test_support::unix_http;
+        use std::time::{Duration, Instant};
+
+        let reg = "019a7b201f007a528b136c4d2e9f0a17";
+        let plan_body = include_str!("fixtures/agent-plan.json").to_owned();
+        let (_dir, conn, listener) = crate::transport::tests::served_connection();
+        let server = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            // Request 1: inspect — close immediately to simulate transport failure.
+            let mut first = unix_http::accept_until(
+                &listener,
+                Instant::now() + Duration::from_secs(5),
+                "inspect",
+            )
+            .unwrap();
+            let headers = unix_http::read_headers(&mut first).unwrap();
+            paths.push(headers.lines().next().unwrap_or_default().to_owned());
+            drop(first);
+
+            // Request 2: agent-plans — serve valid plan JSON if requested.
+            if let Ok(mut second) = unix_http::accept_until(
+                &listener,
+                Instant::now() + Duration::from_millis(500),
+                "agent-plan",
+            ) {
+                let headers = unix_http::read_headers(&mut second).unwrap();
+                paths.push(headers.lines().next().unwrap_or_default().to_owned());
+                unix_http::write_response(&mut second, 200, &plan_body).unwrap();
+            }
+            paths
+        });
+
+        let peek = agent_peek(&conn, "builder", reg);
+        let paths = server.join().unwrap();
+        let peek = peek.unwrap_or_else(|err| {
+            panic!("agent_peek should still return plan when inspect fails: err={err:?}, requests={paths:?}")
+        });
+        assert!(
+            peek.plan.is_some(),
+            "expected agent_peek to return the agent's plan, requests={paths:?}"
+        );
+
+        // Binding refusal on /inspect still stops the peek and never reads /api/agent-plans.
+        let (_dir2, conn2, listener2) = crate::transport::tests::served_connection();
+        let mismatch = json!({"detail": {"code": "binding_mismatch"}}).to_string();
+        let server2 = crate::transport::tests::serve_on(
+            listener2,
+            None,
+            format!(
+                "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{mismatch}",
+                mismatch.len()
+            ),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            agent_peek(&conn2, "builder", reg),
+            Err(Error::Connection(ProfileError::BindingMismatch))
+        );
+        server2.join().unwrap();
     }
 }

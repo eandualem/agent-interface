@@ -1151,6 +1151,12 @@ impl Connection {
             items: Vec<Item>,
             next_cursor: Option<String>,
         }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Reply {
+            Page(Page),
+            Items(Vec<Item>),
+        }
         if !crate::valid_agent(agent) {
             return Err(Error::Invalid.into());
         }
@@ -1172,7 +1178,14 @@ impl Connection {
                 response => response?,
             };
             refusal(&response)?;
-            let page: Page = decode(&response.body)?;
+            let page = match decode::<Reply>(&response.body)? {
+                Reply::Page(page) => page,
+                // An older service can return an array even with a cursor; treat it as the last page.
+                Reply::Items(items) => Page {
+                    items,
+                    next_cursor: None,
+                },
+            };
             if page.items.is_empty() && page.next_cursor.is_some() {
                 return Err(Error::Invalid.into());
             }

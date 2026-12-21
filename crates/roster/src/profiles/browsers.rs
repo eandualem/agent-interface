@@ -614,7 +614,7 @@ impl Connection {
 
     /// Check the browser `id`'s sign-in now. Runs on an I/O worker.
     pub fn check_browser(&self, id: &str) -> Result<Detail, Failure> {
-        self.browser_change("POST", browser_path(id, "/check")?, None)
+        self.browser_change_within("POST", browser_path(id, "/check")?, None, SIGN_IN_FINISH)
     }
 
     /// Set what the browser `id`'s holder may do there, as a change to the
