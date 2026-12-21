@@ -837,10 +837,21 @@ fn actions(source: &Source, open: &super::Open, cx: &mut Context<ViewPane>) -> O
         )
         .children(removal(source, &open.removal, cx));
     let mut column = div().flex().flex_col().gap(px(tokens().space.s8));
-    if source.scope.as_ref() == "role:reviewer" {
-        column = column.child("Reviewers only. Changes apply to independent reviews requested after you save, and to reviewer sessions started after you save.");
+    if let Some(notice) = standalone_review_notice(source) {
+        column = column.child(notice);
     }
     Some(column.child(actions))
+}
+
+fn standalone_review_notice(source: &Source) -> Option<&'static str> {
+    if source.kind != SourceKind::Policy || source.name.as_ref() != "role-reviewer" {
+        return None;
+    }
+    Some(if source.scope.as_ref() == "role:reviewer" {
+        "Reviewers only. Changes apply to independent reviews requested after you save, and to reviewer sessions started after you save."
+    } else {
+        "Changes apply to independent reviews requested after you save, and to sessions matching this policy's scopes started after you save."
+    })
 }
 
 /// Deleting the open policy, or restoring its default.
@@ -1237,5 +1248,51 @@ mod tests {
             condvar.notify_all();
         }
         harness.finish();
+    }
+
+    #[test]
+    fn standalone_review_notice_follows_role_reviewer_policy_not_scope_string() {
+        let reviewer_default = Source {
+            name: "role-reviewer".into(),
+            path: "role-reviewer".into(),
+            scope: "role:reviewer".into(),
+            kind: SourceKind::Policy,
+            built_in: true,
+            has_default: true,
+            ..Source::default()
+        };
+        let reviewer_multi = Source {
+            scope: "role:reviewer, security".into(),
+            ..reviewer_default.clone()
+        };
+        let reviewer_empty = Source {
+            scope: "".into(),
+            ..reviewer_default.clone()
+        };
+        let custom_scoped_reviewer = Source {
+            name: "custom-review-notes".into(),
+            path: "custom-review-notes".into(),
+            scope: "role:reviewer".into(),
+            kind: SourceKind::Policy,
+            built_in: false,
+            has_default: false,
+            ..Source::default()
+        };
+        let default_notice = standalone_review_notice(&reviewer_default)
+            .expect("default role-reviewer must carry standalone-review notice");
+        assert!(default_notice.starts_with("Reviewers only."));
+        let multi_notice = standalone_review_notice(&reviewer_multi).expect(
+            "role-reviewer with scopes ['role:reviewer', 'security'] must carry standalone-review notice",
+        );
+        assert!(multi_notice.contains("independent reviews"));
+        assert!(!multi_notice.starts_with("Reviewers only."));
+        let empty_notice = standalone_review_notice(&reviewer_empty)
+            .expect("role-reviewer with empty scopes must still carry standalone-review notice");
+        assert!(empty_notice.contains("independent reviews"));
+        assert!(!empty_notice.starts_with("Reviewers only."));
+        assert!(
+            standalone_review_notice(&custom_scoped_reviewer).is_none(),
+            "custom policy scoped to role:reviewer must not carry standalone-review notice"
+        );
     }
 }
