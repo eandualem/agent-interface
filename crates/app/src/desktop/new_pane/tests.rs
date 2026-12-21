@@ -587,6 +587,49 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    fn a_browser_held_again_is_not_opened_from_the_row_chosen_before(cx: &mut TestAppContext) {
+        let (harness, mut vcx) = Harness::start("np-held", busy_lead_snapshot(vec![]), cx);
+        let held = |since: &str| crate::desktop::site_requests::Held {
+            id: "work".into(),
+            name: "Work".into(),
+            agent: "lead".into(),
+            since: since.into(),
+        };
+        harness
+            .window
+            .update(&mut vcx, |pane, _, cx| {
+                // Its agent runs here, opened to its rows.
+                pane.sessions = vec!["lead".into()];
+                pane.expanded.insert("lead".into());
+                pane.set_browsers(Vec::new(), vec![held("T1")], cx);
+                let browser_key = |pane: &NewPane| {
+                    pane.choices()
+                        .iter()
+                        .map(row_key)
+                        .find(|key| key.starts_with("browser:"))
+                };
+                pane.selected = browser_key(pane);
+                assert!(pane.selected.is_some());
+
+                // The same agent lets go and takes it again before Enter:
+                // the row chosen is gone, and Enter opens nothing.
+                pane.set_browsers(Vec::new(), vec![held("T2")], cx);
+                pane.activate(cx);
+                assert!(harness.events.borrow().is_empty());
+
+                pane.selected = browser_key(pane);
+                pane.activate(cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        assert!(matches!(
+            harness.events.borrow().as_slice(),
+            [NewPaneEvent::HeldBrowser(id, since)] if id == "work" && since == "T2"
+        ));
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
     fn typing_document_query_and_pressing_enter_emits_document_open_link(cx: &mut TestAppContext) {
         let (harness, mut vcx) = Harness::start("np-doc", Snapshot::default(), cx);
         vcx.simulate_input("queue");

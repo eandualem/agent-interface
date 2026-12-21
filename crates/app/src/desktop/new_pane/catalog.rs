@@ -946,8 +946,21 @@ pub(super) fn tree_key(row: &agent_groups::Row, machine: &str) -> String {
             "review:{}/{agent}/{index}",
             swarm.as_deref().unwrap_or_default()
         ),
-        agent_groups::Row::Browser { agent, swarm, .. } => {
-            format!("browser:{}/{agent}", swarm.as_deref().unwrap_or_default())
+        agent_groups::Row::Browser {
+            agent,
+            swarm,
+            page,
+            named,
+            ..
+        } => {
+            // A later hold of the same browser is another row: a selection
+            // made on one is not carried to the next.
+            let (id, since) = named.clone().unwrap_or_default();
+            format!(
+                "browser:{}/{agent}/{id}/{since}/{}",
+                swarm.as_deref().unwrap_or_default(),
+                page.as_deref().unwrap_or_default()
+            )
         }
     }
 }

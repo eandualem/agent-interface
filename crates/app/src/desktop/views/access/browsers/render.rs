@@ -302,28 +302,51 @@ impl Pane {
                             })
                             .child(format!("{since}{tabs}")),
                     );
-                // Core serves its DevTools endpoint while its Chrome
-                // runs, which can be reached only on its own machine.
+                // Core serves a hold's DevTools endpoint on its own machine's
+                // loopback while its Chrome runs, so it is watched there
+                // alone. An agent's hold says so, and why, when it cannot
+                // be; the person's own use offers Watch only once an
+                // endpoint was read.
+                let here = self.on_this_machine(Some(&browser.machine));
                 let endpoint = detail
-                    .and_then(|d| d.devtools.clone())
-                    .filter(|devtools| watchable(devtools))
-                    .filter(|_| self.on_this_machine(Some(&browser.machine)));
-                head = head.children(endpoint.map(|endpoint| {
-                    let watch = WatchBrowser {
-                        id: browser.id.clone(),
-                        name: browser.name.clone(),
-                        endpoint,
-                        session: detail
-                            .and_then(|d| d.holder.as_ref())
-                            .and_then(|holder| holder.agent_browser_session.clone()),
-                    };
-                    small(ui::button(
-                        "access-browser-watch",
-                        "Watch",
-                        Button::Secondary,
-                    ))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(watch.clone())))
+                    .and_then(|d| d.devtools.as_deref())
+                    .is_some_and(watchable);
+                // The detail shown says so by itself while it is of this
+                // hold as last read; Watch stays to ask again.
+                let read = self.browsing.detail_fresh
+                    && detail
+                        .and_then(|d| d.holder.as_ref())
+                        .is_some_and(|read| read.since == holder.since);
+                let known = read && !endpoint;
+                let asked = self
+                    .browsing
+                    .unwatched
+                    .as_ref()
+                    .filter(|(id, since, _)| *id == browser.id && *since == holder.since)
+                    .map(|(_, _, why)| *why);
+                let unwatched = holder
+                    .agent
+                    .as_ref()
+                    .and_then(|_| why_unwatched(here, known, asked));
+                head = head.children(unwatched.map(|why| {
+                    let selector = format!("access-browser-unwatched-{id}");
+                    div().debug_selector(move || selector).child(why)
                 }));
+                if here && (holder.agent.is_some() || endpoint) {
+                    let (id, since) = (id.clone(), holder.since.clone());
+                    let selector = format!("access-browser-watch-{id}");
+                    head = head.child(
+                        small(ui::button(
+                            SharedString::from(selector.clone()),
+                            "Watch",
+                            Button::Secondary,
+                        ))
+                        .debug_selector(move || selector)
+                        .on_click(
+                            cx.listener(move |pane, _, _, cx| pane.watch_browser(&id, &since, cx)),
+                        ),
+                    );
+                }
                 if holder.agent.is_some()
                     && self
                         .browsing
@@ -341,21 +364,9 @@ impl Pane {
                                 "Take it back",
                                 Button::Secondary,
                             ))
-                            .on_click(cx.listener(
-                                move |pane, _, _, cx| {
-                                    // As `send` does: one change at a time.
-                                    if pane.sending.is_some() {
-                                        return;
-                                    }
-                                    pane.browsing.pending_take_back =
-                                        Some((id.clone(), since.clone()));
-                                    pane.send(
-                                        "access-browser-take-back".into(),
-                                        Change::Browser(BrowserChange::TakeBack(id.clone())),
-                                        cx,
-                                    );
-                                },
-                            )),
+                            .on_click(
+                                cx.listener(move |pane, _, _, cx| pane.take_back(&id, &since, cx)),
+                            ),
                         ),
                     );
                 }
@@ -1828,4 +1839,19 @@ fn warning_note(note: String) -> Div {
     )
     .child(ui::icon("triangle-alert", t.size.icon - 1.0, c.accent_text).mt(px(t.space.s2)))
     .child(div().flex_1().min_w_0().child(note))
+}
+
+/// Why an agent's hold is not watched: on another machine, else what the
+/// last Watch asked of it found, else that the detail shown has no endpoint.
+/// What Watch found comes first: a read that failed is not hidden behind an
+/// older detail without an endpoint.
+pub(in crate::desktop::views::access) fn why_unwatched(
+    here: bool,
+    known: bool,
+    asked: Option<&'static str>,
+) -> Option<&'static str> {
+    if !here {
+        return Some(WATCHED_ELSEWHERE);
+    }
+    asked.or(known.then_some(NOTHING_TO_WATCH))
 }

@@ -5726,3 +5726,518 @@ fn ssh_revocation_keeps_choices_and_polling_until_another_grant_is_stopping() {
     assert!(model.apply_access(access));
     assert_eq!(card(&model), restart::CardKind::RevocationPending);
 }
+
+/// Watch is offered on an agent's hold on this machine without its card
+/// open, and reads the endpoint at the press. With none to read the hold
+/// says so and Watch stays; a hold on another machine says where instead.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
+    cx: &mut gpui::TestAppContext,
+) {
+    let core = FakeCore::start("browser-watch");
+    let machine = core.connection().identity().installation_id.clone();
+    let elsewhere: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    let mut here = elsewhere.clone();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
+    let endpoint = held["devtools"].as_str().unwrap().to_owned();
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    h.core.route(
+        "GET",
+        "/api/browsers/youtube",
+        FakeReply::raw(200, BROWSER_DETAIL_FIXTURE),
+    );
+    let watched = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, watch: &crate::desktop::views::WatchBrowser, _| {
+                    sink.borrow_mut().push(watch.endpoint.clone());
+                },
+            )
+            .detach();
+            pane.show(Shown::Browsers, window, cx);
+            // The held browser's card is closed: another is the open one.
+            pane.choose_browser(Some("youtube".into()), cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.browsing
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.browser.id == "youtube")
+    });
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-watch-instagram")
+            .is_some()
+    );
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-unwatched-instagram")
+            .is_none()
+    );
+
+    let press = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.watch_browser("instagram", &since, cx);
+            })
+            .unwrap();
+    };
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        !watched.borrow().is_empty()
+    });
+    assert_eq!(*watched.borrow(), std::slice::from_ref(&endpoint));
+    // Pressed again before it is read, only the latest press is answered.
+    press(&mut h);
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        watched.borrow().len() > 1
+    });
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 2);
+    watched.borrow_mut().pop();
+    // Nor is a press once the person went elsewhere and came back.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.show(Shown::Agents, window, cx);
+            pane.show(Shown::Browsers, window, cx);
+        })
+        .unwrap();
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 1);
+    // Nor one whose answer would close Access over a site's address begun
+    // since. The next press is answered, and alone.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.open_add_site("instagram", window, cx);
+            pane.close_add_site(window, cx);
+        })
+        .unwrap();
+    h.visual.run_until_parked();
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        watched.borrow().len() > 1
+    });
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 2);
+    watched.borrow_mut().pop();
+    // An edit to the address makes a Watch pressed before it stale too.
+    let asked = |h: &mut AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.browsing.watch_asked)
+            .unwrap()
+    };
+    let before = asked(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.site_field
+                .update(cx, |field, cx| field.set_value("example.com", cx));
+        })
+        .unwrap();
+    h.visual.run_until_parked();
+    assert!(asked(&mut h) > before);
+    // So does any press of the pointer or a key in Access: a choice in a
+    // draft is not lost to a Watch pressed before it.
+    let before = asked(&mut h);
+    h.visual.simulate_mouse_down(
+        gpui::point(gpui::px(300.), gpui::px(300.)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    assert!(asked(&mut h) > before);
+    let before = asked(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.key(&gpui::Keystroke::parse("down").unwrap(), window, cx);
+        })
+        .unwrap();
+    assert!(asked(&mut h) > before);
+
+    // Its Chrome is not up: nothing is watched, the hold says so, and
+    // Watch stays to ask again.
+    held["devtools"] = Value::Null;
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.browsing.unwatched.is_some()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let (_, _, why) = pane.browsing.unwatched.as_ref().unwrap();
+            assert_eq!(*why, browsers::NOTHING_TO_WATCH);
+        })
+        .unwrap();
+    assert_eq!(watched.borrow().len(), 1);
+    draw_window(&mut h.visual);
+    for shown in [
+        "access-browser-watch-instagram",
+        "access-browser-unwatched-instagram",
+    ] {
+        assert!(h.visual.debug_bounds(shown).is_some(), "{shown}");
+    }
+
+    // A read begun since finds an endpoint: the hold no longer says so. One
+    // begun before Watch found none does not take that back.
+    let mut up = held.clone();
+    up["devtools"] = json!(endpoint);
+    let answered = up.clone();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let up = serde_json::from_value(up).unwrap();
+            let said = pane.browsing.unwatched_at;
+            pane.browsing.endpoint_read(&up, said);
+            assert!(pane.browsing.unwatched.is_some());
+            pane.browsing.endpoint_read(&up, said + 1);
+            cx.notify();
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-unwatched-instagram")
+            .is_none()
+    );
+
+    // Held on another machine, it can be watched only there.
+    h.core
+        .route("GET", "/api/browsers", FakeReply::ok(&elsewhere));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.model
+            .as_ref()
+            .is_some_and(|model| model.browsers.items[0].machine != machine)
+    });
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-watch-instagram")
+            .is_none()
+    );
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-unwatched-instagram")
+            .is_some()
+    );
+
+    // A Watch being read when the browser is taken back opens nothing: the
+    // hold it would show is the one being ended.
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&answered));
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::ok(json!({"revocation": "confirmed"})),
+    );
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.take_back("instagram", &since, cx);
+        })
+        .unwrap();
+    for (method, path) in [
+        ("GET", "/api/browsers/instagram"),
+        ("DELETE", "/api/browsers/instagram/hold"),
+    ] {
+        drive_until_request(&h.core, &mut h.visual, cursor, method, path, TEST_TIMEOUT);
+    }
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 1);
+
+    // A list read meanwhile that still shows the hold, here as the owner's
+    // own, leaves the Watch to be answered.
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let holder = &mut pane.model.as_mut().unwrap().browsers.items[0].holder;
+            holder.as_mut().unwrap().agent = None;
+            // The take-back above is over: a hold being taken back is not
+            // watched.
+            pane.browsing.taking_back = None;
+            pane.watch_browser("instagram", &since, cx);
+            pane.keep_browser();
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        watched.borrow().len() > 1
+    });
+    watched.borrow_mut().pop();
+
+    // Nor does one whose hold was read as ended while it was read.
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.model.as_mut().unwrap().browsers.items[0].holder = None;
+            pane.keep_browser();
+        })
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "GET",
+        "/api/browsers/instagram",
+        TEST_TIMEOUT,
+    );
+    h.visual.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 1);
+    h.finish();
+}
+
+/// A list read begun before a pushed change of a hold shows the hold as it
+/// was. Finished after the push, it does not bring the hold back, so a Watch
+/// pressed before the hold ended opens nothing however late it is answered.
+#[gpui::test]
+fn a_list_read_before_a_pushed_hold_change_does_not_bring_the_hold_back_for_a_watch(
+    cx: &mut gpui::TestAppContext,
+) {
+    let core = FakeCore::start("browser-watch-stale-list");
+    let machine = core.connection().identity().installation_id.clone();
+    let mut here: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
+    let watched = Rc::new(Cell::new(0));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |_, _, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, _: &crate::desktop::views::WatchBrowser, _| sink.set(sink.get() + 1),
+            )
+            .detach();
+        })
+        .unwrap();
+    h.settle();
+
+    // A list read begins and Watch is pressed while the hold stands; the
+    // hold then ends, which the service pushes before either is answered.
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    let mut let_go = here.clone();
+    let_go["items"][0]["holder"] = Value::Null;
+    let pushed = agent_interface_roster::profiles::browsers::Change::Changed {
+        id: "instagram".into(),
+        machine: machine.clone(),
+        kind: serde_json::from_value(json!("holder")).unwrap(),
+        browser: Some(serde_json::from_value(let_go["items"][0].clone()).unwrap()),
+    };
+    let held_again = Rc::new(Cell::new(false));
+    let seen = held_again.clone();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.read(cx);
+            pane.watch_browser("instagram", &since, cx);
+            pane.pushed(pushed, cx);
+            let holder = |pane: &Pane| pane.model.as_ref()?.browsers.items[0].holder.clone();
+            assert_eq!(holder(pane), None);
+            // The list read from before the push never shows the hold again.
+            cx.observe_self(move |pane, _| seen.set(seen.get() || holder(pane).is_some()))
+                .detach();
+        })
+        .unwrap();
+    // What is read after the push shows the hold ended.
+    h.core.enqueue("GET", "/api/browsers", FakeReply::ok(&here));
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&let_go));
+    h.settle();
+    // Nor is the Watch answered into the hold it was pressed for.
+    assert_eq!((held_again.get(), watched.get()), (false, 0));
+    h.finish();
+}
+
+/// A Watch is of one hold. It opens nothing once that hold is being taken
+/// back, or was seen ended, whatever shows the hold again before the answer.
+#[gpui::test]
+fn a_watch_opens_nothing_of_a_hold_taken_back_or_seen_ended(cx: &mut gpui::TestAppContext) {
+    let core = FakeCore::start("browser-watch-ended-hold");
+    let machine = core.connection().identity().installation_id.clone();
+    let mut here: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    let watched = Rc::new(Cell::new(0));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |_, _, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, _: &crate::desktop::views::WatchBrowser, _| sink.set(sink.get() + 1),
+            )
+            .detach();
+        })
+        .unwrap();
+    h.settle();
+    // The list is not read again meanwhile: what was read last is kept.
+    h.core
+        .route("GET", "/api/browsers", FakeReply::raw(500, ""));
+
+    // The hold ends, as pushed, while Watch is read. A change sent before
+    // it is answered with the browser as it was, hold and all.
+    let mut let_go = here.clone();
+    let_go["items"][0]["holder"] = Value::Null;
+    let pushed = agent_interface_roster::profiles::browsers::Change::Changed {
+        id: "instagram".into(),
+        machine: machine.clone(),
+        kind: serde_json::from_value(json!("holder")).unwrap(),
+        browser: Some(serde_json::from_value(let_go["items"][0].clone()).unwrap()),
+    };
+    let older = serde_json::from_value(held.clone()).unwrap();
+    let holds = |pane: &Pane| {
+        pane.model
+            .as_ref()
+            .is_some_and(|model| model.browsers.items[0].holder.is_some())
+    };
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.pushed(pushed, cx);
+            pane.browsed("access-browser-site", older, None, cx);
+            assert!(holds(pane));
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(watched.get(), 0);
+
+    // Take it back is sent, then Watch pressed on the hold it ends: the
+    // list still shows that hold when both are answered.
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::ok(json!({"revocation": "confirmed"})),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.take_back("instagram", &since, cx);
+            pane.watch_browser("instagram", &since, cx);
+        })
+        .unwrap();
+    h.settle();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            assert!(holds(pane));
+            // Nor once the take-back was accepted.
+            pane.watch_browser("instagram", &since, cx);
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(watched.get(), 0);
+    h.finish();
+}
+
+/// A take-back that Core refused leaves the hold as it was, still listed:
+/// it can be watched again.
+#[gpui::test]
+fn a_hold_whose_take_back_was_refused_can_be_watched_again(cx: &mut gpui::TestAppContext) {
+    let core = FakeCore::start("browser-watch-refused-take-back");
+    let machine = core.connection().identity().installation_id.clone();
+    let mut here: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    let watched = Rc::new(Cell::new(0));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |_, _, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, _: &crate::desktop::views::WatchBrowser, _| sink.set(sink.get() + 1),
+            )
+            .detach();
+        })
+        .unwrap();
+    h.settle();
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::refused(409, "machine_unreachable", "Machine offline."),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.take_back("instagram", &since, cx)
+        })
+        .unwrap();
+    h.settle();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let holder = pane.model.as_ref().unwrap().browsers.items[0]
+                .holder
+                .as_ref();
+            assert_eq!(holder.map(|holder| &holder.since), Some(&since));
+            pane.watch_browser("instagram", &since, cx);
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(watched.get(), 1);
+    h.finish();
+}
+
+#[test]
+fn a_watch_that_could_not_be_read_says_so_over_an_older_detail_without_an_endpoint() {
+    use browsers::{NOTHING_TO_WATCH, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    assert_eq!(
+        why_unwatched(true, true, Some(WATCH_NOT_READ)),
+        Some(WATCH_NOT_READ)
+    );
+    assert_eq!(why_unwatched(true, true, None), Some(NOTHING_TO_WATCH));
+    assert_eq!(why_unwatched(true, false, None), None);
+    assert_eq!(
+        why_unwatched(false, true, Some(WATCH_NOT_READ)),
+        Some(WATCHED_ELSEWHERE)
+    );
+}

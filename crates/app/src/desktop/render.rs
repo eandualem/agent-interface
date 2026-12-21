@@ -1034,10 +1034,10 @@ impl Render for Browser {
             }
         }
         // Only an open chooser lists them.
-        let browsers = if self.new_panes.is_empty() {
-            Vec::new()
+        let (browsers, held) = if self.new_panes.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
-            self.chooser_browsers(cx)
+            (self.chooser_browsers(cx), self.held_browsers(cx).to_vec())
         };
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.
@@ -1071,7 +1071,7 @@ impl Render for Browser {
                         && expanded.is_none_or(|focused| focused == id),
                     cx,
                 );
-                chooser.set_browsers(browsers.clone(), cx);
+                chooser.set_browsers(browsers.clone(), held.clone(), cx);
                 chooser.set_connections(connections, cx);
             });
         }
@@ -1657,7 +1657,11 @@ impl Browser {
             }
             // Routed by the shown workspace's roster, so
             // only while the pane's workspace is shown.
-            new_pane::NewPaneEvent::Browser(_) if !placed => {}
+            new_pane::NewPaneEvent::Browser(_) | new_pane::NewPaneEvent::HeldBrowser(..)
+                if !placed => {}
+            new_pane::NewPaneEvent::HeldBrowser(id, since) => {
+                browser.open_held_browser(id, since, Some(&pane), None, window, cx)
+            }
             new_pane::NewPaneEvent::Browser(agent) => {
                 match browser.browser_route(agent) {
                     Some(browser_view::BrowserRoute::Clean) => {

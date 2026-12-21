@@ -718,10 +718,10 @@ struct Browser {
     /// The agent-browser sessions running on this machine, read every two seconds.
     agent_browsers: Vec<crate::agent_browser::Session>,
     _agent_browsers: Option<Task<()>>,
-    /// The agents whose clean browser's rows the agents panel lists, whose
-    /// pages are read every two seconds while it does.
-    page_rows: Vec<String>,
-    /// The pages of those clean browsers as last read, by the key a pane
+    /// The browsers whose rows the agents panel lists, whose pages are read
+    /// every two seconds while it does.
+    page_rows: Vec<browser_view::Listed>,
+    /// The pages of those browsers as last read, by the key a pane
     /// holds for each: none while the service does not list them.
     browser_pages:
         HashMap<String, Option<Vec<agent_interface_roster::profiles::agent_browser::BrowserPage>>>,

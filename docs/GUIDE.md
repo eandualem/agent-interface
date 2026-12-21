@@ -1256,6 +1256,32 @@ the picture may be out of date. The app keeps trying and clears the warning
 when a new picture arrives. When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
 
+### A signed-in browser an agent holds
+
+While an agent on this computer holds one of your signed-in browsers (the
+machine's default or a named one), the agent lists one row for each of the
+browser's open pages, named by the page's title (or its site) and then the
+browser's name, and an empty pane's chooser lists the browser under that
+agent too. Until Agent Interface Core lists its pages, or while it has none,
+there is one row with the browser's name. The rows follow the pages as the
+agent opens and closes them; they appear when the hold starts and go when the
+agent lets the browser go or you take it back, and a view still open then
+says **The agent no longer holds this browser.**
+
+Clicking a row opens the same Browser view on that page, and you can watch
+and use the page as above; the view doesn't resize it and has no **Open in
+Chrome**. A page you chose stays the page you watch, as with a clean browser.
+The browser's row in the chooser, and **Watch** below, show the page the
+agent is using, or the page you chose from a row while it is open.
+
+**Access**, **Browsers** offers the same view: a browser an agent is using on
+this computer has **Watch** on its card, whether or not the card is open. The
+app asks Agent Interface Core where to watch at the moment you press it. If
+the browser has nothing to show yet, the card says **Nothing to watch yet**
+beside **Watch**; press it again a little later. A browser an agent holds on
+another machine says **Watch it on its own machine** instead: it can be
+watched only in the app running there.
+
 ## Connections
 
 **Connections** shows a profile's links with other Agent Interface Core profiles. Open
@@ -1540,8 +1566,9 @@ its signed-in sessions. Make one under **Browsers** with **New browser**.
 
 **Browsers** is one column of cards, one per browser, each naming its sites
 and who is using it now (**Take it back** ends an agent's hold and closes its
-tabs at once; on the open card, **Watch** shows while it runs on this machine
-with a supported DevTools endpoint) or how many agents may use it, with **Open it yourself**.
+tabs at once; **Watch** opens it in a Browser view, as described under
+[A signed-in browser an agent holds](#a-signed-in-browser-an-agent-holds)) or
+how many agents may use it, with **Open it yourself**.
 Only one agent drives a browser at a time. Click a card to open it in place,
 closing the one open before; click it again to close it. An open card shows
 **SIGNED IN TO** (its sites, when its session was checked, and **Sign in to

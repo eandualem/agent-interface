@@ -1138,3 +1138,391 @@ fn a_pane_keeps_its_account_while_its_host_is_listed_offline(cx: &mut TestAppCon
     });
     agent.close();
 }
+
+const HELD_BROWSER_FIXTURE: &str =
+    include_str!("../../../../roster/src/profiles/browsers/fixtures/browser-default-held.json");
+
+/// Watch pressed in Access opens the held browser when its endpoint is
+/// read. Once the person has gone on to the panes beside Access, by a
+/// workspace command or a press there, the answer opens nothing: Access
+/// stays open and what they began beside it is kept.
+#[gpui::test]
+fn a_watch_answered_after_access_gave_the_keys_away_opens_nothing(cx: &mut TestAppContext) {
+    let core = FakeCore::start("held-browser-watch-beside");
+    route_default_core(&core);
+    let machine = core.connection().identity().installation_id.clone();
+    let mut held: Value = serde_json::from_str(HELD_BROWSER_FIXTURE).expect("parse held browser");
+    held["browser"]["machine"] = json!(machine);
+    held["devtools"] = json!("ws://127.0.0.1:9/devtools/browser/held");
+    let id = held["browser"]["id"].as_str().unwrap().to_owned();
+    let listed = FakeReply::ok(json!({ "items": [held["browser"]] }));
+    core.route("GET", "/api/browsers", listed.clone());
+    core.route_prefix("GET", "/api/browsers?machine=", listed);
+    core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    core.route("GET", &format!("/api/browsers/{id}"), FakeReply::ok(&held));
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let key = format!("named-browser:{}/{id}", core.profile_id());
+    // Access is opened and Watch pressed, its endpoint not read yet.
+    let press = |vcx: &mut VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.open_quick(Quick::Access, window, cx);
+            })
+            .expect("open Access");
+        let access = find_access_view(window, vcx);
+        let deadline = std::time::Instant::now() + super::SCENARIO_TIMEOUT;
+        while !access.update(vcx, |pane, cx| pane.access_watch_for_test(&id, cx)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Access lists the hold"
+            );
+            vcx.run_until_parked();
+        }
+    };
+    let state = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        window
+            .read_with(vcx, |browser, _| {
+                (
+                    browser.quick.open(),
+                    browser.watched_browsers.contains_key(&key),
+                )
+            })
+            .expect("read the window")
+    };
+
+    // A workspace command meanwhile: the new tab's draft stays, under Access.
+    press(&mut vcx);
+    let new_tab = crate::desktop::shortcuts::current()
+        .chord(crate::desktop::shortcuts::Command::NewTab)
+        .expect("default NewTab binding")
+        .to_text();
+    vcx.simulate_keystrokes(&new_tab);
+    assert_eq!(state(&mut vcx), (Some(Quick::Access), false));
+    window
+        .read_with(&vcx, |browser, _| assert!(browser.draft.is_some()))
+        .expect("read the draft");
+
+    // A press beside Access meanwhile.
+    press(&mut vcx);
+    vcx.refresh().expect("draw");
+    let panel = window
+        .read_with(&vcx, |browser, _| browser.quick_panel_bounds())
+        .expect("read the window")
+        .expect("the panel is drawn");
+    vcx.simulate_click(
+        gpui::point(panel.left() - gpui::px(4.0), panel.center().y),
+        gpui::Modifiers::none(),
+    );
+    assert_eq!(state(&mut vcx), (Some(Quick::Access), false));
+
+    // Left to be answered, it closes Access and opens the browser.
+    press(&mut vcx);
+    assert_eq!(state(&mut vcx), (None, true));
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// A signed-in browser an agent holds is listed for the workspace's profile
+/// and opens at the endpoint the service gives when asked, read again for
+/// every open: the endpoint changes with each hold.
+#[gpui::test]
+fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext) {
+    let core = FakeCore::start("held-browser");
+    route_default_core(&core);
+    // The roster's worker, on this machine, is the one that holds it: the
+    // agents panel reads the pages of the browsers it lists.
+    let machine = core.connection().identity().installation_id.clone();
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents");
+    for item in agents["items"].as_array_mut().unwrap() {
+        item["machine"]["id"] = json!(machine);
+    }
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let mut held: Value = serde_json::from_str(HELD_BROWSER_FIXTURE).expect("parse held browser");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["agent"] = json!("worker");
+    held["holder"]["agent"] = json!("worker");
+    let id = held["browser"]["id"].as_str().unwrap().to_owned();
+    core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    // It holds another, listed after it, which the service does not read.
+    let mut other = held["browser"].clone();
+    other["id"] = json!("studio");
+    other["name"] = json!("Studio");
+    core.route_prefix(
+        "GET",
+        "/api/browsers?machine=",
+        FakeReply::ok(json!({ "items": [held["browser"], other] })),
+    );
+    // Nothing listens there: the view made for it finds its browser gone.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free loopback port")
+        .port();
+    let detail = format!("/api/browsers/{id}");
+    let hold = |token: &str| {
+        let endpoint = format!("ws://127.0.0.1:{port}/devtools/browser/{token}");
+        let mut detail = held.clone();
+        detail["devtools"] = json!(endpoint);
+        (endpoint, FakeReply::ok(&detail))
+    };
+    let (first, reply) = hold("first");
+    core.route("GET", &detail, reply);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .held_browsers(cx)
+            .iter()
+            .any(|held| held.id == id && held.agent == "worker")
+    });
+    let key = format!("named-browser:{}/{id}", core.profile_id());
+    let since = held["holder"]["since"].as_str().unwrap();
+    let mut open_at = |endpoint: &str| {
+        window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_held_browser(&id, since, None, None, window, cx);
+            })
+            .expect("open the held browser");
+        wait_until(&mut vcx, window, |browser, _| {
+            browser
+                .watched_browsers
+                .get(&key)
+                .is_some_and(|watched| watched.endpoint == endpoint)
+        });
+    };
+    open_at(&first);
+    // The next hold has another endpoint.
+    let (second, reply) = hold("second");
+    core.route("GET", &detail, reply);
+    open_at(&second);
+
+    // The service lists its pages and the one its holder is on: the agent
+    // gets a row for each, named with the browser, and a row's page is the
+    // only one its view shows.
+    let mut paged = held.clone();
+    paged["devtools"] = json!(second);
+    paged["pages"] = json!([
+        { "id": "P1", "url": "https://example.com/", "title": "Example" },
+        { "id": "P2", "url": "https://mail.example.com/inbox", "title": "" },
+    ]);
+    paged["target"] = json!("P1");
+    core.route("GET", &detail, FakeReply::ok(&paged));
+    let rows = |browser: &Browser, cx: &gpui::App| {
+        let held = browser.held_browsers(cx).first().cloned()?;
+        Some(browser.held_browser_rows(&held))
+    };
+    // Its rows are listed once its agent is opened, and its pages are read
+    // while they are.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.expanded_agents.insert("worker".into());
+            cx.notify();
+        })
+        .expect("open the worker's rows");
+    wait_until(&mut vcx, window, |browser, cx| {
+        rows(browser, cx).is_some_and(|rows| rows.len() == 2)
+    });
+    window
+        .read_with(&vcx, |browser, cx| {
+            let name = held["browser"]["name"].as_str().unwrap();
+            let since = browser.held_browsers(cx)[0].since.clone();
+            let hold = (id.clone(), since);
+            assert_eq!(
+                rows(browser, cx).unwrap(),
+                [
+                    (format!("Example · {name}"), hold.clone(), Some("P1".into())),
+                    (
+                        format!("mail.example.com · {name}"),
+                        hold,
+                        Some("P2".into())
+                    ),
+                ]
+            );
+        })
+        .expect("read the held browser's rows");
+    let mut open_page = |page: Option<&str>, shown: (&str, bool)| {
+        window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_held_browser(&id, since, None, page, window, cx);
+            })
+            .expect("open the held browser");
+        wait_until(&mut vcx, window, |browser, _| {
+            browser.watched_browsers.get(&key).is_some_and(|watched| {
+                (watched.target.as_deref(), watched.strict) == (Some(shown.0), shown.1)
+            })
+        });
+    };
+    // Opened as a browser, it shows the page its holder is on.
+    open_page(None, ("P1", false));
+    open_page(Some("P2"), ("P2", true));
+
+    // A press answered after a later press changes nothing, even when the
+    // later press is for another browser and is itself turned down.
+    core.route("GET", &detail, FakeReply::ok(&paged));
+    let seen = |browser: &Browser| {
+        let watched = browser.watched_browsers.get(&key)?;
+        Some((watched.target.clone()?, watched.ended))
+    };
+    let press = |vcx: &mut VisualTestContext, page: &str| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.open_held_browser(&id, since, None, Some(page), window, cx);
+            })
+            .expect("open a page of the held browser");
+    };
+    let cursor = core.request_cursor();
+    press(&mut vcx, "P1");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_held_browser("studio", since, None, None, window, cx);
+        })
+        .expect("open the other held browser");
+    wait_until(&mut vcx, window, |_, _| {
+        let asked = core.requests();
+        asked[cursor..]
+            .iter()
+            .filter(|req| req.path.starts_with("/api/browsers/"))
+            .count()
+            == 2
+    });
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |browser, _| {
+            assert_eq!(seen(browser), Some(("P2".into(), false)));
+        })
+        .expect("read the watched browser");
+    // Nor does another machine's browser, whose endpoint is that machine's
+    // loopback, or another hold of this one, when it answers the only press.
+    let mut foreign = paged.clone();
+    foreign["browser"]["machine"] = json!("another-machine");
+    let unchanged = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        window
+            .read_with(vcx, |browser, _| {
+                assert_eq!(seen(browser), Some(("P2".into(), false)));
+            })
+            .expect("read the watched browser");
+    };
+    let later = "2027-01-01T00:00:00Z";
+    let mut next = paged.clone();
+    next["holder"]["since"] = json!(later);
+    for other in [&foreign, &next] {
+        core.route("GET", &detail, FakeReply::ok(other));
+        let cursor = core.request_cursor();
+        press(&mut vcx, "P1");
+        wait_for_request(&core, &mut vcx, cursor, "GET", &detail);
+        unchanged(&mut vcx);
+    }
+    // A row of a hold no longer listed asks for nothing.
+    let cursor = core.request_cursor();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_held_browser(&id, later, None, Some("P1"), window, cx);
+        })
+        .expect("open a hold that is not listed");
+    unchanged(&mut vcx);
+    assert_eq!(core.request_cursor(), cursor);
+    core.route("GET", &detail, FakeReply::ok(&paged));
+    press(&mut vcx, "P1");
+    wait_until(&mut vcx, window, |browser, _| {
+        seen(browser) == Some(("P1".into(), false))
+    });
+
+    // Access reads a later hold before the held browsers are read again
+    // here, and that read fails: the list of before does not end its watch.
+    let browsers = |items: Option<Value>| {
+        let reply = match items {
+            Some(items) => FakeReply::ok(json!({ "items": items })),
+            None => FakeReply::raw(500, ""),
+        };
+        core.route_prefix("GET", "/api/browsers?machine=", reply);
+    };
+    let read_held = |vcx: &mut VisualTestContext| {
+        let read = |browser: &Browser, cx: &gpui::App| {
+            let space = browser.layout.as_ref()?.model().workspace()?;
+            let (_, requests, _) = browser.site_requests.get(&space.id)?;
+            let _ = cx;
+            Some(requests.clone())
+        };
+        let requests = window
+            .read_with(vcx, |browser, cx| read(browser, cx))
+            .expect("the window")
+            .expect("the held browsers' reader");
+        let asked = requests.read_with(vcx, |requests, _| requests.asked);
+        requests.update(vcx, |requests, cx| requests.refresh(cx));
+        wait_until(vcx, window, |browser, cx| {
+            read(browser, cx).is_some_and(|requests| requests.read(cx).asked > asked)
+        });
+    };
+    browsers(None);
+    let watch = super::super::views::WatchBrowser {
+        id: id.clone(),
+        name: held["browser"]["name"].as_str().unwrap().to_owned(),
+        endpoint: second.clone(),
+        session: None,
+        since: Some(later.to_owned()),
+        pages: None,
+        target: None,
+    };
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.watch_browser(core.profile_id(), &watch, window, cx);
+        })
+        .expect("watch the later hold");
+    let watching = |vcx: &mut VisualTestContext, ended: bool| {
+        vcx.run_until_parked();
+        let _ = vcx.refresh();
+        window
+            .read_with(vcx, |browser, _| {
+                assert_eq!(seen(browser), Some(("P1".into(), ended)));
+            })
+            .expect("read the watched browser");
+    };
+    watching(&mut vcx, false);
+    // Read with it, the list keeps it watched.
+    let mut listed = held["browser"].clone();
+    listed["holder"]["since"] = json!(later);
+    browsers(Some(json!([listed])));
+    read_held(&mut vcx);
+    watching(&mut vcx, false);
+
+    // The agent lets it go: the view stops watching that hold's endpoint.
+    browsers(Some(json!([])));
+    read_held(&mut vcx);
+    watching(&mut vcx, true);
+
+    // A hold Access read that ends before the list is read again is ended
+    // by a list the same as the one before, with nothing drawn.
+    let watch = super::super::views::WatchBrowser {
+        since: Some("2028-01-01T00:00:00Z".to_owned()),
+        target: Some("P2".to_owned()),
+        ..watch
+    };
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.watch_browser(core.profile_id(), &watch, window, cx);
+            assert_eq!(seen(browser), Some(("P2".into(), false)));
+        })
+        .expect("watch a hold that ends at once");
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |browser, _| {
+            assert_eq!(seen(browser), Some(("P2".into(), true)));
+        })
+        .expect("read the watched browser");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
