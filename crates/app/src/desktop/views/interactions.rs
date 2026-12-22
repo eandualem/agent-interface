@@ -2395,6 +2395,34 @@ mod tests {
         assert_eq!(query_span_seconds(&initial_req.path), 25_200.0);
         let initial_start =
             harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
+        // A counterparty chosen here stays clearable in a window where the
+        // agent spoke only with another one.
+        harness
+            .visual
+            .simulate_resize(gpui::size(gpui::px(1240.0), gpui::px(800.0)));
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.items().is_empty()
+        });
+        harness.update(|pane, _, cx| {
+            pane.interactions
+                .clone()
+                .unwrap()
+                .update(cx, |v, _| v.peer = Some("owner".into()));
+        });
+        let mut other = history_fixture();
+        other["items"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|m| m["id"] == "11111111111111111111111111111111");
+        harness
+            .core
+            .route_prefix("GET", "/api/interactions?", FakeReply::ok(other));
 
         let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
@@ -2421,6 +2449,19 @@ mod tests {
         let wider_start =
             harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
         assert!(wider_start < initial_start);
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_reading() && v.items().len() == 1
+        });
+        harness.draw();
+        harness.draw();
+        harness.click("interaction-peers");
+        harness.click("interaction-peer-all");
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(v.peer.is_none());
+            assert_eq!(v.with_ledger_cache(|cache| cache.filtered.len()), 1);
+        });
         harness.finish();
     }
 

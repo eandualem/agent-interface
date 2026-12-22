@@ -264,6 +264,7 @@ fn peers(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Stateful<
             .unwrap_or_else(|| "All counterparties".into()),
         view.peer.is_some(),
     )
+    .debug_selector(|| "interaction-peers".into())
     .on_click(cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
         view.menu_at = Some(event.position());
         view.custom = false;
@@ -451,6 +452,7 @@ fn menus(
                 )
                 .role(gpui::accesskit::Role::MenuItemRadio)
                 .aria_selected(view.peer.is_none())
+                .debug_selector(|| "interaction-peer-all".into())
                 .on_click(cx.listener(|v, _, _, cx| {
                     v.peer = None;
                     v.peer_menu = false;
@@ -785,8 +787,7 @@ fn message_row(
         .as_deref()
         .filter(|_| peer.kind == "agent" && !peer.retired)
         .and_then(|name| {
-            view
-                .agents
+            view.agents
                 .swarms()
                 .into_iter()
                 .find(|s| s.members.iter().any(|m| m == name))
@@ -1984,7 +1985,9 @@ fn messages_bar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
             .and_then(|s| s.history.as_ref())
             .is_some_and(|page| page.coverage.truncated);
     let more = if partial { "+" } else { "" };
-    let counts = (!open).then(|| {
+    // Before the first history page arrives there is nothing to count yet.
+    let read = view.snapshot.as_ref().is_some_and(|s| s.history.is_some());
+    let counts = (!open && read).then(|| {
         view.with_ledger_cache(|cache| {
             let items = view.items();
             let sent = cache
@@ -2038,8 +2041,9 @@ fn messages_bar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
     .when(view.pending.is_some(), |bar| {
         bar.child(new_activity(view, cx).flex_shrink_0())
     })
-    // A counterparty chosen stays in sight to be changed.
-    .when(parties > 1 && (!open || view.peer.is_some()), |bar| {
+    // A counterparty chosen stays in sight to be changed, even in a window
+    // where it has no messages.
+    .when(view.peer.is_some() || (parties > 1 && !open), |bar| {
         bar.child(peers(view, cx).flex_shrink_0())
     })
     .child(directions(view, cx).flex_shrink_0())
