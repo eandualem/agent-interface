@@ -1823,9 +1823,15 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .flex_col()
         .children(newer)
         .child(div().flex_1().min_h_0().child(body));
+    let measure = pane
+        .conversation
+        .as_ref()
+        .map(|conversation| super::conversation::Conversation::measure_pane(conversation, cx));
     let page = div()
+        .relative()
         .size_full()
         .flex()
+        .children(measure)
         .child(
             div()
                 .flex_1()

@@ -60,7 +60,8 @@ impl Conversation {
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(-t.space.s2))
+            // Over the card's edge, inside the panel's inset.
+            .left(px(t.space.s6 - t.space.s2))
             .w(px(t.space.s4))
             .cursor(gpui::CursorStyle::ResizeLeftRight)
             .on_mouse_down(
@@ -87,7 +88,7 @@ impl Conversation {
                             return;
                         }
                         let widest = window.viewport_size().width * 0.75;
-                        let width = (right - event.position.x).min(widest);
+                        let width = (right - event.position.x + px(tokens().space.s6)).min(widest);
                         settings::set_conversation_width(f32::from(width).round().max(0.0) as u32);
                         cx.stop_propagation();
                         window.refresh();
@@ -1255,7 +1256,7 @@ impl Conversation {
             })
             .children(alert)
             .child(composer);
-        Self::takes_drops(ui::conversation_panel(), cx)
+        Self::takes_drops(ui::conversation_panel(self.pane.get()), cx)
             .when(self.fills, |panel| {
                 panel
                     .flex_1()

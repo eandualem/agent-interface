@@ -96,26 +96,32 @@ pub fn conversation_toggle(
     .children(tail)
 }
 
-/// Where an open conversation sits beside a reader: the width it was dragged
-/// to, else a share of the reader, never narrower than `conversation_width`.
-/// It holds a [`conversation_card`], inset from the reader's edges.
-pub fn conversation_panel() -> Div {
+/// Where an open conversation sits beside a reader in a pane `pane` wide
+/// (0 before it is measured): the width it was dragged to, else
+/// `conversation_wide`, or `conversation_slim` in a pane narrower than
+/// `conversation_slim_pane`; never narrower than `conversation_width`. It
+/// holds a [`conversation_card`], inset from the reader's edges.
+pub fn conversation_panel(pane: f32) -> Div {
     let t = tokens();
+    let width = match super::super::settings::conversation_width() {
+        Some(width) => width as f32,
+        None if pane > 0.0 && pane < t.size.conversation_slim_pane => t.size.conversation_slim,
+        None => t.size.conversation_wide,
+    };
     div()
         .relative()
         .flex_shrink_0()
-        .map(|panel| match super::super::settings::conversation_width() {
-            Some(width) => panel.w(px(width as f32)),
-            None => panel.w(gpui::relative(0.38)),
-        })
+        .w(px(width))
         .min_w(px(t.size.conversation_width))
         .max_w(gpui::relative(0.75))
         .h_full()
         .min_h_0()
         .flex()
         .flex_col()
-        .py(px(t.space.s8))
-        .pr(px(t.space.s8))
+        .pt(px(t.space.s10))
+        .pb(px(t.space.s10))
+        .pr(px(t.space.s10))
+        .pl(px(t.space.s6))
 }
 
 /// The card an open conversation is drawn on.

@@ -1683,12 +1683,14 @@ impl Sheets {
                 .justify_center()
                 .child(column);
             div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .child(centered)
                 .when(self.history.is_none(), |el| {
-                    el.child(self.conversation.clone())
+                    el.child(Conversation::measure_pane(&self.conversation, cx))
+                        .child(self.conversation.clone())
                 })
                 .into_any_element()
         } else {

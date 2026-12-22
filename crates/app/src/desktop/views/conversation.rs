@@ -345,6 +345,12 @@ pub(super) struct Conversation {
     /// person drags its left edge to resize it.
     bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     resizing: Option<gpui::Pixels>,
+    /// The width of the pane beside which the panel opens, which sets its
+    /// width until it is dragged.
+    pane: super::listing::Width,
+    /// The panel just opened: the next thread drawn with a New line scrolls
+    /// it into sight.
+    reveal_new: Rc<Cell<bool>>,
     /// The message whose text was just copied, until its button rests.
     copied: Option<SharedString>,
     /// The person's long messages shown in full; the others are cut short.
@@ -1236,6 +1242,8 @@ impl Conversation {
             visible: Rc::new(Cell::new(true)),
             bounds: Rc::new(Cell::new(None)),
             resizing: None,
+            pane: super::listing::Width::default(),
+            reveal_new: Rc::new(Cell::new(false)),
             copied: None,
             expanded: std::collections::HashSet::new(),
             parsed_bodies: RefCell::default(),
@@ -2785,6 +2793,7 @@ impl Conversation {
                     .map(|page| page.read_through.unwrap_or_default());
             }
             self.scroll = ScrollHandle::new();
+            self.reveal_new.set(true);
             self.refresh(cx);
             self.start_polling(cx);
             let focus = self.field.read(cx).focus.clone();
@@ -2826,6 +2835,7 @@ impl Conversation {
         let mut refreshed = false;
         if open {
             self.scroll = ScrollHandle::new();
+            self.reveal_new.set(true);
             if self.shown() {
                 self.refresh(cx);
                 refreshed = true;
@@ -2836,6 +2846,13 @@ impl Conversation {
         }
         cx.notify();
         refreshed
+    }
+
+    /// An invisible layer filling the pane the panel opens beside, which
+    /// records its width for the panel's own; the owner places it in that
+    /// pane's relatively positioned row.
+    pub(super) fn measure_pane(this: &Entity<Self>, cx: &App) -> impl IntoElement {
+        super::listing::measure(&this.read(cx).pane, this)
     }
 
     /// Note whether this document's panel is open, for its other panels.
