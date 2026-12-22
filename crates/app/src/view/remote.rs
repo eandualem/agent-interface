@@ -408,12 +408,16 @@ fn run(
             return Err(write_failure.take().unwrap().1);
         }
         if repaint && now >= repaint_deadline {
-            // Input is refused at its limit, whether the view is shown or not.
-            // A hidden view may wait for long.
-            refusing |= held.take().is_some();
-            paused = hidden(state, false, &mut counted, &mut repaint_deadline);
-            if !paused && now >= repaint_deadline {
-                return Err(io::ErrorKind::TimedOut.into());
+            paused = hidden(state, held.is_some(), &mut counted, &mut repaint_deadline);
+            // Unless a show has just renewed it.
+            if now >= repaint_deadline {
+                // It ends even if shown again while input waited: what was
+                // typed behind that must not go out without it.
+                if !paused {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                // A hidden view may wait for long, but its input does not.
+                refusing |= held.take().is_some();
             }
         }
         if dirty && !repaint && now >= last + interval {
