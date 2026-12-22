@@ -180,16 +180,6 @@ pub(super) fn queue(
                 .child(
                     ui::text(div().text_color(c.text), &t.text.empty_title)
                         .child("Nothing is waiting on you"),
-                )
-                .child(
-                    ui::text(
-                        div()
-                            .max_w(px(t.size.empty_width))
-                            .text_center()
-                            .text_color(c.muted),
-                        &t.text.row,
-                    )
-                    .child("New decisions appear here the moment an agent raises one."),
                 ),
         );
     }
