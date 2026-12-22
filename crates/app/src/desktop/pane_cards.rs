@@ -837,6 +837,7 @@ impl Browser {
         let next = account.next.clone().filter(|_| !show_choices).map(|next| {
             div()
                 .min_w_0()
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(px(t.size.pane_account_gap))
@@ -852,7 +853,21 @@ impl Browser {
                         .child(next),
                 )
         });
-        // Only the account's words give way, never the CLI's mark.
+        // Only the words give way, the gap after them (before an empty
+        // last child) with them, never the CLI's mark.
+        let words = (tag.is_some() || next.is_some()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.size.pane_account_gap))
+                .min_w_0()
+                .overflow_hidden()
+                .children(tag)
+                .children(next)
+                .child(div())
+        });
+        // The button's least width is set: left to its content, it would
+        // be the words' whole text, which no shrinking inside it lowers.
         let least = mark_width.unwrap_or_default() + px(2.0 * t.size.pane_account_inset);
         let tip = account.tip.clone();
         let button = ui::text(
@@ -869,14 +884,12 @@ impl Browser {
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .gap(px(t.size.pane_account_gap))
                 .min_w(least)
                 .h(px(t.size.pane_account))
                 .px(px(t.size.pane_account_inset))
                 .mr(px(-t.space.s4))
                 .rounded(px(t.radius.icon_button))
-                .hover(|el| el.bg(ui::wash(true)))
-                .overflow_hidden(),
+                .hover(|el| el.bg(ui::wash(true))),
             &t.text.status,
         )
         // It gives way before the agent's name when the pane is narrow.
@@ -884,10 +897,8 @@ impl Browser {
             el.style().flex_shrink = Some(ACCOUNT_SHRINK);
             el
         })
-        .children(tag)
-        .children(next)
+        .children(words)
         .children(mark.map(|mark| div().flex_shrink_0().child(mark)))
-        .children(runs_on.map(named))
         .tooltip({
             let account = account.clone();
             move |_, cx| cx.new(|_| super::views::AccountTip(account.clone())).into()
@@ -900,7 +911,9 @@ impl Browser {
                 }
             })
         });
+        // A CLI without a mark is named beside it, where nothing narrows it.
         row.child(button)
+            .children(runs_on.map(named))
             .children(shield.map(|shield| Self::shield(&leaf.id, shield)))
     }
 
