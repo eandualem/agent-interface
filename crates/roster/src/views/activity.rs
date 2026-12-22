@@ -1136,7 +1136,11 @@ mod tests {
         assert_eq!(first.members[0].model.as_deref(), Some("fable"));
         assert_eq!(first.members[0].role.as_deref(), Some("main"));
         let ids = |activity: &Activity| match &activity.history {
-            History::Observed { changes, complete } => (
+            History::Observed {
+                changes,
+                complete,
+                ..
+            } => (
                 changes.iter().map(|change| change.id).collect::<Vec<_>>(),
                 *complete,
             ),
