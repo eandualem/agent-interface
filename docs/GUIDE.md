@@ -1613,8 +1613,8 @@ Core's sentence on what it lets this agent do. A capability can be switched
 only once that sentence has been read.
 
 The toolbar's chips narrow the list, each with how many agents it keeps:
-**All**, **Manage others** (those whose capabilities reach other agents),
-**Uses a browser** and **Unsandboxed**.
+**All**, **Manage others** (those set to manage their team or every agent),
+**Unsandboxed** and **Uses a browser**.
 
 **Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents
 (**Done** leaves it):

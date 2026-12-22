@@ -93,22 +93,22 @@ impl Pane {
     }
 
     fn toolbar(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
-        let c = colors();
+        let (t, c) = (tokens(), colors());
         let chips = model::Filter::ALL.into_iter().map(|filter| {
             let label = match filter {
                 model::Filter::All => "All",
                 model::Filter::ManageOthers => "Manage others",
-                model::Filter::Browser => "Uses a browser",
                 model::Filter::Unsandboxed => "Unsandboxed",
+                model::Filter::Browser => "Uses a browser",
             };
             let on = self.filter == filter;
             // The count is quieter than the name, and part of its button.
             ui::chip(SharedString::from(format!("access-filter-{label}")), label, on)
-                .gap(px(tokens().space.s6))
+                .gap(px(t.space.s6))
                 .aria_label(format!("{label}, {}", filter.count(model)))
                 .child(
                     div()
-                        .text_color(if on { c.text_2 } else { c.faint })
+                        .text_color(if on { c.text_2 } else { c.muted })
                         .child(filter.count(model).to_string()),
                 )
                 .on_click(cx.listener(move |pane, _, _, cx| {
@@ -118,6 +118,8 @@ impl Pane {
         });
         let editing = self.bulk.is_some();
         ui::wrapping_view_toolbar()
+            .min_h(px(t.size.quick_header))
+            .pr(px(t.space.s16))
             .children(chips)
             .child(div().flex_1())
             .child(

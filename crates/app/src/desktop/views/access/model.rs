@@ -80,19 +80,19 @@ pub(super) struct SwarmGroup<'a> {
 pub(super) enum Filter {
     #[default]
     All,
-    /// Those whose capabilities reach other agents.
+    /// Those set to manage their team or every agent.
     ManageOthers,
+    Unsandboxed,
     /// Agents granted the browser.
     Browser,
-    Unsandboxed,
 }
 
 impl Filter {
     pub const ALL: [Self; 4] = [
         Self::All,
         Self::ManageOthers,
-        Self::Browser,
         Self::Unsandboxed,
+        Self::Browser,
     ];
 
     pub fn matches(self, model: &Model, agent: &Agent) -> bool {
@@ -1497,6 +1497,13 @@ mod tests {
         assert!(filtered.orchestrators.is_empty());
         assert_eq!(filtered.coordinators.len(), 1);
         assert_eq!(filtered.coordinators[0].name, "coord");
+        // What it manages decides, not its role.
+        let mut lead = agent("lead", Some(Role::Main), None, Mode::Sandboxed);
+        lead.access.target_scope.kind = ScopeKind::Team;
+        assert!(Filter::ManageOthers.matches(&model, &lead));
+        let mut alone = agent("alone", Some(Role::Coordinator), None, Mode::Sandboxed);
+        alone.access.target_scope.kind = ScopeKind::None;
+        assert!(!Filter::ManageOthers.matches(&model, &alone));
 
         // Reporting chain walks through unlisted superiors and stops on cycles.
         assert_eq!(
