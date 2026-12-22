@@ -544,7 +544,7 @@ pub fn composer_choice(
 /// and the send button, on one line. Once the message takes more than a line
 /// (`tall`) the field spans the box with the buttons under it. A note goes
 /// last. `focused` rings it in the accent; `held` dims it while nothing can be sent.
-/// `docked`, before the first message, it floats on its own over the reader,
+/// `docked`, before the first message, it stands alone at the reader's foot,
 /// raised on the card's surface. Short of room, the field gives up height
 /// down to a line, and the rest of the box none.
 #[allow(

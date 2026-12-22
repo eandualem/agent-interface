@@ -1124,24 +1124,17 @@ impl Conversation {
         );
         let viewer = self.viewer(window, cx);
         if docked {
-            // Above a workbook's tabs, which run under its grid.
-            let low = if self.about == "about this sheet" {
-                t.size.sheet_tabs + t.space.s20
-            } else {
-                t.space.s20
-            };
+            // A strip at the foot of its reader, which ends above it.
             return div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(t.space.s20))
-                .bottom(px(low))
+                .w_full()
                 // Grown past the reader's height, its field gives way.
+                .min_h_0()
                 .flex()
                 .flex_col()
-                .justify_end()
                 .items_center()
                 .px(px(t.space.s24))
+                .pt(px(t.space.s8))
+                .pb(px(t.space.s20))
                 .child(
                     Self::takes_drops(div(), cx)
                         .w_full()
