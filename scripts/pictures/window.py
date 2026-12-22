@@ -88,7 +88,7 @@ class Window:
 
     @staticmethod
     def matches(found, word):
-        text = found["text"].strip()
+        text = found["text"].strip().lstrip("|")  # The caret, at the start of an empty field.
         return text.rstrip(".,:;?!·…|") == word or (len(word) > 8 and word in text)
 
     def find(self, word, *, last=False, **part):

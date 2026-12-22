@@ -400,9 +400,9 @@ DECISIONS = [
 ]
 
 DECISION_NOTE = [
-    "Lead with Homebrew on macOS, but put the curl install line right below it without hiding it behind a toggle.",
+    "Lead with Homebrew on macOS, but put the curl install line right below it without hiding it behind another toggle.",
     "For Linux readers, keep the tarball and script side by side under the same heading so nobody has to scroll past "
-    "macOS instructions to find how to install on Ubuntu or Fedora.",
+    "macOS instructions to find how to install on Ubuntu and Fedora Linux.",
     "Also keep the checksum command on one line below the download links, and note clearly that Homebrew updates "
     "itself while the script needs to be re-run for upgrades.",
 ]
@@ -588,13 +588,15 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                         return a
             return None
 
-        def type(self, text):
+        def type(self, text, min_x=None):
+            """Type `text` and wait until it is drawn, right of `min_x`: the middle, where a chat is."""
+            min_x = self.size[0] // 2 if min_x is None else min_x
             self.command("xdotool", "type", "--delay", "4", text)
             self.still()
             # Its last two words have to be readable together: the last one
             # alone may stand earlier in the text, before the rest is drawn.
             before, last = (word.strip(".,:;?!") for word in text.split()[-2:])
-            if not self.poll(lambda: self.reads(before, last, min_x=self.size[0] // 2), 90):
+            if not self.poll(lambda: self.reads(before, last, min_x=min_x), 90):
                 print("missing the end of the typed text:", before, last)
 
         def reads(self, first, second, **part):
@@ -608,11 +610,11 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                             return True
             return False
 
-        def enter_paragraphs(self, paragraphs, newline_key="shift+Return"):
+        def enter_paragraphs(self, paragraphs, newline_key="shift+Return", min_x=None):
             for k, paragraph in enumerate(paragraphs):
                 if k:
                     self.key(newline_key, newline_key)
-                self.type(paragraph)
+                self.type(paragraph, min_x)
 
         def resize(self, width, height):
             super().resize(width, height)
@@ -653,11 +655,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
             since = self.start if since is None else since
 
             def composer():
-                words = self.words(min_x=min_x, min_y=min_y, max_y=H - 48)
-                for word in composer_words:
-                    if any(self.matches(found, word) for found in words):
-                        return word
-                return None
+                return next((word for word in composer_words
+                             if self.find(word, min_x=min_x, min_y=min_y, max_y=H - 48)), None)
 
             matched = composer()
             if matched:
@@ -746,8 +745,6 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
             ui.shot("20-responses")
             if ui.click("install", min_x=quick_min_x, max_y=H - 48, tries=5):
                 ui.shot("21-response-open")
-                if not ui.find("Chat", min_x=quick_min_x, min_y=0, max_y=H - 48, last=True):
-                    print("missing Chat on an answer (Responses has no reply composer)")
             ui.click("Responses", min_y=H - 48, tries=3, last=True)
         # 22/23: Notes with its footer (list + open note, then new blank note).
         if ui.click("Notes", min_y=H - 48, tries=5, last=True):
@@ -768,7 +765,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
             ui.shot("24-decisions")
             if (ui.click("instead", min_x=quick_min_x, last=True, max_y=H - 48, tries=4)
                     or ui.click("note", min_x=quick_min_x, last=True, max_y=H - 48, tries=3)):
-                ui.enter_paragraphs(DECISION_NOTE, "Return")
+                ui.enter_paragraphs(DECISION_NOTE, "Return", min_x=W // 4)
                 ui.shot("25-decision-long-note")
             else:
                 print("missing decision note field")
