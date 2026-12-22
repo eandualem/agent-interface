@@ -1194,9 +1194,9 @@ impl Conversation {
                 draft_notice.map(SharedString::from)
             },
             attachable.then(|| {
-                ui::icon_button("conversation-attach", "image-plus")
+                ui::attach_button("conversation-attach")
                     .role(gpui::accesskit::Role::Button)
-                    .aria_label("Attach images")
+                    .aria_label("Add a picture")
                     .on_click(cx.listener(|conversation, _, _, cx| conversation.choose_images(cx)))
             }),
             ui::send_button("conversation-send", can_send)

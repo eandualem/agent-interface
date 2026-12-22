@@ -500,20 +500,29 @@ pub fn anchor(label: impl Into<SharedString>) -> Div {
     .child(label.into())
 }
 
-/// In the message box: what the next message will refer to.
+/// In the message box: what the next message will refer to, after an
+/// arrow pointing down into the box.
 pub fn composer_reference(label: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
             .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s6))
             .px(px(t.space.s4))
+            .text_color(c.muted),
+        &t.text.body,
+    )
+    .child(icon("corner-down-right", t.size.icon - 1.0, c.muted))
+    .child(
+        div()
+            .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_color(c.muted),
-        &t.text.label,
+            .child(label.into()),
     )
-    .child(SharedString::from(format!("About {}", label.into())))
 }
 
 /// In the message box: one agent the person may ask, filled while chosen.
@@ -592,7 +601,7 @@ pub fn composer(
     let (fill, edge) = if docked {
         (c.field, c.line_strong)
     } else {
-        (c.panel, rule())
+        (c.panel, c.line)
     };
     let mut shadow = if docked {
         super::popover_shadow()
@@ -625,7 +634,7 @@ pub fn composer(
                             spread_radius: px(t.size.focus_halo),
                             inset: false,
                         });
-                        el.bg(fill).border_color(c.focus).shadow(shadow)
+                        el.bg(fill).border_color(c.accent).shadow(shadow)
                     }
                     (false, false) => el.bg(fill).border_color(edge).shadow(shadow),
                 })
@@ -647,6 +656,22 @@ pub fn composer(
                     .child(note)
                 })),
         )
+}
+
+/// The message box's button that adds pictures, round like the send button.
+pub fn attach_button(id: impl Into<SharedString>) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id.into())
+        .flex_shrink_0()
+        .size(px(t.size.send_button))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|el| el.bg(colors().selected))
+        .child(icon("image-plus", t.size.icon + 1.0, c.muted))
 }
 
 /// The composer's send button: the accent once there is something to send.
