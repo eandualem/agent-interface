@@ -10,17 +10,10 @@ impl Pane {
         };
         let t = tokens();
         let new_id = self.browsing.new.as_ref().and_then(|new| new.id.as_deref());
-        let mut column = div()
-            .w_full()
-            .max_w(px(t.size.browser_column))
+        let mut cards = div()
             .flex()
             .flex_col()
             .gap(px(t.space.s12))
-            .px(px(t.space.s20))
-            .pt(px(t.space.s16))
-            .pb(px(t.space.s20))
-            .child(self.browsers_title(model, cx))
-            .children(self.requests_card(model, cx))
             .children(self.first_site_card(model, cx))
             .children(
                 self.browsing
@@ -35,10 +28,10 @@ impl Pane {
             .iter()
             .filter(|browser| Some(browser.id.as_str()) != new_id)
         {
-            column = column.child(self.browser_card(browser, model, cx));
+            cards = cards.child(self.browser_card(browser, model, cx));
         }
         if model.browsers.items.is_empty() && self.browsing.new.is_none() {
-            column = column.child(
+            cards = cards.child(
                 card_frame("access-browser-none").child(
                     ui::text(
                         div()
@@ -48,14 +41,44 @@ impl Pane {
                         &t.text.row,
                     )
                     .child(if model.browsers_read {
-                        "No browsers yet. Make one, sign in to a site once, and choose which \
-                         agents may use it."
+                        "No browsers yet."
                     } else {
                         "The browsers have not been read yet."
                     }),
                 ),
             );
         }
+        // The browsers of this machine, as an agent's detail names its own.
+        let local_id = self.connection.identity().installation_id.as_str();
+        let machine = model::machine_label(
+            Some(local_id),
+            model::machine_name(model, local_id),
+            None,
+        );
+        let column = div()
+            .w_full()
+            .max_w(px(t.size.browser_column))
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s14))
+            .px(px(t.space.s24))
+            .pt(px(t.space.s14))
+            .pb(px(t.space.s20))
+            .children(self.requests_card(model, cx).map(|card| {
+                super::super::section("NEEDS YOU", None, div().flex().flex_col().child(card))
+            }))
+            .child(super::super::section("BROWSERS", machine, cards))
+            .child(
+                div().flex().child(
+                    ui::icon_label_button(
+                        "access-browser-new",
+                        "plus",
+                        "New browser",
+                        Button::Quiet,
+                    )
+                    .on_click(cx.listener(|pane, _, window, cx| pane.start_new(window, cx))),
+                ),
+            );
         div()
             .flex_1()
             .min_h_0()
@@ -73,39 +96,6 @@ impl Pane {
                     .flex_col()
                     .items_center()
                     .child(column),
-            )
-    }
-
-    /// "Browsers", what one is, this machine and New browser.
-    fn browsers_title(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
-        let local_id = self.connection.identity().installation_id.as_str();
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s2))
-                    .child(ui::text(div().text_color(c.text), &t.text.empty_title).child("Browsers"))
-                    .child(meta(
-                        "Each is a separate Chrome that stays signed in. The agents you choose use \
-                         its sessions."
-                            .into(),
-                    )),
-            )
-            .children(
-                model::machine_label(Some(local_id), model::machine_name(model, local_id), None)
-                    .map(ui::machine_chip),
-            )
-            .child(
-                ui::icon_label_button("access-browser-new", "plus", "New browser", Button::Primary)
-                    .on_click(cx.listener(|pane, _, window, cx| pane.start_new(window, cx))),
             )
     }
 
@@ -208,7 +198,6 @@ impl Pane {
             .gap(px(t.space.s12))
             .h_full()
             .when(toggles, |el| el.cursor_pointer())
-            .child(letter_mark(&browser.name, t.size.browser_mark, true))
             .child(
                 div()
                     .min_w_0()
@@ -257,8 +246,9 @@ impl Pane {
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s10))
-                .h(px(t.size.browser_head))
-                .pl(px(t.space.s14))
+                .min_h(px(t.size.card_row))
+                .py(px(t.space.s8))
+                .pl(px(t.space.s16))
                 .pr(px(t.space.s12))
                 .whitespace_nowrap()
                 .text_color(c.text_2),
@@ -629,7 +619,7 @@ impl Pane {
             lines =
                 lines.child(self.add_error(AddTo::Users, &browser.id, agent_name, err, retry, cx));
         }
-        part("AGENTS", Some("who may use it, one at a time"), lines)
+        part("Agents", None, lines)
     }
 
     /// Why adding `agent_name` to the browser's `list` was refused, with
@@ -812,11 +802,7 @@ impl Pane {
             lines =
                 lines.child(self.add_error(AddTo::Givers, &browser.id, agent_name, err, retry, cx));
         }
-        part(
-            "GIVEN OUT BY",
-            Some("agents that may grant any named browser"),
-            lines,
-        )
+        part("Given out by", None, lines)
     }
 
     /// The sites it is signed in to, when that was last checked, and
@@ -893,11 +879,7 @@ impl Pane {
                 .on_click(cx.listener(move |pane, _, _, cx| pane.open_yourself(&id, cx))),
             );
         }
-        part(
-            "SIGNED IN TO",
-            Some("what an agent can act on as you"),
-            lines,
-        )
+        part("Signed in", None, lines)
     }
 
     /// What its holder may do: keep to its sites, and stop before the last
@@ -937,12 +919,8 @@ impl Pane {
             )
         };
         part(
-            "LIMITS",
-            Some(if fresh {
-                "what its holder may do"
-            } else {
-                "waiting for a fresh read"
-            }),
+            "Limits",
+            (!fresh).then_some("waiting for a fresh read"),
             div()
                 .flex()
                 .flex_col()
@@ -1022,7 +1000,7 @@ impl Pane {
         let id = detail.browser.id.clone();
         let latest = more.map(|_| format!("the latest {}", sessions.len()));
         part(
-            "RECENT USE",
+            "Recent use",
             latest.as_deref(),
             lines.children(more.map(|before| {
                 ui::link(div().id("access-browser-older").child("Older use"))
@@ -1069,18 +1047,14 @@ impl Pane {
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s12))
-                .h(px(t.size.browser_head))
-                .pl(px(t.space.s14))
+                .min_h(px(t.size.card_row))
+                .py(px(t.space.s8))
+                .pl(px(t.space.s16))
                 .pr(px(t.space.s12))
                 .whitespace_nowrap()
                 .text_color(c.text_2),
             &t.text.meta,
         )
-        .child(letter_mark(
-            if name.is_empty() { "New" } else { &name },
-            t.size.browser_mark,
-            true,
-        ))
         .child(
             div()
                 .flex_1()
@@ -1176,7 +1150,7 @@ impl Pane {
         let mut card = card_frame("access-browser-new-sheet").child(head).child(
             ui::text(
                 div()
-                    .pl(px(t.space.s14 + t.size.browser_mark + t.space.s12))
+                    .pl(px(t.space.s16))
                     .pr(px(t.space.s20))
                     .pb(px(t.space.s14))
                     .text_color(c.text_2),
@@ -1223,8 +1197,8 @@ impl Pane {
                         .child(hinted(&self.opens_field, "site.com", cx)),
                 );
             card = card.child(part(
-                "NAME",
-                Some("and the site it opens at"),
+                "Name",
+                None,
                 div()
                     .flex()
                     .flex_col()
@@ -1268,14 +1242,10 @@ impl Pane {
                     .map(warning_note),
             );
             card = card
+                .child(part("Signed in", None, signed))
                 .child(part(
-                    "SIGNED IN TO",
-                    Some("what an agent can act on as you"),
-                    signed,
-                ))
-                .child(part(
-                    "AGENTS",
-                    Some("who may use it, one at a time"),
+                    "Agents",
+                    None,
                     div()
                         .flex()
                         .flex_col()
@@ -1455,8 +1425,8 @@ impl Pane {
             }))
         };
         part(
-            "LIMITS",
-            Some("what its holder may do"),
+            "Limits",
+            None,
             limit(
                 "Keep agents on these sites",
                 if sites.is_empty() {
@@ -1682,19 +1652,10 @@ fn chip_frame(id: SharedString, on: bool) -> Stateful<Div> {
     })
 }
 
-/// A browser's card: lifted off the column, its parts below its head.
+/// A browser's card, as an agent's detail draws its own: its parts below
+/// its head.
 pub(super) fn card_frame(id: impl Into<SharedString>) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
-    div()
-        .id(id.into())
-        .flex()
-        .flex_shrink_0()
-        .flex_col()
-        .rounded(px(t.radius.popover))
-        .bg(c.field)
-        .border(px(t.size.hairline))
-        .border_color(c.line)
-        .overflow_hidden()
+    ui::group_card().id(id.into())
 }
 
 /// A card's last line: a muted note and what can be done about it.
@@ -1707,7 +1668,7 @@ pub(super) fn card_footer() -> Div {
             .items_center()
             .gap(px(t.space.s16))
             .py(px(t.space.s10))
-            .pl(px(t.space.s14 + t.size.browser_mark + t.space.s12))
+            .pl(px(t.space.s16))
             .pr(px(t.space.s20))
             .border_t(px(t.size.hairline))
             .border_color(c.line)
@@ -1716,8 +1677,8 @@ pub(super) fn card_footer() -> Div {
     )
 }
 
-/// One part of an open card: its label and what it is for at the left,
-/// under the browser's name, and its lines beside them.
+/// One part of an open card: its label at the left, as an agent's rows have
+/// theirs, with what is not known yet under it, and its lines beside them.
 pub(super) fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
@@ -1726,8 +1687,8 @@ pub(super) fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
             .flex_shrink_0()
             .gap(px(t.space.s12))
             .py(px(t.space.s10))
-            .pl(px(t.space.s14 + t.size.browser_mark + t.space.s12))
-            .pr(px(t.space.s16))
+            .pl(px(t.space.s16))
+            .pr(px(t.space.s14))
             .border_t(px(t.size.hairline))
             .border_color(c.line)
             .text_color(c.text_2),
@@ -1735,13 +1696,13 @@ pub(super) fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
     )
     .child(
         div()
-            .w(px(t.size.browser_label))
+            .w(px(t.size.access_label))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap(px(t.space.s4))
             .pt(px(t.space.s8))
-            .child(ui::text(div().text_color(c.muted), &t.text.label).child(label))
+            .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(label))
             .children(note.map(|note| meta(note.to_owned()))),
     )
     .child(lines.flex_1().min_w_0())

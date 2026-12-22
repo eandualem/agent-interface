@@ -490,7 +490,11 @@ its list above the changes. **CLI extras** and **Development tools** appear inde
 when Core advertises them. Switches show saved choices. The text below each
 extra describes the running session, with a badge for limited or unverified
 support. Development tools lists read-only tool folders separately from
-any added writable folders. The restart summary names pending changes.
+any added writable folders. The restart summary names pending changes. The
+Browsers tab draws as the detail does: `group_card`s under uppercase
+headings (**NEEDS YOU**, then **BROWSERS** with this machine's name), each
+open card's parts labelled in the `access_label` column, and a quiet **New
+browser** after the cards.
 
 ## Independent reviews
 

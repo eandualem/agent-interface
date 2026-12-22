@@ -1645,20 +1645,21 @@ Its **Browsers** row has a switch for each named browser. A named browser is a s
 Chrome profile that you sign in to once; an agent holding a browser can act in
 its signed-in sessions. Make one under **Browsers** with **New browser**.
 
-**Browsers** is one column of cards, one per browser, each naming its sites
+**Browsers** is one column of cards under **BROWSERS**, one per browser,
+with **New browser** after them, each naming its sites
 and who is using it now (**Take it back** ends an agent's hold and closes its
 tabs at once; **Watch** opens it in a Browser view, as described under
 [A signed-in browser an agent holds](#a-signed-in-browser-an-agent-holds)) or
 how many agents may use it, with **Open it yourself**.
 Only one agent drives a browser at a time. Click a card to open it in place,
 closing the one open before; click it again to close it. An open card shows
-**SIGNED IN TO** (its sites, when its session was checked, and **Sign in to
-another site**), **AGENTS** (who may use it, with **Let an agent use it**),
-**GIVEN OUT BY** (the agents with the profile-wide **Named browsers**
-capability, with **Let an agent give named browsers out**), **LIMITS**
+**Signed in** (its sites, when its session was checked, and **Sign in to
+another site**), **Agents** (who may use it, with **Let an agent use it**),
+**Given out by** (the agents with the profile-wide **Named browsers**
+capability, with **Let an agent give named browsers out**), **Limits**
 (**Keep agents on these sites**, and **Stop before the last button**, which
 asks the agent's browser tool to wait for you before posting, sending or
-paying), **RECENT USE**, and **Remove browser**, which asks before it signs
+paying), **Recent use**, and **Remove browser**, which asks before it signs
 out and deletes that Chrome. If another window or client changed a browser's
 limits after its card was drawn, a switch there is not made: the card shows
 the limits as they are now and says so, and you switch again if you still
@@ -1797,17 +1798,18 @@ a new one. Bulk edits leave SSH sign-ins alone.
 
 Each machine of a profile can have one default signed-in browser, marked
 **Default** on its card, that agents share site by site instead of being
-given the whole browser, so its card has no **AGENTS** or **GIVEN OUT BY**,
+given the whole browser, so its card has no **Agents** or **Given out by**,
 and an agent's **Browsers** row counts the sites there it may use, while it
 runs on that browser's machine. Until this
-machine has one, **SIGNED-IN BROWSER** at the top of **Browsers** offers
+machine has one, **Signed-in browser** at the top of **Browsers** offers
 **Add a site**, which makes it. A named browser that Agent Interface Core
 already shares site by site is shown the same way, without **All agents**.
 On both, **Keep agents on these sites** is always on: an agent's pages open
 only on the sites it may use. Every site shares the browser's sign-ins, so
 keep an account you want apart in a browser of its own. Its open card has these parts:
 
-- **REQUESTS**: agents asking you to sign in to a site, with why and when
+- **Sign-ins**, under **NEEDS YOU** above the browsers: agents asking you to
+  sign in to a site, with why and when
   they asked. **Sign in** opens that site in the browser's own Chrome window;
   **Decline** refuses it. A request to **Sign in again** renews a sign-in the
   agent already uses and lets nobody new use the site.
@@ -1823,7 +1825,7 @@ keep an account you want apart in a browser of its own. Its open card has these 
   which lets nobody new use the site. Agents that could use it already
   still can; to stop them, use **Remove access**. If Agent Interface Core can't confirm the
   sign-in yet, the card stays and says why.
-- **SITES**: each site by its exact address, with the agents that may use it.
+- **Sites**: each site by its exact address, with the agents that may use it.
   Add an agent from its menu. **All agents** lets every agent on that machine,
   including ones added later, act as you on that site; it's off unless you
   turn it on. **Remove access** stops every agent from using the site but
@@ -1833,7 +1835,7 @@ keep an account you want apart in a browser of its own. Its open card has these 
   If another window changed a site's agents after its card was drawn, the
   change is not made and the card waits until it shows the sites as they are
   now.
-- **WAITING**: the agents waiting to hold the browser, in the order they
+- **Waiting**: the agents waiting to hold the browser, in the order they
   asked. An agent holding it that stays idle (10 minutes by default) lets it
   go to the next one, and the card says when. **Take it back** ends the hold at once; the card says **Taking it
   back…** until no agent holds it. The card's head counts the agents waiting.
