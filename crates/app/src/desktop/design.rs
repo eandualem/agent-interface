@@ -283,7 +283,7 @@ group!(
         list_rows: f32 = number, list_when: f32 = number, list_actions: f32 = number,
         list_note: f32 = number, list_dialog: f32 = number, share_note: f32 = number,
         conversation_avatar: f32 = number,
-        conversation_chip: f32 = number, thread_day: f32 = number, thread_new: f32 = number, thread_new_at: f32 = number, thread_least: f32 = number,
+        conversation_chip: f32 = number, thread_day: f32 = number, thread_new: f32 = number, thread_new_rule: f32 = number, thread_new_at: f32 = number, thread_least: f32 = number,
         latest_away: f32 = number, latest_button: f32 = number, composer_dock: f32 = number,
         conversation_width: f32 = number, conversation_wide: f32 = number, conversation_slim: f32 = number,
         conversation_slim_pane: f32 = number, conversation_header: f32 = number,

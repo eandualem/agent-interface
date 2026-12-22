@@ -186,7 +186,7 @@ pub fn thread_divider(label: impl Into<SharedString>, new: bool) -> Div {
             .flex_1()
             .h(px(t.size.hairline))
             .bg(c.accent)
-            .opacity(0.4)
+            .opacity(t.size.thread_new_rule)
     };
     let row = div().flex().flex_shrink_0().items_center().justify_center();
     if new {

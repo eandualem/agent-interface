@@ -2570,7 +2570,7 @@ Row and column paging keep large
 workbooks bounded; labels retain canonical A1 coordinates under saved views.
 
 The workbook's conversation with its author sits on the right, as it does
-beside Documents and Responses. Open it, write your message and press Enter.
+beside a document. Open it, write your message and press Enter.
 The composer shows the cells it refers to, such as `Runs!C4`. Each message includes the
 displayed revision and selected cells, up to 100: with more selected, the
 message box says so and sends nothing until you select fewer. Without a
