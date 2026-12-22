@@ -301,6 +301,15 @@ impl Sheets {
                 sheets.export(format, cx);
             }
         });
+        // Share may open by itself, once a share is refused for want of Pro
+        // or Pro turns on: the bar's other menus close then, as a press on
+        // Share closes them.
+        let shared = cx.observe(&share, |sheets, share, cx| {
+            if share.read(cx).is_open() {
+                sheets.close_versions(cx);
+                sheets.close_more(cx);
+            }
+        });
         let mut state = Self {
             text_selection: Default::default(),
             window: window.window_handle(),
@@ -346,7 +355,7 @@ impl Sheets {
             asking: None,
             previews: Default::default(),
             _input: input,
-            _inputs: vec![opened, pinned, archived, searched, saved],
+            _inputs: vec![opened, pinned, archived, searched, saved, shared],
             _poll: poll,
         };
         // Made in a hidden window, it reads the shelf once it shows.
@@ -3059,6 +3068,88 @@ mod tests {
                     .debug_bounds("sheet-header-controls")
                     .is_none(),
                 "sheet header controls should disappear after returning to shelf"
+            );
+            harness.finish();
+        }
+
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn share_opening_by_itself_closes_more_and_more_closes_share(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let range = view_range_from_fixture(&fixture);
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+            let mut harness = open_sheets_shelf(
+                "sheets-share-alone",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+            harness.update(|pane, _, cx| {
+                let conn = pane.connection.clone().unwrap();
+                let overview: agent_interface_roster::profiles::peers::Overview =
+                    serde_json::from_value(json!({
+                        "local_id": format!("v1:{}", "0".repeat(64)),
+                        "invitations": [],
+                        "connections": [],
+                        "pending_reviews": 0,
+                        "pending_share_reviews": 0
+                    }))
+                    .unwrap();
+                let inbox = crate::desktop::peer_inbox::Inbox::shared(&conn, cx);
+                inbox.update(cx, |i, cx| {
+                    i.summary = Some(std::sync::Arc::new(
+                        crate::desktop::peer_inbox::Summary::from_overview(overview),
+                    ));
+                    cx.notify();
+                });
+            });
+
+            // More is open when Share opens by itself, as once Pro turns on:
+            // More closes.
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    s.more = true;
+                    s.share.update(cx, |share, cx| share.reopen_for_test(cx));
+                });
+            });
+            harness.draw();
+            let (more, share) = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                (s.more, s.share.read(cx).is_open())
+            });
+            assert!(
+                share && !more,
+                "Share opened alone: more={more} share={share}"
+            );
+
+            // More opened over Share closes Share.
+            let more_button = harness
+                .visual
+                .debug_bounds("sheet-more")
+                .expect("More button");
+            harness
+                .visual
+                .simulate_click(more_button.center(), Modifiers::none());
+            harness.draw();
+            let (more, share) = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                (s.more, s.share.read(cx).is_open())
+            });
+            assert!(
+                more && !share,
+                "More opened alone: more={more} share={share}"
             );
             harness.finish();
         }

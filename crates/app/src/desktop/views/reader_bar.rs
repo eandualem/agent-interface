@@ -56,8 +56,15 @@ impl Room {
         (width, shift)
     }
 
-    /// Laid over the menu `id`, moved `shift` right of its button's end:
-    /// records where that button ends, and draws again when it moved.
+    /// The pane's width as last drawn; nothing before its first draw.
+    pub(super) fn across(&self) -> Option<f32> {
+        let (left, right) = self.0.across.get();
+        (right > left).then_some(right - left)
+    }
+
+    /// A point at the top right of the menu `id`, `shift` right of its
+    /// button's end: records where that button ends, and draws again when
+    /// it moved. It has no size, so it never makes the menu scroll.
     pub(super) fn watch(&self, id: &'static str, shift: f32) -> impl IntoElement + use<> {
         let measured = self.0.clone();
         canvas(
@@ -75,7 +82,10 @@ impl Room {
             |_, _, _, _| {},
         )
         .absolute()
-        .size_full()
+        .top_0()
+        .right_0()
+        .w_0()
+        .h_0()
     }
 
     /// The tallest a menu from the bar may be: the room under the bar less a
@@ -424,13 +434,16 @@ pub(super) fn menu_row(
 pub(super) fn bar_menu(id: &'static str, width: f32, room: &Room) -> gpui::Stateful<gpui::Div> {
     let t = tokens();
     let (width, shift) = room.fit(id, width);
+    // The width fitted, not the popovers' least.
     ui::menu()
+        .min_w_0()
         .absolute()
         .top(px(t.size.reader_control + t.space.s8))
         .right(px(-shift))
         .w(px(width))
         .max_h(px(room.menu_height()))
-        .child(room.watch(id, shift))
+        // Inside the menu's border, the hairline short of its right edge.
+        .child(room.watch(id, shift - t.size.hairline))
         .id(id)
         .overflow_y_scroll()
         .occlude()

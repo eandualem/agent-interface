@@ -1186,9 +1186,15 @@ impl ViewPane {
             view,
         };
         // The page is a native view above the Share menu's list: hide it
-        // while the list is open, and show it again once it closes.
+        // while the list is open, and show it again once it closes. Share
+        // may open by itself, once a share is refused for want of Pro or Pro
+        // turns on: the reader's other bar menus close then, as a press on
+        // Share closes them.
         pane._share = pane.share.clone().map(|share| {
             cx.observe(&share, |pane, share, cx| {
+                if share.read(cx).is_open() {
+                    documents::close_menu(pane, cx);
+                }
                 let open = share.read(cx).is_open() || pane.documents.menu_open();
                 pane.documents
                     .surface

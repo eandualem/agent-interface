@@ -301,6 +301,13 @@ impl ShareMenu {
         self.open && self.shown.is_some()
     }
 
+    /// The list opens by itself, as once Pro turns on.
+    #[cfg(test)]
+    pub(super) fn reopen_for_test(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
+        cx.notify();
+    }
+
     /// Close the list, as Escape does. Whether it was open.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
         let open = self.is_open();
@@ -459,9 +466,10 @@ impl Render for ShareMenu {
                 None => {
                     let menu = self.menu(gated, peers, &shown, cx);
                     // The card goes beside the menu, or in its place where
-                    // the window is too narrow for both.
+                    // the pane is too narrow for both.
                     let wide = t.size.share_menu + t.size.connect_popover + 4.0 * t.space.s12;
-                    let narrow = window.viewport_size().width < px(wide);
+                    let across = self.room.across();
+                    let narrow = across.unwrap_or(f32::from(window.viewport_size().width)) < wide;
                     match self.pro_card(window, cx) {
                         Some(card) if narrow => card,
                         card => div()
@@ -591,7 +599,9 @@ impl ShareMenu {
     ) -> gpui::Stateful<gpui::Div> {
         let (t, c) = (tokens(), colors());
         let saving = self.saving(shown, cx);
+        // The width fitted, not the popovers' least.
         let mut menu = ui::menu()
+            .min_w_0()
             .id("share-menu")
             .debug_selector(|| "share-menu".into())
             .w(px(self.room.fit("share-menu", t.size.share_menu).0))
