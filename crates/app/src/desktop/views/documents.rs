@@ -478,9 +478,9 @@ impl State {
         true
     }
 
-    /// The headings of the page shown.
+    /// The headings of the page shown, none while it failed.
     fn headings(&self) -> &[outline::Heading] {
-        if self.page().is_some() {
+        if self.page().is_some() && self.error.is_none() {
             &self.headings
         } else {
             &[]
@@ -1955,6 +1955,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     }
                     pane.documents.surface.borrow_mut().clear();
                     pane.documents.error = Some(error);
+                    outline::close(pane, cx);
                     cx.notify();
                 }
             },
@@ -2148,15 +2149,17 @@ mod tests {
 
     #[test]
     fn render_error_keeps_page_until_taken_then_rebuilds_same_revision() {
-        let doc = document(7, "<p>ok</p>");
+        let html = "<h1>One</h1><h1>Two</h1>";
+        let doc = document(7, html);
         let mut state = State::default();
         assert!(state.load(&doc.metadata));
         assert!(state.finish(
             revision(&doc.metadata),
-            Page::from_memory(Arc::new("<p>ok</p>".into())),
+            Page::from_memory(Arc::new(html.into())),
             None,
-            Vec::new(),
+            outline::headings(html, &|| true).unwrap(),
         ));
+        assert_eq!(state.headings().len(), 2);
         assert!(!state.load(&doc.metadata));
         assert!(!state.take_error());
         assert!(state.page().is_some());
@@ -2166,6 +2169,7 @@ mod tests {
         // the same revision off the UI thread.
         state.error = Some("renderer stopped".into());
         assert!(state.page().is_some());
+        assert!(state.headings().is_empty(), "no headings over the error");
         assert!(state.take_error());
         assert!(state.error.is_none());
         assert!(state.page().is_none());

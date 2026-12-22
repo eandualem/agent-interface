@@ -66,10 +66,25 @@ pub(super) fn headings(html: &str, live: &dyn Fn() -> bool) -> Option<Vec<Headin
     tokenizer.end();
     let mut scan = tokenizer.sink.scan.into_inner();
     scan.close();
-    Some(scan.headings)
+    let mut headings = scan.headings;
+    // A first heading alone at the page's highest level is its title, not
+    // one of its parts.
+    let top = headings.iter().map(|heading| heading.level).min();
+    if let Some(first) = headings.first()
+        && Some(first.level) == top
+        && headings
+            .iter()
+            .filter(|heading| heading.level == first.level)
+            .count()
+            == 1
+    {
+        headings.remove(0);
+    }
+    Some(headings)
 }
 
-/// Whether a page has headings enough to list: more than one.
+/// Whether a page has headings enough to list: more than one, besides its
+/// title.
 pub(super) fn listed(headings: &[Heading]) -> bool {
     headings.len() > 1
 }
@@ -83,7 +98,8 @@ struct Scan {
     open: Option<(u8, String)>,
     /// In the text of a `script`, `style` and the like, which is no heading's.
     raw: bool,
-    /// Depth of `template`s, whose content is not in the page.
+    /// Depth of `template`s, whose content is not in the page: none of its
+    /// text or headings counts.
     template: u32,
 }
 
@@ -171,11 +187,11 @@ impl TokenSink for Sink {
                     TagKind::EndTag if name == "template" => {
                         scan.template = scan.template.saturating_sub(1);
                     }
-                    TagKind::EndTag if level.is_some() => scan.close(),
+                    TagKind::EndTag if level.is_some() && scan.template == 0 => scan.close(),
                     TagKind::EndTag => {}
                 }
             }
-            Token::CharacterTokens(text) if !scan.raw => {
+            Token::CharacterTokens(text) if !scan.raw && scan.template == 0 => {
                 if let Some((_, words)) = &mut scan.open
                     && words.len() < WORDS * 4
                 {
@@ -301,6 +317,7 @@ mod tests {
 
     #[test]
     fn headings_keep_their_level_words_and_place_in_the_page() {
+        // The first heading, alone at the highest level, is the title.
         let html = "<h1>Plan</h1><p>x</p>\
             <h2 id=a>  Why <em>now</em>\n  &amp; how </h2>\
             <h3><img alt=chart></h3>\
@@ -308,7 +325,6 @@ mod tests {
         assert_eq!(
             read(html),
             vec![
-                (0, 1, "Plan".into()),
                 (1, 2, "Why now & how".into()),
                 // An empty heading is counted, so the next keeps its place.
                 (3, 3, "Costs".into()),
@@ -322,15 +338,27 @@ mod tests {
         let html = "<script>document.write('<h1>No</h1>')</script>\
             <style>h2::before{content:'<h2>'}</style>\
             <template><h2>Later</h2></template>\
-            <h2>Kept<script>'</h2>'</script></h2>";
-        assert_eq!(read(html), vec![(0, 2, "Kept".into())]);
+            <h2>Kept<script>'</h2>'</script></h2>\
+            <h2><template><h3>Draft</h3></template>Real</h2>\
+            <h2>A<template>Draft</template>B</h2>";
+        assert_eq!(
+            read(html),
+            vec![
+                (0, 2, "Kept".into()),
+                (1, 2, "Real".into()),
+                (2, 2, "AB".into()),
+            ]
+        );
     }
 
     #[test]
     fn only_a_page_of_more_than_one_heading_is_listed() {
         let one = headings("<h1>Only</h1><h2></h2>", &|| true).unwrap();
         assert!(!listed(&one));
-        let two = headings("<h1>One</h1><h2>Two</h2>", &|| true).unwrap();
+        // A title and one part below it lists nothing.
+        let titled = headings("<h1>Title</h1><h2>Part</h2>", &|| true).unwrap();
+        assert!(!listed(&titled));
+        let two = headings("<h1>One</h1><h1>Two</h1>", &|| true).unwrap();
         assert!(listed(&two));
     }
 }
