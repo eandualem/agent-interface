@@ -1349,10 +1349,10 @@ fn reader(
     }
     meta = meta
         .child(
-            ui::text(div().text_color(c.muted), &t.text.status).child(format!(
-                "Answered by {} · {}",
-                item.author,
-                asked(&item.created_at)
+            ui::text(div().text_color(c.muted), &t.text.status).child(super::selection::text(
+                pane,
+                &format!("Answered by {} · {}", item.author, asked(&item.created_at)),
+                cx,
             )),
         )
         .child(div().flex_1());
@@ -1368,10 +1368,13 @@ fn reader(
             );
     } else if !named(key) {
         // Its chain is not named, so no pin or archive can be kept for it.
-        meta = meta.child(
-            ui::text(div().text_color(c.muted), &t.text.status)
-                .child("Its first answer could not be read: no pin or archive yet"),
-        );
+        meta = meta.child(ui::text(div().text_color(c.muted), &t.text.status).child(
+            super::selection::text(
+                pane,
+                "Its first answer could not be read: no pin or archive yet",
+                cx,
+            ),
+        ));
     } else {
         // Pinned, the pin itself is in the accent: no ground behind it, and
         // the word says so, as Archived does.
@@ -1418,7 +1421,7 @@ fn reader(
                     .line_clamp(3),
                 &t.text.doc_body,
             )
-            .child(question.clone())
+            .child(super::selection::text(pane, question, cx))
             .into_any_element()
         } else {
             markdown::render_in(&markdown::paragraph(question), &question_look, pane, cx)
@@ -1458,7 +1461,8 @@ fn reader(
         .child(self::answer(pane, answer, blocks, cx));
     // The plan item it belongs to, which opens in Plans.
     if let Some(link) = part_of {
-        let line = |tone: gpui::Rgba| {
+        let title = format!("Part of {}", link.title);
+        let line = |tone: gpui::Rgba, cx: &mut Context<ViewPane>| {
             ui::text(
                 div()
                     .id(SharedString::from(format!("response-part-of-{}", item.id)))
@@ -1473,19 +1477,26 @@ fn reader(
                 &t.text.status,
             )
             .child(ui::icon("link-2", t.size.icon - 2.0, tone))
-            .child(div().min_w_0().child(format!("Part of {}", link.title)))
+            .child(
+                div()
+                    .min_w_0()
+                    .child(super::selection::row_text(pane, &title, cx)),
+            )
         };
         use agent_interface_roster::views::decisions::{LinkState, Target};
         // Only a plan item opens: Plans is where its failures show.
         let plan_item = matches!(link.target, Target::PlanNode { .. });
         column = column.child(if link.state == LinkState::Missing || !plan_item {
-            line(c.muted)
+            line(c.muted, cx)
         } else {
             let link = link.clone();
-            line(c.info)
+            line(c.info, cx)
                 .cursor_pointer()
                 .hover(|el| el.text_color(colors().text))
-                .on_click(cx.listener(move |pane, _, window, cx| {
+                .on_click(cx.listener(move |pane, event, window, cx| {
+                    if pane.selection.borrow().dragged(event) {
+                        return;
+                    }
                     super::decisions::open_link(pane, &link, window, cx);
                 }))
         });
