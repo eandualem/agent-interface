@@ -1057,6 +1057,19 @@ impl Browser {
             if let Some(index) = space.tabs.iter().position(|tab| tab.id == space.selected) {
                 let (list, row) = browser.tab_row(&space.tabs, index);
                 list.scroll_to_item(row);
+                // A column too short for its sections scrolls: its list is
+                // brought into the column's sight too.
+                let (column, section) = (&browser.tabs_column_scroll, list.bounds());
+                let sight = column.bounds();
+                let by = if section.top() < sight.top() {
+                    sight.top() - section.top()
+                } else if section.bottom() > sight.bottom() {
+                    (sight.bottom() - section.bottom()).max(sight.top() - section.top())
+                } else {
+                    px(0.)
+                };
+                let offset = column.offset();
+                column.set_offset(gpui::point(offset.x, offset.y + by));
                 cx.notify();
             }
         });
@@ -1209,9 +1222,12 @@ impl Browser {
                 if cramped {
                     column.overflow_y_scroll()
                 } else {
+                    // Unscrolled while all fits, whatever a shorter panel left.
+                    self.tabs_column_scroll.set_offset(gpui::Point::default());
                     column.overflow_hidden()
                 }
             })
+            .track_scroll(&self.tabs_column_scroll)
             .child(room.measure);
         // A section at the foot, at its share.
         let foot = |part: Option<Part>, height: f32| {

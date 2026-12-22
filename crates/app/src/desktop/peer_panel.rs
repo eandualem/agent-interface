@@ -131,6 +131,9 @@ impl Browser {
                         .when(edit.saving, |row| row.child("Saving…")),
                 )
                 .when_some(edit.error.as_ref(), |container, reason| {
+                    // Kept to two lines, and whole in its tooltip.
+                    let said = SharedString::from(format!("The name wasn’t saved. {reason}"));
+                    let tip = said.clone();
                     container.child(
                         div()
                             .flex()
@@ -140,6 +143,10 @@ impl Browser {
                             .child(
                                 ui::text(
                                     div()
+                                        .id("peer-name-error")
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| ui::Tip::new(tip.clone())).into()
+                                        })
                                         .flex_1()
                                         .min_w_0()
                                         .text_color(c.attention_text)
@@ -148,7 +155,7 @@ impl Browser {
                                         .line_clamp(ERROR_LINES),
                                     &t.text.meta,
                                 )
-                                .child(format!("The name wasn’t saved. {reason}")),
+                                .child(said),
                             )
                             .when(entry.local_name == edit.original, |row| {
                                 row.child(
@@ -577,6 +584,27 @@ mod tests {
         assert!(switcher.bottom() <= px(376.));
         assert!(rows.bottom() <= switcher.top());
         assert!(rows.size.height >= px(tokens().size.row));
+        // The pinned tab, scrolled away above, is brought back when it is
+        // gone to, as an agent in it is.
+        let pinned = |b: &Browser| {
+            let row = b.pins_scroll.bounds_for_item(0).unwrap() + b.pins_scroll.offset();
+            (row, b.tabs_column_scroll.bounds())
+        };
+        let (row, column) = window.read_with(&vcx, |b, _| pinned(b)).unwrap();
+        assert!(row.top() < column.top(), "scrolled away");
+        window
+            .update(&mut vcx, |b, _, cx| {
+                let model = b.layout.as_mut().unwrap().model_mut();
+                let first = model.workspace().unwrap().tabs[0].id.clone();
+                assert!(model.choose_tab(&first));
+                b.reveal_selected_tab();
+                cx.notify();
+            })
+            .unwrap();
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let (row, column) = window.read_with(&vcx, |b, _| pinned(b)).unwrap();
+        assert!(row.top() >= column.top() && row.bottom() <= column.bottom());
         close_browser(window, &mut vcx);
     }
 

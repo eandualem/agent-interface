@@ -679,6 +679,9 @@ struct Browser {
     tabs_scroll: gpui::ScrollHandle,
     /// The panel's pinned tabs, which stay in sight; tracked for their rows.
     pins_scroll: gpui::ScrollHandle,
+    /// The panel's tabs' column, which scrolls only when too short for its
+    /// sections' least heights.
+    tabs_column_scroll: gpui::ScrollHandle,
     /// Whether the keys that pick a tab by its number are held, as last seen.
     numbers_held: bool,
     /// Whether the selected tab is to be scrolled into sight once its
