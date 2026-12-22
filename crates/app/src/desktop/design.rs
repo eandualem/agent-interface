@@ -282,6 +282,7 @@ group!(
         choice_row: f32 = number,
         grouped_width: f32 = number,
         group_row: f32 = number, reader_width: f32 = number,
+        card_row: f32 = number, version_when: f32 = number,
         list_width: f32 = number, list_compact: f32 = number, list_card: f32 = number, list_cover: f32 = number, list_row: f32 = number,
         list_head: f32 = number, list_search: f32 = number, list_who: f32 = number,
         list_rows: f32 = number, list_when: f32 = number, list_actions: f32 = number,

@@ -21,7 +21,8 @@ pub(super) enum Text<'a> {
     /// No text to read at all: what is known of it is said above.
     None,
     Ready(&'a std::sync::Arc<str>),
-    /// What a view puts in the text's place, such as a policy's editor.
+    /// What a view puts in the text's place, such as a policy's editor or
+    /// versions: it fills that place and scrolls itself.
     Shown(AnyElement),
 }
 
@@ -410,6 +411,7 @@ pub(super) fn list_row(
 pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let copy = copy(pane, &side.text, cx);
+    let fills = matches!(side.text, Text::Shown(_));
     // The name keeps its line; what follows it drops under it when the
     // two do not fit side by side.
     let controls = div()
@@ -479,7 +481,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
                     .text_color(c.muted),
                 &t.text.body,
             )
-            .child(side.given),
+            .child(side.given.w_full()),
         );
     let body = div()
         .id("reader-side")
@@ -487,7 +489,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .min_h_0()
         .flex()
         .flex_col()
-        .overflow_y_scroll()
+        .when(!fills, |body| body.overflow_y_scroll())
         .px(px(t.space.s28))
         .pt(px(t.space.s18))
         .pb(px(t.space.s28))

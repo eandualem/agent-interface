@@ -373,10 +373,11 @@ pub(super) struct ViewPane {
     shelf: skills::Shelf,
     /// The runtime skill a quick Skills view shows beside its Runtime list.
     runtime_skill: Option<skills::RuntimeKey>,
-    /// The audience a quick Policies view lists the policies of, and
-    /// whether its menu is open.
+    /// The audience a quick Policies view lists the policies of, whether
+    /// its menu is open, and when a press outside it last closed it.
     audience: Option<views::Scope>,
     audience_menu: bool,
+    audience_menu_dismissed: Option<((), std::time::Instant)>,
     /// The width a quick view's body was last drawn at: wide enough, it
     /// shows its list and what it opens side by side.
     split: listing::Width,
@@ -1162,6 +1163,7 @@ impl ViewPane {
             runtime_skill: None,
             audience: None,
             audience_menu: false,
+            audience_menu_dismissed: None,
             split: listing::Width::default(),
             selection: RefCell::default(),
             reports,

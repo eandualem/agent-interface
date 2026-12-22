@@ -252,6 +252,7 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
     let given_to = ui::text(
         div()
             .id("policies-given-to")
+            .debug_selector(|| "policies-given-to".into())
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -278,8 +279,10 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
     )
     .child(ui::icon("chevron-down", t.size.icon, c.muted))
     .on_click(cx.listener(|pane, _, window, cx| {
+        // The press that just closed the menu outside it does not open it again.
+        let dismissed = ui::just_dismissed(&mut pane.audience_menu_dismissed, ());
         if pane.release_policy(window, cx) {
-            pane.audience_menu = !pane.audience_menu;
+            pane.audience_menu = !pane.audience_menu && !dismissed;
             cx.notify();
         }
     }));
@@ -318,6 +321,7 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
         for source in sources {
             first.get_or_insert_with(|| Target::Policy(source.path.to_string()));
             let chosen = open == Some(source.path.as_ref());
+            let selector = format!("policy-row-{}", source.path);
             let source = (*source).clone();
             rows = rows.child(
                 super::reader::list_row(
@@ -326,6 +330,7 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
                     chosen,
                     false,
                 )
+                .debug_selector(move || selector.clone())
                 .on_click(cx.listener(move |pane, _, window, cx| {
                     if pane.release_policy(window, cx) {
                         pane.open_policy(source.clone(), cx)
@@ -391,13 +396,22 @@ fn menu(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) ->
             None,
         )
         .text_color(if on { c.text } else { c.text_2 })
-        .on_click(cx.listener(move |pane, _, _, cx| pane.choose_audience(choice.clone(), cx)))
+        .on_click(cx.listener(move |pane, _, window, cx| {
+            if pane.release_policy(window, cx) {
+                pane.choose_audience(choice.clone(), cx)
+            }
+        }))
     };
     let mut menu = ui::menu()
         .id("policies-audiences")
         .max_h_full()
         .overflow_y_scroll()
         .occlude()
+        .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
+            pane.audience_menu = false;
+            pane.audience_menu_dismissed = Some(((), std::time::Instant::now()));
+            cx.notify();
+        }))
         .child(row("audience-anyone".into(), "anyone".into(), None, cx));
     for (heading, audiences) in audiences(library) {
         menu = menu.child(ui::menu_heading(heading));
@@ -475,8 +489,10 @@ fn side(
                         }
                         _ => None,
                     };
+                    let selector = format!("policy-given-{}", scope.label());
                     div()
                         .id(SharedString::from(format!("given-{}", scope.label())))
+                        .debug_selector(move || selector.clone())
                         .cursor_pointer()
                         .child(ui::reach_pill(reach(&scope), carried))
                         .on_click(cx.listener(move |pane, _, window, cx| {
@@ -502,19 +518,19 @@ fn side(
     let mode = open.policy_mode.as_ref();
     let (actions, text, foot) = match mode {
         Some(mode) => (
-            Some(manage::controls(mode, cx)),
+            Some(manage::controls(pane, mode, cx)),
             reader::Text::Shown(manage::content(pane, mode, cx)),
             None,
         ),
         None => {
             let facts = facts(source);
-            let rest = foot(source, open, cx);
+            let rest = foot(pane, source, open, cx);
             let foot = (facts.is_some() || rest.is_some()).then(|| {
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s8))
-                    .children(facts)
+                    .children(facts.map(|facts| selection::text(pane, &facts, cx)))
                     .children(rest)
             });
             (actions(source, open, cx), page.text, foot)
@@ -596,7 +612,7 @@ pub(super) fn body(
             displayed.card = displayed
                 .card
                 .children(actions(source, open, cx))
-                .children(foot(source, open, cx));
+                .children(foot(pane, source, open, cx));
             return reader::render(pane, header, displayed, cx);
         }
     }
@@ -770,10 +786,15 @@ fn facts(source: &Source) -> Option<String> {
 
 /// What closes a policy of the catalog's page: what a change to the
 /// reviewer policy reaches, and Delete or Restore default.
-fn foot(source: &Source, open: &super::Open, cx: &mut Context<ViewPane>) -> Option<Div> {
+fn foot(
+    pane: &ViewPane,
+    source: &Source,
+    open: &super::Open,
+    cx: &mut Context<ViewPane>,
+) -> Option<Div> {
     open.bound.as_ref()?.artifact.as_ref()?;
-    let notice = standalone_review_notice(source);
-    let removal = removal(source, &open.removal, cx);
+    let notice = standalone_review_notice(source).map(|notice| selection::text(pane, notice, cx));
+    let removal = removal(pane, source, &open.removal, cx);
     (notice.is_some() || removal.is_some()).then(|| {
         div()
             .flex()
@@ -809,7 +830,12 @@ pub(super) struct Removal {
 /// Delete for a policy of the owner's own, Restore default for a built-in
 /// policy the owner changed, and nothing for one already at its default;
 /// then Keep, the default, and the change, while the person decides.
-fn removal(source: &Source, removal: &Removal, cx: &mut Context<ViewPane>) -> Option<Div> {
+fn removal(
+    pane: &ViewPane,
+    source: &Source,
+    removal: &Removal,
+    cx: &mut Context<ViewPane>,
+) -> Option<Div> {
     let (t, c) = (tokens(), colors());
     if source.kind != SourceKind::Policy || source.built_in {
         return None;
@@ -851,7 +877,12 @@ fn removal(source: &Source, removal: &Removal, cx: &mut Context<ViewPane>) -> Op
                     .flex()
                     .items_center()
                     .gap(px(t.space.s8))
-                    .child(div().flex_1().min_w_0().child(question))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(selection::text(pane, question, cx)),
+                    )
                     .child(
                         ui::button("policy-removal-keep", "Keep", ui::Button::Secondary)
                             .h(px(t.size.chip + t.space.s4))

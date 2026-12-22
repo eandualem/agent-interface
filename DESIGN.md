@@ -411,11 +411,12 @@ and the window, direction and recipient controls as radio groups.
 In Policies, **Edit** and **Versions** take the place of the open policy's
 text, the list beside them (the whole reader when the quick view is narrow):
 the header holds **Cancel** and an accent **Save**, and the text is edited in
-a recessed mono well (`field`, a `rule` edge, `popover` corners) that fills
-the pane and scrolls. Choosing another policy or audience with a changed
-draft asks to discard it first. Versions are `group_row` high rows on a
-`group_card` (time, author muted, **current** or a quiet **Read**); an
-earlier version offers **Restore**, which opens the editor with its text. A
+a recessed mono well (`panel`, a `rule` edge, `popover` corners, `body`
+text) that fills the pane and scrolls. Choosing another policy or audience with a changed
+draft asks to discard it first. Versions are `card_row` high rows on a
+`group_card` (time in a `version_when` column, author muted, **current** or
+a quiet **Read**) that scroll; an earlier version offers **Restore** once
+the current text is read, which opens the editor with its text. A
 conflicting save keeps the draft and requires comparison with the current
 text before another save. The open policy's file, size and built-in mark sit
 at its quiet foot. A custom policy offers **Delete** there, an edited
