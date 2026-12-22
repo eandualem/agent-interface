@@ -404,6 +404,14 @@ impl Design {
                 "must not be larger than size.panel_max",
             ));
         }
+        // A sheet's short columns are clamped between these.
+        if self.size.sheet_column > self.size.sheet_short {
+            return Err(wrong(
+                "size",
+                "sheet_column",
+                "must not be larger than size.sheet_short",
+            ));
+        }
         if self.size.conversation_width as u32 > CONVERSATION_WIDTH_MAX {
             return Err(wrong("size", "conversation_width", "must be 4000 or less"));
         }
