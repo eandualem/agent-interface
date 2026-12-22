@@ -1487,8 +1487,11 @@ on two cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
 **Docker and SSH**, **Approved commands**, **Development tools** and **CLI
 extras** (each shown when Agent Interface Core offers it), and **Other** (only
 when it holds grants this version can't change). Each row says what it holds,
-with a muted note. Click a row to open its controls in place, closing the one
-open before. The agent's name heads the detail with its machine on the right
+with a note beside it: **Folders** names the first folder with its level and how
+many more there are, **Browsers** the first browser with its sites. A note is
+muted unless it needs attention, such as a grant not yet enforced, a change
+waiting for a restart or a state that isn't known. Click a row to open its
+controls in place, closing the one open before. The agent's name heads the detail with its machine on the right
 (**This Mac** for this one); while saved changes wait for a restart,
 **Restart to apply** there opens the same confirmation as **Restart now**.
 Role and **Answers to**

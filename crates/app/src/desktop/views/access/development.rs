@@ -1,5 +1,9 @@
 //! The tool folders Core would add to this agent's next sandbox.
-use super::{Change, Pane, agents::Summary, fold_card, line};
+use super::{
+    Change, Pane,
+    agents::{Said, Summary},
+    fold_card, line,
+};
 use crate::desktop::{
     command_requests::core_text,
     components as ui,
@@ -15,29 +19,31 @@ fn choice(enabled: bool) -> &'static str {
     if enabled { "on" } else { "off" }
 }
 
-pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> (String, Summary) {
+pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> Said {
     let Some(state) = &access.development_access else {
-        return ("Not known".into(), Summary::Quiet);
+        return Said::new("Not known", Summary::Quiet);
     };
     let context = access.restart_context.as_deref().filter(|_| !refreshing);
-    let mut label = format!("Saved {}", choice(state.enabled));
-    let mut tone = if state.enabled {
+    let tone = if state.enabled {
         Summary::Plain
     } else {
         Summary::Quiet
     };
+    let mut said = Said::new(format!("Saved {}", choice(state.enabled)), tone);
+    let mut notes = Vec::new();
     if !state.available {
-        label.push_str(" · unavailable");
-        tone = Summary::Warm;
+        notes.push("unavailable");
     }
     if context.is_some_and(|ctx| {
         ctx.pending_changes
             .contains(&PendingChange::DevelopmentAccess)
     }) {
-        label.push_str(" · restart pending");
-        tone = Summary::Warm;
+        notes.push("restart pending");
     }
-    (label, tone)
+    if !notes.is_empty() {
+        said.note = Some((notes.join(", "), Summary::Warm));
+    }
+    said
 }
 
 impl Pane {

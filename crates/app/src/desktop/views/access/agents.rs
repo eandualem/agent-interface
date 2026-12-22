@@ -34,31 +34,21 @@ pub(super) struct Listing<'a> {
     pub finding: bool,
 }
 
-/// Where a listed agent's row is folded away.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Folded<'s> {
-    /// Under its swarm of this name, closed.
-    Swarm(&'s str),
-    /// Under the main agents' "N more".
-    Main,
-}
-
 impl<'a> Listing<'a> {
-    /// Every listed agent in the list's order, with where its row is
-    /// folded away; none for a drawn one.
-    pub(super) fn rows(&self) -> Vec<(&'a Agent, Option<Folded<'_>>)> {
+    /// Every listed agent in the list's order, with the closed swarm its row
+    /// is folded under. "N more" never folds the chosen agent away, nor the
+    /// first one drawn.
+    pub(super) fn rows(&self) -> Vec<(&'a Agent, Option<&str>)> {
         let groups = &self.groups;
         let mut rows = Vec::new();
         for agent in groups.orchestrators.iter().chain(&groups.coordinators) {
             rows.push((*agent, None));
         }
         for (swarm, open) in groups.swarms.iter().zip(&self.open) {
-            let folded = (!open).then_some(Folded::Swarm(swarm.name.as_str()));
-            rows.extend(swarm.members.iter().map(|agent| (*agent, folded)));
+            let closed = (!open).then_some(swarm.name.as_str());
+            rows.extend(swarm.members.iter().map(|agent| (*agent, closed)));
         }
-        for (at, agent) in self.main.iter().enumerate() {
-            rows.push((*agent, (at >= self.main_shown).then_some(Folded::Main)));
-        }
+        rows.extend(self.main.iter().map(|agent| (*agent, None)));
         rows.extend(groups.reviewers.iter().map(|agent| (*agent, None)));
         rows
     }
@@ -522,11 +512,11 @@ impl Pane {
         // own confirmation.
         let restart = self.restart_offer(agent).map(|registration| {
             let name = agent.name.clone();
-            ui::button("access-restart-apply", "Restart to apply", Button::Primary).on_click(
-                cx.listener(move |pane, _, window, cx| {
+            ui::button("access-restart-apply", "Restart to apply", Button::Primary)
+                .debug_selector(|| "access-restart-apply".into())
+                .on_click(cx.listener(move |pane, _, window, cx| {
                     pane.open_restart_now(&name, Some(&registration), window, cx);
-                }),
-            )
+                }))
         });
         let header = div()
             .flex()
@@ -558,7 +548,7 @@ impl Pane {
                     &t.text.status,
                 )
                 .child(ui::icon(mark, t.size.icon, c.muted))
-                .child(machine)
+                .child(selection::text(self, &machine, cx))
             }));
         let open = self.fold;
         let stacked = self.stacked();
@@ -579,7 +569,7 @@ impl Pane {
                     continue;
                 }
                 let refreshing = self.restart.is_refreshing(agent);
-                let Some((mut summary, tone)) = fold_summary(fold, agent, model, refreshing) else {
+                let Some(mut said) = fold_summary(fold, agent, model, refreshing) else {
                     continue;
                 };
                 let reading = first_read
@@ -589,7 +579,7 @@ impl Pane {
                         _ => false,
                     };
                 if reading {
-                    summary = "Reading…".into();
+                    said = Said::new("Reading…", Summary::Quiet);
                 }
                 let is_open = open == Some(fold);
                 let body = is_open.then(|| match fold {
@@ -618,7 +608,7 @@ impl Pane {
                         .when(!first, |el| {
                             el.border_t(px(t.size.hairline)).border_color(c.line)
                         })
-                        .child(self.fold_head(fold, summary, tone, is_open, cx))
+                        .child(self.fold_head(fold, said, is_open, cx))
                         .children(body.map(|body| {
                             // Under the labels too where the pane is too narrow
                             // to spare their column.
@@ -684,16 +674,15 @@ impl Pane {
     fn fold_head(
         &self,
         fold: Fold,
-        summary: String,
-        tone: Summary,
+        said: Said,
         open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        // The first " · " in a summary parts what it holds from its note.
-        let (value, note) = match summary.split_once(" · ") {
-            Some((value, note)) => (value.to_owned(), Some(note.to_owned())),
-            None => (summary, None),
+        let color = |tone: Summary| match tone {
+            Summary::Plain => c.text_2,
+            Summary::Quiet => c.muted,
+            Summary::Warm => c.accent_text,
         };
         ui::text(
             div()
@@ -725,22 +714,19 @@ impl Pane {
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
-                .text_color(match tone {
-                    Summary::Plain => c.text_2,
-                    Summary::Quiet => c.muted,
-                    Summary::Warm => c.accent_text,
-                })
-                .child(value),
+                .when(said.mono, |el| el.font_family(t.font.mono.clone()))
+                .text_color(color(said.tone))
+                .child(said.value),
         )
         // A note gives way to what it notes.
-        .children(note.map(|note| {
+        .children(said.note.map(|(note, tone)| {
             ui::text(
                 div()
                     .min_w_0()
                     .flex_shrink(100.)
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_color(c.muted),
+                    .text_color(color(tone)),
                 &t.text.status,
             )
             .child(note)
@@ -2573,6 +2559,39 @@ pub(super) enum Summary {
     Warm,
 }
 
+/// What a closed row says: what the agent holds, in mono for a path, and
+/// apart from it a note on it, each in the tone it carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Said {
+    pub(super) value: String,
+    pub(super) tone: Summary,
+    pub(super) mono: bool,
+    pub(super) note: Option<(String, Summary)>,
+}
+
+impl Said {
+    pub(super) fn new(value: impl Into<String>, tone: Summary) -> Self {
+        Self {
+            value: value.into(),
+            tone,
+            mono: false,
+            note: None,
+        }
+    }
+
+    pub(super) fn noted(
+        value: impl Into<String>,
+        tone: Summary,
+        note: impl Into<String>,
+        note_tone: Summary,
+    ) -> Self {
+        Self {
+            note: Some((note.into(), note_tone)),
+            ..Self::new(value, tone)
+        }
+    }
+}
+
 /// The words an agent's row in the list gives its mode; none for one that is
 /// sandboxed now and from its next start. A session that runs unsandboxed
 /// says so whatever is set, and a mode set that waits for a restart is said
@@ -2600,24 +2619,17 @@ pub(super) fn fold_summary(
     agent: &Agent,
     model: &model::Model,
     refreshing: bool,
-) -> Option<(String, Summary)> {
+) -> Option<Said> {
     let access = &agent.access;
     let grants = model::grants(agent);
-    let joined = |parts: Vec<String>, none: &str| {
-        if parts.is_empty() {
-            (none.to_owned(), Summary::Quiet)
-        } else {
-            (parts.join(", "), Summary::Plain)
-        }
-    };
     Some(match fold {
         Fold::Runs => runs_summary(agent, refreshing),
         Fold::GitHub => {
-            let (reach, tone) = match &access.execution_access.reach {
-                Reach::Profile { .. } => ("Every repository".to_owned(), Summary::Plain),
+            let mut said = match &access.execution_access.reach {
+                Reach::Profile { .. } => Said::new("Every repository", Summary::Plain),
                 // The grants its reach leaves out are counted too.
-                Reach::Repositories { .. } => joined(
-                    model::github_rows(agent)
+                Reach::Repositories { .. } => {
+                    let rows: Vec<String> = model::github_rows(agent)
                         .iter()
                         .map(|row| {
                             format!(
@@ -2626,20 +2638,24 @@ pub(super) fn fold_summary(
                                 repository_label(row.access).to_lowercase()
                             )
                         })
-                        .collect(),
-                    "No repository",
-                ),
-                Reach::Unknown => ("Not known".to_owned(), Summary::Quiet),
+                        .collect();
+                    if rows.is_empty() {
+                        Said::new("No repository", Summary::Quiet)
+                    } else {
+                        Said::new(rows.join(", "), Summary::Plain)
+                    }
+                }
+                Reach::Unknown => Said::new("Not known", Summary::Quiet),
             };
-            let acts = match agent.github.map(|github| github.mode) {
-                Some(identity::Mode::Bot) => " · as the bot",
-                Some(identity::Mode::Personal) => " · as you",
-                _ => "",
+            said.note = match agent.github.map(|github| github.mode) {
+                Some(identity::Mode::Bot) => Some(("as the bot".into(), Summary::Quiet)),
+                Some(identity::Mode::Personal) => Some(("as you".into(), Summary::Quiet)),
+                _ => None,
             };
-            (format!("{reach}{acts}"), tone)
+            said
         }
-        Fold::Folders => joined(
-            grants
+        Fold::Folders => {
+            let folders: Vec<(&str, Option<&str>, Option<&str>)> = grants
                 .iter()
                 .filter_map(|entry| match &entry.grant {
                     Grant::Folder { path, access, .. } => {
@@ -2663,33 +2679,49 @@ pub(super) fn fold_summary(
                             Access::Write => Some("write"),
                             Access::Unknown => None,
                         };
-                        let notes: Vec<&str> = access.into_iter().chain(unenforced).collect();
-                        Some(if notes.is_empty() {
-                            path.clone()
-                        } else {
-                            format!("{path} ({})", notes.join(", "))
-                        })
+                        Some((path.as_str(), access, unenforced))
                     }
                     _ => None,
                 })
-                .collect(),
-            // Only a sandbox keeps an agent to its own folder. While what it
-            // runs as is not known, the Runs row warns and this claims nothing.
-            if access.live_mode == Some(Mode::Sandboxed)
-                || (access.live_mode.is_none()
-                    && access.mode == Mode::Sandboxed
-                    && runs_summary(agent, refreshing).1 == Summary::Plain)
-            {
-                "Only its own folder"
+                .collect();
+            // The first folder by its path, its level and whether it holds
+            // in the note, with how many more there are.
+            if let Some(((path, access, unenforced), more)) = folders.split_first() {
+                let notes = [*access, *unenforced].into_iter().flatten();
+                let tone = if unenforced.is_some() {
+                    Summary::Warm
+                } else {
+                    Summary::Quiet
+                };
+                let mut said = Said::new(*path, Summary::Plain);
+                said.mono = true;
+                said.note = note_on_first(notes.map(str::to_owned), more.len())
+                    .map(|note| (note, tone));
+                said
             } else {
-                "No folder grants"
-            },
-        ),
-        Fold::Browsers if !model.browsers_read && model.browsers.items.is_empty() => {
-            ("Not read yet".into(), Summary::Quiet)
+                // Only a sandbox keeps an agent to its own folder. While what
+                // it runs as is not known, the Runs row warns and this claims
+                // nothing.
+                let runs = runs_summary(agent, refreshing);
+                let sure = runs.tone == Summary::Plain
+                    && runs.note.is_none_or(|(_, tone)| tone != Summary::Warm);
+                let own = access.live_mode == Some(Mode::Sandboxed)
+                    || (access.live_mode.is_none() && access.mode == Mode::Sandboxed && sure);
+                let none = if own {
+                    "Only its own folder"
+                } else {
+                    "No folder grants"
+                };
+                Said::new(none, Summary::Quiet)
+            }
         }
-        Fold::Browsers => joined(
-            grants
+        Fold::Browsers if !model.browsers_read && model.browsers.items.is_empty() => {
+            Said::new("Not read yet", Summary::Quiet)
+        }
+        Fold::Browsers => {
+            // Each browser it may use: one given whole by its name alone, one
+            // site by site with how many of its sites.
+            let browsers: Vec<(&str, Option<String>)> = grants
                 .iter()
                 .filter_map(|entry| match &entry.grant {
                     Grant::Browser { browser, .. } => model
@@ -2697,24 +2729,32 @@ pub(super) fn fold_summary(
                         .items
                         .iter()
                         .find(|b| &b.id == browser)
-                        .map(|b| b.name.clone()),
+                        .map(|b| (b.name.as_str(), None)),
                     _ => None,
                 })
                 .chain(model.browsers.items.iter().filter_map(|browser| {
+                    let name = browser.name.as_str();
                     // Sites not read yet are not known to be none.
                     let Some(hosts) = model::site_hosts(model, agent, browser) else {
                         return model::site_by_site(browser)
-                            .then(|| format!("{} (site by site)", browser.name));
+                            .then(|| (name, Some("site by site".to_owned())));
                     };
                     match hosts.len() {
                         0 => None,
-                        1 => Some(format!("{} (1 site)", browser.name)),
-                        n => Some(format!("{} ({n} sites)", browser.name)),
+                        1 => Some((name, Some("1 site".to_owned()))),
+                        n => Some((name, Some(format!("{n} sites")))),
                     }
                 }))
-                .collect(),
-            "None",
-        ),
+                .collect();
+            if let Some(((name, sites), more)) = browsers.split_first() {
+                let mut said = Said::new(*name, Summary::Plain);
+                said.note = note_on_first(sites.iter().cloned(), more.len())
+                    .map(|note| (note, Summary::Quiet));
+                said
+            } else {
+                Said::new("None", Summary::Quiet)
+            }
+        }
         Fold::Docker => {
             let docker = grants
                 .iter()
@@ -2733,16 +2773,20 @@ pub(super) fn fold_summary(
                 n => parts.push(format!("{n} SSH sign-ins")),
             }
             if parts.is_empty() {
-                ("None".into(), Summary::Quiet)
+                Said::new("None", Summary::Quiet)
             } else {
-                (parts.join(", "), Summary::Warm)
+                Said::new(parts.join(", "), Summary::Plain)
             }
         }
-        Fold::Commands => match grants.iter().filter(|g| g.grant.is_command()).count() {
-            0 => ("None · recent runs".into(), Summary::Quiet),
-            1 => ("1 grant · recent runs".into(), Summary::Warm),
-            count => (format!("{count} grants · recent runs"), Summary::Warm),
-        },
+        Fold::Commands => {
+            let mut said = match grants.iter().filter(|g| g.grant.is_command()).count() {
+                0 => Said::new("None", Summary::Quiet),
+                1 => Said::new("1 grant", Summary::Plain),
+                count => Said::new(format!("{count} grants"), Summary::Plain),
+            };
+            said.note = Some(("recent runs".into(), Summary::Quiet));
+            said
+        }
         Fold::Extras => super::extras::summary(access, refreshing),
         Fold::Development => super::development::summary(access, refreshing),
         Fold::Other => {
@@ -2761,31 +2805,44 @@ pub(super) fn fold_summary(
             } else {
                 "this version can't change"
             };
-            (
+            Said::new(
                 format!("{n} grant{} {what}", if n == 1 { "" } else { "s" }),
                 Summary::Quiet,
             )
         }
         Fold::Manages => {
+            let mut said = match access.target_scope.kind {
+                ScopeKind::None => Said::new("No one", Summary::Quiet),
+                ScopeKind::Team => Said::new("Its team", Summary::Plain),
+                ScopeKind::Profile => Said::new("Every agent", Summary::Plain),
+                ScopeKind::Unknown => return Some(Said::new("Not known", Summary::Quiet)),
+            };
             let on = access.capabilities.values().filter(|on| **on).count();
-            let capabilities = format!("{on} capabilit{}", if on == 1 { "y" } else { "ies" });
-            match access.target_scope.kind {
-                ScopeKind::None if on == 0 => ("No one".into(), Summary::Quiet),
-                ScopeKind::None => (format!("No one · {capabilities}"), Summary::Plain),
-                ScopeKind::Team => (format!("Its team · {capabilities}"), Summary::Plain),
-                ScopeKind::Profile => (format!("Every agent · {capabilities}"), Summary::Plain),
-                ScopeKind::Unknown => ("Not known".into(), Summary::Quiet),
+            if on > 0 {
+                let ending = if on == 1 { "y" } else { "ies" };
+                said.note = Some((format!("{on} capabilit{ending}"), Summary::Quiet));
             }
+            said
         }
-        Fold::Role => (
-            format!(
-                "{} · answers to {}",
-                agent.role.map_or("No role", model::role_label),
-                agent.superior.as_deref().unwrap_or("you")
-            ),
-            Summary::Plain,
-        ),
+        Fold::Role => {
+            let mut said = match agent.role {
+                Some(role) => Said::new(model::role_label(role), Summary::Plain),
+                None => Said::new("No role", Summary::Quiet),
+            };
+            let superior = agent.superior.as_deref().unwrap_or("you");
+            said.note = Some((format!("answers to {superior}"), Summary::Quiet));
+            said
+        }
     })
+}
+
+/// A row's note on the first of its items: that item's own notes, then how
+/// many more there are; none when there is nothing to say.
+fn note_on_first(notes: impl Iterator<Item = String>, more: usize) -> Option<String> {
+    let notes: Vec<String> = notes
+        .chain((more > 0).then(|| format!("{more} more")))
+        .collect();
+    (!notes.is_empty()).then(|| notes.join(", "))
 }
 
 /// Label and description for the execution-mode row inside the Runs fold.
@@ -2845,41 +2902,28 @@ pub(super) fn confinement_mode_copy(agent: &Agent, refreshing: bool) -> (&'stati
 
 fn live_skip_prompts_summary(
     access: &agent_interface_roster::profiles::access::AgentAccess,
-) -> (String, Summary) {
-    match (
+) -> Said {
+    let (live, saved, pending) = (
         access.live_unsandboxed_skip_prompts,
         access.unsandboxed_skip_prompts,
         access.skip_prompts_pending_until_restart,
-    ) {
-        (Some(false), true, Some(true)) => (
-            "Unsandboxed · asks now, skips prompts on next start".into(),
-            Summary::Warm,
-        ),
-        (Some(true), false, Some(true)) => (
-            "Unsandboxed · runs commands without asking now, asks on next start".into(),
-            Summary::Warm,
-        ),
-        (Some(true), true, Some(false)) => (
-            "Unsandboxed · runs commands without asking".into(),
-            Summary::Warm,
-        ),
-        (Some(false), false, Some(false)) => (
-            "Unsandboxed · asks before running commands".into(),
-            Summary::Warm,
-        ),
-        (Some(false), false, Some(true)) => (
-            "Unsandboxed · asks now, change pending".into(),
-            Summary::Warm,
-        ),
-        (Some(true), true, Some(true)) => (
-            "Unsandboxed · runs commands without asking, change pending".into(),
-            Summary::Warm,
-        ),
-        _ => (
-            "Unsandboxed · live skip-prompts state unknown".into(),
-            Summary::Warm,
-        ),
-    }
+    );
+    let note = match (live, saved, pending) {
+        (Some(false), true, Some(true)) => "asks now, skips prompts on next start",
+        (Some(true), false, Some(true)) => "runs commands without asking now, asks on next start",
+        (Some(true), true, Some(false)) => "runs commands without asking",
+        (Some(false), false, Some(false)) => "asks before running commands",
+        (Some(false), false, Some(true)) => "asks now, change pending",
+        (Some(true), true, Some(true)) => "runs commands without asking, change pending",
+        _ => "live skip-prompts state unknown",
+    };
+    // Only a launch known to run as saved has nothing waiting or unknown.
+    let tone = if pending == Some(false) && live == Some(saved) {
+        Summary::Quiet
+    } else {
+        Summary::Warm
+    };
+    Said::noted("Unsandboxed", Summary::Plain, note, tone)
 }
 
 /// Summary line for the Runs row. Displays live state only from `live_mode`
@@ -2887,32 +2931,36 @@ fn live_skip_prompts_summary(
 /// top-level `mode` and `unsandboxed_skip_prompts` (never from
 /// `restart_context.mode`). Keeps legacy wording only when neither
 /// `restart_context`, live skip-prompts fields, nor a refresh hold is active.
-fn live_unknown_summary(
-    access: &agent_interface_roster::profiles::access::AgentAccess,
-) -> (String, Summary) {
+fn live_unknown_summary(access: &agent_interface_roster::profiles::access::AgentAccess) -> Said {
     match access.mode {
-        Mode::Sandboxed => (
-            "Sandboxed on next start · live state unknown".into(),
+        Mode::Sandboxed => Said::noted(
+            "Sandboxed on next start",
+            Summary::Plain,
+            "live state unknown",
             Summary::Warm,
         ),
-        Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
-            "Unsandboxed · skips prompts on next start (live state unknown)".into(),
+        Mode::Unsandboxed if access.unsandboxed_skip_prompts => Said::noted(
+            "Unsandboxed",
+            Summary::Plain,
+            "skips prompts on next start, live state unknown",
             Summary::Warm,
         ),
-        Mode::Unsandboxed => (
-            "Unsandboxed · asks on next start (live state unknown)".into(),
+        Mode::Unsandboxed => Said::noted(
+            "Unsandboxed",
+            Summary::Plain,
+            "asks on next start, live state unknown",
             Summary::Warm,
         ),
-        Mode::Unknown => ("Live state unknown".into(), Summary::Quiet),
+        Mode::Unknown => Said::new("Live state unknown", Summary::Quiet),
     }
 }
 
-pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary) {
+pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
     use agent_interface_roster::profiles::access::LaunchState;
 
     let access = &agent.access;
     if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
-        return (waiting.into(), Summary::Warm);
+        return Said::new(waiting, Summary::Warm);
     }
     let has_live_skip = access.live_unsandboxed_skip_prompts.is_some()
         || access.skip_prompts_pending_until_restart.is_some();
@@ -2924,16 +2972,20 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary)
             return live_unknown_summary(access);
         }
         return match access.mode {
-            Mode::Sandboxed => ("Sandboxed".into(), Summary::Plain),
-            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
-                "Unsandboxed · runs commands without asking".into(),
-                Summary::Warm,
+            Mode::Sandboxed => Said::new("Sandboxed", Summary::Plain),
+            Mode::Unsandboxed if access.unsandboxed_skip_prompts => Said::noted(
+                "Unsandboxed",
+                Summary::Plain,
+                "runs commands without asking",
+                Summary::Quiet,
             ),
-            Mode::Unsandboxed => (
-                "Unsandboxed · asks before running commands".into(),
-                Summary::Warm,
+            Mode::Unsandboxed => Said::noted(
+                "Unsandboxed",
+                Summary::Plain,
+                "asks before running commands",
+                Summary::Quiet,
             ),
-            Mode::Unknown => ("Not known".into(), Summary::Quiet),
+            Mode::Unknown => Said::new("Not known", Summary::Quiet),
         };
     };
     if ctx.launch_state == LaunchState::Unknown
@@ -2943,39 +2995,59 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary)
     }
     if ctx.launch_state == LaunchState::Stopped {
         return match access.mode {
-            Mode::Sandboxed => ("Sandboxed · next start".into(), Summary::Plain),
-            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
-                "Unsandboxed · skips prompts on next start".into(),
+            Mode::Sandboxed => {
+                Said::noted("Sandboxed", Summary::Plain, "next start", Summary::Quiet)
+            }
+            Mode::Unsandboxed if access.unsandboxed_skip_prompts => Said::noted(
+                "Unsandboxed",
+                Summary::Plain,
+                "skips prompts on next start",
                 Summary::Warm,
             ),
-            Mode::Unsandboxed => ("Unsandboxed · asks on next start".into(), Summary::Warm),
-            Mode::Unknown => ("Not known".into(), Summary::Quiet),
+            Mode::Unsandboxed => Said::noted(
+                "Unsandboxed",
+                Summary::Plain,
+                "asks on next start",
+                Summary::Warm,
+            ),
+            Mode::Unknown => Said::new("Not known", Summary::Quiet),
         };
     }
     if access.mode_pending_until_restart.is_none() {
         return match access.mode {
-            Mode::Sandboxed => (
-                "Sandboxed on next start · live mode unknown".into(),
+            Mode::Sandboxed => Said::noted(
+                "Sandboxed on next start",
+                Summary::Plain,
+                "live mode unknown",
                 Summary::Warm,
             ),
-            Mode::Unsandboxed => (
-                "Unsandboxed on next start · live mode unknown".into(),
+            Mode::Unsandboxed => Said::noted(
+                "Unsandboxed on next start",
+                Summary::Plain,
+                "live mode unknown",
                 Summary::Warm,
             ),
-            Mode::Unknown => ("Live mode unknown".into(), Summary::Quiet),
+            Mode::Unknown => Said::new("Live mode unknown", Summary::Quiet),
         };
     }
     match access.live_mode {
-        Some(Mode::Sandboxed) => ("Sandboxed".into(), Summary::Plain),
+        Some(Mode::Sandboxed) => Said::new("Sandboxed", Summary::Plain),
         Some(Mode::Unsandboxed) => live_skip_prompts_summary(access),
-        Some(Mode::Unknown) | None => (
-            match access.mode {
-                Mode::Sandboxed => "Sandboxed on next start · live mode unknown".into(),
-                Mode::Unsandboxed => "Unsandboxed on next start · live mode unknown".into(),
-                Mode::Unknown => "Live mode unknown".into(),
-            },
-            Summary::Warm,
-        ),
+        Some(Mode::Unknown) | None => match access.mode {
+            Mode::Sandboxed => Said::noted(
+                "Sandboxed on next start",
+                Summary::Plain,
+                "live mode unknown",
+                Summary::Warm,
+            ),
+            Mode::Unsandboxed => Said::noted(
+                "Unsandboxed on next start",
+                Summary::Plain,
+                "live mode unknown",
+                Summary::Warm,
+            ),
+            Mode::Unknown => Said::new("Live mode unknown", Summary::Warm),
+        },
     }
 }
 

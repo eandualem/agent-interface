@@ -1531,6 +1531,16 @@ impl Pane {
 
     fn keep_chosen(&mut self, existing: bool, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
+        // A read leaves the list as the person left it, a swarm they closed
+        // over the chosen agent too.
+        if existing
+            && self
+                .selected
+                .as_deref()
+                .is_some_and(|name| model.agent(name).is_some())
+        {
+            return;
+        }
         let listing = self.listing(model, cx);
         let rows = listing.rows();
         let kept = self.selected.as_deref().and_then(|name| {
@@ -1538,21 +1548,12 @@ impl Pane {
                 .find(|(agent, _)| agent.name == name)
                 .map(|(_, folded)| *folded)
         });
-        let exists = self
-            .selected
-            .as_deref()
-            .is_some_and(|name| model.agent(name).is_some());
         match kept {
             Some(None) => return,
-            Some(Some(agents::Folded::Swarm(swarm))) => {
+            Some(Some(swarm)) => {
                 self.open_swarms.insert(swarm.to_owned());
                 return;
             }
-            Some(Some(agents::Folded::Main)) => {
-                self.all_main = true;
-                return;
-            }
-            None if existing && exists => return,
             None => {}
         }
         let first = rows

@@ -1,7 +1,6 @@
 //! What the Access pane shows, worked out from what Core served: agents
-//! grouped by role and swarm, each row's words, the filters' counts and the
-//! chain of agents above one. Replies to changes are applied here as
-//! Core returned them.
+//! grouped by role and swarm, each row's words and the filters' counts.
+//! Replies to changes are applied here as Core returned them.
 use agent_interface_roster::{
     Machine,
     profiles::{
@@ -1853,7 +1852,7 @@ mod tests {
 
     #[test]
     fn the_folders_row_claims_no_confinement_or_enforcement_it_lacks() {
-        use super::super::agents::{Fold, fold_summary};
+        use super::super::agents::{Fold, Said, Summary, fold_summary};
         let folder = |path: &str, access| Grant::Folder {
             entry: Entry::Folder,
             machine: None,
@@ -1862,11 +1861,8 @@ mod tests {
             access,
             external_read_only: false,
         };
-        let summary = |agent: &Agent| {
-            fold_summary(Fold::Folders, agent, &Model::default(), false)
-                .unwrap()
-                .0
-        };
+        let said = |agent: &Agent| fold_summary(Fold::Folders, agent, &Model::default(), false);
+        let summary = |agent: &Agent| said(agent).unwrap().value;
         let sandboxed = agent("boxed", None, None, Mode::Sandboxed);
         assert_eq!(summary(&sandboxed), "Only its own folder");
         // Waiting to become sandboxed, with what runs now not named.
@@ -1910,11 +1906,19 @@ mod tests {
                 GrantStatus::ActiveInLaunch,
             ),
         ];
+        // The first folder by its path, with its level, what keeps it from
+        // holding and how many more there are.
+        let mut first = Said::new("/srv/a", Summary::Plain);
+        first.mono = true;
+        first.note = Some(("read, recorded only, 4 more".into(), Summary::Warm));
+        assert_eq!(said(&loose), Some(first));
+        loose.access.execution_access.grants.remove(0);
         assert_eq!(
-            summary(&loose),
-            "/srv/a (read, recorded only), /srv/b (write), /srv/c (revocation pending), \
-             /srv/d (write, next launch), /srv/e"
+            said(&loose).unwrap().note,
+            Some(("write, 3 more".into(), Summary::Quiet))
         );
+        loose.access.execution_access.grants.drain(..3);
+        assert_eq!(said(&loose).unwrap().note, None);
     }
 
     #[test]

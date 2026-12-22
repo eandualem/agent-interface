@@ -343,7 +343,9 @@ fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) 
     };
     let bulk = |h: &mut AccessHarness| {
         h.window
-            .update(&mut h.visual, |pane, window, cx| pane.switch_bulk(window, cx))
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.switch_bulk(window, cx)
+            })
             .unwrap();
     };
     assert_eq!(selected(&mut h).as_deref(), Some("worker"));
@@ -371,6 +373,38 @@ fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) 
     assert_eq!(selected(&mut h).as_deref(), Some("worker"));
     bulk(&mut h);
     assert_eq!(selected(&mut h).as_deref(), Some("reviewer"));
+
+    h.finish();
+}
+
+#[gpui::test]
+fn a_read_keeps_a_swarm_closed_over_the_chosen_agent(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "closed-swarm", r#"{"items":[]}"#, |agents| {
+        let mut member = agents["items"][0].clone();
+        member["name"] = json!("research-coder");
+        member["role"] = json!("swarm_member");
+        agents["items"].as_array_mut().unwrap().push(member);
+    });
+    // Its swarm opened, the member chosen, then the swarm closed again.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_swarms.insert("research".into());
+            pane.select_agent("research-coder".into(), window, cx);
+            pane.open_swarms.clear();
+        })
+        .unwrap();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.reading
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.selected.as_deref(), Some("research-coder"));
+            assert!(pane.open_swarms.is_empty());
+        })
+        .unwrap();
 
     h.finish();
 }
@@ -4446,23 +4480,18 @@ fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_val
     // Its file grant is listed with the folders, and not under Other.
     let summary =
         |fold, agent: &Agent| agents::fold_summary(fold, agent, &model::Model::default(), false);
+    let folders = summary(agents::Fold::Folders, &running).unwrap();
+    assert_eq!(folders.value, "/home/user/keys/service.json");
     assert_eq!(
-        summary(agents::Fold::Folders, &running),
-        Some((
-            "/home/user/keys/service.json (read, next launch)".into(),
-            agents::Summary::Plain
-        ))
+        folders.note,
+        Some(("read, next launch".into(), agents::Summary::Warm))
     );
     assert_eq!(summary(agents::Fold::Other, &running), None);
     let mut unrecognized = running.clone();
     unrecognized.access.execution_access.grants[0].grant = Grant::Unknown;
-    assert_eq!(
-        summary(agents::Fold::Other, &unrecognized),
-        Some((
-            "1 grant this version can't change".into(),
-            agents::Summary::Quiet
-        ))
-    );
+    let other = summary(agents::Fold::Other, &unrecognized).unwrap();
+    assert_eq!(other.value, "1 grant this version can't change");
+    assert_eq!(other.tone, agents::Summary::Quiet);
     assert_eq!(
         restart::classify(&running, None, false, false),
         restart::CardKind::Choices
@@ -4615,11 +4644,16 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
             ..Agent::default()
         }
     };
+    // The row's value and its note in one line.
+    let words = |said: agents::Said| match said.note {
+        Some((note, _)) => format!("{} · {note}", said.value),
+        None => said.value,
+    };
 
     // Actual running fixture: live_unsandboxed_skip_prompts=false, saved=true, pending=true.
     let running_val: Value = serde_json::from_str(RUNNING).unwrap();
     let running = agent_from(&running_val);
-    let (summary, _) = agents::runs_summary(&running, false);
+    let summary = words(agents::runs_summary(&running, false));
     assert_eq!(
         summary,
         "Unsandboxed · asks now, skips prompts on next start"
@@ -4639,7 +4673,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     reverse_val["live_unsandboxed_skip_prompts"] = json!(true);
     reverse_val["skip_prompts_pending_until_restart"] = json!(true);
     let reverse = agent_from(&reverse_val);
-    let (summary, _) = agents::runs_summary(&reverse, false);
+    let summary = words(agents::runs_summary(&reverse, false));
     assert_eq!(
         summary,
         "Unsandboxed · runs commands without asking now, asks on next start"
@@ -4658,15 +4692,18 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
         .remove("restart_context");
     let cleared_agent = agent_from(&cleared_ctx);
     assert_eq!(
-        agents::runs_summary(&cleared_agent, true).0,
+        words(agents::runs_summary(&cleared_agent, true)),
         "Unsandboxed · runs commands without asking now, asks on next start"
     );
 
     // Unknown launch fixture: explicitly unknown, confinement uses Next start phrasing.
     let unknown_val: Value = serde_json::from_str(UNKNOWN).unwrap();
     let unknown = agent_from(&unknown_val);
-    let (summary, _) = agents::runs_summary(&unknown, false);
-    assert!(summary.contains("live state unknown"));
+    let said = agents::runs_summary(&unknown, false);
+    // What is not known is said apart, and only it in the warning colour.
+    assert_eq!(said.tone, agents::Summary::Plain);
+    assert_eq!(said.note.clone().unwrap().1, agents::Summary::Warm);
+    assert!(words(said).contains("live state unknown"));
     let (label, desc) = agents::confinement_mode_copy(&unknown, false);
     assert_eq!(label, "Next start");
     assert!(desc.starts_with("From its next start"));
@@ -4678,7 +4715,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     // Stopped fixture: labelled as next start.
     let stopped_val: Value = serde_json::from_str(STOPPED).unwrap();
     let stopped = agent_from(&stopped_val);
-    let (summary, _) = agents::runs_summary(&stopped, false);
+    let summary = words(agents::runs_summary(&stopped, false));
     assert_eq!(summary, "Sandboxed · next start");
     let (label, desc) = agents::confinement_mode_copy(&stopped, false);
     assert_eq!(label, "Next start");
@@ -4688,7 +4725,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     let mut null_mode_pending = running_val.clone();
     null_mode_pending["mode_pending_until_restart"] = Value::Null;
     let null_mode = agent_from(&null_mode_pending);
-    let (summary, _) = agents::runs_summary(&null_mode, false);
+    let summary = words(agents::runs_summary(&null_mode, false));
     assert!(summary.contains("live mode unknown"));
     assert_eq!(
         agents::confinement_mode_copy(&null_mode, false).0,
@@ -4711,7 +4748,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     mode_switch_val["restart_context"]["mode"] = json!("unsandboxed");
     mode_switch_val["restart_context"]["pending_changes"] = json!([{"kind": "mode"}]);
     let mode_switch = agent_from(&mode_switch_val);
-    let (summary, _) = agents::runs_summary(&mode_switch, false);
+    let summary = words(agents::runs_summary(&mode_switch, false));
     assert_eq!(summary, "Running sandboxed, unsandboxed from next start");
     assert_eq!(
         agents::confinement_mode_copy(&mode_switch, false).0,
@@ -4730,17 +4767,14 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     legacy_obj.remove("live_unsandboxed_skip_prompts");
     legacy_obj.remove("skip_prompts_pending_until_restart");
     let legacy = agent_from(&legacy_val);
-    let (summary, _) = agents::runs_summary(&legacy, false);
+    let summary = words(agents::runs_summary(&legacy, false));
     assert_eq!(summary, "Unsandboxed · runs commands without asking");
     assert_eq!(
         agents::confinement_mode_copy(&legacy, false),
         ("Mode", "Runs without OS confinement.".into())
     );
-    assert!(
-        agents::runs_summary(&legacy, true)
-            .0
-            .contains("live state unknown")
-    );
+    let summary = words(agents::runs_summary(&legacy, true));
+    assert!(summary.contains("live state unknown"));
 }
 
 const RESTART_REG_ID: &str = "019c0000000070008000000000000101";
@@ -4788,6 +4822,34 @@ fn open_restart_harness(
         },
     );
     harness
+}
+
+/// The header offers Restart to apply only while saved changes wait, and it
+/// opens the restart card's own confirmation in its place.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn restart_to_apply_shows_while_changes_wait_and_opens_the_confirmation(
+    cx: &mut gpui::TestAppContext,
+) {
+    const APPLY: &str = "access-restart-apply";
+    let due = worker_access_with_restart_context();
+    let mut settled = due.clone();
+    settled["restart_context"]["pending_changes"] = json!([]);
+    let mut h = open_restart_harness(cx, "restart-apply", &settled);
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+    h.settle();
+    assert!(!h.drawn(APPLY));
+    h.core.route("GET", extras::RECORD, FakeReply::ok(&due));
+    h.read_worker();
+    assert!(h.drawn(APPLY));
+    h.click(APPLY);
+    h.settle();
+    let confirming = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.restart.confirming.is_some());
+    assert!(confirming.unwrap());
+    assert!(!h.drawn(APPLY));
 }
 
 #[gpui::test]
