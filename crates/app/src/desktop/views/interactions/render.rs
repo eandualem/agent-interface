@@ -178,14 +178,18 @@ fn actor(actor: &Actor) -> gpui::Div {
     )
 }
 fn new_activity(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Stateful<gpui::Div> {
-    let label = match view.pending.as_ref() {
-        Some(super::Pending::New { count, .. }) => {
-            format!("{count} new since {}", time(view.window.end))
-        }
-        Some(super::Pending::Reload { .. }) => "Reload full history".to_owned(),
-        None => String::new(),
+    let (label, tip) = match view.pending.as_ref() {
+        Some(super::Pending::New { count, .. }) => (
+            format!("↑ {count} new"),
+            Some(format!("{count} new since {}", time(view.window.end))),
+        ),
+        Some(super::Pending::Reload { .. }) => ("Reload full history".to_owned(), None),
+        None => (String::new(), None),
     };
     ui::interaction_chip("interactions-new", label, false)
+        .when_some(tip, |el, tip| {
+            el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+        })
         .on_click(cx.listener(|view, _, _, cx| view.accept_new(cx)))
 }
 
@@ -248,29 +252,70 @@ fn directions(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Stat
     directions
 }
 
-/// The counterparty shown, which opens the menu of the others.
-fn peers(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Stateful<gpui::Div> {
-    ui::interaction_chip(
+/// Whether the counterparty control shows: always once one is chosen, so
+/// the filter can be seen and cleared, else while no message is open and
+/// the messages have more than one.
+fn peers_shown(view: &Interactions) -> bool {
+    if view.peer.is_some() {
+        return true;
+    }
+    let agent = view.agent.as_deref().unwrap_or_default();
+    view.selected.is_none()
+        && view
+            .items()
+            .iter()
+            .map(|m| actor_key(counterparty(m, agent)))
+            .collect::<HashSet<_>>()
+            .len()
+            > 1
+}
+
+/// The counterparty chosen, or Anyone, which opens the menu of the others;
+/// a chosen one is cleared beside it.
+fn peers(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
+    let t = tokens();
+    let chosen = view.peer.is_some();
+    let chip = ui::interaction_chip(
         "interaction-peers",
-        view.peer
-            .as_ref()
-            .and_then(|key| {
-                view.items()
-                    .iter()
-                    .flat_map(|m| [&m.sender, &m.recipient])
-                    .find(|a| actor_key(a) == *key)
-            })
-            .map(|a| actor_name(a).to_owned())
-            .unwrap_or_else(|| "All counterparties".into()),
-        view.peer.is_some(),
+        if chosen {
+            view.peer_name.clone()
+        } else {
+            "Anyone".into()
+        },
+        chosen,
     )
     .debug_selector(|| "interaction-peers".into())
+    .gap(px(t.space.s4))
+    .when(chosen, |el| {
+        el.max_w(px(t.size.interaction_who))
+            .overflow_hidden()
+            .text_ellipsis()
+    })
+    .when(!chosen, |el| {
+        el.child(ui::icon("chevron-down", t.size.icon, colors().muted))
+    })
     .on_click(cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
         view.menu_at = Some(event.position());
         view.custom = false;
         view.peer_menu = !view.peer_menu;
         cx.notify();
-    }))
+    }));
+    div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s4))
+        .child(chip)
+        .when(chosen, |el| {
+            el.child(
+                ui::interaction_icon_button("interaction-peer-clear", "x", "Clear")
+                    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Clear")).into())
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.peer = None;
+                        view.peer_menu = false;
+                        cx.notify();
+                    })),
+            )
+        })
 }
 
 fn refresh(id: &'static str, cx: &mut Context<Interactions>) -> gpui::Stateful<gpui::Div> {
@@ -363,7 +408,9 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
             .child(refresh("interaction-refresh", cx)),
     );
     if view.agent.is_some() {
-        bar = bar.child(directions(view, cx)).child(peers(view, cx));
+        bar = bar
+            .child(directions(view, cx))
+            .when(peers_shown(view), |bar| bar.child(peers(view, cx)));
     }
     // No notice over the list: the bar says it.
     if view.pending.is_some() {
@@ -445,11 +492,7 @@ fn menus(
             .gap(px(t.space.s6))
             .p(px(t.space.s8))
             .child(
-                ui::interaction_chip(
-                    "interaction-peer-all",
-                    "All counterparties",
-                    view.peer.is_none(),
-                )
+                ui::interaction_chip("interaction-peer-all", "Anyone", view.peer.is_none())
                 .role(gpui::accesskit::Role::MenuItemRadio)
                 .aria_selected(view.peer.is_none())
                 .debug_selector(|| "interaction-peer-all".into())
@@ -461,6 +504,7 @@ fn menus(
             );
         for peer in peers {
             let key = actor_key(peer);
+            let name = SharedString::from(actor_name(peer).to_owned());
             choices = choices.child(
                 ui::interaction_chip(
                     SharedString::from(format!("interaction-peer-{key}")),
@@ -471,6 +515,7 @@ fn menus(
                 .aria_selected(view.peer.as_ref() == Some(&key))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.peer = Some(key.clone());
+                    v.peer_name = name.clone();
                     v.peer_menu = false;
                     cx.notify();
                 })),
@@ -2066,19 +2111,16 @@ fn messages_bar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
             format!("{sent}{more} sent · {received}{more} received")
         })
     });
-    let parties = view
-        .items()
-        .iter()
-        .map(|m| actor_key(counterparty(m, &agent)))
-        .collect::<HashSet<_>>()
-        .len();
     ui::text(
         div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s8))
-            .h(px(t.size.view_toolbar))
+            // Too narrow for one line, the controls wrap whole.
+            .flex_wrap()
+            .min_h(px(t.size.view_toolbar))
+            .py(px(t.space.s6))
             .pl(px(t.space.s16))
             .pr(px(t.space.s12))
             .whitespace_nowrap()
@@ -2108,9 +2150,7 @@ fn messages_bar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
     .when(view.pending.is_some(), |bar| {
         bar.child(new_activity(view, cx).flex_shrink_0())
     })
-    // A counterparty chosen stays in sight to be changed, even in a window
-    // where it has no messages.
-    .when(view.peer.is_some() || (parties > 1 && !open), |bar| {
+    .when(peers_shown(view), |bar| {
         bar.child(peers(view, cx).flex_shrink_0())
     })
     .child(directions(view, cx).flex_shrink_0())

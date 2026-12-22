@@ -11,7 +11,7 @@ use agent_interface_roster::{
     profiles::Connection,
     views::{epoch_seconds, now},
 };
-use gpui::{Context, Entity, ScrollHandle, Subscription, Task, Window, prelude::*};
+use gpui::{Context, Entity, ScrollHandle, SharedString, Subscription, Task, Window, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -267,6 +267,9 @@ pub(super) struct Interactions {
     detail_owed: Option<String>,
     direction: Direction,
     peer: Option<String>,
+    /// The chosen counterparty's name, kept with the choice: the window
+    /// may hold none of its messages.
+    peer_name: SharedString,
     peer_menu: bool,
     menu_at: Option<gpui::Point<gpui::Pixels>>,
     origin: Rc<Cell<gpui::Point<gpui::Pixels>>>,
@@ -497,6 +500,7 @@ impl Interactions {
             detail_owed: None,
             direction: Direction::Both,
             peer: None,
+            peer_name: SharedString::default(),
             peer_menu: false,
             menu_at: None,
             origin: Rc::new(Cell::new(gpui::point(gpui::px(0.), gpui::px(0.)))),
@@ -2434,7 +2438,10 @@ mod tests {
             pane.interactions
                 .clone()
                 .unwrap()
-                .update(cx, |v, _| v.peer = Some("owner".into()));
+                .update(cx, |v, _| {
+                    v.peer = Some("owner".into());
+                    v.peer_name = "You".into();
+                });
         });
         let mut other = history_fixture();
         other["items"]

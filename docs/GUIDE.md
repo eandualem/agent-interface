@@ -2484,8 +2484,9 @@ exact span. The list shows each
 agent's sent and received counts, messages not delivered and retained
 activity; choose an agent to see its messages under hour headings, each marked
 with its direction and the other party. With an agent open, **Both**, **Sent**
-and **Received** filter by direction, and the counterparty menu narrows the
-list to one other party. Two kinds of row gather messages. Two or more
+and **Received** filter by direction, and **Anyone** opens the counterparty
+menu, which narrows the list to one other party; the chosen one stays shown,
+even in a time window without its messages, until you clear it with **×**. Two kinds of row gather messages. Two or more
 messages in a row with you or with one agent, close together in time, show as
 a group; choose **Expand** to list its messages and **Collapse** to fold them
 again. A group can contain messages from different hours. A message, or
@@ -2496,7 +2497,7 @@ Agent Interface Core supports discussing it. Choose a message to read it; for a 
 another agent, **Center …’s messages** shows that agent's messages in the same
 time window. A message's links open what they name; a link to a progress
 report, or to a conversation about a report or a plan, which Agent Interface Core
-no longer keeps, shows as a plain label. New messages wait behind **N new since …** until you choose it,
+no longer keeps, shows as a plain label. New messages wait behind **↑ N new** (hover it for since when) until you choose it,
 so the list does not move while you read. Delivery and state updates for the
 messages shown refresh on their own when no new messages arrive; otherwise
 they wait with them. States shown along the timeline are what was observed: a
