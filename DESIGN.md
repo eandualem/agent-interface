@@ -159,8 +159,9 @@ extending an existing component to drawing a similar one in a view.
   whether it starts sandboxed. Settings offers **Always**, **On hover**
   (overlaid) and **Off**.
 - **Stopped agent** (`terminal/stopped.rs`): its last output stays, at 70 %
-  and at the terminal's own size, moved up to end `over_room` above the
-  pane's foot, under a card at most `over_width`
+  and at the terminal's own size, moved up by whole rows only as far as its
+  last line of text would reach within `over_room` of the pane's foot, under
+  a card at most `over_width`
   wide (`field`, a `line_strong` edge, the popover shadow, `over` corners):
   **Stopped 5h ago** in `text_2` (**Not running** when Core gives no time),
   then **Resume**, **Start new** and a borderless muted

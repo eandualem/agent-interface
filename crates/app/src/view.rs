@@ -400,6 +400,9 @@ struct Grid {
     /// While set, an embedded view keeps the size it last declared and scales
     /// to its bounds instead: its pane is moving, not resizing.
     hold_size: bool,
+    /// Room kept clear at the foot: the screen is drawn whole rows higher
+    /// while its last line of text would end within it.
+    clear_foot: Pixels,
     paint_cache: GridPaintCache,
     a11y_cache: accessibility::A11yCache,
 }
@@ -552,6 +555,7 @@ impl TerminalView {
                 requested: None,
                 contributes_size: false,
                 hold_size: false,
+                clear_foot: px(0.),
                 paint_cache: GridPaintCache::default(),
                 a11y_cache: accessibility::A11yCache::default(),
             })),
@@ -806,6 +810,15 @@ impl TerminalView {
         let mut grid = self.grid.borrow_mut();
         if grid.hold_size != hold {
             grid.hold_size = hold;
+            cx.notify();
+        }
+    }
+
+    /// Keep `room` clear at the foot, as under a card over the last output.
+    pub(crate) fn clear_foot(&mut self, room: Pixels, cx: &mut Context<Self>) {
+        let mut grid = self.grid.borrow_mut();
+        if grid.clear_foot != room {
+            grid.clear_foot = room;
             cx.notify();
         }
     }
@@ -1578,6 +1591,10 @@ impl Render for TerminalView {
                             }
                             grid.fit(bounds);
                         }
+                        let bounds = Bounds::new(
+                            bounds.origin - point(px(0.), grid.lift(bounds.size.height)),
+                            bounds.size,
+                        );
                         grid.bounds = Some(bounds);
                         grid.paint(bounds, window, cx);
                         // The element's hovered-only move handler loses drags
@@ -1966,6 +1983,40 @@ impl Grid {
             self.original_cell.height * scale,
         );
         self.appearance.font_size = self.original_font_size * scale;
+    }
+
+    /// How far up to draw the screen so that its last line of text ends
+    /// [`Grid::clear_foot`] above the foot of a view `height` tall: by whole
+    /// rows, none while it ends above that, and never past that line.
+    fn lift(&self, height: Pixels) -> Pixels {
+        if self.clear_foot <= px(0.) {
+            return px(0.);
+        }
+        let texted = |screen: &Screen, row: u16| {
+            (0..screen.cols()).any(|col| {
+                screen
+                    .cell(row, col)
+                    .is_some_and(|(text, _)| !text.trim().is_empty())
+            })
+        };
+        let Some(rows) = self
+            .layout
+            .iter()
+            .filter_map(|pane| {
+                let screen = self.screens.get(&pane.id)?;
+                let last = (0..screen.rows()).rev().find(|&row| texted(screen, row))?;
+                Some(f32::from(pane.top) + f32::from(last) + 1.0)
+            })
+            .reduce(f32::max)
+        else {
+            return px(0.);
+        };
+        let cell = f32::from(self.cell.height);
+        let over = cell * rows - f32::from(height - self.clear_foot);
+        if over <= 0.0 || cell <= 0.0 {
+            return px(0.);
+        }
+        px(((over / cell).ceil() * cell).min(cell * (rows - 1.0)))
     }
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -3124,6 +3175,64 @@ mod tests {
                 backend.sizes.lock().unwrap().len() >= 2,
                 "repainting after hide+show re-declares size to the backend"
             );
+        }
+
+        /// How far a ten-row screen holding `text`, in a view 20px taller,
+        /// is drawn up with 62px kept clear at its foot; its rows' height;
+        /// and how far the view is clear of their foot.
+        fn lifted(text: &'static [u8], cx: &mut TestAppContext) -> (f32, f32, f32) {
+            crate::desktop::tests::allow_external_wakes(cx);
+            let pane = PaneId(1);
+            let backend = TestBackend::with_text(pane, text);
+            let layout = vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 40,
+                rows: 10,
+            }];
+            let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
+            let (view, vcx) = cx.add_window_view(move |_, cx| {
+                let mut view =
+                    TerminalView::embedded(backend, layout, pane, test_appearance(), wake_rx, cx);
+                view.hold_size(true, cx);
+                view
+            });
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            let drawn = |vcx: &mut gpui::VisualTestContext| {
+                view.read_with(vcx, |view, _| view.grid_bounds_and_cell().unwrap())
+            };
+            let cell = drawn(vcx).1.height;
+            vcx.simulate_resize(size(px(600.), cell * 10.0 + px(20.)));
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            let (flush, _) = drawn(vcx);
+            view.update_in(vcx, |view, _, cx| view.clear_foot(px(62.), cx));
+            vcx.refresh().unwrap();
+            let (moved, cell) = drawn(vcx);
+            let clear = flush.size.height - cell.height * 10.0;
+            (
+                f32::from(flush.top() - moved.top()),
+                f32::from(cell.height),
+                f32::from(clear),
+            )
+        }
+
+        #[gpui::test]
+        fn a_screen_is_drawn_up_by_whole_rows_only_as_far_as_its_text_reaches_its_foot(
+            cx: &mut TestAppContext,
+        ) {
+            // Its text ends at the top: it stays where it is.
+            let (lift, _, _) = lifted(b"ready", cx);
+            assert_eq!(lift, 0.0);
+            // Its text ends on the last row: up by the fewest whole rows that
+            // end it 62px clear of the foot.
+            let (lift, row, clear) = lifted(b"ready\x1b[10;1Hend", cx);
+            let rows = lift / row;
+            assert!(lift > 0.0 && (rows - rows.round()).abs() < 1e-3, "{lift} by {row}");
+            assert!(clear + lift >= 62.0 - 1e-3, "{lift} {clear}");
+            assert!(clear + lift - row < 62.0, "{lift} {clear}");
         }
 
         #[gpui::test]

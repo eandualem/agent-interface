@@ -394,8 +394,8 @@ pub(super) struct LiveTerminal {
     window_hidden: bool,
     /// Last `(view_id, design_tokens_ptr, font_size_bits)` applied to `view`.
     applied_appearance: Option<(gpui::EntityId, usize, u32)>,
-    /// Last `(view_id, quiet_end)` applied to `view`.
-    applied_quiet_end: Option<(gpui::EntityId, bool)>,
+    /// Last `(view_id, quiet_end, card)` applied to `view`.
+    applied_quiet_end: Option<(gpui::EntityId, bool, bool)>,
     /// Refresh ticks between attempts to reach a lost attachment, and those
     /// left before the next one.
     retry: Retry,
@@ -1568,9 +1568,14 @@ impl Render for LiveTerminal {
         let quiet_end = drawn.quiet_end || card.is_some();
         let ended = drawn.ended.filter(|_| card.is_none());
         if let Some(view) = &self.view {
-            let quiet_key = (view.entity_id(), quiet_end);
+            let quiet_key = (view.entity_id(), quiet_end, card.is_some());
             if self.applied_quiet_end != Some(quiet_key) {
-                view.update(cx, |view, cx| view.quiet_end(quiet_end, cx));
+                // Its last output ends above the card, unless it already does.
+                let room = gpui::px(card.as_ref().map_or(0.0, |_| t.size.over_room));
+                view.update(cx, |view, cx| {
+                    view.quiet_end(quiet_end, cx);
+                    view.clear_foot(room, cx);
+                });
                 self.applied_quiet_end = Some(quiet_key);
             }
         }
@@ -1601,10 +1606,10 @@ impl Render for LiveTerminal {
                 div()
                     .flex_1()
                     .min_h_0()
-                    // The last output ends above the card, seen behind it, at
-                    // the terminal's own size.
+                    // The last output is seen behind the card, at the
+                    // terminal's own size, cut where it is drawn up.
                     .when(card.is_some(), |el| {
-                        el.relative().overflow_hidden().opacity(stopped::BEHIND)
+                        el.overflow_hidden().opacity(stopped::BEHIND)
                     })
                     // A note dragged from the pad is pasted into the pane it is let go on.
                     .on_drag_move(cx.listener(
@@ -1633,21 +1638,7 @@ impl Render for LiveTerminal {
                     .children(
                         (!self.connecting || self.error.is_some())
                             .then(|| self.view.clone())
-                            .flatten()
-                            .map(|view| {
-                                if card.is_some() {
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .top(gpui::px(-t.size.over_room))
-                                        .h_full()
-                                        .child(view)
-                                        .into_any_element()
-                                } else {
-                                    view.into_any_element()
-                                }
-                            }),
+                            .flatten(),
                     ),
             )
             .when(self.connecting && self.error.is_none(), |el| {
