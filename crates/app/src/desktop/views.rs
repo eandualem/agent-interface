@@ -1612,10 +1612,10 @@ impl ViewPane {
             // Back to the newest responses from an older page.
             self.reports.inbox.leave_page();
         }
-        // Each list's search is its own: another list, or the same one
-        // entered again, starts without it.
+        // Each list's search, shelf and writer are its own: another list,
+        // or the same one entered again, starts without them.
         if entered {
-            self.reports.list.query.clear();
+            self.reports.list.reset();
             self.reports.inbox.finding = false;
             if let Some(field) = &self.find {
                 field.update(cx, |field, cx| field.clear(cx));

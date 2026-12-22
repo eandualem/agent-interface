@@ -2131,10 +2131,12 @@ and authors, then **All documents**, **New and updated** (with a dot while
 anything is unread) and **Archived**, then **Written by**: each author, the
 latest first, with when they last wrote. Choose an author to see only what they
 wrote, and again to see everyone's. In a pane narrower than 900 points the
-column folds into the search and a button that opens the same choices.
+column folds into the search and a button that opens the same choices. Moving
+to Sheets and back starts the list again without its search, shelf or author.
 
 The sort button in the bar orders the list newest first, by title, or by
-writer; choose the same order again to reverse it. Choose **Add document** to
+writer; choose the same order again to reverse it. While its menu is open,
+Escape closes it and other keys wait. Choose **Add document** to
 upload a local `.html` or `.htm` file (UTF-8, up to 32 MiB) from this computer;
 the title is the first 240 characters of the filename without its extension.
 The list holds the newest 500 documents; **Older documents** and **Newer
@@ -2145,9 +2147,10 @@ publishes appears within a few seconds, without leaving the list.
 
 Hover a card or line, or move to it with the arrow keys, to show its pin and
 archive buttons. **P** pins or unpins, **E** archives, Enter opens and **/**
-goes to the search; Escape there returns to the list. While you search, or
-look at a shelf other than **All documents**, pinned documents are lines like
-the others. A pinned card stays at the top until you unpin it, and follows the
+goes to the search; Escape there returns to the list. Drag across a title,
+summary or author to select it and copy it; a plain click opens. While you
+search, or look at a shelf other than **All documents**, pinned documents are
+lines like the others. A pinned card stays at the top until you unpin it, and follows the
 document through its revisions; its picture is the page as you last opened it.
 Archiving a document takes it out of the list at once; choose **Undo**, or press
 **⌘Z** (Ctrl-Z on Linux), to bring it back (Undo stays for 10 seconds or until

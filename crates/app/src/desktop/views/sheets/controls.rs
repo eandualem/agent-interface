@@ -338,7 +338,8 @@ impl Sheets {
     }
 
     /// The list's keys: arrows move over cards then rows, Enter opens,
-    /// P pins or unpins and / goes to the search. Whether the key was used.
+    /// P pins or unpins and / goes to the search; an open menu has them
+    /// first. Whether the key was used.
     pub(in crate::desktop::views) fn list_key(
         &mut self,
         key: &gpui::Keystroke,
@@ -352,6 +353,10 @@ impl Sheets {
             || self.asking.is_some()
         {
             return false;
+        }
+        if self.list.menu_key(key) {
+            cx.notify();
+            return true;
         }
         if key.key == "/" {
             let focus = self.search.read(cx).focus.clone();
@@ -416,14 +421,28 @@ impl Sheets {
         let open = record.clone();
         listing::row(group.clone(), focused, first)
             .children(focused.then(|| self.reveal.mark()))
-            .children(listing::line(entry, today, writer))
+            .children(listing::line(self, entry, today, writer, cx))
             .child(listing::overlay(
                 group,
                 focused,
                 self.actions(record, entry, "row", cx),
                 false,
             ))
-            .on_click(cx.listener(move |s, _, _, cx| s.open_record(open.clone(), None, 0, 0, cx)))
+            .on_click(cx.listener(move |s, event: &gpui::ClickEvent, _, cx| {
+                s.open_unless_dragged(&open, event, cx)
+            }))
+    }
+
+    /// Open `record` on a click, unless the press selected its words.
+    fn open_unless_dragged(
+        &mut self,
+        record: &Record,
+        event: &gpui::ClickEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.text_selection.borrow().dragged(event) {
+            self.open_record(record.clone(), None, 0, 0, cx);
+        }
     }
 
     /// Pin or unpin, and archive (which asks first); Restore once archived.
@@ -508,13 +527,13 @@ impl Sheets {
                                 .text_color(c.text),
                             &t.text.workspace,
                         )
-                        .child(entry.title.clone()),
+                        .child(super::super::selection::row_text(self, &entry.title, cx)),
                     )
                     .children(entry.tag.map(listing::tag)),
             )
             .when(!slim, |el| el.child(self.preview(record, cx)))
             .child(
-                listing::footer(entry, today)
+                listing::footer(self, entry, today, cx)
                     .h(px(if slim { t.size.list_row } else { t.size.list_group }))
                     .px(px(t.space.s14)),
             )
@@ -524,7 +543,9 @@ impl Sheets {
                 self.actions(record, entry, "card", cx),
                 true,
             ))
-            .on_click(cx.listener(move |s, _, _, cx| s.open_record(open.clone(), None, 0, 0, cx)))
+            .on_click(cx.listener(move |s, event: &gpui::ClickEvent, _, cx| {
+                s.open_unless_dragged(&open, event, cx)
+            }))
     }
 
     /// The first tab's header and first rows, once they are read: the first
@@ -583,7 +604,7 @@ impl Sheets {
                                         .min_w_0()
                                         .overflow_hidden()
                                         .text_ellipsis()
-                                        .child(cell.clone()),
+                                        .child(super::super::selection::row_text(self, cell, cx)),
                                 ),
                         );
                     }

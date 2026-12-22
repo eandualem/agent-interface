@@ -13,6 +13,7 @@ use gpui::{
     Stateful, Styled, canvas, div, prelude::*, px, relative,
 };
 
+use super::selection::{Selectable, row_text};
 use crate::desktop::{
     components::{self as ui, icon, text},
     design::{colors, tokens, with_lifted},
@@ -173,6 +174,27 @@ impl Filter {
         if let Some(menu) = self.menu.take() {
             self.dismissed = Some((menu, std::time::Instant::now()));
         }
+    }
+
+    /// Start another list: no search, writer, shelf or menu. The order
+    /// stays.
+    pub fn reset(&mut self) {
+        *self = Self {
+            sort: self.sort,
+            ..Self::default()
+        };
+    }
+
+    /// Give an open menu the keys first: Escape closes it, and no other key
+    /// reaches the list under it. Whether it took `key`.
+    pub fn menu_key(&mut self, key: &gpui::Keystroke) -> bool {
+        if self.menu.is_none() || key.modifiers.modified() {
+            return false;
+        }
+        if key.key == "escape" {
+            self.menu = None;
+        }
+        true
     }
 
     /// Whether `agent` is the writer chosen.
@@ -955,8 +977,15 @@ pub(super) fn row(id: impl Into<SharedString>, focused: bool, first: bool) -> St
 }
 
 /// A row's line: its title and tag, what it is about, its writer unless
-/// `writer` is off, and when it changed.
-pub(super) fn line(entry: &Entry, today: NaiveDate, writer: bool) -> Vec<AnyElement> {
+/// `writer` is off, and when it changed. Its words can be selected in
+/// `view`; a press that only clicks still reaches the row.
+pub(super) fn line<V: Selectable>(
+    view: &V,
+    entry: &Entry,
+    today: NaiveDate,
+    writer: bool,
+    cx: &Context<V>,
+) -> Vec<AnyElement> {
     let (t, c) = (tokens(), colors());
     let cut = || div().min_w_0().overflow_hidden().text_ellipsis();
     let mut line = vec![
@@ -966,7 +995,7 @@ pub(super) fn line(entry: &Entry, today: NaiveDate, writer: bool) -> Vec<AnyElem
             .when(entry.tag.is_some(), |el| {
                 el.font_weight(t.text.row_selected.weight())
             })
-            .child(entry.title.clone())
+            .child(row_text(view, &entry.title, cx))
             .into_any_element(),
     ];
     line.extend(entry.tag.map(|label| tag(label).into_any_element()));
@@ -974,7 +1003,7 @@ pub(super) fn line(entry: &Entry, today: NaiveDate, writer: bool) -> Vec<AnyElem
         cut()
             .flex_1()
             .text_color(c.muted)
-            .children(entry.line.clone())
+            .children(entry.line.as_deref().map(|line| row_text(view, line, cx)))
             .into_any_element(),
     );
     if writer {
@@ -984,7 +1013,7 @@ pub(super) fn line(entry: &Entry, today: NaiveDate, writer: bool) -> Vec<AnyElem
                 .w(px(t.size.list_who))
                 .pl(px(t.space.s12))
                 .text_color(c.text_2)
-                .child(entry.who.clone())
+                .child(row_text(view, &entry.who, cx))
                 .into_any_element(),
         );
     }
@@ -1024,8 +1053,14 @@ fn time(entry: &Entry, today: NaiveDate) -> Stateful<Div> {
     .child(stamp(entry.at, today))
 }
 
-/// A card's last line: who, the tag, and when.
-pub(super) fn footer(entry: &Entry, today: NaiveDate) -> Div {
+/// A card's last line: who, which can be selected in `view`, the tag, and
+/// when.
+pub(super) fn footer<V: Selectable>(
+    view: &V,
+    entry: &Entry,
+    today: NaiveDate,
+    cx: &Context<V>,
+) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -1042,7 +1077,7 @@ pub(super) fn footer(entry: &Entry, today: NaiveDate) -> Div {
             .min_w_0()
             .overflow_hidden()
             .text_ellipsis()
-            .child(entry.who.clone()),
+            .child(row_text(view, &entry.who, cx)),
     )
     .children(entry.tag.map(tag))
     .child(div().flex_1())
@@ -1485,6 +1520,33 @@ mod tests {
         assert_eq!(show(&entries, &filter, today).groups, vec![(String::new(), vec![0, 1])]);
         filter.order_by(Sort::Rows);
         assert_eq!(show(&entries, &filter, today).groups, vec![(String::new(), vec![1, 0])]);
+    }
+
+    #[test]
+    fn an_open_menu_takes_the_keys_and_another_list_starts_afresh() {
+        let key = |name: &str| gpui::Keystroke {
+            key: name.into(),
+            ..Default::default()
+        };
+        let mut filter = Filter {
+            query: "plan".into(),
+            shelf: Shelf::Archived,
+            ..Filter::default()
+        };
+        filter.order_by(Sort::Title);
+        assert!(!filter.menu_key(&key("e")));
+        filter.toggle(Menu::Sort);
+        assert!(filter.menu_key(&key("e")));
+        assert_eq!(filter.menu, Some(Menu::Sort));
+        assert!(filter.menu_key(&key("escape")));
+        assert_eq!(filter.menu, None);
+
+        filter.reset();
+        let order = Filter {
+            sort: (Sort::Title, false),
+            ..Filter::default()
+        };
+        assert_eq!(filter, order);
     }
 
     #[test]

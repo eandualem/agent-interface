@@ -2886,8 +2886,8 @@ mod tests {
                 .debug_bounds("reports-bar")
                 .expect("Documents list bar bounds");
             assert!(
-                list_bar.origin.x > px(0.0),
-                "list bar should be centered on a 1600px viewport: {list_bar:?}"
+                list_bar.size.width > px(tokens().size.list_width),
+                "list bar should span the 1600px pane, past the old column: {list_bar:?}"
             );
 
             let meta = harness.read(|pane, _| match &pane.data {
@@ -2937,7 +2937,7 @@ mod tests {
 
             assert_eq!(
                 open_bar.origin.x, list_bar.origin.x,
-                "opened document bar should match Documents list centering"
+                "opened document bar should start where the Documents list's does"
             );
             assert_eq!(
                 open_bar.size.width, list_bar.size.width,

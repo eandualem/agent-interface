@@ -353,6 +353,10 @@ impl Sheets {
             // A link waiting on the shelf's first read opens nothing later.
             self.linked = None;
             self.asking = None;
+            // Another list starts without this one's search, shelf and
+            // writer.
+            self.list.reset();
+            self.search.update(cx, |field, cx| field.clear(cx));
             self.clock = super::Clock::default();
             self.conversation
                 .update(cx, |conversation, _| conversation.rest());
@@ -460,13 +464,14 @@ impl Sheets {
         false
     }
 
-    /// Up one level: the archive question closes; in an open workbook the
-    /// export menu closes, then its revision history returns to the cells,
-    /// then the workbook to the list. Returns false on the list, where there
-    /// is no level to go up.
+    /// Up one level: the archive question or the list's menu closes; in an
+    /// open workbook the export menu closes, then its revision history
+    /// returns to the cells, then the workbook to the list. Returns false on
+    /// the list, where there is no level to go up.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
-        // The archive question closes first, archiving nothing.
-        if self.asking.take().is_some() {
+        // The archive question closes first, archiving nothing; then the
+        // list's open menu.
+        if self.asking.take().is_some() || self.list.menu.take().is_some() {
             cx.notify();
             return true;
         }
@@ -2573,8 +2578,8 @@ mod tests {
                 .debug_bounds("reports-bar")
                 .expect("Sheets shelf bar bounds");
             assert!(
-                shelf_bar.origin.x > px(0.0),
-                "shelf bar should be centered on a 1600px viewport: {shelf_bar:?}"
+                shelf_bar.size.width > px(tokens().size.list_width),
+                "shelf bar should span the 1600px pane, past the old column: {shelf_bar:?}"
             );
 
             open_first_workbook(&mut harness);
@@ -2606,7 +2611,7 @@ mod tests {
 
             assert_eq!(
                 open_bar.origin.x, shelf_bar.origin.x,
-                "opened sheet bar should match Sheets list centering"
+                "opened sheet bar should start where the Sheets list's does"
             );
             assert_eq!(
                 open_bar.size.width, shelf_bar.size.width,
@@ -2620,11 +2625,13 @@ mod tests {
                 copy.origin.y >= open_bar.origin.y && export.bottom() <= open_bar.bottom(),
                 "copy and export actions should sit inside the top bar"
             );
-            let t = tokens();
-            let expected_left = open_bar.origin.x + px(t.space.s24);
+            // The bar spans the pane; the opened sheet's column stays centred
+            // under it.
+            let left = f32::from(column.origin.x - open_bar.origin.x);
+            let right = f32::from(open_bar.right() - column.right());
             assert!(
-                (f32::from(column.origin.x) - f32::from(expected_left)).abs() <= 1.0,
-                "opened sheet column left edge should align with the centred column: column={column:?} bar={open_bar:?}"
+                (left - right).abs() <= 1.0,
+                "opened sheet column should be centred under the bar: column={column:?} bar={open_bar:?}"
             );
             assert!(
                 (f32::from(column.size.width) - ui::column_inner()).abs() <= 1.0,

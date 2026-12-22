@@ -190,7 +190,7 @@ pub(super) fn body(
             .iter()
             .map(|&i| {
                 let focused = filter.cursor.as_deref() == Some(documents[i].entry.key.as_str());
-                card(&documents[i], focused, reveal, slim, today, cx).into_any_element()
+                card(pane, &documents[i], focused, reveal, slim, today, cx).into_any_element()
             })
             .collect();
         scroll = scroll
@@ -205,7 +205,7 @@ pub(super) fn body(
             .enumerate()
             .map(|(n, &i)| {
                 let focused = filter.cursor.as_deref() == Some(documents[i].entry.key.as_str());
-                row(&documents[i], n == 0, focused.then_some(reveal), writer, today, cx)
+                row(pane, &documents[i], n == 0, focused.then_some(reveal), writer, today, cx)
                     .into_any_element()
             })
             .collect();
@@ -423,6 +423,7 @@ pub(super) fn undo(pane: &mut ViewPane, id: &str, cx: &mut Context<ViewPane>) {
 /// A document's line: what `listing::line` shows, its actions over its
 /// end, and a click that opens it.
 fn row(
+    pane: &ViewPane,
     document: &Document<'_>,
     first: bool,
     reveal: Option<&listing::Reveal>,
@@ -436,16 +437,28 @@ fn row(
     let open = document.item.clone();
     listing::row(group.clone(), focused, first)
         .children(reveal.map(listing::Reveal::mark))
-        .children(listing::line(entry, today, writer))
+        .children(listing::line(pane, entry, today, writer, cx))
         .child(listing::overlay(
             group,
             focused,
             actions(document, "row", cx),
             false,
         ))
-        .on_click(
-            cx.listener(move |pane, _, _, cx| super::reports::open_record(pane, open.clone(), cx)),
-        )
+        .on_click(cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
+            open_unless_dragged(pane, &open, event, cx)
+        }))
+}
+
+/// Open `item` on a click, unless the press selected its words.
+fn open_unless_dragged(
+    pane: &mut ViewPane,
+    item: &ReportItem,
+    event: &gpui::ClickEvent,
+    cx: &mut Context<ViewPane>,
+) {
+    if !pane.selection.borrow().dragged(event) {
+        super::reports::open_record(pane, item.clone(), cx);
+    }
 }
 
 /// Pin or unpin, and archive at once with Undo; Restore once archived.
@@ -514,9 +527,10 @@ fn archive_now(pane: &mut ViewPane, metadata: &DocumentMetadata, cx: &mut Contex
     }
 }
 
-/// What a card's cover shows without a picture: what the document is about,
-/// as its author wrote it, else its title.
-fn about(entry: &Entry, slim: bool) -> gpui::Div {
+/// What a card's cover shows without a picture: `words`, what the document
+/// is about as its author wrote it, else its title; none on a card on its
+/// side, which has no room to read them.
+fn about(words: Option<impl IntoElement>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -527,16 +541,19 @@ fn about(entry: &Entry, slim: bool) -> gpui::Div {
             .text_color(c.text_2),
         &t.text.body,
     )
-    // On its side the card has no room to read it.
-    .when(!slim, |el| {
-        el.child(entry.line.clone().unwrap_or_else(|| entry.title.clone()))
-    })
+    .children(words)
+}
+
+/// What a card's cover says: the document's summary, else its title.
+fn cover_words(entry: &Entry) -> &str {
+    entry.line.as_deref().unwrap_or(&entry.title)
 }
 
 /// A pinned document's card: the picture of its page, kept since it was
 /// last opened, else what it is about; its title, who wrote it, its tag and
 /// when. On its side in a slim list.
 fn card(
+    pane: &ViewPane,
     document: &Document<'_>,
     focused: bool,
     reveal: &listing::Reveal,
@@ -566,14 +583,14 @@ fn card(
         // The picture keeps its shape at the card's width, from the top of
         // the page; a wider card shows less of its height.
         Some(shot) => {
-            let fallback = entry.clone();
+            let fallback = (!slim).then(|| SharedString::from(cover_words(entry).to_owned()));
             cover
                 .child(
                     div().w_full().aspect_ratio(1. / pictures::RATIO).child(
                         gpui::img(shot.path.clone())
                             .size_full()
                             .object_fit(gpui::ObjectFit::Cover)
-                            .with_fallback(move || about(&fallback, slim).into_any_element()),
+                            .with_fallback(move || about(fallback.clone()).into_any_element()),
                     ),
                 )
                 .children((!shot.current && !slim).then(|| {
@@ -598,7 +615,10 @@ fn card(
                     .child("Earlier version")
                 }))
         }
-        None => cover.child(about(entry, slim)),
+        None => {
+            let words = (!slim).then(|| super::selection::row_text(pane, cover_words(entry), cx));
+            cover.child(about(words))
+        }
     };
     listing::card(id.clone(), focused)
         .h(px(if slim {
@@ -626,9 +646,9 @@ fn card(
                         div().min_w_0().text_color(c.text).line_clamp(2),
                         &t.text.row_selected,
                     )
-                    .child(entry.title.clone()),
+                    .child(super::selection::row_text(pane, &entry.title, cx)),
                 )
-                .child(listing::footer(entry, today)),
+                .child(listing::footer(pane, entry, today, cx)),
         )
         .child(listing::overlay(
             id,
@@ -636,14 +656,15 @@ fn card(
             actions(document, "card", cx),
             true,
         ))
-        .on_click(
-            cx.listener(move |pane, _, _, cx| super::reports::open_record(pane, open.clone(), cx)),
-        )
+        .on_click(cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
+            open_unless_dragged(pane, &open, event, cx)
+        }))
 }
 
 /// The list's keys, while no field has them: arrows move, Enter opens,
 /// P pins or unpins, E archives, Command-Z (Control-Z) undoes the archive
-/// and / goes to the search. Whether the key was used.
+/// and / goes to the search; an open menu has them first. Whether the key
+/// was used.
 pub(super) fn key(
     pane: &mut ViewPane,
     page: &ReportPage,
@@ -651,6 +672,10 @@ pub(super) fn key(
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) -> bool {
+    if pane.reports.list.menu_key(key) {
+        cx.notify();
+        return true;
+    }
     let command = crate::desktop::shortcuts::command_modifier(key.modifiers);
     if command && key.key == "z" && !key.modifiers.shift {
         let Some((id, _)) = pane.reports.undo.clone() else {
@@ -802,6 +827,18 @@ mod tests {
         let entries: Vec<Entry> = docs.iter().map(|d| d.entry.clone()).collect();
         let shown = listing::show(&entries, &pane.reports.list, listing::today());
         shown.order().map(|i| entries[i].key.clone()).collect()
+    }
+
+    #[gpui::test]
+    fn list_words_can_be_selected(cx: &mut gpui::TestAppContext) {
+        let harness = open_documents_list(
+            "docs-select",
+            vec![document_fixture(), second_document()],
+            cx,
+        );
+        let texts = harness.read(|pane, _| pane.selection.borrow().texts());
+        assert!(texts.iter().any(|text| text == "Release checklist"), "{texts:?}");
+        harness.finish();
     }
 
     #[gpui::test]
