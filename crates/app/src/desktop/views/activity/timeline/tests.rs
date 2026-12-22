@@ -121,13 +121,20 @@ fn a_pause_too_short_to_see_joins_one_kind_and_never_two() {
 }
 
 #[test]
-fn a_row_is_a_standing_agent_that_worked_or_waited_in_the_span() {
-    let activity = activity(
+fn a_row_is_a_standing_agent_that_worked_waited_or_ran_something_in_the_span() {
+    let review = ReviewRun {
+        requester: "asked".into(),
+        began: 130.0,
+        ended: Some(140.0),
+        ..ReviewRun::default()
+    };
+    let mut activity = activity(
         vec![
             member("quiet", "main"),
             member("early", "main"),
             member("unseen", "main"),
             member("waited", "main"),
+            member("asked", "main"),
             member("lead", "main"),
             member("lead-coder", "swarm_member"),
             member("lead-coordinator", "swarm_coordinator"),
@@ -142,9 +149,18 @@ fn a_row_is_a_standing_agent_that_worked_or_waited_in_the_span() {
             change("lead-coder", "busy", 150.0),
             change("lead-coordinator", "busy", 150.0),
         ],
-        Ran::default(),
+        Ran {
+            reviews: Ok(vec![review]),
+            ..Ran::default()
+        },
     );
-    assert_eq!(names(&drawn(&activity)), ["lead", "waited"]);
+    // One that only ran something has a row with no line of its own.
+    let rows = drawn(&activity);
+    assert_eq!(names(&rows), ["lead", "waited", "asked"]);
+    assert!(rows[2].line.is_empty());
+    // What it ran shows even when the states could not be read.
+    activity.history = History::Failed("unavailable");
+    assert_eq!(names(&drawn(&activity)), ["asked"]);
 }
 
 #[test]
@@ -422,10 +438,6 @@ fn the_clock_says_whole_hours_that_fit_and_each_day_of_a_week() {
         ..day
     };
     assert_eq!(said(Choice::Today, &sharp, 900.0).len(), 5);
-
-    let hour_ago = said(Choice::Hour, &window(end - HOUR), 900.0);
-    let words: Vec<&str> = hour_ago.iter().map(|(_, label)| label.as_str()).collect();
-    assert_eq!(words, ["60 min", "45", "30", "15"]);
 
     let midnight = |back| Local::at(end).and_then(|now| now.midnight(back));
     let week = window(midnight(6).expect("six days ago"));

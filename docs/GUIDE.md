@@ -513,7 +513,8 @@ ran something counts it under the agent's name and opens to it: its swarms by
 name (a running one lists its agents, and older finished ones fold into one
 line), **Reviews**, **Browser** (the signed-in browsers it held) and **Runs**
 (commands run for it with your sign-ins), failed ones in the attention
-colour. Point at any bar to read when it was and how long it took; and
+colour. Point at any bar to read when it was and how long it took, and at a
+running swarm's agent for its role and exact model; and
 **Usage** shows the accounts each CLI is signed in to on one of the
 profile's machines at a time. The machine shown is named beside **Usage** in
 the header; choose it to list the profile's machines, each with how many

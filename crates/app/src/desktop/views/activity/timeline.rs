@@ -332,8 +332,9 @@ fn grouped<'a, T, K: PartialEq>(
 }
 
 /// A row for every standing agent that worked or waited on its person in
-/// `window`, with what it ran there: those that need the person first, then
-/// those working, each as `state` says it is now, then by who worked last.
+/// `window`, or ran something there, with what it ran: those that need the
+/// person first, then those working, each as `state` says it is now, then
+/// by who worked last. One that only ran something has no line of its own.
 pub(super) fn lanes<'a>(
     activity: &'a Activity,
     changes: &Changes<'a>,
@@ -346,10 +347,10 @@ pub(super) fn lanes<'a>(
     let mut lanes: Vec<(u8, Lane<'a>)> = standing(activity)
         .filter_map(|member| {
             let name = member.name.as_str();
-            let line = joined(stretches(changes.get(name)?, window), window.pause);
-            if line.is_empty() {
-                return None;
-            }
+            let line = changes
+                .get(name)
+                .map_or_else(Vec::new, |seen| stretches(seen, window));
+            let line = joined(line, window.pause);
             let swarms: Vec<Swarm<'a>> = part(&activity.ran.swarms)
                 .iter()
                 .filter(|swarm| swarm.initiator == name && window.holds(swarm.began, swarm.ended))
@@ -393,6 +394,9 @@ pub(super) fn lanes<'a>(
                 .collect(),
                 ran: joined(ran, window.pause),
             };
+            if lane.line.is_empty() && !lane.opens() {
+                return None;
+            }
             let urgency = match state(name) {
                 AgentState::NeedsYou | AgentState::Blocked => 0,
                 AgentState::Working | AgentState::Starting => 1,

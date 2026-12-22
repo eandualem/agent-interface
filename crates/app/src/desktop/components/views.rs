@@ -3,7 +3,7 @@
 use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
 
 use super::super::design::{colors, tokens};
-use super::{icon, keycap, text, wash};
+use super::{icon, keycap, mix, text, wash};
 
 // ---------------------------------------------------------------- views
 //
@@ -615,6 +615,20 @@ pub fn surround() -> Rgba {
         a: 0.028,
         ..colors().text
     }
+}
+
+/// A mark on a timeline for what is not an agent at work, such as a browser
+/// held or a command run: the text colour, quiet.
+pub fn mark_quiet() -> Rgba {
+    Rgba {
+        a: 0.42,
+        ..colors().text
+    }
+}
+
+/// A timeline mark of `color` while it is pointed at: lifted toward the text.
+pub fn mark_pointed(color: Rgba) -> Rgba {
+    mix(color, colors().text, 0.12)
 }
 
 /// [`rule`] a step stronger: the edge of what is in focus, and of chips.

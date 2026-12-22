@@ -12,7 +12,7 @@ use agent_interface_roster::views::{
 };
 use gpui::{AnyElement, Context, Render, Rgba, SharedString, Window, div, prelude::*, px};
 
-use super::{ViewPane, accounts::runtime_label, clock::Local, list, mono};
+use super::{ViewPane, accounts::runtime_label, clock::Local, list, mono, selection};
 use crate::desktop::{
     agent_groups::short_name,
     components::{self as ui, AgentState},
@@ -136,29 +136,40 @@ impl Frame {
     /// Where `marks`, oldest first, lie: each as [`Self::place`] says, but cut
     /// short of the one after it. One too short to see gets a sliver, and
     /// what follows starts that little later where it still ends in time, so
-    /// many short ones never take more of the clock than they did.
-    fn placed(&self, marks: &[Mark], least: f32) -> Vec<(f32, f32)> {
+    /// many short ones never take more of the clock than they did. One with
+    /// no room left after the bar before it joins that bar, so a bar never
+    /// covers the one before it.
+    fn placed(&self, marks: &[Mark], least: f32) -> Vec<Placed> {
         let t = tokens();
         let (hair, sliver) = (t.size.hairline * 1.5, t.space.s4);
         let place = |mark: &Mark| self.place(mark.began, mark.ended, least);
         // What was under way at once does lie over one another.
         let follows = |mark: &Mark, next: &Mark| mark.ended.is_some_and(|at| at <= next.began);
-        let mut placed: Vec<(f32, f32)> = Vec::with_capacity(marks.len());
+        let mut placed: Vec<Placed> = Vec::with_capacity(marks.len());
         for (index, mark) in marks.iter().enumerate() {
             let (mut left, width) = place(mark);
             let mut right = left + width;
-            if let (Some((before, wide)), Some(last)) = (placed.last(), index.checked_sub(1))
-                && follows(&marks[last], mark)
-            {
-                let after = before + wide + hair;
-                if right - after >= sliver {
-                    left = left.max(after);
-                }
-            }
             if let Some(next) = marks.get(index + 1).filter(|next| follows(mark, next)) {
                 right = right.min(place(next).0 - hair);
             }
-            placed.push((left, (right - left).max(sliver)));
+            if let (Some(before), Some(last)) = (placed.last_mut(), index.checked_sub(1))
+                && follows(&marks[last], mark)
+            {
+                let after = before.left + before.width + hair;
+                if left + width - after < sliver {
+                    before.last = index;
+                    before.width = before.width.max(right - before.left);
+                    before.width = before.width.min(self.time - before.left);
+                    continue;
+                }
+                left = left.max(after);
+            }
+            placed.push(Placed {
+                first: index,
+                last: index,
+                left,
+                width: (right - left).max(sliver).min(self.time - left),
+            });
         }
         placed
     }
@@ -168,37 +179,55 @@ impl Frame {
     /// that need the person are drawn last, so nothing covers one.
     fn bars(&self, id: &str, marks: &[Mark], top: f32, height: f32, least: f32) -> Vec<AnyElement> {
         let t = tokens();
-        let placed = self.placed(marks, least);
-        let mut bars: Vec<_> = marks.iter().zip(placed).enumerate().collect();
-        bars.sort_by_key(|(_, (mark, _))| mark.tone == Tone::You);
-        let bars = bars.into_iter().map(|(index, (mark, (left, width)))| {
-            let color = tone_color(mark.tone);
+        let mut bars = self.placed(marks, least);
+        let you = |bar: &Placed| {
+            marks[bar.first..=bar.last]
+                .iter()
+                .any(|mark| mark.tone == Tone::You)
+        };
+        bars.sort_by_key(you);
+        let bars = bars.into_iter().map(|bar| {
+            let (first, last) = (&marks[bar.first], &marks[bar.last]);
+            let color = tone_color(if you(&bar) { Tone::You } else { first.tone });
             let tip = When {
-                name: mark.name.clone().map(Into::into),
+                name: first
+                    .name
+                    .clone()
+                    .filter(|_| bar.first == bar.last)
+                    .map(Into::into),
                 times: format!(
                     "{} – {}",
-                    self.clock(mark.began),
-                    mark.ended
+                    self.clock(first.began),
+                    last.ended
                         .map_or_else(|| "now".to_owned(), |ended| self.clock(ended))
                 )
                 .into(),
-                length: length(mark.ended.unwrap_or(self.window.end) - mark.began).into(),
+                length: length(last.ended.unwrap_or(self.window.end) - first.began).into(),
             };
             div()
-                .id(SharedString::from(format!("activity-{id}-{index}")))
+                .id(SharedString::from(format!("activity-{id}-{}", bar.first)))
                 .absolute()
                 .top(px(top))
-                .left(px(left))
-                .w(px(width))
+                .left(px(bar.left))
+                .w(px(bar.width))
                 .h(px(height))
-                .rounded(px(t.radius.key.min(height / 2.0).min(width / 2.0)))
+                .rounded(px(t.radius.key.min(height / 2.0).min(bar.width / 2.0)))
                 .bg(color)
-                .hover(|el| el.bg(ui::mix(color, colors().text, 0.12)))
+                .hover(|el| el.bg(ui::mark_pointed(color)))
                 .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
                 .into_any_element()
         });
         bars.collect()
     }
+}
+
+/// Where a bar lies, and the marks it stands for: those from `first` to
+/// `last`, more than one where they lie too close to show apart.
+struct Placed {
+    first: usize,
+    last: usize,
+    left: f32,
+    width: f32,
 }
 
 /// What a bar says when pointed at: what it was, when, and how long it took.
@@ -233,7 +262,7 @@ fn tone_color(tone: Tone) -> Rgba {
         Tone::Work => c.accent,
         Tone::You => c.attention,
         Tone::Ran => c.info,
-        Tone::Other => Rgba { a: 0.42, ..c.text },
+        Tone::Other => ui::mark_quiet(),
     }
 }
 
@@ -279,13 +308,13 @@ fn chevron(open: bool) -> gpui::Svg {
 }
 
 /// Words on one line that end in an ellipsis where they do not fit.
-fn cut(words: impl Into<SharedString>) -> gpui::Div {
+fn cut(words: impl IntoElement) -> gpui::Div {
     div()
         .min_w_0()
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .child(words.into())
+        .child(words)
 }
 
 /// So much more readily that what stands beside it does not give way at all
@@ -314,6 +343,8 @@ struct Line {
     marks: Vec<Mark>,
     /// While what it belongs to runs, how long that has.
     life: Option<f64>,
+    /// What its name says when pointed at.
+    tip: Option<String>,
 }
 
 impl Line {
@@ -328,6 +359,7 @@ impl Line {
             open: None,
             marks: Vec::new(),
             life: None,
+            tip: None,
         }
     }
 
@@ -339,7 +371,7 @@ impl Line {
         }
     }
 
-    fn draw(self, frame: &Frame, cx: &mut Context<ViewPane>) -> AnyElement {
+    fn draw(self, pane: &ViewPane, frame: &Frame, cx: &mut Context<ViewPane>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         // An agent of a swarm has its symbol first and stands a little closer.
         let member = self.nested && self.lead.is_some();
@@ -353,6 +385,7 @@ impl Line {
         } else {
             t.space.s28
         };
+        let word = cut(selection::row_text(pane, &self.word, cx));
         let left = ui::text(
             div()
                 .flex_shrink_0()
@@ -365,14 +398,19 @@ impl Line {
             &t.text.status,
         )
         .children(self.lead)
-        .child(ui::text(cut(self.word).text_color(c.text_2), &t.text.body))
+        .child(ui::text(word.text_color(c.text_2), &t.text.body))
         .when(!self.note.is_empty(), |el| {
             // A model gives way to the agent's name, anything else does not.
-            let note = gives(cut(self.note), if member { MOST } else { 0.0 });
+            let note = cut(selection::row_text(pane, &self.note, cx));
+            let note = gives(note, if member { MOST } else { 0.0 });
             el.child(note.when(self.failed, |el| el.text_color(c.attention_text)))
         })
         .child(div().flex_1())
-        .children(self.open.map(chevron));
+        .children(self.open.map(chevron))
+        .id(SharedString::from(format!("activity-{}-name", self.key)))
+        .when_some(self.tip, |el, tip| {
+            el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+        });
 
         let bar = t.size.activity_bar;
         let top = (height - bar) / 2.0;
@@ -421,7 +459,12 @@ fn turns(
     }
     row.cursor_pointer()
         .hover(|el| el.bg(ui::wash(false)))
-        .on_click(cx.listener(move |pane, _, _, cx| pane.activity_turn(&key, cx)))
+        .on_click(cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
+            // Selecting its words does not turn it.
+            if !pane.selection.borrow().dragged(event) {
+                pane.activity_turn(&key, cx);
+            }
+        }))
         .into_any_element()
 }
 
@@ -464,6 +507,9 @@ fn swarm_lines(pane: &ViewPane, lane: &Lane<'_>, frame: &Frame) -> Vec<Line> {
         let key = format!("{name}/swarms/{}", swarm.run.name);
         let mut line = Line::new(key.clone(), Kind::Swarm, swarm.run.name.as_str());
         line.marks = swarm.worked.clone();
+        if swarm.run.ended.is_none() {
+            line.tip = Some(format!("Running since {}", frame.clock(swarm.run.began)));
+        }
         if swarm.crew.is_empty() {
             lines.push(line);
             continue;
@@ -504,6 +550,16 @@ fn crew_lines(pane: &ViewPane, swarm: &Swarm<'_>, key: &str) -> Vec<Line> {
         line.note = member.model.as_deref().map(model_name).unwrap_or_default();
         line.marks = marks.clone();
         line.life = Some(swarm.run.began);
+        // Its role and exact model, when pointed at.
+        let said: Vec<&str> = [
+            member.role.as_str(),
+            runtime_label(&member.runtime),
+            member.model.as_deref().unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|words| !words.is_empty())
+        .collect();
+        line.tip = (!said.is_empty()).then(|| said.join(" · "));
         line
     });
     lines.collect()
@@ -604,7 +660,13 @@ fn under(pane: &ViewPane, lane: &Lane<'_>, frame: &Frame) -> Vec<Line> {
 /// when that is another one, and, while its row is closed, how much of each
 /// kind is inside. Where that does not fit the machine's name is cut first,
 /// then whole counts give way, the last first.
-fn about(pane: &ViewPane, lane: &Lane<'_>, open: bool, scale: f32) -> gpui::Div {
+fn about(
+    pane: &ViewPane,
+    lane: &Lane<'_>,
+    open: bool,
+    scale: f32,
+    cx: &Context<ViewPane>,
+) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let member = lane.member;
     let cli = runtime_label(&member.runtime).to_owned();
@@ -628,7 +690,7 @@ fn about(pane: &ViewPane, lane: &Lane<'_>, open: bool, scale: f32) -> gpui::Div 
         .items_center()
         .gap(px(t.space.s6))
         .children(mark.map(|mark| div().flex_shrink_0().child(mark)))
-        .child(cut(words))
+        .child(cut(selection::row_text(pane, &words, cx)))
         .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(exact.clone())).into());
     let far = member.machine.as_ref().filter(|machine| {
         pane.agents
@@ -671,7 +733,7 @@ fn about(pane: &ViewPane, lane: &Lane<'_>, open: bool, scale: f32) -> gpui::Div 
             .items_center()
             .gap(px(t.space.s6))
             .child(ui::icon("server", t.size.glance_icon, c.muted))
-            .child(cut(name));
+            .child(cut(selection::row_text(pane, &name, cx)));
         gives(machine, MOST * MOST)
     });
     // One line: a count that does not fit wraps to a second, hidden one. The
@@ -705,6 +767,7 @@ fn agent_row(
     let name = lane.member.name.as_str();
     let opens = lane.opens();
     let open = opens && pane.activity.open(name, false);
+    let title = cut(selection::row_text(pane, name, cx));
     let left = div()
         .flex_shrink_0()
         .w(px(frame.name))
@@ -716,11 +779,8 @@ fn agent_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(ui::text(
-                    cut(name.to_owned()).text_color(c.text),
-                    &t.text.workspace,
-                ))
-                .child(about(pane, lane, open, scale)),
+                .child(ui::text(title.text_color(c.text), &t.text.workspace))
+                .child(about(pane, lane, open, scale, cx)),
         )
         .children(opens.then(|| chevron(open)));
 
@@ -764,7 +824,7 @@ fn agent_row(
     if open {
         group = group.bg(ui::surround()).pb(px(t.space.s10));
         for line in under(pane, lane, frame) {
-            group = group.child(line.draw(frame, cx));
+            group = group.child(line.draw(pane, frame, cx));
         }
     }
     group.into_any_element()
@@ -896,7 +956,7 @@ fn foot(pane: &ViewPane, activity: &Activity, cx: &mut Context<ViewPane>) -> Opt
         .children(unread.into_iter().map(|words| {
             div()
                 .min_w_0()
-                .child(super::selection::text(pane, &words, cx))
+                .child(selection::text(pane, &words, cx))
         }))
     })
 }
@@ -946,9 +1006,6 @@ pub(super) fn body(
         time,
         now: Local::at(end),
     };
-    // Everything moves left as time passes: draw again a pixel later.
-    super::rolls_in(pixel.clamp(1.0, 60.0));
-
     let mut segments = ui::segments();
     for (choice, id, label) in [
         (Choice::Hour, "activity-hour", "Last hour"),
@@ -979,18 +1036,19 @@ pub(super) fn body(
         .pb(px(t.space.s28))
         .gap(px(t.space.s4));
     if lanes.is_empty() {
-        rows = rows.children(nobody(activity, choice).map(|words| {
-            ui::text(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(c.muted),
-                &t.text.row,
-            )
-            .child(words)
-        }));
+        if let Some(words) = nobody(activity, choice) {
+            let line = div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(c.muted);
+            let words = selection::text(pane, words, cx);
+            rows = rows.child(ui::text(line, &t.text.row).child(words));
+        }
+    } else {
+        // Everything moves left as time passes: draw again a pixel later.
+        super::rolls_in(pixel.clamp(1.0, 60.0));
     }
     for lane in &lanes {
         rows = rows.child(agent_row(pane, lane, &frame, scale, cx));
@@ -1076,7 +1134,7 @@ mod tests {
             let placed = frame.placed(marks, 8.0);
             let placed = placed
                 .iter()
-                .map(|(left, width)| (tenth(*left), tenth(*width)));
+                .map(|bar| (tenth(bar.left), tenth(bar.width)));
             placed.collect()
         };
         let marks = [
@@ -1104,5 +1162,16 @@ mod tests {
             mark(120.0, Some(130.0), Tone::Ran),
         ];
         assert_eq!(placed(&marks), [(10.0, 38.5), (20.0, 8.5)]);
+        // Near now, where each takes the least room: in order, none over
+        // another, and the last, with no room left, joins the one before.
+        let marks = [
+            mark(188.0, Some(194.0), Tone::Work),
+            mark(194.0, Some(197.0), Tone::You),
+            mark(197.0, None, Tone::Work),
+        ];
+        assert_eq!(placed(&marks), [(88.0, 4.0), (93.5, 6.5)]);
+        let joins = frame.placed(&marks, 8.0);
+        let joins: Vec<_> = joins.iter().map(|bar| (bar.first, bar.last)).collect();
+        assert_eq!(joins, [(0, 0), (1, 2)]);
     }
 }
