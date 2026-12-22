@@ -1218,7 +1218,8 @@ impl Browser {
             .and_then(|agents| agents.presence())
             .map(|presence| presence.state);
         let width = px(t.size.presence_menu);
-        let mut menu = ui::menu().min_w(width).w(width);
+        // As wide as its longest row, never narrower than the board's.
+        let mut menu = ui::menu().min_w(width);
         for state in PresenceState::ALL {
             let (label, meaning) = presence_words(state);
             let check = ui::icon("check", t.size.menu_icon, c.accent);
