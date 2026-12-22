@@ -50,11 +50,8 @@ impl Pane {
         }
         // The browsers of this machine, as an agent's detail names its own.
         let local_id = self.connection.identity().installation_id.as_str();
-        let machine = model::machine_label(
-            Some(local_id),
-            model::machine_name(model, local_id),
-            None,
-        );
+        let machine =
+            model::machine_label(Some(local_id), model::machine_name(model, local_id), None);
         let column = div()
             .w_full()
             .max_w(px(t.size.browser_column))
@@ -619,7 +616,7 @@ impl Pane {
             lines =
                 lines.child(self.add_error(AddTo::Users, &browser.id, agent_name, err, retry, cx));
         }
-        part("Agents", None, lines)
+        part("Agents", Some("act as you on its sites"), lines)
     }
 
     /// Why adding `agent_name` to the browser's `list` was refused, with
@@ -929,7 +926,7 @@ impl Pane {
                     // the sites still share one Chrome profile.
                     limit(
                         "Keep agents on these sites",
-                        "An agent's pages open only on the sites it may use, listed under SITES. \
+                        "An agent's pages open only on the sites it may use, listed under Sites. \
                          Every site shares this Chrome's sign-ins: keep an account you want apart \
                          in a browser of its own."
                             .into(),
@@ -1245,7 +1242,7 @@ impl Pane {
                 .child(part("Signed in", None, signed))
                 .child(part(
                     "Agents",
-                    None,
+                    Some("act as you on its sites"),
                     div()
                         .flex()
                         .flex_col()

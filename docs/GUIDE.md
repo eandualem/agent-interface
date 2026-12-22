@@ -1654,7 +1654,8 @@ how many agents may use it, with **Open it yourself**.
 Only one agent drives a browser at a time. Click a card to open it in place,
 closing the one open before; click it again to close it. An open card shows
 **Signed in** (its sites, when its session was checked, and **Sign in to
-another site**), **Agents** (who may use it, with **Let an agent use it**),
+another site**), **Agents** (who may use it, acting as you on its sites,
+with **Let an agent use it**),
 **Given out by** (the agents with the profile-wide **Named browsers**
 capability, with **Let an agent give named browsers out**), **Limits**
 (**Keep agents on these sites**, and **Stop before the last button**, which

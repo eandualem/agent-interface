@@ -2741,8 +2741,8 @@ pub(super) fn fold_summary(
                 };
                 let mut said = Said::new(*path, Summary::Plain);
                 said.mono = true;
-                said.note = note_on_first(notes.map(str::to_owned), more.len())
-                    .map(|note| (note, tone));
+                said.note =
+                    note_on_first(notes.map(str::to_owned), more.len()).map(|note| (note, tone));
                 said
             } else {
                 // Only a sandbox keeps an agent to its own folder. While what

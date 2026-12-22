@@ -381,7 +381,11 @@ impl Pane {
         }
         Some(part(
             "Sites",
-            (!self.browsing.detail_fresh).then_some("waiting for a fresh read"),
+            Some(if self.browsing.detail_fresh {
+                "who may act as you, site by site"
+            } else {
+                "waiting for a fresh read"
+            }),
             lines,
         ))
     }

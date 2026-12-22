@@ -3025,7 +3025,9 @@ fn a_narrow_access_view_shows_the_list_and_the_chosen_agent_in_turns(
     // list then leaves Access.
     choose(&mut h);
     h.window
-        .update(&mut h.visual, |pane, _, _| pane.revoking = Some("grant".into()))
+        .update(&mut h.visual, |pane, _, _| {
+            pane.revoking = Some("grant".into())
+        })
         .unwrap();
     let back = h.visual.debug_bounds("access-back").unwrap();
     h.visual
@@ -3044,9 +3046,7 @@ fn a_narrow_access_view_shows_the_list_and_the_chosen_agent_in_turns(
 /// the find field, gone with the list, gives up the keys.
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn choosing_the_chosen_agent_on_a_narrow_list_leaves_the_find_field(
-    cx: &mut gpui::TestAppContext,
-) {
+fn choosing_the_chosen_agent_on_a_narrow_list_leaves_the_find_field(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "access-turns-field", r#"{"items":[]}"#);
     h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
     draw_window(&mut h.visual);
@@ -4764,7 +4764,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     );
     assert!(
         agents::skip_prompts_state_note(&running.access, false)
-            .is_some_and(|n| n.contains("still asks") && n.contains("will turn on"))
+            .is_some_and(|n| n.contains("Still asks") && n.contains("will turn on"))
     );
 
     // Reverse: live_unsandboxed_skip_prompts=true, saved=false, pending=true.
