@@ -225,9 +225,9 @@ slot = 8.0                  # workspace slots, tiles
 pane = 12.0                 # panes, the window's corners
 popover = 10.0              # popovers, cards
 pill = 11.0                 # filter chips
-bubble = 16.0               # the person's message; its tail corner uses `icon_button`
+bubble = 16.0               # the person's message
 card = 12.0                 # an open conversation
-composer = 14.0             # the message box in a conversation
+composer = 14.0             # the message box in a conversation, and the card an open one is drawn on
 
 # ---------------------------------------------------------------- sizes
 
@@ -389,7 +389,12 @@ reader_width = 680.0        # the widest a record reader's column grows
 conversation_avatar = 24.0  # an agent's mark this size or larger takes the meta type
 conversation_chip = 26.0    # a published revision in a thread
 conversation_width = 320.0  # an open conversation beside a reader
-conversation_header = 44.0  # Chat, the agent and what it is about, atop it
+conversation_header = 42.0  # Chat and the agent, atop it
+thread_day = 34.0           # a day's line in a thread
+thread_new = 38.0           # the New line in a thread
+latest_away = 60.0          # scrolled this far from a thread's end, a button goes back to the latest
+latest_button = 28.0        # that button
+composer_dock = 640.0       # the widest the message box is before the first message, over its reader
 writing_most = 0.4          # the share of the window's height a field the person writes in grows to; past it, its lines scroll
 send_button = 30.0
 anchor = 18.0               # what a message refers to: a revision or cells

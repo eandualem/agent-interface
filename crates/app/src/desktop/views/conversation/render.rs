@@ -329,23 +329,27 @@ impl Conversation {
             .gap(px(t.space.s4))
             .min_w_0()
             .child(self.render_blocks(&blocks, true, cx))
-            .child(
-                ui::link(
-                    div()
-                        .id(SharedString::from(format!("{group}-expand")))
-                        .role(gpui::accesskit::Role::Button)
-                        .focusable()
-                        .focus_visible(|el| el.underline().text_color(colors().text))
-                        .child(if open { "Show less" } else { "Show more" })
-                        .on_click(cx.listener(move |conversation, _, _, cx| {
-                            if !conversation.expanded.remove(&expand_key) {
-                                conversation.expanded.insert(expand_key.clone());
-                            }
-                            cx.notify();
-                        })),
-                )
-                .text_color(c.muted),
-            )
+            .child(ui::text(
+                div()
+                    .id(SharedString::from(format!("{group}-expand")))
+                    .flex_shrink_0()
+                    .self_start()
+                    .mt(px(t.space.s2))
+                    .cursor_pointer()
+                    .text_color(c.muted)
+                    .hover(|el| el.text_color(colors().text))
+                    .role(gpui::accesskit::Role::Button)
+                    .focusable()
+                    .focus_visible(|el| el.underline().text_color(colors().text))
+                    .child(if open { "Show less" } else { "Show more" })
+                    .on_click(cx.listener(move |conversation, _, _, cx| {
+                        if !conversation.expanded.remove(&expand_key) {
+                            conversation.expanded.insert(expand_key.clone());
+                        }
+                        cx.notify();
+                    })),
+                &t.text.body,
+            ))
     }
 
     /// Whether the thread has anything to show.
@@ -387,7 +391,6 @@ impl Conversation {
             stored.divider.is_some_and(|divider| entry.id > divider)
                 && !matches!(entry.author, Author::Owner)
         };
-        let new = entries.iter().filter(|entry| unseen(entry)).count();
         let mut first_new = entries.iter().position(|entry| unseen(entry));
         let reply = |entry: &stored::Entry| {
             !matches!(entry.author, Author::Owner) && matches!(entry.body, Body::Message { .. })
@@ -439,7 +442,7 @@ impl Conversation {
             }
             if first_new == Some(at) {
                 first_new = None;
-                out.push(ui::thread_divider(format!("{new} new"), true).into_any_element());
+                out.push(ui::thread_divider("New", true).into_any_element());
             }
             let time = local.map(|local| local.time()).unwrap_or_default();
             let label = entry
@@ -630,52 +633,19 @@ impl Conversation {
 
     pub(super) fn thread(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
-        let kind = self.about.trim_start_matches("about this ");
         let now = Local::now();
         let mut day: Option<Local> = None;
         if !self.has_thread() {
-            let agent = self.agent();
-            let note = if let Some(error) = self.read_error {
-                error.message().to_owned()
-            } else if self.unchosen() {
-                "Choose an agent below to enable Send. Your draft stays here while you choose."
-                    .to_owned()
-            } else if self.stored_live() {
-                if self
-                    .stored
-                    .as_ref()
-                    .is_some_and(|stored| stored.kind == Kind::Interaction)
-                {
-                    format!(
-                        "Your questions and {agent}’s replies stay beside the original message. The original does not change."
-                    )
-                } else {
-                    format!(
-                        "Your messages, {agent}'s replies and the changes it publishes stay together beside this {kind}."
-                    )
-                }
-            } else {
-                format!("Messages you send here go to {agent} with a reference to this {kind}.")
-            };
+            // Before the first message only the message box shows, or why
+            // Core could not be read.
             return div()
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(t.space.s6))
                 .px(px(t.space.s28))
-                .child(
-                    ui::text(div().text_color(c.text), &t.text.empty_title).child(
-                        if self.unchosen() {
-                            "Choose who to ask"
-                        } else {
-                            "No messages yet"
-                        },
-                    ),
-                )
-                .child(
+                .children(self.read_error.map(|error| {
                     ui::text(
                         div()
                             .max_w(px(t.size.empty_width))
@@ -684,8 +654,8 @@ impl Conversation {
                             .text_color(c.muted),
                         &t.text.body,
                     )
-                    .child(note),
-                )
+                    .child(error.message())
+                }))
                 .into_any_element();
         }
         let entries = self.entries(now, &mut day, cx);
@@ -737,10 +707,10 @@ impl Conversation {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(t.space.s4))
-            .px(px(t.space.s18))
-            .pt(px(t.space.s16))
-            .pb(px(t.space.s8))
+            .pt(px(t.space.s4))
+            .pr(px(t.space.s10))
+            .pb(px(t.space.s10))
+            .pl(px(t.space.s20))
             // A short thread rests on the message box, as a chat does.
             .child(div().flex_1())
             .children(entries);
@@ -895,6 +865,14 @@ impl Conversation {
                 meta,
             ));
         }
+        // The agent at work, or waiting for the person, under the newest.
+        if let Some(status) = self.status() {
+            thread = thread.child(ui::thread_live(
+                ui::agent_symbol(status.state),
+                &self.agent(),
+                ui::agent_status_text(&status),
+            ));
+        }
         let scroll = self.scroll.clone();
         let entity = cx.entity().downgrade();
         let last = self.stored.as_ref().and_then(|stored| {
@@ -912,6 +890,8 @@ impl Conversation {
             );
             due.then_some(painted_last)
         });
+        // Read from the frame before, as the scroll above is.
+        let away = self.scroll.offset().y + self.scroll.max_offset().y > px(t.size.latest_away);
         div()
             .relative()
             .w_full()
@@ -921,6 +901,18 @@ impl Conversation {
             .flex_col()
             .child(thread)
             .child(selection::events(cx))
+            .when(away, |el| {
+                el.child(ui::thread_latest(
+                    div()
+                        .id("conversation-latest")
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label("The latest")
+                        .on_click(cx.listener(|conversation, _, _, cx| {
+                            conversation.scroll.scroll_to_bottom();
+                            cx.notify();
+                        })),
+                ))
+            })
             .child(
                 gpui::canvas(
                     |_, _, _| (),
@@ -963,6 +955,22 @@ impl Render for Conversation {
 }
 
 impl Conversation {
+    /// Where images and notes dropped on the conversation land.
+    fn takes_drops(el: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        el.on_drop(cx.listener(Self::drop_images))
+            .on_drag_move(cx.listener(
+                |conversation, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                    let at = event.event.position;
+                    let over = !conversation.blocked && event.bounds.contains(&at);
+                    event
+                        .drag(cx)
+                        .clone()
+                        .over_input(cx.entity_id(), over, at, cx);
+                },
+            ))
+            .on_drop(cx.listener(Self::drop_note))
+    }
+
     /// Draw the shared thread and composer.
     pub fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if std::mem::take(&mut self.toggle_requested) {
@@ -984,15 +992,6 @@ impl Conversation {
             .update(cx, |field, _| field.take_images(attachable));
         self.read_images(cx);
         let agent = self.agent();
-        let status = self.status().map(|status| {
-            div().child(ui::agent_symbol(status.state)).child(
-                ui::agent_status_text(&status)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis(),
-            )
-        });
         let chooser = self.chooser(cx);
         let reference = self.anchor.clone().map(ui::composer_reference);
         let mut notices = Vec::new();
@@ -1043,13 +1042,21 @@ impl Conversation {
                 .children(pictures)
         });
         let placeholder = if self.unchosen() {
-            "Choose who to ask…".to_owned()
+            "Choose who to ask".to_owned()
         } else if self.has_thread() {
-            format!("Reply to {agent}…")
+            format!("Reply to {agent}")
         } else {
-            format!("Message {agent}…")
+            format!("Message {agent}")
         };
-        let alert = self.failed_read().map(|(error, earlier)| {
+        // Before the first message there is no thread to show: the message
+        // box floats alone over the foot of the reader, which keeps its width.
+        let docked = !self.fills && !self.has_thread();
+        let failed = if docked {
+            self.read_error.map(|error| (error, false))
+        } else {
+            self.failed_read()
+        };
+        let alert = failed.map(|(error, earlier)| {
             ui::thread_alert(
                 error.message(),
                 div()
@@ -1068,14 +1075,81 @@ impl Conversation {
         // Once the message wraps, the field spans the box until it is
         // emptied: wider, it may fit one line again, and must not flip back.
         self.tall = !self.draft(cx).is_empty() && (self.tall || self.field.read(cx).wraps());
+        let composer = ui::composer(
+            above,
+            div()
+                .relative()
+                .text_size(t.text.doc_body.size())
+                .child(self.field.clone())
+                // The board's placeholder, until something is typed.
+                .when(self.draft(cx).is_empty(), |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .text_color(colors().muted)
+                            .child(placeholder),
+                    )
+                }),
+            if self.blocked {
+                Some("Waiting to send".into())
+            } else if let Some(busy) = self.images_busy(cx) {
+                Some(busy.into())
+            } else if let Some(note) = self.image_note.clone() {
+                Some(SharedString::from(note))
+            } else {
+                draft_notice.map(SharedString::from)
+            },
+            attachable.then(|| {
+                ui::icon_button("conversation-attach", "image-plus")
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label("Attach images")
+                    .on_click(cx.listener(|conversation, _, _, cx| conversation.choose_images(cx)))
+            }),
+            ui::send_button("conversation-send", can_send)
+                .role(gpui::accesskit::Role::Button)
+                .aria_label("Send")
+                .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
+            self.tall,
+            focused,
+            self.blocked,
+            docked,
+        );
+        let viewer = self.viewer(window, cx);
+        if docked {
+            // Above a workbook's tabs, which run under its grid.
+            let low = if self.about == "about this sheet" {
+                t.size.sheet_tabs + t.space.s20
+            } else {
+                t.space.s20
+            };
+            return div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(low))
+                .flex()
+                .justify_center()
+                .px(px(t.space.s24))
+                .child(
+                    Self::takes_drops(div(), cx)
+                        .w_full()
+                        .max_w(px(t.size.composer_dock))
+                        .flex()
+                        .flex_col()
+                        .children(alert.map(|alert| alert.mx_0()))
+                        .child(composer),
+                )
+                .children(viewer)
+                .into_any_element();
+        }
         let card = ui::conversation_card()
             .child(ui::conversation_header(
                 if self.unchosen() { "" } else { &agent },
-                self.about,
-                status,
                 ui::icon_button("conversation-close", "chevron-down")
                     .role(gpui::accesskit::Role::Button)
-                    .aria_label("Minimize conversation")
+                    .aria_label("Put the chat away")
                     .on_click(
                         cx.listener(|conversation, _, window, cx| conversation.close(window, cx)),
                     ),
@@ -1090,62 +1164,8 @@ impl Conversation {
                 }
             })
             .children(alert)
-            .child(ui::composer(
-                above,
-                div()
-                    .relative()
-                    .text_size(t.text.doc_body.size())
-                    .child(self.field.clone())
-                    // The board's placeholder, until something is typed.
-                    .when(self.draft(cx).is_empty(), |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .text_color(colors().muted)
-                                .child(placeholder),
-                        )
-                    }),
-                if self.blocked {
-                    Some("Waiting to send".into())
-                } else if let Some(busy) = self.images_busy(cx) {
-                    Some(busy.into())
-                } else if let Some(note) = self.image_note.clone() {
-                    Some(SharedString::from(note))
-                } else {
-                    draft_notice.map(SharedString::from)
-                },
-                attachable.then(|| {
-                    ui::icon_button("conversation-attach", "image-plus")
-                        .role(gpui::accesskit::Role::Button)
-                        .aria_label("Attach images")
-                        .on_click(
-                            cx.listener(|conversation, _, _, cx| conversation.choose_images(cx)),
-                        )
-                }),
-                ui::send_button("conversation-send", can_send)
-                    .role(gpui::accesskit::Role::Button)
-                    .aria_label("Send")
-                    .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
-                self.tall,
-                focused,
-                self.blocked,
-            ));
-        let viewer = self.viewer(window, cx);
-        ui::conversation_panel()
-            .on_drop(cx.listener(Self::drop_images))
-            .on_drag_move(cx.listener(
-                |conversation, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
-                    let at = event.event.position;
-                    let over = !conversation.blocked && event.bounds.contains(&at);
-                    event
-                        .drag(cx)
-                        .clone()
-                        .over_input(cx.entity_id(), over, at, cx);
-                },
-            ))
-            .on_drop(cx.listener(Self::drop_note))
+            .child(composer);
+        Self::takes_drops(ui::conversation_panel(), cx)
             .when(self.fills, |panel| {
                 panel
                     .flex_1()

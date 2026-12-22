@@ -778,9 +778,9 @@ fn leave_panel(document: &str, open: bool) {
 }
 
 /// How many lines of the person's own message show before it is cut short.
-const OWN_LINES: usize = 6;
+const OWN_LINES: usize = 4;
 /// How many characters fit one of those lines in the narrowest card.
-const OWN_LINE_CHARS: usize = 32;
+const OWN_LINE_CHARS: usize = 43;
 
 /// How often the shown conversation is read: often while open, for its
 /// replies, and slowly while closed, for its button's count.
