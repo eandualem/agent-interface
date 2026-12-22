@@ -595,12 +595,15 @@ impl ShareMenu {
             .overflow_y_scroll();
         if gated {
             menu = menu
-                .child(self.pro_entry(cx))
-                .when(saving.is_some(), |menu| menu.child(ui::menu_rule()));
+                .child(self.pro_entry(cx).flex_shrink_0())
+                .when(saving.is_some(), |menu| {
+                    menu.child(ui::menu_rule().flex_shrink_0())
+                });
         } else if let Some(peers) = peers {
             menu = menu.child(
                 ui::text(
                     div()
+                        .flex_shrink_0()
                         .h(px(t.size.menu_heading))
                         .px(px(t.space.s8))
                         .flex()
@@ -614,6 +617,7 @@ impl ShareMenu {
                 menu = menu.child(
                     ui::text(
                         div()
+                            .flex_shrink_0()
                             .px(px(t.space.s8))
                             .py(px(t.space.s6))
                             .text_color(c.muted),
@@ -639,7 +643,7 @@ impl ShareMenu {
                 menu = menu.child(self.peer(generation, name, false, shown, cx));
             }
             if saving.is_some() {
-                menu = menu.child(ui::menu_rule());
+                menu = menu.child(ui::menu_rule().flex_shrink_0());
             }
         }
         menu.children(saving)
@@ -745,6 +749,7 @@ impl ShareMenu {
         };
         div()
             .flex()
+            .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s10))
             .min_h(px(t.size.peer_row))
@@ -805,6 +810,7 @@ impl ShareMenu {
         }
         let mut row = div()
             .flex()
+            .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s4))
             .h(px(t.size.share_save))
