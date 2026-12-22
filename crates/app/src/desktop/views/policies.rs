@@ -296,22 +296,29 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
     let mut rows = div();
     let mut first = None;
     let groups = listed(pane, library);
-    if groups.iter().all(|(_, sources)| sources.is_empty()) {
-        rows = rows.child(
-            ui::text(
-                div()
-                    .px(px(t.space.s10))
-                    .py(px(t.space.s24))
-                    .text_color(c.muted),
-                &t.text.row,
-            )
-            .child(if pane.query.trim().is_empty() {
-                "No policy matches."
-            } else {
-                "Nothing by that name."
-            }),
-        );
-    }
+    // What the list says when it lists nothing, and, as the single-column
+    // page does, that no policy is given to anyone before what else it lists.
+    let none = groups.iter().all(|(_, sources)| sources.is_empty());
+    let empty = if !pane.query.trim().is_empty() {
+        none.then_some("Nothing by that name.")
+    } else if pane.audience.is_some() {
+        none.then_some("No policy matches.")
+    } else {
+        library
+            .categories
+            .is_empty()
+            .then_some("No policy is given to anyone.")
+    };
+    rows = rows.children(empty.map(|words| {
+        ui::text(
+            div()
+                .px(px(t.space.s10))
+                .py(px(t.space.s24))
+                .text_color(c.muted),
+            &t.text.row,
+        )
+        .child(selection::text(pane, words, cx))
+    }));
     for (label, sources) in &groups {
         rows = rows.child(super::reader::list_heading(
             SharedString::from(format!("policy-group-{label}")),
