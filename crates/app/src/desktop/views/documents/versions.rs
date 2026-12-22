@@ -79,7 +79,7 @@ pub(super) fn control(
             list = list.child(
                 reader_bar::menu_note("document-versions-older", "Older versions")
                     .cursor_pointer()
-                    .hover(|el| el.bg(crate::desktop::design::colors().selected))
+                    .hover(|el| el.bg(ui::wash(true)))
                     .on_click(cx.listener(move |pane, _, _, cx| {
                         cx.stop_propagation();
                         read(pane, Some(before), cx);

@@ -385,6 +385,8 @@ impl State {
         self.newest = None;
         self.watching = None;
         self.picturing = None;
+        // The page under it is shown again as the reader next draws.
+        self.versions = None;
     }
 
     /// Clear a prior render error and drop any consumed served page so the
@@ -1725,6 +1727,8 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         let shown = super::share_menu::Shown::Document { revision_id: id };
         share.update(cx, |share, cx| share.show(Some(shown), cx));
     }
+    // A bar menu dropped with the revision it was over shows the page again.
+    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
     let author_name = metadata.author().to_owned();
@@ -1744,7 +1748,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .conversation
         .clone()
         .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx)));
-    let controls = ui::toolbar_end()
+    let controls = super::reader_bar::controls()
         .debug_selector(|| "document-header-controls".into())
         .min_w_0()
         .children(newest)

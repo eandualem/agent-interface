@@ -161,7 +161,11 @@ fn back(pane: &ViewPane, narrow: bool, cx: &mut Context<ViewPane>) -> gpui::Div 
         } else {
             t.size.reader_back
         }))
-        .rounded(px(t.radius.tab))
+        .rounded(px(if narrow {
+            t.radius.icon_button
+        } else {
+            t.radius.tab
+        }))
         .cursor_pointer()
         .text_color(c.muted)
         .hover(|el| el.bg(ui::wash(false)))
@@ -207,6 +211,16 @@ fn back(pane: &ViewPane, narrow: bool, cx: &mut Context<ViewPane>) -> gpui::Div 
         })
 }
 
+/// The row the reader puts its controls in, at the bar's end: one line,
+/// `reader_gap` apart.
+pub(super) fn controls() -> gpui::Div {
+    div()
+        .ml_auto()
+        .flex()
+        .items_center()
+        .gap(px(tokens().size.reader_gap))
+}
+
 /// "Show the newest", over an earlier version than the newest.
 pub(super) fn newest_pill(id: &'static str) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
@@ -249,6 +263,9 @@ pub(super) fn version_button(id: &'static str, stamp: String) -> gpui::Stateful<
             .debug_selector(move || id.into()),
         &t.text.body,
     )
+    .role(gpui::accesskit::Role::Button)
+    .aria_label("Versions")
+    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Versions")).into())
     .child(stamp)
     .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
 }
@@ -287,7 +304,7 @@ pub(super) fn version_row(
         .px(px(t.space.s8))
         .rounded(px(t.radius.menu_item))
         .cursor_pointer()
-        .hover(|el| el.bg(colors().selected))
+        .hover(|el| el.bg(ui::wash(true)))
         .child(
             div()
                 .flex_shrink_0()

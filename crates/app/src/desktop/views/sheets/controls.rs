@@ -95,7 +95,7 @@ impl Sheets {
                 .child(gpui::deferred(menu).with_priority(1));
         }
         Some(
-            ui::toolbar_end()
+            super::super::reader_bar::controls()
                 .debug_selector(|| "sheet-header-controls".into())
                 .min_w_0()
                 .when(!latest, |end| {
