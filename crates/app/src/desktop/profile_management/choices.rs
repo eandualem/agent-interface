@@ -803,6 +803,15 @@ impl Form {
                 .is_some_and(Connection::setup_agent_mode_listed)
     }
 
+    /// Turn Run without a sandbox on or off. A click that lands once the
+    /// refusal it was shown under is gone says nothing about the next one.
+    fn switch_sandbox(&mut self, cx: &mut Context<Self>) {
+        if self.offers_unsandboxed(cx) {
+            self.without_sandbox = !self.without_sandbox;
+            cx.notify();
+        }
+    }
+
     /// How the next start asks for the agent: in a sandbox, unless the person
     /// chose otherwise under the refusal the screen still shows.
     fn mode(&self, cx: &gpui::App) -> Mode {

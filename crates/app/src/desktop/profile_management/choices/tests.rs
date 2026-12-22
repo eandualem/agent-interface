@@ -1145,16 +1145,16 @@ fn a_yes_to_no_sandbox_holds_for_one_request_after_a_refusal(cx: &mut gpui::Test
     type Step = (fn(&mut Form, &mut Context<Form>), Option<&'static str>);
     let steps: [Step; 5] = [
         // Nothing was refused yet, so there is nothing to answer.
-        (|view, _| view.without_sandbox = true, None),
+        (|view, cx| view.switch_sandbox(cx), None),
         // Refused, and no yes.
         (|_, _| {}, None),
-        (|view, _| view.without_sandbox = true, Some("unsandboxed")),
+        (|view, cx| view.switch_sandbox(cx), Some("unsandboxed")),
         // That yes was for the last request only.
         (|_, _| {}, None),
         // A yes for one agent is none for another.
         (
             |view, cx| {
-                view.without_sandbox = true;
+                view.switch_sandbox(cx);
                 view.name
                     .update(cx, |field, cx| field.set_value("lead", cx));
             },
@@ -1167,6 +1167,8 @@ fn a_yes_to_no_sandbox_holds_for_one_request_after_a_refusal(cx: &mut gpui::Test
         form.update_in(cx, |view, _, cx| {
             let ticket = view.ticket.0.clone();
             view.submit(&ticket, cx);
+            // A click on the switch that lands just after the start.
+            view.switch_sandbox(cx);
             assert!(!view.without_sandbox);
         });
         cx.refresh().unwrap();

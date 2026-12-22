@@ -1033,8 +1033,7 @@ impl Form {
                             if form.finished || !form.ticket.accepts(&expected) {
                                 return;
                             }
-                            form.without_sandbox = !form.without_sandbox;
-                            cx.notify();
+                            form.switch_sandbox(cx);
                         },
                     )),
                 )
