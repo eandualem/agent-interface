@@ -20,6 +20,7 @@ impl Render for Browser {
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
         self.refresh_profiles(cx);
+        self.drawn_rosters = self.roster_revisions();
         self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
         self.settle_peek(cx);

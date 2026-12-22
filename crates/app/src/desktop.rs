@@ -560,6 +560,8 @@ struct Browser {
         String,
     )>,
     roster_updates: Option<gpui::Subscription>,
+    /// The rosters this window was last drawn with.
+    drawn_rosters: HashMap<String, (u64, u64)>,
     jump: Option<jump::Jump>,
     /// A navigation panel drag: where it started and the width then.
     sidebar_drag: Option<(gpui::Pixels, gpui::Pixels, Option<u32>)>,

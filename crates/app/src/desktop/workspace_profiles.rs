@@ -821,26 +821,22 @@ impl Browser {
             }
         }
         if self.roster_updates.is_none() && cx.has_global::<agent_status::Sources>() {
-            let mut drawn = self.roster_revisions();
-            self.roster_updates = Some(cx.observe_global::<agent_status::Sources>(
-                move |browser, cx| {
+            self.roster_updates =
+                Some(cx.observe_global::<agent_status::Sources>(|browser, cx| {
                     browser.follow_restarts(cx);
                     browser.follow_agent_stop();
                     let closed = browser.close_finished_swarm_tabs(cx);
-                    let now = browser.roster_revisions();
-                    let changed = drawn != now;
-                    drawn = now;
+                    let changed = browser.drawn_rosters != browser.roster_revisions();
                     // A hidden window draws both when it shows.
                     if (changed || closed) && !browser.window_hidden {
                         cx.notify();
                     }
-                },
-            ));
+                }));
         }
     }
 
     /// The roster of each workspace here, by its source, and its revision.
-    fn roster_revisions(&self) -> HashMap<String, (u64, u64)> {
+    pub(super) fn roster_revisions(&self) -> HashMap<String, (u64, u64)> {
         self.workspace_rosters
             .iter()
             .map(|(id, (_, agents))| (id.clone(), (agents.source_id(), agents.revision())))

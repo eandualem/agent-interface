@@ -555,8 +555,7 @@ impl LiveTerminal {
             }
             self.retry = Retry::default();
             self.sync_reconnect_task(cx);
-            self.stale.set(true);
-            cx.notify();
+            self.redraw(cx);
         }
     }
 
@@ -584,7 +583,14 @@ impl LiveTerminal {
         self.restart_step(step, cx);
         self.sync_reconnect_task(cx);
         if self.restarts != before {
-            self.stale.set(true);
+            self.redraw(cx);
+        }
+    }
+
+    /// Draw what the browser told it: now, or once its hidden window shows.
+    fn redraw(&self, cx: &mut Context<Self>) {
+        self.stale.set(true);
+        if !self.window_hidden {
             cx.notify();
         }
     }

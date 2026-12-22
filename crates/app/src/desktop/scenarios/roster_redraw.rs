@@ -26,14 +26,14 @@ fn core(label: &str) -> FakeCore {
     let core = FakeCore::start(label);
     route_default_core(&core);
     core.enable_peer_stream();
-    route_agents(&core, "busy");
+    route_agents(&core, "busy", None);
     for name in AGENTS {
         core.enable_remote_terminal(name, "type", 80, 20, format!("{name} here").into_bytes());
     }
     core
 }
 
-fn route_agents(core: &FakeCore, helper: &str) {
+fn route_agents(core: &FakeCore, helper: &str, since: Option<f64>) {
     let mut agents: Value = serde_json::from_str(include_str!(
         "../../../../roster/src/profiles/access/fixtures/agents.json"
     ))
@@ -47,8 +47,7 @@ fn route_agents(core: &FakeCore, helper: &str) {
             agent["session"] = json!(name);
             agent["registration_id"] = json!(registration(name));
             agent["state"] = json!(if *name == "helper" { helper } else { "busy" });
-            // With no time of its state, a pane learns of a stop only as it is drawn.
-            agent["state_since"] = json!(null);
+            agent["state_since"] = json!(since.filter(|_| *name == "helper"));
             agent["online"] = json!(*name != "helper" || helper != "offline");
             agent["machine"] = json!({ "id": "machine-elsewhere", "name": "build-box" });
             agent
@@ -64,9 +63,10 @@ fn registration(name: &str) -> String {
     )
 }
 
-/// Tell the windows of a new state of the helper, as Core does.
-fn helper_is(core: &FakeCore, state: &str) {
-    route_agents(core, state);
+/// Tell the windows of a new state of the helper, as Core does. With no time
+/// of it, a pane learns of a stop only as it is drawn.
+fn helper_is(core: &FakeCore, state: &str, since: Option<f64>) {
+    route_agents(core, state, since);
     core.push_event(
         "agent.state",
         &json!({
@@ -74,7 +74,7 @@ fn helper_is(core: &FakeCore, state: &str) {
             "registration_id": registration("helper"),
             "state": state,
             "reason": null,
-            "since": null,
+            "since": since,
             "current_issue": null,
             "current_repo": null,
         }),
@@ -219,7 +219,7 @@ fn a_changed_agent_redraws_what_shows_it_and_no_other_terminal_or_window(cx: &mu
     let (before, before_apart) = (shown.draws(), apart.draws());
 
     // A new state shows in the sidebar and in Team, in neither terminal.
-    helper_is(&core, "idle");
+    helper_is(&core, "idle", None);
     shown.until("the roster never told of it", |browser, _| {
         helper_listed(browser, AgentState::Idle)
     });
@@ -236,7 +236,7 @@ fn a_changed_agent_redraws_what_shows_it_and_no_other_terminal_or_window(cx: &mu
         .unwrap();
     shown.settle();
     let [browser, worker, helper, _] = shown.draws();
-    helper_is(&core, "busy");
+    helper_is(&core, "busy", None);
     shown.until("the roster never told of it", |browser, _| {
         helper_listed(browser, AgentState::Working)
     });
@@ -246,7 +246,7 @@ fn a_changed_agent_redraws_what_shows_it_and_no_other_terminal_or_window(cx: &mu
     assert_eq!(after[1..3], [worker, helper], "a terminal was drawn again");
 
     // Stopped, it changes its own pane alone.
-    helper_is(&core, "offline");
+    helper_is(&core, "offline", None);
     shown.until("the pane never heard of it", helper_stopped);
     shown.settle();
     let after = shown.draws();
@@ -274,11 +274,10 @@ fn a_window_hidden_while_an_agent_stopped_shows_it_once_seen(cx: &mut TestAppCon
     hidden.settle();
     let before = hidden.draws();
 
-    // The window that is seen draws it, so nothing is noted as missed.
-    helper_is(&core, "offline");
+    helper_is(&core, "offline", Some(1_794_301_195.5));
     seen.until("the seen window never heard of it", helper_stopped);
     hidden.settle();
-    assert_eq!(hidden.draws()[3], before[3], "a hidden view was drawn");
+    assert_eq!(hidden.draws(), before, "a hidden window was drawn");
 
     hidden
         .vcx
@@ -290,4 +289,37 @@ fn a_window_hidden_while_an_agent_stopped_shows_it_once_seen(cx: &mut TestAppCon
     assert!(after[3] > before[3], "its Team view was not drawn");
     close_browser(seen.window, &mut seen.vcx);
     close_browser(hidden.window, &mut hidden.vcx);
+}
+
+#[gpui::test]
+fn a_window_shown_after_all_were_hidden_shows_the_stop_and_draws_no_other(cx: &mut TestAppContext) {
+    let (core, other) = (core("redraw-none"), core("redraw-apart"));
+    let mut shown = Shown::open(&core, cx);
+    let mut apart = Shown::open(&other, cx);
+    for window in [&mut shown, &mut apart] {
+        window
+            .vcx
+            .simulate_visibility_change(WindowVisibility::Hidden);
+    }
+    shown.settle();
+    apart.settle();
+    let (before, before_apart) = (shown.draws(), apart.draws());
+
+    helper_is(&core, "offline", None);
+    shown.until("the roster never told of it", |browser, _| {
+        helper_listed(browser, AgentState::Offline)
+    });
+    shown.settle();
+    assert_eq!(shown.draws(), before, "a hidden window was drawn");
+
+    shown
+        .vcx
+        .simulate_visibility_change(WindowVisibility::Visible);
+    shown.until("the window shows the agent running", helper_stopped);
+    shown.settle();
+    let after = shown.draws();
+    assert!(after[2] > before[2], "its stopped pane was not drawn");
+    assert_eq!(apart.draws(), before_apart, "a hidden window was drawn");
+    close_browser(shown.window, &mut shown.vcx);
+    close_browser(apart.window, &mut apart.vcx);
 }
