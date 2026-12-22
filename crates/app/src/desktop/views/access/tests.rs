@@ -3079,6 +3079,51 @@ fn choosing_the_chosen_agent_on_a_narrow_list_leaves_the_find_field(cx: &mut gpu
     h.finish();
 }
 
+/// A pane that narrows keeps the side whose field has the keys: were it
+/// gone with the other side, Escape and typing would reach what is under
+/// Access instead.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn narrowing_access_keeps_the_field_with_the_keys_drawn(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "access-narrowing-field", r#"{"items":[]}"#);
+    let (wide, narrow) = (gpui::size(px(1280.0), px(800.0)), gpui::size(px(640.0), px(800.0)));
+    h.visual.simulate_resize(wide);
+    draw_window(&mut h.visual);
+    // Adding a folder to the agent chosen on opening, beside the list.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Folder(Access::Read), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.visual.simulate_resize(narrow);
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-add-folder-field").is_some());
+    assert!(h.visual.debug_bounds("access-list").is_none());
+    // An agent chosen, then Find clicked into: the list stays.
+    h.visual.simulate_resize(wide);
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.cancel_add(window, cx);
+            pane.select_agent_for_test("worker", window, cx);
+            let find = pane.query.read(cx).focus.clone();
+            window.focus(&find, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.visual.simulate_resize(narrow);
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-list").is_some());
+    assert!(h.visual.debug_bounds("access-back").is_none());
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.query.read(cx).focus.is_focused(window));
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn copying_a_github_notice_takes_precedence_over_the_child_selection(
     cx: &mut gpui::TestAppContext,

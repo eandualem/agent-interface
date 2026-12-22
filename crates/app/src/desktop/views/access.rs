@@ -262,7 +262,8 @@ pub(super) struct Pane {
     /// The chosen agent, by name.
     selected: Option<String>,
     /// Whether a pane too narrow for the list beside the detail shows the
-    /// chosen agent in place of the list.
+    /// chosen agent in place of the list: the side the person works in,
+    /// kept at any width.
     narrow_detail: bool,
     /// Swarms shown with their members.
     open_swarms: HashSet<String>,
@@ -341,7 +342,7 @@ pub(super) struct Pane {
     github: Entity<github::GitHub>,
     _poll: Option<Task<()>>,
     _stream: BrowserStream,
-    _fields: [Subscription; 5],
+    _fields: [Subscription; 7],
 }
 
 /// The worker that follows `browser.changed`, stopped when the pane goes.
@@ -568,6 +569,18 @@ impl Pane {
                 }
             },
         );
+        // A narrow pane draws the side whose field has the keys, however
+        // they got there: Find on the list, adding to the chosen agent.
+        let into_find = query.read(cx).focus.clone();
+        let into_find = cx.on_focus_in(&into_find, window, |pane, _, cx| {
+            pane.narrow_detail = false;
+            cx.notify();
+        });
+        let into_add = add_field.read(cx).focus.clone();
+        let into_add = cx.on_focus_in(&into_add, window, |pane, _, cx| {
+            pane.narrow_detail = true;
+            cx.notify();
+        });
         // Enter in the new browser's fields opens it, or keeps a new name;
         // Escape cancels the sheet.
         let new_field = |field: &Entity<NameField>, window: &mut Window, cx: &mut Context<Self>| {
@@ -691,7 +704,7 @@ impl Pane {
             github,
             _poll: None,
             _stream: stream,
-            _fields: [changed, added, named, opened, sited],
+            _fields: [changed, added, into_find, into_add, named, opened, sited],
         };
         // Defer the initial read until after the caller applies the real window
         // visibility: a pane created in a hidden window starts with visible = true
@@ -2580,6 +2593,11 @@ impl Pane {
     ) {
         if !self.in_field(window, cx) {
             self.return_focus = window.focused(cx);
+        }
+        // The side holding the field is the one a narrow pane draws, so a
+        // resize never takes the field with the keys out of the window.
+        if self.shown == Shown::Agents {
+            self.narrow_detail = field != self.query.read(cx).focus;
         }
         window.focus(&field, cx);
         cx.notify();
