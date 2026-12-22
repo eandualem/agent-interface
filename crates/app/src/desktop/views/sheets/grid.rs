@@ -37,35 +37,6 @@ impl Sheets {
             return div().into_any_element();
         };
         let (t, c) = (tokens(), colors());
-        if let Some(history) = &self.history {
-            let mut body = div()
-                .id("sheet-history")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col();
-            for record in &history.items {
-                let record = record.clone();
-                body =
-                    body.child(
-                        ui::row(
-                            SharedString::from(format!("revision-{}", record.revision_id)),
-                            record.revision_id == open.record.revision_id,
-                        )
-                        .child(format!(
-                            "{} · {} · {}",
-                            record.updated_at,
-                            record.editor_name.as_deref().unwrap_or(&record.editor_kind),
-                            record.revision_id
-                        ))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.open_record(record.clone(), None, 0, 0, cx)
-                        })),
-                    );
-            }
-            return body.child(self.history_controls(cx)).into_any_element();
-        }
         let selected_columns = self.selection.map(|selection| selection.bounds().1);
         let width = t.size.sheet_number + open.grid.columns.len() as f32 * CELL;
         // Column letters over the grid; the selected ones in the accent.

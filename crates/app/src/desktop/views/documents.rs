@@ -1889,6 +1889,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .flex_col()
         .child(div().flex_1().min_h_0().child(body));
     let page = div()
+        .relative()
         .size_full()
         .flex()
         .child(

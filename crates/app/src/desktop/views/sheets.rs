@@ -25,6 +25,7 @@ use gpui::{
 use std::path::PathBuf;
 mod controls;
 mod grid;
+mod versions;
 
 /// The first rows of a pinned workbook's first tab, for its card.
 #[derive(Clone, Default)]
@@ -141,9 +142,14 @@ pub(super) struct Sheets {
     client: Option<Client>,
     catalog: Vec<Record>,
     open: Option<Open>,
-    history: Option<Page>,
-    history_cursors: Vec<Option<String>>,
-    history_cursor: Option<String>,
+    /// The Versions menu, while it is open.
+    versions: Option<versions::Menu>,
+    /// When a press outside closed the Versions menu, so that press does not
+    /// open it again on its button.
+    versions_dismissed: Option<((), std::time::Instant)>,
+    /// The workbook whose history could not be read on this visit: its bar
+    /// keeps the older and newer arrows until it is opened or read again.
+    unversioned: Option<Id>,
     selection: Option<Selection>,
     /// A left-button press on a cell is extending the selection.
     dragging: bool,
@@ -290,9 +296,9 @@ impl Sheets {
             linked: None,
             catalog: Vec::new(),
             open: None,
-            history: None,
-            history_cursors: Vec::new(),
-            history_cursor: None,
+            versions: None,
+            versions_dismissed: None,
+            unversioned: None,
             selection: None,
             dragging: false,
             copied: (0, false),
@@ -388,8 +394,8 @@ impl Sheets {
             }
         } else if command && key.key == "c" && self.text_selection.borrow().has_selection() {
             self.text_selection.borrow().copy(cx);
-        } else if self.history.is_some() {
-            return;
+        } else if self.versions.is_some() {
+            // An open Versions menu holds the sheet's keys until it closes.
         } else if self.open.is_none() {
             if !self.list_key(key, window, cx) {
                 return;
@@ -465,9 +471,8 @@ impl Sheets {
     }
 
     /// Up one level: the archive question or the list's menu closes; in an
-    /// open workbook the export menu closes, then its revision history
-    /// returns to the cells, then the workbook to the list. Returns false on
-    /// the list, where there is no level to go up.
+    /// open workbook a menu closes, then the workbook returns to the list.
+    /// Returns false on the list, where there is no level to go up.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         // The archive question closes first, archiving nothing; then the
         // list's open menu.
@@ -478,16 +483,11 @@ impl Sheets {
         if !self.is_open() {
             return false;
         }
-        if self.share.update(cx, |share, cx| share.dismiss(cx)) {
+        if self.share.update(cx, |share, cx| share.dismiss(cx)) || self.close_versions(cx) {
             return true;
         }
         if self.export_open {
             self.export_open = false;
-        } else if self.history.is_some() {
-            if !self.busy {
-                self.history = None;
-                self.sync_conversation(cx);
-            }
         } else {
             self.back(cx);
         }
@@ -578,9 +578,9 @@ impl Sheets {
                         s.shelf_whole_at = Some(std::time::Instant::now());
                         s.catalog = records;
                         s.open = None;
-                        s.history = None;
-                        s.history_cursors.clear();
-                        s.history_cursor = None;
+                        s.versions = None;
+                        // The next visit to a workbook reads its history again.
+                        s.unversioned = None;
                         if let Some(sheet) = s.linked.take() {
                             s.open_linked(sheet, cx);
                         }
@@ -801,11 +801,7 @@ impl Sheets {
     }
     /// Whether the shelf is drawn and nothing else is reading.
     fn shelf_shown(&self) -> bool {
-        self.shown
-            && self.visible.get()
-            && self.open.is_none()
-            && self.history.is_none()
-            && !self.busy
+        self.shown && self.visible.get() && self.open.is_none() && !self.busy
     }
     fn open_record(
         &mut self,
@@ -900,9 +896,7 @@ impl Sheets {
                             s.selection = None;
                             s.rows_scroll = UniformListScrollHandle::new();
                             s.columns_scroll = ScrollHandle::new();
-                            s.history = None;
-                            s.history_cursors.clear();
-                            s.history_cursor = None;
+                            s.versions = None;
                             s.attach_conversation(window, cx);
                         }
                         Err(e) => {
@@ -919,6 +913,11 @@ impl Sheets {
         .detach();
     }
     fn latest(&mut self, cx: &mut Context<Self>) {
+        self.read_revision(None, cx);
+    }
+    /// Open `revision` of the open workbook, or its newest, at the tab and
+    /// place being read.
+    fn read_revision(&mut self, revision: Option<Id>, cx: &mut Context<Self>) {
         if !self.clean(cx) {
             return;
         }
@@ -932,7 +931,7 @@ impl Sheets {
         self.begin(cx);
         let work = cx
             .background_executor()
-            .spawn(async move { client.record(&sheet, None) });
+            .spawn(async move { client.record(&sheet, revision.as_ref()) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
@@ -1326,17 +1325,6 @@ fn select_cell(
         end: cell,
     })
 }
-fn commit_cursor(trail: &mut Vec<Option<String>>, current: &Option<String>, next: &Option<String>) {
-    if next.is_none() {
-        trail.clear();
-    } else if next != current {
-        if let Some(index) = trail.iter().position(|cursor| cursor == next) {
-            trail.truncate(index);
-        } else {
-            trail.push(current.clone());
-        }
-    }
-}
 #[cfg(test)]
 fn new_id() -> Id {
     Id::parse(uuid::Uuid::now_v7().simple().to_string()).expect("UUID format")
@@ -1507,7 +1495,7 @@ impl Sheets {
     /// Keep the active conversation's clock, recipient, anchor, and read-only
     /// hold in sync with sheet state transitions (never called from `render()`).
     pub(super) fn sync_conversation(&mut self, cx: &mut Context<Self>) {
-        if self.open.is_none() || self.history.is_some() {
+        if self.open.is_none() {
             self.conversation
                 .update(cx, |conversation, _| conversation.rest());
         }
@@ -1583,13 +1571,12 @@ impl Sheets {
                 .justify_center()
                 .child(column);
             div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .child(centered)
-                .when(self.history.is_none(), |el| {
-                    el.child(self.conversation.clone())
-                })
+                .child(self.conversation.clone())
                 .into_any_element()
         } else {
             div()
@@ -1639,7 +1626,7 @@ impl Sheets {
             .on_action(cx.listener(|s, _: &crate::desktop::Copy, window, cx| {
                 if s.focus.is_focused(window) && s.text_selection.borrow().has_selection() {
                     s.text_selection.borrow().copy(cx);
-                } else if s.focus.is_focused(window) && s.history.is_none() && s.open.is_some() {
+                } else if s.focus.is_focused(window) && s.open.is_some() {
                     s.copy(cx);
                 } else {
                     cx.propagate();
@@ -2481,12 +2468,11 @@ mod tests {
 
             // Every other way out of the revision — and changing selection — says why it refuses.
             type Step = fn(&mut Sheets, &mut Context<Sheets>);
-            let steps: [(&str, Step); 7] = [
+            let steps: [(&str, Step); 6] = [
                 ("tab", |s, cx| {
                     let record = s.open.as_ref().unwrap().record.clone();
                     s.open_record(record, None, 0, 0, cx)
                 }),
-                ("history", |s, cx| s.load_history(None, cx)),
                 ("back", |s, cx| s.back(cx)),
                 ("export", |s, cx| s.export(Format::Csv, cx)),
                 ("refresh", |s, cx| s.refresh(cx)),

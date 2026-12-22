@@ -2,10 +2,16 @@ use super::*;
 use gpui::ClipboardItem;
 
 impl Sheets {
-    /// An open workbook's controls elevated into the shared top bar: revision
-    /// stepper, origin, Copy values, Share, Export, and Chat. On the shelf,
-    /// the list's sort, with the Share menu cleared.
-    pub fn header_controls(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    /// An open workbook's controls elevated into the shared top bar:
+    /// Versions, its menu at most `menu_height` tall, origin, Copy values,
+    /// Share, Export, and Chat. On the shelf, the list's sort, with the Share
+    /// menu cleared.
+    pub fn header_controls(
+        &self,
+        window: &Window,
+        menu_height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         use super::super::listing;
         let Some(open) = self.open.as_ref() else {
             // The shelf shares nothing.
@@ -108,24 +114,30 @@ impl Sheets {
                         ),
                     )
                 })
-                .child(ui::revision_stepper(
-                    ui::revision_step("sheet-older", "chevron-left", true).on_click(cx.listener(
-                        |s, _, window, cx| {
-                            window.focus(&s.focus, cx);
-                            s.load_history(None, cx);
-                        },
-                    )),
-                    label,
-                    latest,
-                    ui::revision_step("sheet-newer", "chevron-right", !latest).on_click(
-                        cx.listener(move |s, _, window, cx| {
-                            window.focus(&s.focus, cx);
-                            if !latest {
-                                s.latest(cx);
-                            }
-                        }),
-                    ),
-                ))
+                .child(if self.unversioned.as_ref() == Some(&open.record.sheet_id) {
+                    let parent = open.record.parent_revision_id.clone();
+                    ui::revision_stepper(
+                        ui::revision_step("sheet-older", "chevron-left", parent.is_some())
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                window.focus(&s.focus, cx);
+                                if let Some(parent) = parent.clone() {
+                                    s.read_revision(Some(parent), cx);
+                                }
+                            })),
+                        label,
+                        latest,
+                        ui::revision_step("sheet-newer", "chevron-right", !latest).on_click(
+                            cx.listener(move |s, _, window, cx| {
+                                window.focus(&s.focus, cx);
+                                if !latest {
+                                    s.latest(cx);
+                                }
+                            }),
+                        ),
+                    )
+                } else {
+                    self.versions_control(&open.record, menu_height, cx)
+                })
                 .child(
                     ui::icon_button("sheet-refresh", "refresh-cw")
                         .debug_selector(|| "sheet-refresh".into())
@@ -155,13 +167,10 @@ impl Sheets {
                 )
                 .child(self.share.clone())
                 .child(export)
-                // Revision history hides the conversation.
-                .when(self.history.is_none(), |end| {
-                    end.child(
-                        self.conversation
-                            .update(cx, |conversation, cx| conversation.toggle_button(cx)),
-                    )
-                }),
+                .child(
+                    self.conversation
+                        .update(cx, |conversation, cx| conversation.toggle_button(cx)),
+                ),
         )
     }
 
@@ -174,6 +183,8 @@ impl Sheets {
     /// Bring the shelf or the open workbook up to date.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.open.is_some() {
+            // Its history is tried again too.
+            self.unversioned = None;
             self.latest(cx);
         } else {
             // Previews that could not be read are tried again.
@@ -401,11 +412,7 @@ impl Sheets {
         cx: &mut Context<Self>,
     ) -> bool {
         use super::super::listing;
-        if key.modifiers.modified()
-            || self.open.is_some()
-            || self.history.is_some()
-            || self.asking.is_some()
-        {
+        if key.modifiers.modified() || self.open.is_some() || self.asking.is_some() {
             return false;
         }
         if self.list.menu_key(key) {
@@ -882,80 +889,6 @@ impl Sheets {
         )
     }
 
-    pub(super) fn load_history(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {
-        if !self.clean(cx) {
-            return;
-        }
-        let Some((client, open)) = self.client.clone().zip(self.open.as_ref()) else {
-            return;
-        };
-        let sheet = open.record.sheet_id.clone();
-        let requested = cursor.clone();
-        self.begin(cx);
-        let work = cx
-            .background_executor()
-            .spawn(async move { client.history(&sheet, requested.as_deref()) });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |s, cx| {
-                s.busy = false;
-                match result {
-                    Ok(page) => {
-                        commit_cursor(&mut s.history_cursors, &s.history_cursor, &cursor);
-                        s.history = Some(page);
-                        s.history_cursor = cursor;
-                    }
-                    Err(e) => s.error = Some(e.message().into()),
-                }
-                if s.follow_link(cx) {
-                    return;
-                }
-                s.sync_conversation(cx);
-                if s.shown && s.visible.get() {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-    pub(super) fn history_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
-        ui::view_toolbar()
-            .px_0()
-            .child(
-                ui::chip("sheet-history-back", "Back to cells", false).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        if !s.busy {
-                            s.history = None;
-                            s.sync_conversation(cx);
-                            cx.notify();
-                        }
-                    },
-                )),
-            )
-            .child(
-                ui::chip("sheet-history-prev", "Previous", false).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        if s.clean(cx)
-                            && let Some(cursor) = s.history_cursors.last().cloned()
-                        {
-                            s.load_history(cursor, cx);
-                        }
-                    },
-                )),
-            )
-            .child(
-                ui::chip("sheet-history-next", "Next", false).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        if s.clean(cx)
-                            && let Some(next) =
-                                s.history.as_ref().and_then(|p| p.next_cursor.clone())
-                        {
-                            s.load_history(Some(next), cx);
-                        }
-                    },
-                )),
-            )
-    }
     pub(super) fn feedback_receipt_controls(
         &self,
         receipt: &FeedbackReceipt,

@@ -2602,17 +2602,21 @@ refers to the tab and whole workbook revision. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
 its answer, and until a message whose delivery is unknown has been retried.
-In a workbook, Escape closes an open **Share** or **Export** menu first, then
-returns from revision history to the cells, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
+In a workbook, Escape closes an open **Share**, **Versions** or **Export** menu
+first, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
 original operation without creating another feedback message. A message that
 was not sent offers **Edit**, so you can resend it with the current selection.
 Each workbook keeps its own conversation. Delivery status
 does not mean the agent has
 answered. **Copy feedback receipt** preserves the identifiers for checking delivery.
 
-The revision control's back arrow opens earlier retained revisions, and its
-forward arrow, **Show the newest** on an earlier revision, or the refresh
-button loads the latest revision. **Copy selected
+The bar says when the revision being read was made; choose it for
+**Versions**, the workbook's revisions newest first, each with when it was
+made and who made it, the one shown checked, and **Older versions** for more.
+Choose one to read it at the same tab. When the workbook's history cannot be
+read, the bar shows older and newer arrows instead, stepping one revision at a
+time, until the workbook is opened again or read again. **Show the newest** on
+an earlier revision, or the refresh button, loads the latest revision. **Copy selected
 values** copies the selected cells as tab-separated text, or **Copy displayed
 values** the shown cells without a selection. Text values that could
 be interpreted as formulas receive a leading apostrophe for pasting into a spreadsheet;

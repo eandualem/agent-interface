@@ -2947,22 +2947,24 @@ impl ViewPane {
             // A hidden reader must not handle Copy on the Sheets tab.
             self.selection.take();
             let opened = sheets.read(cx).opened();
-            let frame =
-                if let Some(controls) = sheets.update(cx, |s, cx| s.header_controls(window, cx)) {
-                    match opened {
-                        Some((title, writer)) => {
-                            let reader = reader_bar::Reader {
-                                title,
-                                writer,
-                                controls,
-                            };
-                            reader_bar::frame(self, reader, sheets, cx)
-                        }
-                        None => reports::column_bar_frame(self, controls, sheets, cx),
+            let height = self.documents.room.menu_height();
+            let frame = if let Some(controls) =
+                sheets.update(cx, |s, cx| s.header_controls(window, height, cx))
+            {
+                match opened {
+                    Some((title, writer)) => {
+                        let reader = reader_bar::Reader {
+                            title,
+                            writer,
+                            controls,
+                        };
+                        reader_bar::frame(self, reader, sheets, cx)
                     }
-                } else {
-                    reports::section_frame(self, sheets, cx)
-                };
+                    None => reports::column_bar_frame(self, controls, sheets, cx),
+                }
+            } else {
+                reports::section_frame(self, sheets, cx)
+            };
             return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(plans) = plans {
