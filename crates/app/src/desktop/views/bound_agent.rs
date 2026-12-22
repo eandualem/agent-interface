@@ -905,21 +905,21 @@ impl Card {
                             if self.confirming_stop {
                                 header
                                     .child(
-                                        ui::segment(
-                                            "bound-agent-stop-confirm",
-                                            "Stop agent",
-                                            false,
-                                        )
-                                        .debug_selector(|| "bound-agent-stop-confirm".into())
-                                        .text_color(c.attention_text)
-                                        .on_click(
-                                            cx.listener(|card, _, _, cx| {
+                                        ui::segment("bound-agent-stop-confirm", "", false)
+                                            .debug_selector(|| "bound-agent-stop-confirm".into())
+                                            .on_click(cx.listener(|card, _, _, cx| {
                                                 card.run_lifecycle(
                                                     super::TeamAgentAction::Stop,
                                                     cx,
                                                 );
-                                            }),
-                                        ),
+                                            }))
+                                            // On the label: a segment's hover
+                                            // sets its own colour.
+                                            .child(
+                                                div()
+                                                    .text_color(c.attention_text)
+                                                    .child("Stop agent"),
+                                            ),
                                     )
                                     .child(
                                         ui::segment("bound-agent-stop-keep", "Keep", false)
