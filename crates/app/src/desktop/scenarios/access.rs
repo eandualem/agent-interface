@@ -901,7 +901,10 @@ fn a_narrow_pane_keeps_the_clis_mark_whole(cx: &mut TestAppContext) {
             && button.top() <= mark.top()
             && mark.bottom() <= button.bottom();
         assert!(inside, "at {width}: {mark:?} outside {button:?}");
-        assert!(next.right() <= mark.left(), "at {width}: {next:?} over {mark:?}");
+        assert!(
+            next.right() <= mark.left(),
+            "at {width}: {next:?} over {mark:?}"
+        );
         // Narrowed until the name it moves to has given up half its width.
         if next.size.width * 2.0 < wide.size.width {
             break;

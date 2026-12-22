@@ -218,7 +218,7 @@ group!(
         row: f32 = number,
         slot: f32 = number, pane: f32 = number, popover: f32 = number, pill: f32 = number,
         bubble: f32 = number, card: f32 = number, composer: f32 = number, over: f32 = number,
-        well: f32 = number, tab_cell: f32 = number,
+        well: f32 = number, status_row: f32 = number, tab_cell: f32 = number,
     }
 );
 
@@ -254,7 +254,8 @@ group!(
         account_use_name: f32 = number, account_use_left: f32 = number,
         account_use_again: f32 = number, account_pick_bar: f32 = number,
         account_pick_left: f32 = number,
-        window_inset: f32 = number, status_row: f32 = number,
+        window_inset: f32 = number, status_row: f32 = number, status_item: f32 = number,
+        status_item_inset: f32 = number, status_edit: f32 = number, status_dot: f32 = number,
         popover_min_width: f32 = number, popover_padding: f32 = number,
         popover_shadow_blur: f32 = number, popover_shadow_offset: f32 = number,
         button: f32 = number, agent_symbol: f32 = number, dot: f32 = number,

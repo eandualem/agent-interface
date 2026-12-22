@@ -1672,7 +1672,7 @@ impl Browser {
             .top_0()
             .left_0()
             .right_0()
-            .bottom(px(t.size.status_row))
+            .bottom(px(t.size.status_row + t.size.window_inset))
             .flex()
             .flex_col()
             .justify_end()

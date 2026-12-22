@@ -24,7 +24,8 @@ impl Browser {
             .overflow_hidden()
             .pt(px(t.size.window_inset))
             .pr(px(t.size.window_inset))
-            .pb(px(t.space.s2))
+            // The status row's well is as far below.
+            .pb(px(t.size.pane_gap))
             .pl(px(t.size.pane_gap));
         let Some(layout) = &self.layout else {
             if self.loading {

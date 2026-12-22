@@ -98,7 +98,7 @@ extending an existing component to drawing a similar one in a view.
     1 native-app             │   (accent ring)  │ │ ⚙ builder     ▚▚  ⛉    │
     ⊼                    +   │                  │ │   dimmed when unfocused│
     2 roster       ●         ╰──────────────────╯ ╰────────────────────────╯
-                              ● Active ┆ Decisions 1  Responses  Notes     ┆ Fleet › ┆ Access …  ≡   status 26
+                              ● Active ┆ Decisions 1  Responses  Notes     ┆ Fleet › ┆ Access …  ≡   status 30, 8 up
     AGENTS      2 need you
     ! reviewer         ▤ 2          the status row sits under the panes only;
     ◔ builder     mini ▸ 1          the panel runs the full height of the window
@@ -207,16 +207,22 @@ extending an existing component to drawing a similar one in a view.
   first, ticked (**Current CLI**, unmarked and unticked, when Core does not
   name it), then the others, each by its `cli_mark`; otherwise it
   starts the agent's own. The age is redrawn only when it reads otherwise.
-- **Status row** (`status.rs`): under the panes only, with no fill or line.
-  On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
+- **Status row** (`status.rs`): under the panes only, a well (`well`,
+  `status_row` high, its own radius, `s4` inside its ends) `pane_gap` below
+  them and `window_inset` from the window's right and foot. Its words, in
+  `text_2`, are `status_item` high, `status_item_inset` inside their ends, and
+  touch; a count is in the mono font, Decisions' in `attention_text`, the
+  others `muted`. On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
   `muted` moon for Quiet) that opens a picker of the three with a line on
   each, then the For you group (Decisions, Responses, Notes). On the right
   are Fleet (Plans, Activity, Interactions, Reviews, Usage, Team), Setup
-  (Access, Skills, Policies), a hairline and the edit control (a sliders icon).
+  (Access, Skills, Policies) and the edit control (a `muted` sliders icon,
+  `status_edit` wide).
   Decisions counts open decisions, machine joins, site sign-ins and command
   requests. Responses counts unread answers on the newest page. Usage shows
-  a dot when an account needs attention. Only Notes works without a profile. A
-  group starts at its divider (`row-grip`), which folds it to its name, its
+  a `status_dot` dot when an account needs attention. Only Notes works without a profile. A
+  group starts at its divider (`row-grip`, a hairline with
+  `status_item_inset` either side), which folds it to its name, its
   counts summed, on a click or a drag toward it, and unfolds it on a click or
   a drag away; a folded group with its view open reads "Fleet · Interactions"
   in the open tint. Words are measured as drawn: while the row does not fit,

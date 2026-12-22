@@ -243,6 +243,7 @@ card = 12.0                 # an open conversation
 composer = 14.0             # the message box in a conversation
 over = 14.0                 # the card over a stopped agent's last output
 well = 12.0                 # the block the pinned tabs sit in
+status_row = 10.0           # the status row's well
 tab_cell = 1.5              # a cell of a tab's layout picture
 
 # ---------------------------------------------------------------- sizes
@@ -331,7 +332,11 @@ account_pick_bar = 44.0     # an account's bar in the pane's account menu
 account_pick_left = 34.0    # its figure
 pane_gap = 6.0              # between panes, and between panes and the panel
 window_inset = 8.0          # content inset from the window edge
-status_row = 26.0
+status_row = 30.0           # the status row, a well under the panes
+status_item = 22.0          # a word in it, and its edit control
+status_item_inset = 7.0     # inside a word's ends, and either side of a hairline there
+status_edit = 26.0          # its edit control's width
+status_dot = 5.0            # the dot after Usage
 popover_min_width = 240.0
 popover_padding = 4.0
 popover_shadow_blur = 40.0
