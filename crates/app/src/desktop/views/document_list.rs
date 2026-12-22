@@ -351,7 +351,11 @@ fn pick(pane: &mut ViewPane, pick: Pick, cx: &mut Context<ViewPane>) {
 }
 
 /// Add document, on a profile connection: its icon alone in a slim list.
-fn add(pane: &ViewPane, slim: bool, cx: &mut Context<ViewPane>) -> Option<gpui::Stateful<gpui::Div>> {
+fn add(
+    pane: &ViewPane,
+    slim: bool,
+    cx: &mut Context<ViewPane>,
+) -> Option<gpui::Stateful<gpui::Div>> {
     pane.connection.as_ref()?;
     let button = if slim {
         ui::icon_button("add-document", "plus")

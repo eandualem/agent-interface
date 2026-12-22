@@ -634,12 +634,23 @@ pub(super) fn strip(search: Div, choices: Stateful<Div>) -> Div {
         .gap(px(t.space.s8))
         .pt(px(t.space.s12))
         .px(px(t.space.s18))
-        .child(div().flex_1().min_w_0().max_w(px(t.size.list_slim_search)).child(search))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .max_w(px(t.size.list_slim_search))
+                .child(search),
+        )
         .child(choices)
 }
 
 /// The list's search field, with its hint while empty.
-pub(super) fn find(field: &Entity<NameField>, hint: &'static str, focused: bool, cx: &gpui::App) -> Div {
+pub(super) fn find(
+    field: &Entity<NameField>,
+    hint: &'static str,
+    focused: bool,
+    cx: &gpui::App,
+) -> Div {
     let (t, c) = (tokens(), colors());
     ui::field_frame(focused)
         .w_full()
@@ -676,11 +687,12 @@ pub(super) fn choice(
     selected: bool,
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
+    let tint = if selected { c.text } else { c.muted };
     ui::nav_row(id, selected)
         .gap(px(t.space.s8))
         .text_color(if selected { c.text } else { c.text_2 })
         .when(selected, |el| el.font_weight(t.text.row_selected.weight()))
-        .children(glyph.map(|glyph| icon(glyph, t.size.icon, if selected { c.text } else { c.muted })))
+        .children(glyph.map(|glyph| icon(glyph, t.size.icon, tint)))
         .child(
             div()
                 .flex_1()
