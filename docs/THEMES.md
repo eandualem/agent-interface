@@ -121,7 +121,7 @@ built-in settings that a theme file cannot override.
 | `outgoing_surface`, `outgoing_border` | Outgoing message bubble fill and border in conversations |
 | `field` | Inputs, keycaps, popovers, and lifted cards such as an open conversation |
 | `hover` | Row and button hover |
-| `selected` | Selected row, menu highlight |
+| `selected` | Selected row |
 | `line`, `line_strong` | Hairlines and rules; field and keycap borders |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
@@ -133,10 +133,11 @@ built-in settings that a theme file cannot override.
 | `info`, `violet`, `green` | Inbound events, state and waiting accents, and cache reads; cache writes; output tokens (and JSON syntax tokens in the theme editor) |
 | `code` | Inline code in a document |
 | `shadow` | Popover shadow |
+| `menu`, `menu_line` | A menu's ground and its edge. A theme that changes `surface` or `text` without setting them gets them made from its own colours: `menu` is `surface` mixed 14% toward `text` (80% toward white in a light theme), `menu_line` 22% toward `text` (17% in a light theme). Colours a parent theme sets itself are kept |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
 | `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
-| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel; for its selection, keycaps and the status row's hover |
+| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel; for its selection, keycaps, the status row's hover and a menu item's hover |
 | `well` | The shaded block the pinned tabs sit in |
 | `layout_agent`, `layout_pane` | Opacity of the text colour for an agent's pane, and for any other pane, in a tab's picture of its layout |
 
@@ -184,7 +185,8 @@ on every system). Each `text` style is a `size` and a `weight`:
   for the pinned tabs' block and `tab_cell` for a cell of a tab's picture.
 - `size`: every component dimension, from `titlebar` and `panel_width` to
   `row`, `pane_header`, `status_row`, `slot`, `keycap`, `hairline` and the
-  Settings panel.
+  Settings panel; `menu_row`, `menu_padding` and `menu_icon` are a menu's
+  item height, the room inside its edge and an item's icon.
 
 ### Timing (`motion`)
 
