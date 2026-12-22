@@ -1181,6 +1181,7 @@ mod tests {
         let live = || true;
         let api = Api::new(&connection, &live);
         let first = read(&api, Span::Week, None).unwrap();
+        let read_by = super::now();
         let second = read(&api, Span::Week, Some(&first)).unwrap();
         let requests: Vec<String> = server
             .join()
@@ -1253,10 +1254,16 @@ mod tests {
         assert_eq!(second.ran.commands, Ok(Vec::new()));
         assert_eq!(second.ran.holds, Ok(Vec::new()));
 
-        let whole = format!(
-            "GET /api/agents/states?since={}&limit=500 HTTP/1.1",
-            iso(Span::Week.start(now) - HISTORY_LOOKBACK)
-        );
+        // The read takes the time itself, a second later when one passed.
+        let whole = (now..=read_by)
+            .map(|at| {
+                format!(
+                    "GET /api/agents/states?since={}&limit=500 HTTP/1.1",
+                    iso(Span::Week.start(at) - HISTORY_LOOKBACK)
+                )
+            })
+            .find(|line| *line == requests[0])
+            .expect("the whole span is asked for from when it was read");
         let tail = format!(
             "GET /api/agents/states?since={}&limit=500 HTTP/1.1",
             ago(100)
