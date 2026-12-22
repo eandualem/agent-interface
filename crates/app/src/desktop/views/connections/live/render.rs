@@ -956,8 +956,8 @@ impl Pane {
         view.child(self.footer(s, cx))
     }
 
-    /// The pane's bottom row: Escape back to the list from a page, the
-    /// note, and what waits on the person, which opens the next of it.
+    /// The pane's bottom row: Escape back to the list from a page, and what
+    /// waits on the person, which opens the next of it.
     fn footer(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let waiting = s.summary.reviews();

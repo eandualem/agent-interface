@@ -431,10 +431,10 @@ impl Pane {
         }
         if rows.is_empty() {
             let query = !self.filter.read(cx).value().trim().is_empty();
-            let (title, body, label) = if query {
-                ("No matching connections", "", "Clear filter")
+            let (title, label) = if query {
+                ("No matching connections", "Clear filter")
             } else {
-                ("Nothing needs you", "", "Show all")
+                ("Nothing needs you", "Show all")
             };
             let clear = self.live_button(
                 "clear-filter",
@@ -449,19 +449,11 @@ impl Pane {
                 },
             );
             return self.page(
-                column.child(
-                    div().pt(px(t.space.s24)).child(ui::empty_state(
-                        ui::empty_tile("search", c.selected, c.muted),
-                        title,
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(t.space.s12))
-                            .when(!body.is_empty(), |el| el.child(body))
-                            .child(clear),
-                    )),
-                ),
+                column.child(div().pt(px(t.space.s24)).child(ui::empty_state(
+                    ui::empty_tile("search", c.selected, c.muted),
+                    title,
+                    clear,
+                ))),
                 narrow,
                 &scroll,
             );
@@ -534,8 +526,8 @@ impl Pane {
         )
     }
 
-    /// The list's title, what it holds, Copy my ID and Connect a profile
-    /// with its popover under it.
+    /// The list's title, Copy my ID and Connect a profile with its popover
+    /// under it.
     fn list_heading(
         &self,
         local: &str,
@@ -716,7 +708,7 @@ impl Pane {
                 .items_center()
                 .gap(px(t.space.s12))
                 .child(format!(
-                    "Connect {profile} to another Agent Interface Core profile so your agents can message each other."
+                    "Connect {profile} to another Agent Interface Core profile so your agents can message each other. You review what crosses."
                 ))
                 .child(
                     div()
