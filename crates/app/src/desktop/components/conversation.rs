@@ -499,6 +499,55 @@ pub fn message_reply(
         .child(meta)
 }
 
+/// Under an agent's reply that made a revision: **Changed**, then a
+/// [`changed_chip`] for each place it changed.
+pub fn message_changes(chips: impl IntoIterator<Item = Stateful<Div>>) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(t.space.s6))
+            .mt(px(t.space.s4))
+            .mb(px(t.space.s6))
+            .text_color(c.muted),
+        &t.text.body,
+    )
+    .child(div().mr(px(t.space.s2)).child("Changed"))
+    .children(chips)
+}
+
+/// One place a revision changed, as a round-ended button that shows it.
+pub fn changed_chip(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let label = label.into();
+    text(
+        div()
+            .id(id.into())
+            .flex()
+            .items_center()
+            .h(px(t.size.conversation_chip))
+            .px(px(t.space.s10))
+            .rounded_full()
+            .border(px(t.size.hairline))
+            .border_color(c.line)
+            .text_color(c.text_2)
+            .cursor_pointer()
+            .hover(|chip| {
+                let c = colors();
+                chip.bg(c.selected)
+                    .border_color(c.line_strong)
+                    .text_color(c.text)
+            }),
+        &t.text.body,
+    )
+    .role(gpui::accesskit::Role::Button)
+    .aria_label(format!("Show {label}"))
+    .debug_selector(|| "conversation-changed".into())
+    .child(label)
+}
+
 /// What a message refers to, such as a revision or a cell range.
 pub fn anchor(label: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());

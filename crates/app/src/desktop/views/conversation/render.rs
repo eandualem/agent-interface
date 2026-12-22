@@ -500,6 +500,30 @@ impl Conversation {
                 && matches!(entries[at].author, Author::Owner)
                 && matches!(entries[at].body, Body::Message { .. })
         });
+        // What each revision changed, drawn under the reply that made it;
+        // its Published line then names only the revision.
+        let changes: HashMap<&str, &[stored::Changed]> = entries
+            .iter()
+            .filter_map(|entry| match &entry.body {
+                Body::Revision { revision } if !revision.changed.is_empty() => {
+                    Some((revision.revision_id.as_str(), revision.changed.as_slice()))
+                }
+                _ => None,
+            })
+            .collect();
+        let made = |entry: &stored::Entry| match &entry.body {
+            Body::Message {
+                resulting_revision_id: Some(revision),
+                ..
+            } if !matches!(entry.author, Author::Owner) => changes
+                .get_key_value(revision.as_str())
+                .map(|(&revision, &changed)| (revision, changed)),
+            _ => None,
+        };
+        let shown_with_reply: std::collections::HashSet<&str> = entries
+            .iter()
+            .filter_map(|entry| made(entry).map(|(revision, _)| revision))
+            .collect();
         let agent = self.agent();
         let mut out = Vec::new();
         if stored.earlier_cursor.is_some() {
@@ -651,10 +675,33 @@ impl Conversation {
                         let meta = self
                             .actions(&group, time, text, None, latest == Some(at), cx)
                             .children(label.map(ui::anchor));
+                        let chips = made(entry).map(|(revision, changed)| {
+                            ui::message_changes(changed.iter().enumerate().map(|(index, place)| {
+                                let anchor = stored::Anchor {
+                                    revision_id: Some(revision.to_owned()),
+                                    sheet: Some(place.sheet.clone()),
+                                    label: Some(place.label.clone()),
+                                };
+                                ui::changed_chip(
+                                    format!("conversation-entry-{id}-changed-{occurrence}-{index}"),
+                                    place.label.clone(),
+                                )
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
+                                        cx.emit(super::ConversationEvent::Show(anchor.clone()))
+                                    },
+                                ))
+                            }))
+                        });
                         ui::message_reply(
                             group,
                             (who != agent).then_some(who),
-                            self.body(BodyKey::Stored(id), text, false, cx),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(self.body(BodyKey::Stored(id), text, false, cx))
+                                .children(chips),
                             meta,
                         )
                         .into_any_element()
@@ -673,7 +720,9 @@ impl Conversation {
                     } else {
                         revision.label.clone()
                     };
-                    if !changed.is_empty() {
+                    if !changed.is_empty()
+                        && !shown_with_reply.contains(revision.revision_id.as_str())
+                    {
                         subject.push_str(&format!(" · {}", changed.join(", ")));
                     }
                     ui::thread_pill(ui::thread_event(

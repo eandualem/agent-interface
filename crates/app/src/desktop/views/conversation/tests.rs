@@ -637,6 +637,87 @@ mod view_tests {
         harness.finish();
     }
 
+    // `debug_bounds` is recorded only with debug assertions.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_reply_shows_the_cells_its_revision_changed(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let mut reply = entry_json(3, false, "Done, see rev 2.", None);
+        reply["resulting_revision_id"] = json!("2");
+        let initial = conversation_page(
+            vec![
+                entry_json(1, true, "Could the totals add up?", Some("delivered")),
+                json!({
+                    "id": 2,
+                    "kind": "revision",
+                    "created_at": "2026-11-10T10:00:00Z",
+                    "author": {
+                        "type": "agent",
+                        "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                        "name": "builder"
+                    },
+                    "revision": {
+                        "revision_id": "2",
+                        "label": "rev 2",
+                        "changed": [{
+                            "label": "Runs!B3",
+                            "sheet": { "tab_id": "tab-1", "row_ids": ["row-3"], "column_ids": ["col-2"] }
+                        }]
+                    }
+                }),
+                reply,
+            ],
+            Some(3),
+            None,
+        );
+        let mut harness = ConvHarness::open(
+            "conv-changed-chips",
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.route(
+                    "POST",
+                    &read_path,
+                    FakeReply::ok(json!({ "read_through": 3, "unread": 0, "total": 3 })),
+                );
+            },
+            cx,
+        );
+        let shown = Rc::new(RefCell::new(None));
+        let into = Rc::clone(&shown);
+        harness
+            .window
+            .update(&mut harness.visual, |_, _, cx| {
+                let this = cx.entity();
+                cx.subscribe(&this, move |_, _, event: &ConversationEvent, _| {
+                    if let ConversationEvent::Show(anchor) = event {
+                        *into.borrow_mut() = Some(anchor.clone());
+                    }
+                })
+                .detach();
+            })
+            .unwrap();
+        draw_window(&mut harness.visual);
+        let chip = harness
+            .visual
+            .debug_bounds("conversation-changed")
+            .expect("no Changed chip under the reply");
+        harness
+            .visual
+            .simulate_click(chip.center(), gpui::Modifiers::none());
+        harness.visual.run_until_parked();
+        let anchor = shown.borrow_mut().take().expect("the chip showed nothing");
+        assert_eq!(anchor.revision_id.as_deref(), Some("2"));
+        assert_eq!(anchor.label.as_deref(), Some("Runs!B3"));
+        let cells = anchor.sheet.expect("the chip showed no cells");
+        assert_eq!(
+            (cells.tab_id.as_str(), cells.row_ids, cells.column_ids),
+            ("tab-1", vec!["row-3".to_owned()], vec!["col-2".to_owned()])
+        );
+        harness.finish();
+    }
+
     #[gpui::test]
     fn closing_from_inside_with_nowhere_to_return_gives_the_keys_back(
         cx: &mut gpui::TestAppContext,

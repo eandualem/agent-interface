@@ -2578,7 +2578,9 @@ selection it refers to the whole workbook revision. The thread is the one
 Agent Interface Core keeps for the workbook, with the author's replies, as
 beside a Document; a message waits to be sent until Core has answered for it.
 A draft written on an earlier revision still names that revision. Click the cells named on a message you sent, such as
-`Runs!C4`, to select them again. It opens their tab when another is shown,
+`Runs!C4`, to select them again. Under a reply that published a revision,
+**Changed** lists the cells it changed, when Agent Interface Core could work
+them out; click one to select those cells. Either opens their tab when another is shown,
 at its first page, and finds only cells on the shown page. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
