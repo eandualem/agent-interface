@@ -420,7 +420,7 @@ fn turns(
         return row.into_any_element();
     }
     row.cursor_pointer()
-        .hover(|el| el.bg(colors().hover))
+        .hover(|el| el.bg(ui::wash(false)))
         .on_click(cx.listener(move |pane, _, _, cx| pane.activity_turn(&key, cx)))
         .into_any_element()
 }

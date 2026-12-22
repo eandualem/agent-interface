@@ -219,9 +219,15 @@ fn history(api: &Api<'_>, since: u64, pages: usize, known: Option<&History>) -> 
 /// Add the newest observation of each agent of `members` that works or waits
 /// on its person and has none in a complete `history`. Core records a state
 /// only when it changes, so that agent has been in its state since before
-/// the history read, and only this says since when. One that cannot be read
-/// is left out and asked for again with the next read.
-fn held_since_before(api: &Api<'_>, members: &[Member], history: &mut History) {
+/// the history read, and only this says since when. The one `known` from
+/// the last read stands until the state changes; one that cannot be read is
+/// left out and asked for again with the next read.
+fn held_since_before(
+    api: &Api<'_>,
+    members: &[Member],
+    known: Option<&History>,
+    history: &mut History,
+) {
     let History::Observed {
         changes,
         complete: true,
@@ -236,6 +242,15 @@ fn held_since_before(api: &Api<'_>, members: &[Member], history: &mut History) {
             "busy" | "starting" | "waiting_for_human" | "blocked"
         );
         if !active || changes.iter().any(|change| change.agent == member.name) {
+            continue;
+        }
+        if let Some(History::Observed { changes: known, .. }) = known
+            && let Some(newest) = known
+                .iter()
+                .rev()
+                .find(|change| change.agent == member.name)
+        {
+            held.push(newest.clone());
             continue;
         }
         if !api.live() {
@@ -727,7 +742,7 @@ pub(super) fn read(
         return Err(UNAVAILABLE);
     }
     let members = Team::members(&api.get("/api/agents")?)?;
-    held_since_before(api, &members, &mut history);
+    held_since_before(api, &members, known.map(|known| &known.history), &mut history);
     let ran = Ran::read(api, since as f64);
     if !api.live() {
         return Err(UNAVAILABLE);
@@ -775,11 +790,12 @@ mod tests {
         let none = || ok(json!({"items": []}));
         let day = 86_400;
         let (_dir, connection, listener) = served_connection();
+        let listener_again = listener.try_clone().unwrap();
         let server = serve_requests(
             listener,
             vec![
                 ok(states(9, "seen", "busy", ago(60))),
-                ok(agents),
+                ok(agents.clone()),
                 ok(states(3, "waits", "waiting_for_human", ago(3 * day))),
                 none(),
                 none(),
@@ -788,7 +804,8 @@ mod tests {
             ],
         );
         let live = || true;
-        let read = read(&Api::new(&connection, &live), Span::Day, None).unwrap();
+        let api = Api::new(&connection, &live);
+        let first = read(&api, Span::Day, None).unwrap();
         let requests = server.join().unwrap();
 
         // Asked of the one agent that is active without an observation.
@@ -796,21 +813,35 @@ mod tests {
             requests[2].0,
             "GET /api/agents/states?since=1970-01-01T00:00:00Z&agent=waits&limit=1 HTTP/1.1"
         );
-        let History::Observed { changes, complete } = read.history else {
-            panic!("the history was read");
+        let held = |activity: &Activity| {
+            let History::Observed { changes, complete } = &activity.history else {
+                panic!("the history was read");
+            };
+            assert!(complete);
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|change| (change.agent.clone(), change.at))
+                .collect();
+            changes
         };
-        assert!(complete);
-        let changes: Vec<_> = changes
-            .iter()
-            .map(|change| (change.agent.as_str(), change.at))
-            .collect();
-        assert_eq!(
-            changes,
-            [
-                ("waits", Some((now - 3 * day) as f64)),
-                ("seen", Some((now - 60) as f64)),
-            ]
+        let expected = [
+            ("waits".to_owned(), Some((now - 3 * day) as f64)),
+            ("seen".to_owned(), Some((now - 60) as f64)),
+        ];
+        assert_eq!(held(&first), expected);
+
+        // Read again while it still waits: what was read stands, unasked.
+        let server = serve_requests(
+            listener_again,
+            vec![none(), ok(agents), none(), none(), none(), none()],
         );
+        let again = read(&api, Span::Day, Some(&first)).unwrap();
+        let requests = server.join().unwrap();
+        assert!(
+            requests.iter().all(|(line, ..)| !line.contains("agent=")),
+            "{requests:?}"
+        );
+        assert_eq!(held(&again), expected);
     }
 
     #[test]
