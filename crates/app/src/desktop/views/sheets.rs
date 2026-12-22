@@ -51,6 +51,10 @@ struct Open {
     grid: Grid,
     query: RangeQuery,
     pages: PageTrail,
+    /// Each column's name from the tab's heading row, by column, kept from
+    /// an earlier page of the same tab and revision: a later page of rows
+    /// does not hold the heading row.
+    names: std::collections::HashMap<Id, String>,
 }
 #[derive(Clone, Default)]
 struct PageTrail {
@@ -879,14 +883,12 @@ impl Sheets {
             column_limit: 12,
             order: Order::View,
         };
-        let pages = self
-            .open
-            .as_ref()
-            .filter(|old| {
-                old.record.sheet_id == record.sheet_id
-                    && old.record.revision_id == record.revision_id
-                    && old.grid.tab_id == query.tab_id
-            })
+        let same = self.open.as_ref().filter(|old| {
+            old.record.sheet_id == record.sheet_id
+                && old.record.revision_id == record.revision_id
+                && old.grid.tab_id == query.tab_id
+        });
+        let pages = same
             .map(|old| {
                 old.pages.clone().moved(
                     (old.query.row_offset, old.query.column_offset),
@@ -894,15 +896,20 @@ impl Sheets {
                 )
             })
             .unwrap_or_default();
+        let names = same.map(|old| old.names.clone()).unwrap_or_default();
         self.begin(cx);
         let work = cx.background_executor().spawn(async move {
             let grid = client.range(&query)?;
-            Ok::<_, api::Error>(Open {
+            let mut open = Open {
                 record,
                 grid,
                 query,
                 pages,
-            })
+                names,
+            };
+            let heading = grid::heading_names(&open);
+            open.names.extend(heading);
+            Ok::<_, api::Error>(open)
         });
         let window = self.window;
         cx.spawn(async move |this, cx| {
@@ -1838,6 +1845,7 @@ mod tests {
             record: record.clone(),
             grid: grid.clone(),
             pages: PageTrail::default(),
+            names: Default::default(),
         };
         let label = grid::paging_label(&open);
         assert!(
@@ -1856,6 +1864,7 @@ mod tests {
             record: record.clone(),
             grid: summary_grid.clone(),
             pages: PageTrail::default(),
+            names: Default::default(),
         };
         assert!(
             !grid::is_heading_row(&summary_open, &summary_grid.rows[0]),
@@ -2151,6 +2160,73 @@ mod tests {
                         .is_some_and(|o| o.grid.tab_id.to_string() == tab2)
             });
             harness.draw();
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_later_page_of_rows_keeps_the_column_names(cx: &mut gpui::TestAppContext) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let heading = "f07649606b1c53d489f4ff7f9f333993";
+            let mut first = view_range_from_fixture(&fixture);
+            first["total_rows"] = json!(45);
+            first["next_row_offset"] = json!(40);
+            // The next page of rows does not hold the heading row.
+            let mut second = first.clone();
+            second["next_row_offset"] = Value::Null;
+            second["rows"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["row_id"] != heading);
+            second["cells"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|cell| cell["row_id"] != heading);
+            let path = |offset: usize| {
+                format!(
+                    "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset={offset}&row_limit=40&column_offset=0&column_limit=12&order=view"
+                )
+            };
+            let (first_path, second_path) = (path(0), path(40));
+            let expected = second_path.clone();
+
+            let mut harness = open_sheets_shelf(
+                "sheets-later-page-names",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &first_path, FakeReply::ok(first));
+                    core.route("GET", &second_path, FakeReply::ok(second));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            let since = harness.core.requests().len();
+            harness.update(|pane, _, cx| {
+                pane.sheets.clone().unwrap().update(cx, |s, cx| {
+                    let open = s.open.as_ref().unwrap();
+                    let (record, tab) = (open.record.clone(), open.grid.tab_id.clone());
+                    s.open_record(record, Some(tab), 40, 0, cx);
+                });
+            });
+            harness.drive_until_request(since, "GET", &expected);
+            harness.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy && s.open.as_ref().is_some_and(|o| o.query.row_offset == 40)
+            });
+            harness.update(|pane, _, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                let open = s.open.as_ref().unwrap();
+                let column = &open.grid.columns[0].column_id;
+                assert_eq!(
+                    open.names.get(column).map(String::as_str),
+                    Some("Opportunity")
+                );
+            });
 
             harness.finish();
         }

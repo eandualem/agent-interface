@@ -83,21 +83,32 @@ pub(super) fn step(row: usize, up: bool, rows: usize, heading: Option<usize>) ->
         .unwrap_or(row)
 }
 
-/// Each column's name: the heading row's value, or `None` to show the
-/// column's letter alone.
-fn names(open: &Open, heading: Option<usize>) -> Vec<Option<String>> {
+/// The names the page's heading row gives its columns, when the page holds
+/// that row.
+pub(super) fn heading_names(open: &Open) -> Vec<(Id, String)> {
+    let Some(row) = heading(open).map(|at| &open.grid.rows[at]) else {
+        return Vec::new();
+    };
     open.grid
         .columns
         .iter()
-        .map(|column| {
-            let row = &open.grid.rows[heading?];
+        .filter_map(|column| {
             let name = open
                 .grid
                 .cell(&row.row_id, &column.column_id)?
                 .display
                 .trim();
-            (!name.is_empty()).then(|| name.to_owned())
+            (!name.is_empty()).then(|| (column.column_id.clone(), name.to_owned()))
         })
+        .collect()
+}
+
+/// Each column's name, or `None` to show the column's letter alone.
+fn names(open: &Open) -> Vec<Option<String>> {
+    open.grid
+        .columns
+        .iter()
+        .map(|column| open.names.get(&column.column_id).cloned())
         .collect()
 }
 
@@ -105,7 +116,7 @@ fn names(open: &Open, heading: Option<usize>) -> Vec<Option<String>> {
 /// below its name.
 pub(super) fn looks(open: &Open) -> Vec<Look> {
     let heading = heading(open);
-    let names = names(open, heading);
+    let names = names(open);
     open.grid
         .columns
         .iter()
@@ -126,7 +137,9 @@ pub(super) fn looks(open: &Open) -> Vec<Look> {
             let lengths: Vec<usize> = shown.iter().map(|s| s.chars().count()).collect();
             let longest = lengths.iter().copied().max().unwrap_or(0);
             let filled: Vec<&str> = shown.iter().copied().filter(|s| !s.is_empty()).collect();
-            let number = index > 0
+            // The workbook's first column names its rows, on any page.
+            let first = column.index == 1;
+            let number = !first
                 && !filled.is_empty()
                 && cells
                     .iter()
@@ -134,7 +147,7 @@ pub(super) fn looks(open: &Open) -> Vec<Look> {
                     .filter(|cell| !cell.display.is_empty())
                     .all(|cell| matches!(cell.value, Value::Number(_)));
             let kinds: std::collections::HashSet<&str> = filled.iter().copied().collect();
-            let pill = index > 0
+            let pill = !first
                 && !number
                 && filled.iter().all(|s| s.chars().count() <= 12)
                 && kinds.len() <= 5
@@ -186,7 +199,7 @@ impl Sheets {
         let (t, c) = (tokens(), colors());
         let looks = looks(open);
         let heading = heading(open);
-        let names = names(open, heading);
+        let names = names(open);
         let selected_columns = self.selection.map(|selection| selection.bounds().1);
         // The grid is never narrower than its columns at their least; wider,
         // the columns of sentences share the room.
@@ -361,6 +374,8 @@ impl Sheets {
             );
         for (column, col) in open.grid.columns.iter().enumerate() {
             let look = &looks[column];
+            // The workbook's first column names its rows, on any page.
+            let first = col.index == 1;
             let cell = open.grid.cell(&r.row_id, &col.column_id);
             let display: String = cell
                 .map_or("", |c| c.display.as_str())
@@ -378,7 +393,7 @@ impl Sheets {
             let selected = self.selection.is_some_and(|s| s.contains(row, column));
             let value = if display.is_empty() {
                 div()
-            } else if number && column > 0 {
+            } else if number && !first {
                 ui::text(
                     div()
                         .font_family(t.font.mono.clone())
@@ -403,7 +418,7 @@ impl Sheets {
                 .child(display)
             } else {
                 // The first column names the row; sentences are quieter.
-                let style = if column == 0 {
+                let style = if first {
                     &t.text.row_selected
                 } else {
                     &t.text.row
@@ -415,7 +430,7 @@ impl Sheets {
                         .line_clamp(3)
                         .text_color(if error {
                             c.attention_text
-                        } else if column > 0 && look.width.is_none() {
+                        } else if !first && look.width.is_none() {
                             c.text_2
                         } else {
                             c.text
@@ -434,7 +449,7 @@ impl Sheets {
                     .px(px(t.space.s12))
                     .overflow_hidden()
                     .cursor_pointer()
-                    .when(number && column > 0, |el| el.justify_end())
+                    .when(number && !first, |el| el.justify_end())
                     .when(selected && !one, |el| el.bg(c.accent_soft))
                     .relative()
                     .child(value)
