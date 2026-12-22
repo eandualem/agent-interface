@@ -163,6 +163,7 @@ group!(
         mark_from: Rgba = color, mark_to: Rgba = color, mark_edge: Rgba = color,
         mark_glyph: Rgba = color, mark_eye: Rgba = color, mark_glow: Rgba = color,
         pane_dim: f32 = number, chrome_fade: f32 = number, wash: f32 = number, wash_strong: f32 = number,
+        well: Rgba = color, layout_agent: f32 = number, layout_pane: f32 = number,
     }
 );
 
@@ -215,6 +216,7 @@ group!(
         row: f32 = number,
         slot: f32 = number, pane: f32 = number, popover: f32 = number, pill: f32 = number,
         bubble: f32 = number, card: f32 = number, composer: f32 = number, over: f32 = number,
+        well: f32 = number, tab_cell: f32 = number,
     }
 );
 
@@ -301,6 +303,8 @@ group!(
         inbox_lead: f32 = number,
         inbox_reader: f32 = number,
         over_room: f32 = number, over_width: f32 = number, start_menu: f32 = number,
+        tab_mark_width: f32 = number, tab_mark_height: f32 = number,
+        tab_cell_gap: f32 = number, tab_cell_least: f32 = number,
         table_column: f32 = number,
         interaction_rail: f32 = number,
         interaction_rail_compact: f32 = number,

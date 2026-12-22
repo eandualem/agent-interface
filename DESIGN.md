@@ -113,11 +113,26 @@ extending an existing component to drawing a similar one in a view.
   and selection fills, and the status row's, are the text colour at `wash`
   and `wash_strong`, so they read on any theme's window. A strip for macOS's window controls (`controls_row`; `s8` in full
   screen and on Linux), the workspace block (icon tile, name, tab count and
-  profile, the collapse button; Command-K opens Jump under it), the tab list
-  with pinned tabs above a faint pin and **+**, the agents and connections
+  profile, the collapse button; Command-K opens Jump under it), the tab list,
+  the agents and connections
   sections (when the active workspace's profile has them) and the workspace
   switcher strip (`slot_row`) with Settings. Its right edge drags
   to resize.
+- **Tabs** (`sidebar.rs`): each row is a picture of its tab's layout
+  (`tab_mark_width` by `tab_mark_height`, cells `tab_cell_gap` apart and at
+  least `tab_cell_least` thick), then its name, the needs-you mark when one
+  of its agents waits on the person and, while the keys that pick a tab by
+  number are held, those keys for the first nine. A cell is `attention`
+  while its agent needs the person, `accent` while it works, and otherwise
+  the text at `layout_agent` for an agent's pane, stopped or not, or
+  `layout_pane` for any other, all from the profile's roster. Pinned tabs sit
+  in a `well` that stays; the rest scroll under it once twelve tabs are in
+  sight, leaving at least three unpinned ones. **New tab** stays under them,
+  dashed while its first pane is chosen; while the first unpinned tab that
+  needs the person is scrolled away, a chevron and the needs-you mark at its
+  end scroll it back into sight without choosing it. Dragging a tab among the
+  pinned ones pins it, among the rest unpins it; while none is pinned, an
+  empty well takes it, and while all are, an empty place under the well.
 - **Rail** (`sidebar/rail.rs`): the panel collapsed to `rail` (where the window
   controls end), kept as `sidebar_collapsed` in the settings file: the
   workspace tile, the expand button, tab numbers with a pin where the pinned
@@ -513,7 +528,8 @@ shows the same screens across the content area.
 ## Interaction patterns
 
 - Right-click opens options for a tab, the workspace block or a slot. On
-  hover a tab shows its close button, or on a pinned tab its unpin button.
+  hover a tab shows its pin and close buttons, or on a pinned tab its unpin
+  button.
 - Double-click renames the selected tab or the workspace in place; the status
   row shows the editing keys.
 - Command-K opens Jump: tabs, attached panes, agents and commands across every

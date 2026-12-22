@@ -51,8 +51,8 @@ group and token names below:
   can contain up to 8 theme files, including the selected file, followed by the
   built-in Dark or Light base (cycles are rejected). Colours are `#rrggbb` or
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
-  weights 100 to 900, and `pane_dim`, `chrome_fade`, `wash` and `wash_strong`
-  opacities. `terminal.palette` lists all
+  weights 100 to 900, and `pane_dim`, `chrome_fade`, `wash`, `wash_strong`,
+  `layout_agent` and `layout_pane` opacities. `terminal.palette` lists all
   16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
   value inherited from the extended theme, and `size.conversation_width` is
   4000 or less.
@@ -137,6 +137,8 @@ built-in settings that a theme file cannot override.
 | `pane_dim` | Opacity of unfocused panes' content |
 | `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
 | `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel; for its selection, keycaps and the status row's hover |
+| `well` | The shaded block the pinned tabs sit in |
+| `layout_agent`, `layout_pane` | Opacity of the text colour for an agent's pane, and for any other pane, in a tab's picture of its layout |
 
 ### Terminal colours (`terminal`)
 
@@ -178,7 +180,8 @@ on every system). Each `text` style is a `size` and a `weight`:
   `s14`, `s16`, `s18`, `s20`, `s24` and `s28`.
 - `radius`: by use — `key`, `icon_button`, `menu_item`, `row`, `slot`,
   `pane`, `popover`, `pill`, for conversations `bubble`, `card` and
-  `composer`, and `over` for the card over a stopped agent's last output.
+  `composer`, `over` for the card over a stopped agent's last output, `well`
+  for the pinned tabs' block and `tab_cell` for a cell of a tab's picture.
 - `size`: every component dimension, from `titlebar` and `panel_width` to
   `row`, `pane_header`, `status_row`, `slot`, `keycap`, `hairline` and the
   Settings panel.

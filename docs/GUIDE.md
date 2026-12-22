@@ -133,11 +133,14 @@ The navigation panel on the left stands on the window, the full height of it. It
 shows the current workspace (click it for the workspace menu) with its tab count
 and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Pinned tabs come first, above a row with a faint pin and **+**
-for a new tab; drag a tab above that row to pin it, or below to unpin it;
-dropping a tab on the row itself pins it, or unpins a pinned one. Hover a tab
-below the row and click its **×** to close it; a pinned tab shows a pin that unpins
-it instead and is never closed. The **+** at the end of the workspace row starts
+every workspace. Each tab shows a small picture of its panes, coloured where an
+agent needs you or is working. Pinned tabs stay at the top in a shaded block;
+the rest scroll under them once twelve tabs are in sight, and **New tab** stays
+below. When a tab that needs you is scrolled out of sight, an arrow at the end
+of **New tab** brings it back into view. Hold Command (Alt on Linux) to see the
+keys of the first nine tabs. Hover a tab to pin it or close it with **×**; a
+pinned tab shows a pin that unpins it instead and is never closed. You can also
+drag a tab into the pinned block to pin it, or out of it to unpin it. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
 each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;

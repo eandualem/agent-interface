@@ -10,8 +10,8 @@ use gpui::{Context, Window, prelude::*};
 use super::{
     Browser, Create, EditingName, NameEvent, NameField, ReconcileCache, Selection, Target,
     agent_status, creation_origin, edit_key, layout_edit, leave_view_proposal, navigation_origin,
-    open_browser_with_status, profile_shells, recent_agents, sidebar, tab_name, watch_swarm,
-    workspace, workspace_profiles,
+    open_browser_with_status, profile_shells, recent_agents, tab_name, watch_swarm, workspace,
+    workspace_profiles,
 };
 use crate::library::{Library, Update, WindowLayout};
 
@@ -518,6 +518,7 @@ impl Browser {
                 || self.open_session_tab(target, &target.name, window, cx))
         {
             self.save_notice = None;
+            self.reveal_selected_tab();
             true
         } else {
             self.save_notice = Some("The original agent destination is unavailable.".into());
@@ -1324,6 +1325,7 @@ impl Browser {
                 match result {
                     Ok(result) => {
                         let drag = browser.pane_drag.take();
+                        let mut created = false;
                         if let Some(layout) = &mut browser.layout {
                             let follow = browser.creation_from.as_ref()
                                 .is_some_and(|original| original.unchanged(layout.model()));
@@ -1341,10 +1343,11 @@ impl Browser {
                             if follow && !result.conflict {
                                 layout_edit::select_created(layout.model_mut(), &local);
                                 browser.reset_focus = true;
-                                if let Some(space) = layout.model().workspace()
-                                    && let Some(index) = space.tabs.iter().position(|tab| tab.id == space.selected)
-                                { browser.tabs_scroll.scroll_to_item(sidebar::tab_row(&space.tabs, index)); }
+                                created = true;
                             }
+                        }
+                        if created {
+                            browser.reveal_selected_tab();
                         }
                         browser.creation_from = None;
                         if let Some((connection, ids)) = browser.shells_after_close.take()

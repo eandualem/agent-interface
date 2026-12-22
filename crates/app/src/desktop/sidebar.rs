@@ -6,7 +6,7 @@ use std::{collections::HashMap, rc::Rc};
 use gpui::{AnyElement, Context, EntityId, SharedString, Window, div, prelude::*, px};
 
 use super::{
-    Browser, components as ui,
+    Browser, agent_status, components as ui,
     design::{colors, tokens},
     icons, settings,
 };
@@ -79,8 +79,8 @@ pub(super) enum Reorder {
         destination: String,
         after: bool,
     },
-    /// A tab dropped on the pin row under the pinned tabs: pin it, or unpin
-    /// a pinned one.
+    /// A tab dropped where no tab is to drop it on: pin it into the empty
+    /// pinned well, or unpin it into the empty list under a full one.
     Pin {
         origin: Option<super::navigation_origin::Origin>,
         workspace: String,
@@ -88,14 +88,120 @@ pub(super) enum Reorder {
     },
 }
 
-/// What the tab list's pin row, under the pinned tabs, is called while a
-/// drag would land on it.
-const PIN_LINE: &str = "pin-line";
+/// What the empty place a dragged tab is pinned or unpinned in is called
+/// while the drag would land on it.
+const PIN_ZONE: &str = "pin-zone";
 
-/// Where tab `index` of `tabs` sits among the tab list's children: the pin
-/// row comes before the first tab that is not pinned.
-pub(super) fn tab_row(tabs: &[agent_interface_model::Tab], index: usize) -> usize {
-    index + usize::from(index >= tabs.iter().take_while(|tab| tab.pinned).count())
+/// The panel keeps this many tabs in sight, the pinned ones included, before
+/// the rest scroll, and room for at least [`LEAST_LOOSE`] unpinned ones.
+const TABS_IN_SIGHT: usize = 12;
+const LEAST_LOOSE: usize = 3;
+
+/// How many unpinned tabs are in sight before their list scrolls, with
+/// `pinned` tabs above them.
+fn loose_room(pinned: usize) -> usize {
+    TABS_IN_SIGHT.saturating_sub(pinned).max(LEAST_LOOSE)
+}
+
+/// Which way an unpinned tab out of sight lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beyond {
+    Above,
+    Below,
+}
+
+/// Where unpinned tab `index` lies when it is out of sight, with `seen`
+/// rows scrolled past and `room` in sight.
+fn beyond_sight(index: usize, seen: usize, room: usize) -> Option<Beyond> {
+    if index < seen {
+        Some(Beyond::Above)
+    } else if index >= seen + room {
+        Some(Beyond::Below)
+    } else {
+        None
+    }
+}
+
+/// How many rows to scroll past to bring unpinned tab `index` into sight
+/// from `beyond`: to the top from above, to the foot from below.
+fn rows_to_show(index: usize, beyond: Beyond, room: usize) -> usize {
+    match beyond {
+        Beyond::Above => index,
+        Beyond::Below => (index + 1).saturating_sub(room),
+    }
+}
+
+/// Whether `modifiers` are the ones that pick a tab by its number
+/// (`shortcuts::numbered`), so the first nine tabs show their keys.
+pub(super) fn numbers_held(modifiers: &gpui::Modifiers) -> bool {
+    let picks = if cfg!(target_os = "macos") {
+        modifiers.platform && !modifiers.alt
+    } else {
+        modifiers.alt && !modifiers.platform
+    };
+    picks && !modifiers.control && !modifiers.shift && !modifiers.function
+}
+
+/// A pane's place in a tab's layout picture.
+#[derive(Debug, PartialEq)]
+struct LayoutCell<'a> {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    leaf: &'a agent_interface_model::Leaf,
+}
+
+/// Where each pane of `tree` sits in a picture `size` wide and high, in tree
+/// order: each split keeps its ratio with `gap` between its sides, and no
+/// cell is drawn thinner than `least`, kept inside the picture.
+fn layout_cells(
+    tree: &agent_interface_model::Node,
+    size: (f32, f32),
+    gap: f32,
+    least: f32,
+) -> Vec<LayoutCell<'_>> {
+    use agent_interface_model::{Direction, Node};
+    fn place<'a>(
+        node: &'a Node,
+        (x, y, w, h): (f32, f32, f32, f32),
+        gap: f32,
+        cells: &mut Vec<LayoutCell<'a>>,
+    ) {
+        match node {
+            Node::Leaf(leaf) => cells.push(LayoutCell { x, y, w, h, leaf }),
+            Node::Split {
+                direction,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                let half = gap / 2.0;
+                let (one, two) = match direction {
+                    Direction::Right => {
+                        let at = w * *ratio as f32;
+                        ((x, y, at - half, h), (x + at + half, y, w - at - half, h))
+                    }
+                    Direction::Below => {
+                        let at = h * *ratio as f32;
+                        ((x, y, w, at - half), (x, y + at + half, w, h - at - half))
+                    }
+                };
+                place(first, one, gap, cells);
+                place(second, two, gap, cells);
+            }
+        }
+    }
+    let mut cells = Vec::new();
+    place(tree, (0.0, 0.0, size.0, size.1), gap, &mut cells);
+    for cell in &mut cells {
+        cell.w = cell.w.max(least);
+        cell.h = cell.h.max(least);
+        cell.x = cell.x.min(size.0 - cell.w);
+        cell.y = cell.y.min(size.1 - cell.h);
+    }
+    cells
 }
 
 /// The line that shows where a dragged item will land: along the top or
@@ -348,22 +454,17 @@ impl Browser {
 
     /// Where a drag over `target` would land: before it, or after it when the
     /// pointer is past its middle. Shown only while the pointer is over it
-    /// and over the tabs (or, for a workspace `slot`, the slots) shown;
-    /// `vertical` for items side by side, whose middle is across.
+    /// and over the part of its list shown (`visible`); `vertical` for items
+    /// side by side, whose middle is across.
     fn track_landing(
         &mut self,
         target: &str,
         bounds: gpui::Bounds<gpui::Pixels>,
         position: gpui::Point<gpui::Pixels>,
-        slot: bool,
+        visible: gpui::Bounds<gpui::Pixels>,
         vertical: bool,
         cx: &mut Context<Self>,
     ) {
-        let visible = if slot {
-            self.workspaces_scroll.bounds()
-        } else {
-            self.tabs_scroll.bounds()
-        };
         let landing = if let Some(after) = landing_at(bounds, visible, position, vertical) {
             Some((target.to_owned(), after))
         } else if self
@@ -536,7 +637,7 @@ impl Browser {
         let width = self.sidebar_width(window);
         self.panel_card(width, window)
             .child(self.workspace_block(cx))
-            .child(self.tab_list(cx))
+            .child(self.tab_list(window, cx))
             .children(self.agents_block(window, cx))
             .children(self.connections_block(cx))
             .child(self.switcher(width, false, cx))
@@ -784,32 +885,21 @@ impl Browser {
         }
     }
 
-    /// Where the pinned tabs end: a quiet pin, with the plus for a new tab
-    /// at the other end. An unpinned tab dropped on it is pinned, a pinned
-    /// one unpinned.
-    fn pin_line(&self, workspace: &str, cx: &mut Context<Self>) -> AnyElement {
-        let creation = self.creation_target();
-        let (t, c) = (tokens(), colors());
+    /// Where a dragged tab is pinned or unpinned while no tab is there to
+    /// drop it on: `pins` for the empty well while no tab is pinned, else
+    /// the empty list under the well while every tab is. Only a tab that
+    /// would cross lands.
+    fn pin_zone(
+        &self,
+        zone: gpui::Stateful<gpui::Div>,
+        pins: bool,
+        workspace: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let workspace = workspace.to_owned();
-        div()
-            .id(PIN_LINE)
-            .relative()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .h(px(t.size.icon_button))
-            .pl(px(t.space.s8))
-            .child(ui::icon("pin", t.size.icon - t.space.s4, c.faint))
-            .child(
-                ui::nav_icon_button("new-tab", "plus", false)
-                    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New tab")).into())
-                    .on_click(cx.listener(move |browser, _, window, cx| {
-                        browser.begin_draft(None, creation.as_ref(), window, cx)
-                    })),
-            )
+        zone.relative()
             .children(
-                self.landing(PIN_LINE, cx)
+                self.landing(PIN_ZONE, cx)
                     .map(|_| landing_line(false, false)),
             )
             .on_drag_move(cx.listener(
@@ -822,14 +912,25 @@ impl Browser {
                             &drag.workspace,
                             &drag.tab,
                         )
+                        && browser.tab_pinned(&drag.tab) == Some(!pins)
                     {
                         let position = event.event.position;
-                        browser.track_landing(PIN_LINE, event.bounds, position, false, false, cx);
+                        browser.track_landing(
+                            PIN_ZONE,
+                            event.bounds,
+                            position,
+                            event.bounds,
+                            false,
+                            cx,
+                        );
                     }
                 },
             ))
             .on_drop(cx.listener(move |browser, dragged: &TabDrag, _, cx| {
-                if dragged.browser != cx.entity_id() || dragged.workspace != workspace {
+                if dragged.browser != cx.entity_id()
+                    || dragged.workspace != workspace
+                    || browser.tab_pinned(&dragged.tab) != Some(!pins)
+                {
                     return;
                 }
                 browser.drop_reorder(
@@ -841,7 +942,527 @@ impl Browser {
                     cx,
                 );
             }))
+    }
+
+    /// Whether tab `tab` of the current workspace is pinned; none once it is
+    /// gone.
+    fn tab_pinned(&self, tab: &str) -> Option<bool> {
+        self.layout
+            .as_ref()?
+            .model()
+            .workspace()?
+            .tabs
+            .iter()
+            .find(|shown| shown.id == tab)
+            .map(|shown| shown.pinned)
+    }
+
+    /// The list that shows tab `index` of `tabs`, and its row among that
+    /// list's children: the panel keeps the pinned tabs in a well of their
+    /// own above the rest; the rail lists every tab, with a child where the
+    /// pinned ones end.
+    pub(super) fn tab_row(
+        &self,
+        tabs: &[agent_interface_model::Tab],
+        index: usize,
+    ) -> (&gpui::ScrollHandle, usize) {
+        let pinned = tabs.iter().take_while(|tab| tab.pinned).count();
+        if self.railed() {
+            (&self.tabs_scroll, index + usize::from(index >= pinned))
+        } else if index < pinned {
+            (&self.pins_scroll, index)
+        } else {
+            (&self.tabs_scroll, index - pinned)
+        }
+    }
+
+    /// Scroll the selected tab into sight, as little as that takes, once an
+    /// agent's tab is gone to or a tab is made; the pinned ones never leave
+    /// it.
+    pub(super) fn reveal_selected_tab(&self) {
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return;
+        };
+        let Some(index) = space.tabs.iter().position(|tab| tab.id == space.selected) else {
+            return;
+        };
+        if self.railed() || !space.tabs[index].pinned {
+            self.tabs_scroll
+                .scroll_to_item(self.tab_row(&space.tabs, index).1);
+        }
+    }
+
+    /// The current workspace's tabs: the pinned ones in a well that stays,
+    /// the rest under it scrolling once twelve tabs are in sight, then the
+    /// row that makes a new one.
+    fn tab_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens();
+        let block = div()
+            .id("tabs")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .px(px(t.space.s8));
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return block.into_any_element();
+        };
+        // A new tab's draft is chosen in the row that makes one, in place of
+        // the tab it was begun from.
+        let drafting = !space.tabs.is_empty()
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.split.is_none());
+        let rows = TabRows {
+            origin: self.navigation_origin(&space.id),
+            workspace: &space.id,
+            attention: self.workspace_attention_context(space),
+            names: self
+                .workspace_agents(space)
+                .and_then(agent_status::LiveAgents::names),
+            selected: if drafting { "" } else { space.selected.as_str() },
+            numbers: numbers_held(&window.modifiers()),
+        };
+        let pinned = space.tabs.iter().take_while(|tab| tab.pinned).count();
+        let loose = space.tabs.len() - pinned;
+        let pitch = t.size.row + t.size.hairline;
+        let well = |id: &'static str| {
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .mt(px(t.space.s2))
+                .mb(px(t.space.s8))
+                .p(px(t.space.s4))
+                .rounded(px(t.radius.well))
+                .bg(colors().well)
+                .flex()
+                .flex_col()
+                .gap(px(t.size.hairline))
+        };
+        // While a tab is dragged, an empty well or list still takes it.
+        let dragging = cx.has_active_drag() && !self.save_failed;
+        let block = if pinned > 0 {
+            block.child(
+                well("pinned-tabs")
+                    .track_scroll(&self.pins_scroll)
+                    .children(
+                        space.tabs[..pinned]
+                            .iter()
+                            .enumerate()
+                            .map(|(index, tab)| self.tab_row_element(&rows, index, tab, cx)),
+                    ),
+            )
+        } else if dragging && loose > 0 {
+            let zone = well("pin-well")
+                .h(px(pitch))
+                .debug_selector(|| "pin-well".into());
+            block.child(self.pin_zone(zone, true, &space.id, cx))
+        } else {
+            block
+        };
+        let room = loose_room(pinned);
+        let seen = (-f32::from(self.tabs_scroll.offset().y) / pitch).round() as usize;
+        let first_need = space.tabs[pinned..].iter().position(|tab| {
+            rows.attention
+                .as_ref()
+                .is_some_and(|(states, connection)| tab_needs_you_in(tab, states, connection))
+        });
+        let hidden = first_need.and_then(|index| {
+            let beyond = beyond_sight(index, seen, room)?;
+            Some((beyond, rows_to_show(index, beyond, room)))
+        });
+        let block = if loose > 0 {
+            block.child(
+                div()
+                    .id("loose-tabs")
+                    .flex_shrink()
+                    .flex_basis(px(room.min(loose) as f32 * pitch - t.size.hairline))
+                    .min_h(px(t.size.row * 2.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.size.hairline))
+                    .px(px(t.space.s4))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.tabs_scroll)
+                    .children(space.tabs.iter().enumerate().skip(pinned).map(
+                        |(index, tab)| self.tab_row_element(&rows, index, tab, cx),
+                    )),
+            )
+        } else if dragging && pinned > 0 {
+            block.child(self.pin_zone(
+                div().id("unpin-zone").flex_shrink_0().h(px(pitch)),
+                false,
+                &space.id,
+                cx,
+            ))
+        } else {
+            block
+        };
+        block
+            .child(self.new_tab_row(drafting, hidden, cx))
             .into_any_element()
+    }
+
+    /// The row that makes a new tab, dashed while its first pane is chosen.
+    /// While the first unpinned tab that needs the person is scrolled out of
+    /// sight, a button at its end scrolls `rows` down to bring it back, from
+    /// above or below, without choosing it.
+    fn new_tab_row(
+        &self,
+        drafting: bool,
+        hidden: Option<(Beyond, usize)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let creation = self.creation_target();
+        let (t, c) = (tokens(), colors());
+        let plus = div()
+            .w(px(t.size.tab_mark_width))
+            .flex_shrink_0()
+            .flex()
+            .justify_center()
+            .child(ui::icon("plus", t.size.icon, c.muted));
+        let row = if drafting {
+            ui::nav_row("draft-tab", false)
+                .border(px(t.size.hairline))
+                .border_dashed()
+                .border_color(ui::rule_strong())
+                .child(plus)
+                .child(
+                    ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.row)
+                        .child("New tab"),
+                )
+                .child(
+                    ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                        .child("choosing"),
+                )
+        } else {
+            ui::nav_row("new-tab", false)
+                .text_color(c.muted)
+                .child(plus)
+                .child(div().flex_1().min_w_0().child("New tab"))
+                .on_click(cx.listener(move |browser, _, window, cx| {
+                    browser.begin_draft(None, creation.as_ref(), window, cx)
+                }))
+        };
+        let pitch = t.size.row + t.size.hairline;
+        div()
+            .relative()
+            .flex_shrink_0()
+            .pt(px(t.size.hairline))
+            .px(px(t.space.s4))
+            .child(row)
+            .children(hidden.map(|(beyond, rows)| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(t.space.s8))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("show-tab-needing-you")
+                            .debug_selector(|| "show-tab-needing-you".into())
+                            .h(px(t.size.chip))
+                            .px(px(t.space.s4 + t.size.hairline))
+                            .rounded(px(t.radius.icon_button))
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s4))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(ui::wash(true)))
+                            .child(ui::icon(
+                                match beyond {
+                                    Beyond::Above => "chevron-up",
+                                    Beyond::Below => "chevron-down",
+                                },
+                                t.size.glance_icon,
+                                c.muted,
+                            ))
+                            .child(needs_you_mark())
+                            .tooltip(|_, cx| {
+                                cx.new(|_| ui::Tip::new("Show the tab that needs you"))
+                                    .into()
+                            })
+                            .on_click(cx.listener(move |browser, _, _, cx| {
+                                cx.stop_propagation();
+                                browser
+                                    .tabs_scroll
+                                    .set_offset(gpui::point(px(0.), px(-(rows as f32) * pitch)));
+                                cx.notify();
+                            })),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    /// One tab's row: a picture of its layout, its name, whether it needs
+    /// the person and, while they are held, the keys that pick it; on hover,
+    /// pin and close, or unpin on a pinned tab.
+    fn tab_row_element(
+        &self,
+        rows: &TabRows,
+        index: usize,
+        tab: &agent_interface_model::Tab,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        let origin = rows.origin.clone();
+        let id = tab.id.clone();
+        let pinned = tab.pinned;
+        let selected = rows.selected == id;
+        let editing = selected && self.editing.as_ref().is_some_and(|edit| edit.tab);
+        let group: SharedString = format!("tab-group-{id}").into();
+        let name: AnyElement = if editing {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(self.name_editor(cx))
+                .into_any_element()
+        } else {
+            let tab_id = id.clone();
+            let origin = origin.clone();
+            ui::text(
+                div()
+                    .id(SharedString::from(format!("tab-name-{id}")))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(if selected { c.text } else { c.text_2 }),
+                if selected {
+                    &t.text.row_selected
+                } else {
+                    &t.text.row
+                },
+            )
+            .child(tab.name.clone())
+            .on_click(
+                cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    // The row owns the drag, so GPUI holds back only the
+                    // row's click after one, not this name's.
+                    if click_ends_drag(browser.dragged_since_press, event) {
+                        return;
+                    }
+                    let active = browser.layout.as_ref().is_some_and(|layout| {
+                        layout.model().tab().is_some_and(|tab| tab.id == tab_id)
+                    });
+                    if !origin
+                        .as_ref()
+                        .is_some_and(|origin| browser.select_navigation(origin, &tab_id, None))
+                    {
+                        return;
+                    }
+                    if event.click_count() == 1 {
+                        browser.name_click = Some((tab_id.clone(), active));
+                    }
+                    let edit = event.click_count() == 2
+                        && browser
+                            .name_click
+                            .as_ref()
+                            .is_some_and(|(id, active)| id == &tab_id && *active);
+                    if edit {
+                        browser.begin_name_from(true, origin.as_ref(), window, cx);
+                    } else {
+                        browser.focus_selected(window, cx);
+                    }
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+        };
+        let dragged = TabDrag {
+            origin: origin.clone(),
+            browser: cx.entity_id(),
+            workspace: rows.workspace.to_owned(),
+            tab: id.clone(),
+            name: tab.name.clone(),
+        };
+        let destination = id.clone();
+        let target = id.clone();
+        let landing = self.landing(&id, cx);
+        let needs = rows
+            .attention
+            .as_ref()
+            .is_some_and(|(states, connection)| tab_needs_you_in(tab, states, connection));
+        let key = (rows.numbers && index < 9).then(|| tab_key(index + 1));
+        let mark = layout_cells(
+            &tab.tree,
+            (t.size.tab_mark_width, t.size.tab_mark_height),
+            t.size.tab_cell_gap,
+            t.size.tab_cell_least,
+        )
+        .into_iter()
+        .map(|cell| {
+            div()
+                .absolute()
+                .left(px(cell.x))
+                .top(px(cell.y))
+                .w(px(cell.w))
+                .h(px(cell.h))
+                .rounded(px(t.radius.tab_cell))
+                .bg(rows.cell_color(cell.leaf))
+        });
+        ui::nav_row(SharedString::from(format!("tab-{id}")), selected)
+            .relative()
+            .group(group.clone())
+            .when(tab_row_draggable(editing, self.save_failed), |el| {
+                el.on_drag(dragged, start_drag(cx))
+                    .on_drag_move(cx.listener(
+                        move |browser, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
+                            let drag = event.drag(cx);
+                            if drag.browser == cx.entity_id()
+                                && browser.tab_drag_lands_here(
+                                    drag.origin.as_ref(),
+                                    &drag.workspace,
+                                    &drag.tab,
+                                )
+                            {
+                                let position = event.event.position;
+                                let visible = if pinned {
+                                    browser.pins_scroll.bounds()
+                                } else {
+                                    browser.tabs_scroll.bounds()
+                                };
+                                browser.track_landing(
+                                    &target,
+                                    event.bounds,
+                                    position,
+                                    visible,
+                                    false,
+                                    cx,
+                                );
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(move |browser, dragged: &TabDrag, _, cx| {
+                        if dragged.browser != cx.entity_id() {
+                            return;
+                        }
+                        let after = browser.dropped_after(&destination);
+                        browser.drop_reorder(
+                            Reorder::Tab {
+                                origin: dragged.origin.clone(),
+                                workspace: dragged.workspace.clone(),
+                                tab: dragged.tab.clone(),
+                                destination: destination.clone(),
+                                after,
+                            },
+                            cx,
+                        );
+                    }))
+            })
+            .children(landing.map(|after| landing_line(false, after)))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener({
+                    let id = id.clone();
+                    let origin = origin.clone();
+                    move |browser, event: &gpui::MouseDownEvent, window, cx| {
+                        browser.open_tab_menu(origin.as_ref(), &id, event.position, window, cx)
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .w(px(t.size.tab_mark_width))
+                    .h(px(t.size.tab_mark_height))
+                    .children(mark),
+            )
+            .child(name)
+            .when(needs || key.is_some(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .when(!editing, |el| {
+                            el.group_hover(group.clone(), |style| style.invisible())
+                        })
+                        .when(needs, |el| el.child(needs_you_mark()))
+                        .children(key.map(|key| {
+                            ui::text(
+                                div()
+                                    .font_family(t.font.mono.clone())
+                                    .text_color(c.muted),
+                                &t.text.key,
+                            )
+                            .child(key)
+                        })),
+                )
+            })
+            .when(!editing, |el| {
+                let buttons = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(t.space.s4))
+                    .flex()
+                    .items_center()
+                    .invisible()
+                    .group_hover(group, |style| style.visible());
+                el.child(if pinned {
+                    buttons.child(self.tab_button(&id, TabAction::Unpin, cx))
+                } else {
+                    buttons
+                        .child(self.tab_button(&id, TabAction::Pin, cx))
+                        .child(self.tab_button(&id, TabAction::Close, cx))
+                })
+            })
+            .on_click(cx.listener(move |browser, _, window, cx| {
+                if !origin
+                    .as_ref()
+                    .is_some_and(|origin| browser.select_navigation(origin, &id, None))
+                {
+                    return;
+                }
+                browser.focus_selected(window, cx);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// A button a tab's row shows on hover.
+    fn tab_button(
+        &self,
+        tab: &str,
+        action: TabAction,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (key, icon, tip) = match action {
+            TabAction::Pin => ("pin", "pin", "Pin tab"),
+            TabAction::Unpin => ("unpin", "pin", "Unpin tab"),
+            TabAction::Close => ("close", "x", "Close tab"),
+        };
+        let tab = tab.to_owned();
+        ui::nav_icon_button(SharedString::from(format!("tab-{key}-{tab}")), icon, false)
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip)).into())
+            .on_click(
+                cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if click_ends_drag(browser.dragged_since_press, event) {
+                        return;
+                    }
+                    match action {
+                        TabAction::Pin => browser.set_tab_pinned(&tab, true, cx),
+                        TabAction::Unpin => browser.set_tab_pinned(&tab, false, cx),
+                        TabAction::Close => browser.close_tab_id(Some(tab.clone()), window, cx),
+                    }
+                }),
+            )
     }
 
     /// Pin or unpin a tab of the current workspace and save it.
@@ -862,302 +1483,6 @@ impl Browser {
         if layout.model_mut().set_tab_pinned(tab, pinned) {
             self.save(cx);
         }
-    }
-
-    /// The current workspace's tabs.
-    fn tab_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let creation = self.creation_target();
-        let (t, c) = (tokens(), colors());
-        let mut list = div()
-            .id("tabs")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(t.size.hairline))
-            .px(px(t.space.s8))
-            .overflow_y_scroll()
-            .track_scroll(&self.tabs_scroll);
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
-            return list.into_any_element();
-        };
-        let origin = self.navigation_origin(&space.id);
-        let attention = self.workspace_attention_context(space);
-        let pinned_count = space.tabs.iter().take_while(|tab| tab.pinned).count();
-        // A new tab's draft stands at the list's end, selected in place of
-        // the tab it was begun from.
-        let drafting = !space.tabs.is_empty()
-            && self
-                .draft
-                .as_ref()
-                .is_some_and(|draft| draft.split.is_none());
-        for (index, tab) in space.tabs.iter().enumerate() {
-            if index == pinned_count {
-                list = list.child(self.pin_line(&space.id, cx));
-            }
-            let origin = origin.clone();
-            let id = tab.id.clone();
-            let selected = space.selected == id && !drafting;
-            let editing = selected && self.editing.as_ref().is_some_and(|edit| edit.tab);
-            let group: SharedString = format!("tab-group-{id}").into();
-            let name: AnyElement = if editing {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.name_editor(cx))
-                    .into_any_element()
-            } else {
-                let tab_id = id.clone();
-                let origin = origin.clone();
-                ui::text(
-                    div()
-                        .id(SharedString::from(format!("tab-name-{id}")))
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_color(if selected { c.text } else { c.text_2 }),
-                    if selected {
-                        &t.text.row_selected
-                    } else {
-                        &t.text.row
-                    },
-                )
-                .child(tab.name.clone())
-                .on_click(
-                    cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        // The row owns the drag, so GPUI holds back only the
-                        // row's click after one, not this name's.
-                        if click_ends_drag(browser.dragged_since_press, event) {
-                            return;
-                        }
-                        let active = browser.layout.as_ref().is_some_and(|layout| {
-                            layout.model().tab().is_some_and(|tab| tab.id == tab_id)
-                        });
-                        if !origin
-                            .as_ref()
-                            .is_some_and(|origin| browser.select_navigation(origin, &tab_id, None))
-                        {
-                            return;
-                        }
-                        if event.click_count() == 1 {
-                            browser.name_click = Some((tab_id.clone(), active));
-                        }
-                        let edit = event.click_count() == 2
-                            && browser
-                                .name_click
-                                .as_ref()
-                                .is_some_and(|(id, active)| id == &tab_id && *active);
-                        if edit {
-                            browser.begin_name_from(true, origin.as_ref(), window, cx);
-                        } else {
-                            browser.focus_selected(window, cx);
-                        }
-                        cx.notify();
-                    }),
-                )
-                .into_any_element()
-            };
-            let dragged = TabDrag {
-                origin: origin.clone(),
-                browser: cx.entity_id(),
-                workspace: space.id.clone(),
-                tab: id.clone(),
-                name: tab.name.clone(),
-            };
-            let destination = id.clone();
-            let target = id.clone();
-            let landing = self.landing(&id, cx);
-            list = list.child(
-                ui::nav_row(SharedString::from(format!("tab-{id}")), selected)
-                    .relative()
-                    .group(group.clone())
-                    .when(tab_row_draggable(editing, self.save_failed), |el| {
-                        el.on_drag(dragged, start_drag(cx))
-                            .on_drag_move(cx.listener(
-                                move |browser, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
-                                    let drag = event.drag(cx);
-                                    if drag.browser == cx.entity_id()
-                                        && browser.tab_drag_lands_here(
-                                            drag.origin.as_ref(),
-                                            &drag.workspace,
-                                            &drag.tab,
-                                        )
-                                    {
-                                        let position = event.event.position;
-                                        browser.track_landing(
-                                            &target,
-                                            event.bounds,
-                                            position,
-                                            false,
-                                            false,
-                                            cx,
-                                        );
-                                    }
-                                },
-                            ))
-                            .on_drop(cx.listener(move |browser, dragged: &TabDrag, _, cx| {
-                                if dragged.browser != cx.entity_id() {
-                                    return;
-                                }
-                                let after = browser.dropped_after(&destination);
-                                browser.drop_reorder(
-                                    Reorder::Tab {
-                                        origin: dragged.origin.clone(),
-                                        workspace: dragged.workspace.clone(),
-                                        tab: dragged.tab.clone(),
-                                        destination: destination.clone(),
-                                        after,
-                                    },
-                                    cx,
-                                );
-                            }))
-                    })
-                    .children(landing.map(|after| landing_line(false, after)))
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener({
-                            let id = id.clone();
-                            let origin = origin.clone();
-                            move |browser, event: &gpui::MouseDownEvent, window, cx| {
-                                browser.open_tab_menu(
-                                    origin.as_ref(),
-                                    &id,
-                                    event.position,
-                                    window,
-                                    cx,
-                                )
-                            }
-                        }),
-                    )
-                    .child(
-                        ui::text(
-                            div()
-                                .w(px(t.size.pane_number_width))
-                                .flex_shrink_0()
-                                .font_family(t.font.mono.clone())
-                                .text_color(if selected { c.accent_text } else { c.muted }),
-                            &t.text.key,
-                        )
-                        .child((index + 1).to_string()),
-                    )
-                    .child(name)
-                    .when(
-                        attention.as_ref().is_some_and(|(states, connection)| {
-                            tab_needs_you_in(tab, states, connection)
-                        }),
-                        |el| el.child(ui::dot(c.attention)),
-                    )
-                    .when(!editing, |el| {
-                        // On hover a pinned tab offers to unpin, any other to close.
-                        let hover_id = id.clone();
-                        let pinned = tab.pinned;
-                        let button = if pinned {
-                            ui::nav_icon_button(
-                                SharedString::from(format!("tab-unpin-{id}")),
-                                "pin",
-                                false,
-                            )
-                        } else {
-                            ui::nav_icon_button(
-                                SharedString::from(format!("tab-close-{id}")),
-                                "x",
-                                false,
-                            )
-                        };
-                        el.child(
-                            button
-                                .invisible()
-                                .group_hover(group.clone(), |style| style.visible())
-                                .tooltip(move |_, cx| {
-                                    cx.new(|_| {
-                                        ui::Tip::new(if pinned { "Unpin tab" } else { "Close tab" })
-                                    })
-                                    .into()
-                                })
-                                .on_click(cx.listener(
-                                    move |browser, event: &gpui::ClickEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        if click_ends_drag(browser.dragged_since_press, event) {
-                                            return;
-                                        }
-                                        if pinned {
-                                            browser.set_tab_pinned(&hover_id, false, cx);
-                                        } else {
-                                            browser.close_tab_id(
-                                                Some(hover_id.clone()),
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    },
-                                )),
-                        )
-                    })
-                    .on_click(cx.listener(move |browser, _, window, cx| {
-                        if !origin
-                            .as_ref()
-                            .is_some_and(|origin| browser.select_navigation(origin, &id, None))
-                        {
-                            return;
-                        }
-                        browser.focus_selected(window, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        if pinned_count == space.tabs.len() {
-            list = list.child(self.pin_line(&space.id, cx));
-        }
-        if drafting {
-            list = list.child(
-                ui::nav_row("draft-tab", false)
-                    .border(px(t.size.hairline))
-                    .border_dashed()
-                    .border_color(ui::rule_strong())
-                    .child(
-                        ui::text(
-                            div()
-                                .w(px(t.size.pane_number_width))
-                                .flex_shrink_0()
-                                .font_family(t.font.mono.clone())
-                                .text_color(c.muted),
-                            &t.text.key,
-                        )
-                        .child((space.tabs.len() + 1).to_string()),
-                    )
-                    .child(
-                        ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.row)
-                            .child("New tab"),
-                    )
-                    .child(
-                        ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                            .child("choosing"),
-                    ),
-            );
-        }
-        if space.tabs.is_empty() {
-            list = list.child(
-                ui::nav_row("no-tabs", false)
-                    .border(px(t.size.hairline))
-                    .border_dashed()
-                    .border_color(ui::rule_strong())
-                    .text_color(c.muted)
-                    .child(div().flex_1().child("No tabs yet"))
-                    .child(ui::key_hint(super::shortcuts::label(
-                        super::shortcuts::Command::NewTab,
-                    )))
-                    .on_click(cx.listener(move |browser, _, window, cx| {
-                        browser.begin_draft(None, creation.as_ref(), window, cx)
-                    })),
-            );
-        }
-        list.into_any_element()
     }
 }
 
@@ -1193,4 +1518,83 @@ pub(super) fn tab_needs_you_in(
                     .is_some_and(|state| state.needs_you())
         })
     })
+}
+
+/// What every tab row of one render shares.
+struct TabRows<'a> {
+    origin: Option<super::navigation_origin::Origin>,
+    workspace: &'a str,
+    attention: Option<(
+        Rc<HashMap<String, AgentState>>,
+        &'a agent_interface_roster::profiles::Connection,
+    )>,
+    /// The roster's agents, stopped ones too, sorted.
+    names: Option<Rc<[String]>>,
+    /// The selected tab; none while a new tab's draft is chosen.
+    selected: &'a str,
+    /// Whether the keys that pick a tab by its number are held.
+    numbers: bool,
+}
+
+impl TabRows<'_> {
+    /// A pane's colour in its tab's picture: the attention colour while its
+    /// agent needs the person and the accent while it works, as the
+    /// profile's roster reports; else the text faded, less for an agent's
+    /// pane, stopped or not, than for any other.
+    fn cell_color(&self, leaf: &agent_interface_model::Leaf) -> gpui::Rgba {
+        let c = colors();
+        let agent = leaf
+            .attachment
+            .as_ref()
+            .zip(self.attention.as_ref())
+            .filter(|(attachment, (_, connection))| shows_agent_of(attachment, connection));
+        let state = agent
+            .and_then(|(attachment, (states, _))| states.get(&attachment.session).copied());
+        match state {
+            Some(state) if state.needs_you() => c.attention,
+            Some(state) if state.working() => c.accent,
+            _ => {
+                let listed = state.is_some()
+                    || agent.is_some_and(|(attachment, _)| {
+                        self.names
+                            .as_ref()
+                            .is_some_and(|names| names.binary_search(&attachment.session).is_ok())
+                    });
+                gpui::Rgba {
+                    a: if listed {
+                        c.layout_agent
+                    } else {
+                        c.layout_pane
+                    },
+                    ..c.text
+                }
+            }
+        }
+    }
+}
+
+/// What a button on a tab's row does.
+#[derive(Clone, Copy)]
+enum TabAction {
+    Pin,
+    Unpin,
+    Close,
+}
+
+/// The needs-you mark, at the size of a row's icons.
+fn needs_you_mark() -> gpui::Div {
+    ui::agent_symbol(AgentState::NeedsYou).size(px(tokens().size.icon))
+}
+
+/// The keys that pick tab `number`, as the panel shows them.
+fn tab_key(number: usize) -> String {
+    let keys = format!(
+        "{}-{number}",
+        if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "alt"
+        }
+    );
+    super::shortcuts::Chord::parse(&keys).map_or(keys, |chord| chord.label())
 }

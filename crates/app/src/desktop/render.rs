@@ -8,7 +8,7 @@ use gpui::{Context, Window, div, point, prelude::*, px};
 use super::{
     Beside, Browser, Copy, GiveKeysBack, LeafIndex, LiveTerminal, ReconcileCache, SelectAll,
     Target, agent_status, browser_view, components, design, keep_owed, navigation_origin, new_pane,
-    pane_open::attached_agent, peer_inbox, pro, recent_agents, settings_window, shortcuts,
+    pane_open::attached_agent, peer_inbox, pro, recent_agents, settings_window, shortcuts, sidebar,
     terminal, views, window_controls, workspace_profiles,
 };
 
@@ -1157,6 +1157,16 @@ impl Render for Browser {
             .font_family(t.font.ui.clone())
             .text_size(t.text.row.size())
             .when_some(self.navigation.clone(), |el, focus| el.track_focus(&focus))
+            // The first nine tabs show their keys while those are held.
+            .on_modifiers_changed(cx.listener(
+                |browser, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    let held = sidebar::numbers_held(&event.modifiers);
+                    if held != browser.numbers_held {
+                        browser.numbers_held = held;
+                        cx.notify();
+                    }
+                },
+            ))
             .on_action(
                 cx.listener(|browser, _: &Copy, window, cx| browser.reader_edit("c", window, cx)),
             )

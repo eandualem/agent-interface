@@ -248,11 +248,12 @@ impl Browser {
                                         let position = event.event.position;
                                         // Slots side by side land left or
                                         // right; the rail's, above or below.
+                                        let visible = browser.workspaces_scroll.bounds();
                                         browser.track_landing(
                                             &target,
                                             event.bounds,
                                             position,
-                                            true,
+                                            visible,
                                             !rail,
                                             cx,
                                         );

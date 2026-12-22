@@ -670,7 +670,12 @@ struct Browser {
     /// and every session seen in them; kept until no tab is left to close
     /// for a finished one.
     watched_swarms: HashMap<(String, String), (String, std::collections::HashSet<String>)>,
+    /// The panel's unpinned tabs, which scroll, or the rail's tabs.
     tabs_scroll: gpui::ScrollHandle,
+    /// The panel's pinned tabs, which stay in sight; tracked for their rows.
+    pins_scroll: gpui::ScrollHandle,
+    /// Whether the keys that pick a tab by its number are held, as last seen.
+    numbers_held: bool,
     workspaces_scroll: gpui::ScrollHandle,
     agents_scroll: gpui::ScrollHandle,
     /// Virtualized list state for `#agents` when the tree exceeds the visible

@@ -53,6 +53,9 @@ pane_dim = 0.72             # opacity of unfocused panes' content
 chrome_fade = 0.07          # how far `chrome` fades toward `accent` at the window's foot
 wash = 0.05                 # text laid over the window at this opacity: hover in the navigation panel
 wash_strong = 0.09          # the same for selected rows, keycaps and hover inside the workspace block
+well = "#0d0e1057"          # the sunk block the pinned tabs sit in (34 %)
+layout_agent = 0.42         # text laid at this opacity: an agent's cell in a tab's layout picture
+layout_pane = 0.2           # the same for any other pane's cell
 
 [color.light]
 outgoing_surface = "#efede8"
@@ -96,6 +99,9 @@ pane_dim = 0.8
 chrome_fade = 0.07
 wash = 0.05
 wash_strong = 0.09
+well = "#1b1c1e12"
+layout_agent = 0.42
+layout_pane = 0.2
 
 # Terminal defaults per theme: text, background, cursor, selection and the 16 ANSI colours.
 # Dark's 16 ANSI colours are Ghostty's defaults; light is Tomorrow, darkened so the default text and the six chromatic colours pass 4.5:1.
@@ -229,6 +235,8 @@ bubble = 16.0               # the person's message; its tail corner uses `icon_b
 card = 12.0                 # an open conversation
 composer = 14.0             # the message box in a conversation
 over = 14.0                 # the card over a stopped agent's last output
+well = 12.0                 # the block the pinned tabs sit in
+tab_cell = 1.5              # a cell of a tab's layout picture
 
 # ---------------------------------------------------------------- sizes
 
@@ -353,6 +361,10 @@ hairline = 1.0              # rules, borders and separators
 minimap_stroke = 1.0        # thin strokes in state symbols
 workspace_block_padding = 8.0
 pane_number_width = 8.0     # tab numbers in the panel
+tab_mark_width = 20.0       # a tab's layout picture in the panel
+tab_mark_height = 14.0
+tab_cell_gap = 1.5          # between its cells
+tab_cell_least = 2.5        # the thinnest a cell is drawn
 view_toolbar = 36.0         # a view's control row
 toolbar_title = 120.0       # the narrowest a reader's title gets before the controls after it go to a second line
 view_bar = 44.0             # the bar every workspace view shares

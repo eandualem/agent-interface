@@ -107,8 +107,7 @@ impl Browser {
             let attention = self.workspace_attention_context(space);
             let pinned_count = space.tabs.iter().take_while(|tab| tab.pinned).count();
             // Where the pinned tabs end there is always a child, a pin or
-            // nothing, so a tab is the same child here as in the panel
-            // (`tab_row`).
+            // nothing, which `tab_row` counts to find a tab's row.
             let pin = || {
                 div().when(pinned_count > 0, |el| {
                     el.my(px(t.space.s4))
