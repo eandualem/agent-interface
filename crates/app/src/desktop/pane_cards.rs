@@ -846,6 +846,7 @@ impl Browser {
                 )
                 .child(
                     div()
+                        .debug_selector(|| "pane-account-next".into())
                         .min_w_0()
                         .overflow_hidden()
                         .text_ellipsis()
@@ -898,7 +899,12 @@ impl Browser {
             el
         })
         .children(words)
-        .children(mark.map(|mark| div().flex_shrink_0().child(mark)))
+        .children(mark.map(|mark| {
+            div()
+                .debug_selector(|| "pane-account-mark".into())
+                .flex_shrink_0()
+                .child(mark)
+        }))
         .tooltip({
             let account = account.clone();
             move |_, cx| cx.new(|_| super::views::AccountTip(account.clone())).into()

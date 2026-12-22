@@ -864,6 +864,52 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
     agent.close();
 }
 
+/// The only pane's account button, its CLI's mark and the name of the
+/// account the agent moves to, drawn in a window `width` wide.
+#[cfg(debug_assertions)]
+fn account_parts(agent: &mut AgentPane, width: f32) -> [gpui::Bounds<gpui::Pixels>; 3] {
+    let vcx = &mut agent.vcx;
+    vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(760.0)));
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw the header");
+    vcx.run_until_parked();
+    ["pane-account", "pane-account-mark", "pane-account-next"]
+        .map(|name| vcx.debug_bounds(name).expect(name))
+}
+
+/// As its pane narrows, an agent's account button gives up the names of
+/// the account and of the one it moves to, never the CLI's mark: the mark
+/// stays whole, inside the button and clear of the names.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_narrow_pane_keeps_the_clis_mark_whole(cx: &mut TestAppContext) {
+    // The worker runs on Personal and moves to Work Max at its next start.
+    let mut accounts: Value = serde_json::from_str(ACCOUNTS_FIXTURE).unwrap();
+    accounts["agents"][0]["next_account_id"] = "b".into();
+    accounts["agents"][0]["pending_until_restart"] = true.into();
+    let mut agent = AgentPane::open("acc-narrow", &accounts.to_string(), cx);
+    let [_, whole, wide] = account_parts(&mut agent, 1200.0);
+    let mut width = 1200.0;
+    loop {
+        width -= 20.0;
+        assert!(width > 300.0, "the names never gave way");
+        let [button, mark, next] = account_parts(&mut agent, width);
+        assert_eq!(mark.size, whole.size, "at {width}");
+        let inside = button.left() <= mark.left()
+            && mark.right() <= button.right()
+            && button.top() <= mark.top()
+            && mark.bottom() <= button.bottom();
+        assert!(inside, "at {width}: {mark:?} outside {button:?}");
+        assert!(next.right() <= mark.left(), "at {width}: {next:?} over {mark:?}");
+        // Narrowed until the name it moves to has given up half its width.
+        if next.size.width * 2.0 < wide.size.width {
+            break;
+        }
+    }
+    agent.close();
+}
+
 #[gpui::test]
 fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
     let mut agent = AgentPane::open("acc-remote", ACCOUNTS_FIXTURE, cx);
