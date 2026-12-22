@@ -1007,7 +1007,8 @@ impl Sheets {
                         .map_err(|_| "Could not save the file.")?;
                 file.write_all(&bytes.bytes)
                     .map_err(|_| "Could not save the file.")?;
-                file.persist(&path).map_err(|_| "Could not save the file.")?;
+                file.persist(&path)
+                    .map_err(|_| "Could not save the file.")?;
                 Ok::<_, &str>(bytes.warnings)
             });
             let result = worker.await;

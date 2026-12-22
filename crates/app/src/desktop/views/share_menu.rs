@@ -148,10 +148,9 @@ fn says(outcome: &Outcome, shown: &Shown) -> String {
         Outcome::Sending => "Sharing\u{2026}".into(),
         Outcome::Shared => "Waits for their review".into(),
         Outcome::Refused(reason) => format!("Not shared: {}", sentence(reason)),
-        Outcome::Unknown(why) => format!(
-            "Not known whether the {} reached them: {why}",
-            shown.noun()
-        ),
+        Outcome::Unknown(why) => {
+            format!("Not known whether the {} reached them: {why}", shown.noun())
+        }
     }
 }
 
@@ -752,13 +751,13 @@ impl ShareMenu {
             (Format::Json, "JSON"),
         ] {
             let id = format!("share-save-{}", format.name());
-            row = row.child(
-                pill(id, words, true).on_click(cx.listener(move |menu, _, window, cx| {
+            row = row.child(pill(id, words, true).on_click(cx.listener(
+                move |menu, _, window, cx| {
                     cx.stop_propagation();
                     menu.restore_focus(window, cx);
                     menu.save(Some(format), cx);
-                })),
-            );
+                },
+            )));
         }
         row.into_any_element()
     }
