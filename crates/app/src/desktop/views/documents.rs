@@ -401,10 +401,11 @@ impl State {
     }
 
     /// Know `version` of `document` as its newest, unless a newer one is
-    /// known already: a check answered late never lowers it.
+    /// known already: a check answered late never lowers it, and the same
+    /// revision brings its date and writer up to date.
     fn know_head(&mut self, document: &str, version: DocumentVersion) {
         let newer = match &self.head {
-            Some((known, head)) => known != document || head.id < version.id,
+            Some((known, head)) => known != document || head.id <= version.id,
             None => true,
         };
         if newer {
