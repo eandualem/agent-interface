@@ -976,11 +976,24 @@ impl Conversation {
         if std::mem::take(&mut self.toggle_requested) {
             self.toggle(window, cx);
         }
+        // Where the message box floated alone; laid out again below while it
+        // still does. A document's page is cut from under it as the window
+        // is drawn next, so each change draws again.
+        let was_docked = self.docked_at.take();
+        let conversation = cx.entity().downgrade();
+        let again = move |window: &mut Window| {
+            window.on_next_frame(move |_, cx| {
+                let _ = conversation.update(cx, |_, cx| cx.notify());
+            });
+        };
         for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
         }
         // Its reader places the button that opens it: see `toggle_button`.
         if !self.open {
+            if was_docked.is_some() {
+                again(window);
+            }
             return div().into_any_element();
         }
         let t = tokens();
@@ -1118,6 +1131,7 @@ impl Conversation {
         );
         let viewer = self.viewer(window, cx);
         if docked {
+            let docked_at = Rc::clone(&self.docked_at);
             // Above a workbook's tabs, which run under its grid.
             let low = if self.about == "about this sheet" {
                 t.size.sheet_tabs + t.space.s20
@@ -1134,15 +1148,32 @@ impl Conversation {
                 .px(px(t.space.s24))
                 .child(
                     Self::takes_drops(div(), cx)
+                        .relative()
                         .w_full()
                         .max_w(px(t.size.composer_dock))
                         .flex()
                         .flex_col()
                         .children(alert.map(|alert| alert.mx_0()))
-                        .child(composer),
+                        .child(composer)
+                        .child(
+                            gpui::canvas(
+                                move |area, window, _| {
+                                    docked_at.set(Some(area));
+                                    if was_docked != Some(area) {
+                                        again(window);
+                                    }
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        ),
                 )
                 .children(viewer)
                 .into_any_element();
+        }
+        if was_docked.is_some() {
+            again(window);
         }
         let card = ui::conversation_card()
             .child(ui::conversation_header(
