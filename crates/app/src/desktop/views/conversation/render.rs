@@ -21,6 +21,33 @@ use crate::desktop::{
 };
 
 impl Conversation {
+    /// What a sent message points at. Cells in a workbook show on click.
+    fn reference(
+        id: String,
+        label: Option<String>,
+        anchor: Option<&stored::Anchor>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let label = label?;
+        let Some(anchor) = anchor.filter(|anchor| anchor.sheet.is_some()) else {
+            return Some(ui::message_reference(label));
+        };
+        let anchor = anchor.clone();
+        Some(
+            div().child(
+                div()
+                    .id(SharedString::from(id))
+                    .cursor_pointer()
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label(format!("Show {label}"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(super::ConversationEvent::Show(anchor.clone()))
+                    }))
+                    .child(ui::message_reference(label)),
+            ),
+        )
+    }
+
     /// The open panel's left edge, which drags to resize it, and a canvas
     /// that records where the panel is and follows the drag. The width is
     /// shared by every conversation and saved when the drag ends.
@@ -526,14 +553,13 @@ impl Conversation {
                             .min_w_0()
                             .children(pictures)
                             .child(body);
-                        ui::message_sent(
-                            group,
-                            label.map(ui::message_reference),
-                            body,
-                            failed,
-                            meta,
-                        )
-                        .into_any_element()
+                        let reference = Self::reference(
+                            format!("conversation-entry-{id}-show-{occurrence}"),
+                            label,
+                            entry.anchor.as_ref(),
+                            cx,
+                        );
+                        ui::message_sent(group, reference, body, failed, meta).into_any_element()
                     } else {
                         let who = match &entry.author {
                             Author::Agent { name, .. } => name.as_str(),
@@ -857,9 +883,15 @@ impl Conversation {
                 .min_w_0()
                 .children(pictures)
                 .child(body);
+            let reference = Self::reference(
+                format!("conversation-local-{index}-show"),
+                message.anchor.clone(),
+                message.stored_anchor.as_ref(),
+                cx,
+            );
             thread = thread.child(ui::message_sent(
                 group,
-                message.anchor.clone().map(ui::message_reference),
+                reference,
                 body,
                 matches!(message.delivery, Delivery::NotSent(_)),
                 meta,

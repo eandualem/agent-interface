@@ -2576,7 +2576,9 @@ message box says so and sends nothing until you select fewer. Without a
 selection it refers to the whole workbook revision. When Agent Interface Core
 keeps the workbook's conversation, the thread is that stored conversation, with
 the author's replies, as beside a Document; otherwise each message goes once as
-feedback to the author. Closing the conversation keeps
+feedback to the author. Click the cells named on a message you sent, such as
+`Runs!C4`, to select them again. It opens their tab when another is shown,
+at its first page, and finds only cells on the shown page. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
 its answer, and until a message whose delivery is unknown has been retried.

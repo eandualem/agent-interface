@@ -146,6 +146,8 @@ pub(super) struct Sheets {
     history_cursors: Vec<Option<String>>,
     history_cursor: Option<String>,
     selection: Option<Selection>,
+    /// Cells a message points at, selected once their tab is read.
+    showing: Option<ConversationSheetAnchor>,
     /// A left-button press on a cell is extending the selection.
     dragging: bool,
     /// Which copy the "Copied" indicator belongs to, and whether it shows.
@@ -295,6 +297,7 @@ impl Sheets {
             history_cursors: Vec::new(),
             history_cursor: None,
             selection: None,
+            showing: None,
             dragging: false,
             copied: (0, false),
             conversation,
@@ -880,6 +883,7 @@ impl Sheets {
             let _ = window.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |s, cx| {
                     s.busy = false;
+                    let showing = s.showing.take();
                     if s.follow_link(cx) {
                         return;
                     }
@@ -902,6 +906,9 @@ impl Sheets {
                             s.history_cursors.clear();
                             s.history_cursor = None;
                             s.attach_conversation(window, cx);
+                            if let Some(sheet) = showing {
+                                s.select_anchor(&sheet, cx);
+                            }
                         }
                         Err(e) => {
                             s.error = Some(e.message().into());
@@ -1029,23 +1036,23 @@ impl Sheets {
     }
     /// Route a conversation's sends and retries to this view's delivery.
     fn watch(conversation: &Entity<Conversation>, cx: &mut Context<Self>) -> Subscription {
-        cx.subscribe(conversation, |s, conversation, event, cx| match *event {
-            ConversationEvent::Send(index) => s.send_feedback(conversation, index, cx),
+        cx.subscribe(conversation, |s, conversation, event, cx| match event {
+            ConversationEvent::Send(index) => s.send_feedback(conversation, *index, cx),
             ConversationEvent::Retry(index) => {
                 s.release_expired_pending(cx);
                 let same = s
                     .message
                     .as_ref()
-                    .is_some_and(|(pending, at)| *pending == conversation && *at == index);
+                    .is_some_and(|(pending, at)| *pending == conversation && at == index);
                 if let Some(request) = s.pending.clone().filter(|_| same) {
-                    s.submit(request, conversation, index, cx);
+                    s.submit(request, conversation, *index, cx);
                 }
             }
             ConversationEvent::ClearUncertain(index) => {
                 let same = s
                     .message
                     .as_ref()
-                    .is_some_and(|(pending, at)| *pending == conversation && *at == index);
+                    .is_some_and(|(pending, at)| *pending == conversation && at == index);
                 if same {
                     s.pending = None;
                     s.pending_uncertain = false;
@@ -1055,7 +1062,84 @@ impl Sheets {
                     cx.notify();
                 }
             }
+            ConversationEvent::Show(anchor) => {
+                if let Some(sheet) = &anchor.sheet {
+                    s.show_anchor(sheet.clone(), cx);
+                }
+            }
         })
+    }
+    /// Select the cells a message points at, opening their tab first.
+    fn show_anchor(&mut self, sheet: ConversationSheetAnchor, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        if open.grid.tab_id.to_string() == sheet.tab_id {
+            self.select_anchor(&sheet, cx);
+            return;
+        }
+        let Some(tab) = open
+            .record
+            .tabs
+            .iter()
+            .find(|tab| tab.tab_id.to_string() == sheet.tab_id)
+            .map(|tab| tab.tab_id.clone())
+        else {
+            return;
+        };
+        let record = open.record.clone();
+        if !self.clean(cx) {
+            return;
+        }
+        self.showing = Some(sheet);
+        self.open_record(record, Some(tab), 0, 0, cx);
+    }
+    /// Select the shown cells among `sheet`'s rows and columns; cells on
+    /// another page are not found.
+    fn select_anchor(&mut self, sheet: &ConversationSheetAnchor, cx: &mut Context<Self>) {
+        self.release_expired_pending(cx);
+        if self.busy {
+            return;
+        }
+        if self.pending.is_some() {
+            self.fail(
+                "Retry the feedback whose delivery is unknown before changing the selection.",
+                cx,
+            );
+            return;
+        }
+        let Some(open) = &self.open else {
+            return;
+        };
+        let span = |found: Vec<usize>| Some((*found.iter().min()?, *found.iter().max()?));
+        let rows = span(
+            open.grid
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| sheet.row_ids.contains(&row.row_id.to_string()))
+                .map(|(at, _)| at)
+                .collect(),
+        );
+        let columns = span(
+            open.grid
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(_, column)| sheet.column_ids.contains(&column.column_id.to_string()))
+                .map(|(at, _)| at)
+                .collect(),
+        );
+        let Some(((top, bottom), (left, right))) = rows.zip(columns) else {
+            return;
+        };
+        self.text_selection.borrow_mut().clear();
+        self.selection = Some(Selection {
+            anchor: (top, left),
+            end: (bottom, right),
+        });
+        self.sync_conversation(cx);
+        cx.notify();
     }
     fn submit(
         &mut self,
@@ -2324,6 +2408,55 @@ mod tests {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
                 s.pending.is_none() && !s.pending_uncertain
             }));
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn showing_a_message_selects_the_cells_it_points_at(cx: &mut gpui::TestAppContext) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let range = view_range_from_fixture(&fixture);
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+            let mut harness = open_sheets_shelf(
+                "sheets-show-anchor",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            let label = harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                let anchor = sheets.update(cx, |s, cx| {
+                    assert!(s.select(1, 0, false, cx));
+                    assert!(s.select(2, 1, true, cx));
+                    let anchor = s.place(s.open.as_ref().unwrap()).unwrap();
+                    assert!(s.select(0, 0, false, cx));
+                    anchor
+                });
+                let label = anchor.label.clone();
+                let conversation = sheets.read(cx).conversation.clone();
+                conversation.update(cx, |_, cx| cx.emit(ConversationEvent::Show(anchor)));
+                label
+            });
+            let shown = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                (
+                    s.selection
+                        .map(|selection| (selection.anchor, selection.end)),
+                    s.anchor(s.open.as_ref().unwrap()),
+                )
+            });
+            assert_eq!(shown.0, Some(((1, 0), (2, 1))));
+            assert_eq!(shown.1, label);
 
             harness.finish();
         }

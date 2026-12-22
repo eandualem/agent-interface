@@ -168,6 +168,8 @@ pub(super) enum ConversationEvent {
     Retry(usize),
     /// The person edited or discarded an uncertain owner-delivered message.
     ClearUncertain(usize),
+    /// The person asked to see the cells a message points at.
+    Show(stored::Anchor),
 }
 
 /// Persisted draft binding for one allow-listed discussion surface.
