@@ -926,7 +926,7 @@ impl Sheets {
                         return;
                     }
                     match result {
-                        Ok(open) => {
+                        Ok(mut open) => {
                             // A draft must never acquire a different revision or page context.
                             if !s.conversation.read(cx).draft(cx).is_empty() {
                                 s.sync_conversation(cx);
@@ -942,6 +942,16 @@ impl Sheets {
                                 &seen_keys(&open.record, s.source.identity()),
                                 cx,
                             );
+                            // A newer revision known while this was read is
+                            // kept: a record copied before does not unknow it.
+                            if let Some(live) = &s.open
+                                && live.record.sheet_id == open.record.sheet_id
+                                && live.record.revision_id == open.record.revision_id
+                                && open.record.current_revision_id == open.record.revision_id
+                            {
+                                open.record.current_revision_id =
+                                    live.record.current_revision_id.clone();
+                            }
                             let tab = open.grid.tab_id.clone();
                             s.compared.visit(&open.record.revision_id, &tab);
                             s.open = Some(open);

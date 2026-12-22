@@ -361,7 +361,7 @@ impl Sheets {
                 outcome.newer = Some(head.clone());
                 return outcome;
             }
-            let before = chosen.unwrap_or_else(|| {
+            let before = chosen.or_else(|| {
                 let before = super::super::seen::lookup(&origin, |seen| {
                     earlier(
                         history.items.iter().map(|record| &record.revision_id),
