@@ -1672,12 +1672,17 @@ impl GitHub {
                         .is_some_and(|s| s.state != SignInState::Connected)
             }
             // The Git author's form is drawn under its Email row when that
-            // one is open, and under its Name row otherwise.
+            // one is open, and under its Name row otherwise: whichever has
+            // it is held.
             Hub::Name => {
                 (self.author_form.is_some() || failed(Form::Author))
                     && self.fold != Some(Hub::Email)
             }
-            Hub::ActsAs | Hub::Actions | Hub::Workflows | Hub::Email => false,
+            Hub::Email => {
+                (self.author_form.is_some() || failed(Form::Author))
+                    && self.fold == Some(Hub::Email)
+            }
+            Hub::ActsAs | Hub::Actions | Hub::Workflows => false,
         }
     }
 
