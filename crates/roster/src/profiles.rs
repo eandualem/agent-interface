@@ -407,6 +407,13 @@ impl Connection {
         self.local_machine.runtime_extras_listed
     }
 
+    /// Whether the connected Core listed `setup_agent_mode_v1`, so that setup
+    /// takes [`setup::Mode::Unsandboxed`]; without it that is never sent. Set
+    /// and kept as [`Self::document_streams_listed`] is.
+    pub fn setup_agent_mode_listed(&self) -> bool {
+        self.local_machine.setup_agent_mode_listed
+    }
+
     /// Whether Core advertised per-agent development access on connection.
     pub fn development_access_listed(&self) -> bool {
         self.local_machine.development_access_listed

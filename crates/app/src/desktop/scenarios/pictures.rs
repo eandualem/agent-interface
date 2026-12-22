@@ -68,8 +68,9 @@ fn sample_core() -> FakeCore {
     core
 }
 
-/// Draw the window showing `shown` into the folder `PICTURES` names.
-fn picture(name: &str, shown: Shown) {
+/// The folder `PICTURES` names, and an app that draws without a screen, in
+/// the theme `THEME` names.
+fn studio() -> (PathBuf, HeadlessAppContext) {
     let out = PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES names a folder"));
     std::fs::create_dir_all(&out).unwrap();
     let mut cx = HeadlessAppContext::with_platform(
@@ -84,7 +85,52 @@ fn picture(name: &str, shown: Shown) {
     }
     .apply();
     cx.update(register_app_actions);
+    (out, cx)
+}
 
+/// Draw the view `build` makes, alone in a window `width` by `height`, into
+/// the folder `PICTURES` names. `step` runs before each frame, to press what
+/// the picture needs once it is there.
+pub(in crate::desktop) fn draw<V: gpui::Render + 'static>(
+    name: &str,
+    (width, height): (f32, f32),
+    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V,
+    mut step: impl FnMut(&mut V, &mut gpui::Window, &mut gpui::Context<V>),
+) {
+    let (out, mut cx) = studio();
+    let window = cx
+        .open_window(size(px(width), px(height)), |window, cx| {
+            cx.new(|cx| build(window, cx))
+        })
+        .unwrap();
+    // The replies come from real threads: draw until they have settled.
+    for _ in 0..15 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(100));
+        window
+            .update(&mut cx, |view, window, cx| {
+                step(view, window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.capture_screenshot(window.into()).unwrap();
+    }
+    let file = out.join(format!("{name}.png"));
+    cx.capture_screenshot(window.into())
+        .unwrap()
+        .save(&file)
+        .unwrap();
+    println!("{}", file.display());
+    window
+        .update(&mut cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Draw the window showing `shown` into the folder `PICTURES` names.
+fn picture(name: &str, shown: Shown) {
+    let (out, mut cx) = studio();
     let core = sample_core();
     let dir = tempfile::tempdir().unwrap();
     seed_library(dir.path(), &[("Workspace", Some(core.profile_id()), true)]);

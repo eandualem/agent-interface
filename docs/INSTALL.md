@@ -163,6 +163,35 @@ The app checks sandbox startup before opening Documents and reports an unavailab
 sandbox without disabling native terminals. Do not set
 `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`; Documents refuse that override.
 
+### Linux agent sandbox
+
+Agent Interface Core starts agents in a sandbox of its own, which needs
+unprivileged user namespaces and `pasta` (from passt). Ask it what this
+computer lacks:
+
+```sh
+agent-interface doctor
+```
+
+A common reason is AppArmor, which restricts user namespaces on Ubuntu 24.04
+and newer. It does when this reports `= 1`:
+
+```sh
+sysctl kernel.apparmor_restrict_unprivileged_userns
+```
+
+The installer says so when it finds this, and changes nothing. A stock Ubuntu
+24.04 LTS needs three changes: a 6.12 or later kernel, an AppArmor change that
+allows unprivileged user namespaces, and a newer passt than Ubuntu's own.
+`agent-interface docs getting-started` has the steps. Allowing user namespaces for every
+program (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, until
+the next restart) weakens a protection of the whole system, so decide that with
+whoever administers it. Then restart the service and try again:
+
+```sh
+agent-interface service restart
+```
+
 ## Windows 11 with WSL
 
 Use the Linux package inside Ubuntu 24.04 or newer on **WSL 2 with WSLg**.
@@ -296,13 +325,11 @@ background. If first run was interrupted
 and the service doesn't start when it carries on, it says **Agents can't
 start yet**, with the same two choices and the reason under **Details**.
 
-Onboarding starts the orchestrator in Agent Interface Core's sandbox. On Linux the
-sandbox needs unprivileged user namespaces and `pasta` (from passt). A stock
-Ubuntu 24.04 LTS needs three changes first: a 6.12 or later kernel, an
-AppArmor change that allows unprivileged user namespaces, and a newer passt
-than Ubuntu's own. Run `agent-interface docs getting-started` for Agent Interface Core's
-steps, then restart Agent Interface Core's service (`agent-interface service restart`
-when it runs as a login service).
+Onboarding starts the orchestrator in Agent Interface Core's sandbox. When this
+computer can't sandbox it, the Orchestrator step says so and nothing is added:
+**How to fix it** lists the commands to run, **Details** has Agent Interface
+Core's reason, and **Try again** starts it once that is fixed. On Linux, see
+[Linux agent sandbox](#linux-agent-sandbox).
 
 The app finds the profiles Agent Interface Core serves through its `agent-interface` command
 and connects to each over the private Unix socket the service reports. The

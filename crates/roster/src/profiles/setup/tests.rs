@@ -4,6 +4,7 @@ use super::*;
 fn service(name: &str) -> Value {
     serde_json::from_str(match name {
         "first_agent" => include_str!("fixtures/setup-first-agent.json"),
+        "unsandboxed" => include_str!("fixtures/setup-first-agent-unsandboxed.json"),
         "cancel" => include_str!("fixtures/setup-cancel-first-agent.json"),
         "sandbox_unavailable" => include_str!("fixtures/setup-event-sandbox-unavailable.json"),
         "account_required" => include_str!("fixtures/setup-event-account-required.json"),
@@ -43,6 +44,7 @@ pub(super) fn guide() -> Agent {
             template: TEMPLATE.into(),
         },
         orchestrator: false,
+        mode: Mode::Sandboxed,
     }
 }
 pub(super) fn prepared(agent: Agent) -> Prepared {
@@ -60,6 +62,22 @@ fn the_body_is_the_services_fixture_and_its_cancellation_changes_only_the_action
         assert_eq!(body, service(fixture));
     }
     assert_eq!(prepared.profile_id(), PROFILE);
+}
+
+#[test]
+fn an_unsandboxed_agent_is_the_services_fixture_and_restores_as_it_was_saved() {
+    let mut expected = service("unsandboxed");
+    expected["request_id"] = ID.into();
+    let prepared = prepared(Agent {
+        mode: Mode::Unsandboxed,
+        ..guide()
+    });
+    let body: Value = serde_json::from_slice(prepared.bytes(Action::FirstAgent)).unwrap();
+    assert_eq!(body, expected);
+    let restored = Prepared::restore(&prepared.checkpoint().unwrap()).unwrap();
+    for action in [Action::FirstAgent, Action::CancelFirstAgent] {
+        assert_eq!(restored.bytes(action), prepared.bytes(action));
+    }
 }
 
 #[test]

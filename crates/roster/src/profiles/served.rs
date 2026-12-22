@@ -238,6 +238,8 @@ pub(super) struct LocalMachine {
     /// Whether it listed `development_access_v1` there.
     pub development_access_listed: bool,
     pub runtime_skills_listed: bool,
+    /// Whether it listed `setup_agent_mode_v1` there.
+    pub setup_agent_mode_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -281,6 +283,7 @@ pub(super) fn verify(
         runtime_extras_listed: listed("runtime_extras_v1"),
         development_access_listed: listed("development_access_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),
+        setup_agent_mode_listed: listed("setup_agent_mode_v1"),
     })
 }
 
@@ -623,7 +626,12 @@ mod tests {
             )
             .unwrap();
             assert!(!local.document_streams_listed && !local.runtime_skills_listed);
+            assert!(!local.setup_agent_mode_listed);
         }
+        let mut reply = base;
+        reply["capabilities"] = json!(["setup_agent_mode_v1"]);
+        let local = verify(&serde_json::to_vec(&reply).unwrap(), &expected, None).unwrap();
+        assert!(local.setup_agent_mode_listed && !local.document_streams_listed);
     }
 
     #[test]

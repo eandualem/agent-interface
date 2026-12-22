@@ -39,6 +39,7 @@ fn choice() -> Selection<'static> {
         brief: Some("Do the project work"),
         greeting: false,
         orchestrator: false,
+        mode: Mode::Sandboxed,
     }
 }
 #[test]
@@ -365,6 +366,7 @@ if [ "$1" = "runtimes" ]; then
 fi
 if [ "$1" = "setup" ] && [ "$2" = "--file" ] && [ "$4" = "--jsonl" ]; then
     req=$(/bin/cat "$3")
+    printf '%s\n' "$req" >> "$SETUP_FILE.sent"
     req_id=$(printf '%s' "$req" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
     sed "s/__REQ_ID__/$req_id/g" "$SETUP_FILE"
     printf '\n'
@@ -766,6 +768,7 @@ fn setup_guide_fixture(
     label: &str,
     root: &std::path::Path,
     ready_event: Option<(i32, &Value)>,
+    capabilities: &[&str],
 ) -> (crate::desktop::tests::FakeCore, Profile, Connection, Client) {
     let server = crate::desktop::tests::FakeCore::start(label);
     let profile_id = "0a1b2c3d4e5f";
@@ -778,7 +781,8 @@ fn setup_guide_fixture(
         "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"},
-        "home": true
+        "home": true,
+        "capabilities": capabilities
     });
     server.route(
         "GET",
@@ -861,7 +865,7 @@ fn guide_mode_switches_from_initial_tool_to_signed_in_tool_when_accounts_arrive(
     let project = root.join("guide-pref");
     std::fs::create_dir(&project).unwrap();
     let (_server, guide_profile, connection, client) =
-        setup_guide_fixture("choices-guide-pref", &root, None);
+        setup_guide_fixture("choices-guide-pref", &root, None, &[]);
 
     // The catalogue lists Codex first, so that is the initial choice; the
     // machine's accounts then say only Claude is signed in, and it is chosen.
@@ -904,7 +908,7 @@ fn guide_mode_submit_emits_opened_agent_on_ready_result(cx: &mut gpui::TestAppCo
         "retry": "none"
     });
     let (_server, guide_profile, connection, client) =
-        setup_guide_fixture("choices-guide-open", &root, Some((0, &ready_event)));
+        setup_guide_fixture("choices-guide-open", &root, Some((0, &ready_event)), &[]);
     let profile_id = guide_profile.item().profile_id.clone();
 
     let (form, cx) = cx.add_window_view(|window, cx| {
@@ -941,7 +945,7 @@ fn read_accounts_is_unavailable_when_runtime_accounts_is_absent() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (server, _profile, connection, _client) =
-        setup_guide_fixture("choices-no-accounts-route", &root, None);
+        setup_guide_fixture("choices-no-accounts-route", &root, None, &[]);
     server.route(
         "GET",
         "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
@@ -956,7 +960,7 @@ fn read_accounts_checks_the_configured_default_and_refuses_a_schema_mismatch() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (server, _profile, connection, _client) =
-        setup_guide_fixture("choices-default-and-schema", &root, None);
+        setup_guide_fixture("choices-default-and-schema", &root, None, &[]);
 
     // Mixed pools:
     // - codex: signed-out default + healthy secondary -> NotAuthenticated (default is used on launch)
@@ -1026,4 +1030,291 @@ fn read_accounts_checks_the_configured_default_and_refuses_a_schema_mismatch() {
     );
     let read = super::super::read_accounts(&connection, vec!["codex".into()]);
     assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
+}
+
+/// The refusal of a machine that can't sandbox any agent, as Core words it.
+fn sandbox_refused() -> Value {
+    json!({
+        "schema_version": 4,
+        "request_id": "__REQ_ID__",
+        "seq": 1,
+        "type": "result",
+        "action": "first_agent",
+        "status": "action_required",
+        "code": "sandbox_unavailable",
+        "message": "the agent's machine cannot sandbox claude: the kernel refused a user namespace: /proc/self/setgroups: Permission denied (os error 13). This machine cannot confine an agent, so none starts in its sandbox here until that is fixed and the service restarted. The owner can record the agent as unsandboxed with 'agent-interface access mode NAME unsandboxed', which runs it with no agent sandbox, under its CLI's own permission settings",
+        "data": {
+            "agent_name": "orchestrator",
+            "ready": "not_started",
+            "launch_id": null,
+            "greeting_delivery_id": null,
+            "evidence": ""
+        },
+        "completed_steps": [],
+        "retry": "new_request"
+    })
+}
+
+#[gpui::test]
+fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = root.join("guide-home");
+    std::fs::create_dir(&project).unwrap();
+    let refused = sandbox_refused();
+    let (_server, profile, connection, client) =
+        setup_guide_fixture("choices-sandbox-refused", &root, Some((3, &refused)), &[]);
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        let mut form = Form::new(client, root.clone(), profile, "Skip", window, cx);
+        form.project = Some(project);
+        form.as_guide(true, Some(connection), window, cx);
+        form
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    for _ in 0..2 {
+        form.update_in(cx, |view, _, cx| {
+            assert!(view.can_start(cx));
+            let ticket = view.ticket.0.clone();
+            view.submit(&ticket, cx);
+            assert_eq!(view.help, None);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(
+                view.sandbox_refused(cx).as_deref(),
+                refused["message"].as_str()
+            );
+            assert!(!view.changed);
+            view.help = Some(Help::Fix);
+            // This Core doesn't list the choice: not offered, nor ever sent.
+            assert!(!view.offers_unsandboxed(cx));
+            view.without_sandbox = true;
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+    }
+
+    let sent = std::fs::read_to_string(root.join("setup_reply.json.sent")).unwrap();
+    let sent: Vec<Value> = sent
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
+    assert_eq!(sent[0]["agent"], sent[1]["agent"]);
+
+    // Another name is another start: the button offers it by name again.
+    form.update_in(cx, |view, _, cx| {
+        view.name
+            .update(cx, |field, cx| field.set_value("lead", cx));
+    });
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.can_start(cx));
+        assert_eq!(view.shown_refusal(cx), None);
+    });
+}
+
+#[gpui::test]
+fn a_yes_to_no_sandbox_holds_for_one_request_after_a_refusal(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = root.join("guide-home");
+    std::fs::create_dir(&project).unwrap();
+    let refused = sandbox_refused();
+    let (_server, profile, connection, client) = setup_guide_fixture(
+        "choices-without-sandbox",
+        &root,
+        Some((3, &refused)),
+        &["setup_agent_mode_v1"],
+    );
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        let mut form = Form::new(client, root.clone(), profile, "Skip", window, cx);
+        form.project = Some(project);
+        form.as_guide(true, Some(connection), window, cx);
+        form
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    // What the person does before each start, and the mode it is sent with.
+    type Step = (fn(&mut Form, &mut Context<Form>), Option<&'static str>);
+    let steps: [Step; 5] = [
+        // Nothing was refused yet, so there is nothing to answer.
+        (|view, cx| view.switch_sandbox(cx), None),
+        // Refused, and no yes.
+        (|_, _| {}, None),
+        (|view, cx| view.switch_sandbox(cx), Some("unsandboxed")),
+        // That yes was for the last request only.
+        (|_, _| {}, None),
+        // A yes for one agent is none for another.
+        (
+            |view, cx| {
+                view.switch_sandbox(cx);
+                view.name
+                    .update(cx, |field, cx| field.set_value("lead", cx));
+            },
+            None,
+        ),
+    ];
+    for (act, _) in &steps {
+        form.update_in(cx, |view, _, cx| act(view, cx));
+        cx.run_until_parked();
+        form.update_in(cx, |view, _, cx| {
+            let ticket = view.ticket.0.clone();
+            view.submit(&ticket, cx);
+            // A click on the switch that lands just after the start.
+            view.switch_sandbox(cx);
+            assert!(!view.without_sandbox);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        form.update_in(cx, |view, _, cx| {
+            assert!(view.offers_unsandboxed(cx));
+            assert_eq!(view.mode(cx), Mode::Sandboxed);
+        });
+    }
+
+    let sent = std::fs::read_to_string(root.join("setup_reply.json.sent")).unwrap();
+    let sent: Vec<Value> = sent
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let modes: Vec<_> = sent
+        .iter()
+        .map(|sent| sent["agent"]["mode"].as_str())
+        .collect();
+    assert_eq!(modes, steps.map(|(_, mode)| mode));
+    let ids: std::collections::BTreeSet<_> = sent
+        .iter()
+        .map(|sent| sent["request_id"].as_str())
+        .collect();
+    assert_eq!(ids.len(), sent.len());
+}
+
+/// The guide's screen to look at, as first run stages it.
+#[cfg(target_os = "macos")]
+mod pictures {
+    use super::*;
+    use crate::desktop::{onboarding::scene, scenarios::pictures::draw};
+
+    struct Staged(Entity<Form>);
+    impl Render for Staged {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let height = f32::from(window.viewport_size().height);
+            let form = self.0.clone();
+            crate::desktop::design::with_lifted(move || {
+                let (t, c) = (tokens(), colors());
+                crate::desktop::design::Lifted(
+                    div()
+                        .size_full()
+                        .bg(ui::window_fill())
+                        .text_color(c.text)
+                        .font_family(t.font.ui.clone())
+                        .child(ui::setup_stage(
+                            "picture",
+                            ui::setup_top(height),
+                            scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0),
+                            ui::setup_title("Start your orchestrator"),
+                            ui::setup_line("Your orchestrator learns what you\u{2019}re working on and proposes the agents for it. You approve each one."),
+                            form,
+                        ))
+                        .into_any_element(),
+                )
+            })
+        }
+    }
+
+    /// Draw the guide in a window `size`; `press` acts on it before each
+    /// frame, from the first one that can start.
+    fn guide(
+        name: &str,
+        size: (f32, f32),
+        mut press: impl FnMut(&mut Form, usize, &mut Context<Form>),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let refused = sandbox_refused();
+        let (_server, profile, connection, client) =
+            setup_guide_fixture(name, &root, Some((3, &refused)), &["setup_agent_mode_v1"]);
+        let mut frame = 0;
+        draw(
+            name,
+            size,
+            |window, cx| {
+                Staged(cx.new(|cx| {
+                    let mut form = Form::new(client, root, profile, "Skip for now", window, cx);
+                    form.as_guide(true, Some(connection), window, cx);
+                    form
+                }))
+            },
+            |staged: &mut Staged, _, cx| {
+                staged.0.update(cx, |form, cx| {
+                    if form.can_start(cx) || frame > 0 {
+                        press(form, frame, cx);
+                        frame += 1;
+                    }
+                })
+            },
+        );
+    }
+
+    fn start(form: &mut Form, cx: &mut Context<Form>) {
+        let ticket = form.ticket.0.clone();
+        form.submit(&ticket, cx);
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn guide_ready() {
+        guide("guide-ready", (1040., 700.), |_, _, _| {});
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn guide_refused() {
+        guide("guide-refused", (1040., 700.), |form, frame, cx| {
+            if frame == 0 {
+                start(form, cx);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn guide_refused_without() {
+        guide("guide-refused-without", (1040., 760.), |form, frame, cx| {
+            if frame == 0 {
+                start(form, cx);
+            }
+            form.without_sandbox = true;
+        });
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn guide_refused_fix() {
+        guide("guide-refused-fix", (1040., 860.), |form, frame, cx| {
+            if frame == 0 {
+                start(form, cx);
+            }
+            form.help = Some(Help::Fix);
+            form.copied = Some(SANDBOX_FIX[0].1);
+        });
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn guide_refused_details_narrow() {
+        guide("guide-refused-details", (420., 900.), |form, frame, cx| {
+            if frame == 0 {
+                start(form, cx);
+            }
+            form.help = Some(Help::Details);
+        });
+    }
 }
