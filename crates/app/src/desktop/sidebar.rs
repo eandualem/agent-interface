@@ -343,6 +343,7 @@ fn section_toggle(label: &'static str, collapsed: bool) -> gpui::Stateful<gpui::
             })
             .h(px(t.space.s28))
             .mx(px(t.space.s8))
+            .rounded(px(t.radius.row))
             .pl(px(t.space.s6))
             .pr(px(t.space.s10))
             .flex()
