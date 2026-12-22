@@ -163,9 +163,11 @@ pub(super) fn populate_terminal(
     let original_width = f64::from(f32::from(grid.original_cell.width) * display_scale);
     let original_height = f64::from(f32::from(grid.original_cell.height) * display_scale);
     let scale = if embedded {
-        (bounds.width() / (f64::from(cols) * original_width))
-            .min(bounds.height() / (f64::from(rows) * original_height))
-            .clamp(0.01, 1.0)
+        super::drawn_scale(
+            grid.ended,
+            bounds.width() / (f64::from(cols) * original_width),
+            bounds.height() / (f64::from(rows) * original_height),
+        )
     } else {
         1.0
     };
@@ -448,6 +450,7 @@ mod tests {
             requested: None,
             contributes_size: false,
             hold_size: false,
+            ended: false,
             clear_foot: px(0.),
             text_rows: None,
             lifted: px(0.),

@@ -401,11 +401,13 @@ struct Grid {
     /// While set, an embedded view keeps the size it last declared and scales
     /// to its bounds instead: its pane is moving, not resizing.
     hold_size: bool,
+    /// Whether its session has ended: nothing answers a new size any more.
+    ended: bool,
     /// Room kept clear at the foot: the screen is drawn whole rows higher
     /// while its last line of text would end within it.
     clear_foot: Pixels,
     /// How many rows down the panes' text reaches, 0 with none, counted only
-    /// while room is kept clear, once after the screens change.
+    /// while [`Grid::lift`] needs it, once after the screens change.
     text_rows: Option<f32>,
     /// How far the screen was drawn up when last painted: a selection does
     /// not reach the rows clipped above the view.
@@ -562,6 +564,7 @@ impl TerminalView {
                 requested: None,
                 contributes_size: false,
                 hold_size: false,
+                ended: false,
                 clear_foot: px(0.),
                 text_rows: None,
                 lifted: px(0.),
@@ -799,6 +802,7 @@ impl TerminalView {
     pub(crate) fn refresh_connection(&mut self, cx: &mut Context<Self>) {
         self.take_update();
         if self.panes().is_finished() {
+            self.grid.borrow_mut().ended = true;
             self.report_failure();
             if self.embedded && !self.closed_reported {
                 self.closed_reported = true;
@@ -1665,6 +1669,9 @@ pub(crate) struct InputQueue {
     budget: Arc<InputBudget>,
 }
 
+/// The least an ended session's text is scaled to fit a narrower view.
+const ENDED_SCALE: f64 = 0.8;
+
 // Normal queued + in-flight byte budget per view.
 const INPUT_BYTES: usize = 8 * 1024 * 1024;
 // Pastes and dropped notes larger than this use a single separate oversized
@@ -1919,6 +1926,18 @@ fn selection_column(x: f32, cols: u16, boundary: bool) -> u16 {
     ) as u16
 }
 
+/// The scale to draw a grid at that would fit at `across` by its width and at
+/// `down` by its height. A live session is about to take its new size, so all
+/// of it shows until then. An `ended` one never does: its text stays readable,
+/// cut at the right, with its last lines in sight.
+fn drawn_scale(ended: bool, across: f64, down: f64) -> f64 {
+    if ended {
+        across.clamp(ENDED_SCALE, 1.0)
+    } else {
+        across.min(down).clamp(0.01, 1.0)
+    }
+}
+
 impl Grid {
     /// Extend the selection to `position`, clamped to its pane.
     fn drag_selection_to(&mut self, position: gpui::Point<Pixels>) -> bool {
@@ -1988,13 +2007,14 @@ impl Grid {
             .max()
             .unwrap_or(1)
             .max(1);
-        let scale = (f32::from(bounds.size.width)
-            / (f32::from(self.original_cell.width) * cols as f32))
-            .min(
-                f32::from(bounds.size.height)
-                    / (f32::from(self.original_cell.height) * rows as f32),
-            )
-            .clamp(0.01, 1.0);
+        let ratio = |room: Pixels, cell: Pixels, cells: u32| {
+            f32::from(room) / (f32::from(cell) * cells as f32)
+        };
+        let scale = drawn_scale(
+            self.ended,
+            ratio(bounds.size.width, self.original_cell.width, cols).into(),
+            ratio(bounds.size.height, self.original_cell.height, rows).into(),
+        ) as f32;
         self.cell = size(
             self.original_cell.width * scale,
             self.original_cell.height * scale,
@@ -2004,9 +2024,10 @@ impl Grid {
 
     /// How far up to draw the screen so that its last line of text ends
     /// [`Grid::clear_foot`] above the foot of a view `height` tall: by whole
-    /// rows, none while it ends above that, and never past that line.
+    /// rows, none while it ends above that, and never past that line. Without
+    /// that room only an ended session's can end below the foot.
     fn lift(&mut self, height: Pixels) -> Pixels {
-        if self.clear_foot <= px(0.) {
+        if self.clear_foot <= px(0.) && !self.ended {
             return px(0.);
         }
         let texted = |screen: &Screen, row: u16| {
@@ -3263,6 +3284,44 @@ mod tests {
             assert_eq!(f32::from(above), rows.round());
             assert!(clear + lift >= 62.0 - 1e-3, "{lift} {clear}");
             assert!(clear + lift - row < 62.0, "{lift} {clear}");
+        }
+
+        #[gpui::test]
+        fn an_ended_sessions_text_stays_readable_in_a_smaller_view(cx: &mut TestAppContext) {
+            // Text on the first and the last of its ten rows.
+            let backend = TestBackend::with_text(PaneId(1), b"first\x1b[10;1Hlast");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let full = view.read_with(vcx, |view, _| view.grid.borrow().original_cell);
+            // How far its rows are drawn up, and their cells' size, in a view
+            // `cols` by `rows` of the unscaled cells.
+            let drawn = |vcx: &mut gpui::VisualTestContext, cols: f32, rows: f32| {
+                let width = full.width * cols + px(2.0 * SIDE_INSET);
+                vcx.simulate_resize(size(width, full.height * rows));
+                vcx.run_until_parked();
+                vcx.refresh().unwrap();
+                view.read_with(vcx, |view, _| {
+                    let grid = view.grid.borrow();
+                    let part = |cell: Pixels, full: Pixels| f32::from(cell) / f32::from(full);
+                    let up = part(grid.lifted, grid.cell.height).round();
+                    (up, part(grid.cell.width, full.width))
+                })
+            };
+            let near = |drawn: (f32, f32), up: f32, scale: f32| {
+                assert_eq!(drawn.0, up, "{drawn:?}");
+                assert!((drawn.1 - scale).abs() < 0.01, "{drawn:?}, not {scale}");
+            };
+            // While it lives, all of it shows until tmux takes the new size.
+            near(drawn(vcx, 20.0, 10.0), 0.0, 0.5);
+            near(drawn(vcx, 40.0, 5.0), 0.0, 0.5);
+            backend.closed.store(true, Ordering::Release);
+            backend.finished.store(true, Ordering::Release);
+            view.update(vcx, |_, cx| cx.notify());
+            // Then it shrinks a little, and is cut from there on.
+            near(drawn(vcx, 36.0, 10.0), 0.0, 0.9);
+            near(drawn(vcx, 20.0, 10.0), 0.0, 0.8);
+            // A lower view keeps its last line in sight.
+            near(drawn(vcx, 40.0, 5.0), 5.0, 1.0);
+            near(drawn(vcx, 40.0, 10.0), 0.0, 1.0);
         }
 
         #[gpui::test]
