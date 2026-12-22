@@ -129,7 +129,7 @@ impl Sending {
     }
 }
 
-/// What became of the last share, for the revision it sent.
+/// What became of a share, for the revision it sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Outcome {
     Sending,
@@ -207,11 +207,15 @@ pub(in crate::desktop) struct ShareMenu {
     shown: Option<Shown>,
     open: bool,
     dismissed: Option<((), Instant)>,
-    last: Option<(Sending, Outcome)>,
+    /// The last share to each profile of each revision: an Unknown one
+    /// keeps the key its Retry sends again.
+    outcomes: Vec<(Sending, Outcome)>,
     /// Why a file of the revision it was for was not saved.
     unsaved: Option<(Shown, String)>,
     /// The bar has room for the button's icon only.
     narrow: bool,
+    /// The reader has the file to save; a Document still reading does not.
+    saveable: bool,
     /// Sharing without Pro: the card beside the menu.
     gate: gate::ShareGate,
     /// Optional focus handle restored on Share button and menu clicks so an
@@ -230,9 +234,10 @@ impl ShareMenu {
             shown: None,
             open: false,
             dismissed: None,
-            last: None,
+            outcomes: Vec::new(),
             unsaved: None,
             narrow: false,
+            saveable: true,
             gate: gate::ShareGate::default(),
             return_focus: None,
         }
@@ -269,6 +274,11 @@ impl ShareMenu {
         self.narrow = narrow;
     }
 
+    /// Whether the reader has what it shows as a file to save.
+    pub fn set_saveable(&mut self, saveable: bool) {
+        self.saveable = saveable;
+    }
+
     /// The reader could not save `shown` as a file, for `why`: the bar says
     /// so beside the button while it shows that revision.
     pub fn not_saved(&mut self, shown: Shown, why: String, cx: &mut Context<Self>) {
@@ -294,7 +304,18 @@ impl ShareMenu {
     }
 
     fn sending(&self) -> bool {
-        matches!(self.last, Some((_, Outcome::Sending)))
+        self.outcomes
+            .iter()
+            .any(|(_, outcome)| *outcome == Outcome::Sending)
+    }
+
+    /// The outcome of `sending`'s share, if it is still the last to its
+    /// profile of its revision.
+    fn outcome_of(&mut self, sending: &Sending) -> Option<&mut Outcome> {
+        self.outcomes
+            .iter_mut()
+            .find(|(last, _)| last == sending)
+            .map(|(_, outcome)| outcome)
     }
 
     fn inbox(&mut self, cx: &mut Context<Self>) -> Entity<Inbox> {
@@ -312,8 +333,12 @@ impl ShareMenu {
         if self.sending() || self.shown.as_ref() != Some(&sending.shown) {
             return;
         }
-        // The menu stays open on the row, which says how it goes.
-        self.last = Some((sending.clone(), Outcome::Sending));
+        // The menu stays open on the row, which says how it goes; this
+        // share replaces the last to the same profile of the same revision.
+        self.outcomes.retain(|(last, _)| {
+            (&last.shown, &last.generation) != (&sending.shown, &sending.generation)
+        });
+        self.outcomes.push((sending.clone(), Outcome::Sending));
         cx.notify();
         let connection = self.connection.clone();
         let request = sending.clone();
@@ -323,9 +348,9 @@ impl ShareMenu {
         cx.spawn(async move |menu, cx| {
             let result = sent.await;
             let _ = menu.update(cx, |menu, cx| {
-                let mine = menu.last.as_ref().is_some_and(|(last, _)| *last == sending);
+                let mine = menu.outcome_of(&sending).is_some();
                 if mine && matches!(result, Err(AddError::NeedsPro(_))) {
-                    menu.last = None;
+                    menu.outcomes.retain(|(last, _)| *last != sending);
                     // Only over the item it was for: the reader may have
                     // moved on meanwhile.
                     if menu.shown.as_ref() == Some(&sending.shown) {
@@ -336,8 +361,8 @@ impl ShareMenu {
                 }
                 let outcome = outcome(result.map(|_| ()));
                 // A later share replaced this one: its outcome is not shown.
-                if mine {
-                    menu.last = Some((sending, outcome));
+                if let Some(slot) = menu.outcome_of(&sending) {
+                    *slot = outcome;
                 }
                 if let Some((inbox, _)) = &menu.inbox {
                     inbox.update(cx, |inbox, cx| inbox.refresh(cx));
@@ -369,6 +394,8 @@ impl Render for ShareMenu {
         let inbox = self.inbox(cx);
         let summary = inbox.read(cx).summary.clone();
         let gated = pro::without(cx).is_some();
+        // With nothing to share with or save yet, the menu would be empty.
+        let empty = !self.saveable && !gated && summary.is_none();
         let mut row = div()
             .flex()
             .flex_shrink_0()
@@ -466,7 +493,7 @@ impl Render for ShareMenu {
                 .relative()
                 .child(gpui::deferred(popover).with_priority(1));
         }
-        row.child(button)
+        row.when(!empty, |row| row.child(button))
     }
 }
 
@@ -553,12 +580,15 @@ impl ShareMenu {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (t, c) = (tokens(), colors());
+        let saving = self.saving(shown, cx);
         let mut menu = ui::menu()
             .id("share-menu")
             .debug_selector(|| "share-menu".into())
             .w(px(t.size.share_menu));
         if gated {
-            menu = menu.child(self.pro_entry(cx)).child(ui::menu_rule());
+            menu = menu
+                .child(self.pro_entry(cx))
+                .when(saving.is_some(), |menu| menu.child(ui::menu_rule()));
         } else if let Some(peers) = peers {
             menu = menu.child(
                 ui::text(
@@ -584,20 +614,37 @@ impl ShareMenu {
                     .child("No profile is connected. Connect one in Connections."),
                 );
             }
+            // A profile no longer connected keeps the row of its share
+            // here, without Share.
+            let gone: Vec<_> = self
+                .outcomes
+                .iter()
+                .filter(|(s, _)| {
+                    s.shown == *shown && !peers.iter().any(|(g, _)| *g == s.generation)
+                })
+                .map(|(s, _)| (s.generation.clone(), s.name.clone()))
+                .collect();
             for (generation, name) in peers {
-                menu = menu.child(self.peer(generation, name, shown, cx));
+                menu = menu.child(self.peer(generation, name, true, shown, cx));
             }
-            menu = menu.child(ui::menu_rule());
+            for (generation, name) in gone {
+                menu = menu.child(self.peer(generation, name, false, shown, cx));
+            }
+            if saving.is_some() {
+                menu = menu.child(ui::menu_rule());
+            }
         }
-        menu.child(self.saving(shown, cx))
+        menu.children(saving)
     }
 
-    /// A connected profile: its letter, its name with how the last share
-    /// to it went, and Share, Retry or a check.
+    /// A profile: its letter, its name with how the last share to it went,
+    /// and Share, Retry or a check; one no longer `connected` has neither
+    /// Share nor Retry.
     fn peer(
         &self,
         generation: String,
         name: String,
+        connected: bool,
         shown: &Shown,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -610,9 +657,9 @@ impl ShareMenu {
             .flat_map(char::to_uppercase)
             .collect();
         let last = self
-            .last
-            .as_ref()
-            .filter(|(sending, _)| sending.shown == *shown && sending.generation == generation);
+            .outcomes
+            .iter()
+            .find(|(sending, _)| sending.shown == *shown && sending.generation == generation);
         let said = last.map(|(_, outcome)| {
             let color = match outcome {
                 Outcome::Refused(_) | Outcome::Unknown(_) => c.attention_text,
@@ -648,10 +695,11 @@ impl ShareMenu {
                 .w(px(t.size.reader_control))
                 .child(ui::icon("check", t.size.icon, c.ok))
                 .into_any_element(),
+            _ if !connected => div().into_any_element(),
             // The same request again, under its key.
             Some((sending, Outcome::Unknown(_))) => {
                 let again = sending.clone();
-                pill("share-retry", "Retry", false)
+                pill(format!("share-retry-{generation}"), "Retry", false)
                     .when(busy, |el| el.opacity(0.5).cursor_default())
                     .on_click(cx.listener(move |menu, _, window, cx| {
                         cx.stop_propagation();
@@ -723,18 +771,22 @@ impl ShareMenu {
 
     /// Saving what the reader shows: a Document as a file, a Sheet in the
     /// format chosen.
-    fn saving(&self, shown: &Shown, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn saving(&self, shown: &Shown, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (t, c) = (tokens(), colors());
+        if !self.saveable {
+            return None;
+        }
         if let Shown::Document { .. } = shown {
             let row =
                 super::reader_bar::menu_row("share-save-file", "download", "Save as a file", None);
-            return row
-                .on_click(cx.listener(|menu, _, window, cx| {
+            return Some(
+                row.on_click(cx.listener(|menu, _, window, cx| {
                     cx.stop_propagation();
                     menu.restore_focus(window, cx);
                     menu.save(None, cx);
                 }))
-                .into_any_element();
+                .into_any_element(),
+            );
         }
         let mut row = div()
             .flex()
@@ -759,6 +811,66 @@ impl ShareMenu {
                 },
             )));
         }
-        row.into_any_element()
+        Some(row.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::tests::{FakeCore, FakeReply};
+    use std::time::Duration;
+
+    #[gpui::test]
+    fn a_share_to_another_profile_keeps_the_retry_of_the_first(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let server = FakeCore::start("share-peers");
+        // The reply to the first profile is lost.
+        server.route(
+            "POST",
+            "/api/peer-connections/a/shares",
+            FakeReply::raw(503, ""),
+        );
+        let shown = Shown::Document { revision_id: 7 };
+        let menu = cx.new(|cx| {
+            let mut menu = ShareMenu::new(server.connection());
+            menu.show(Some(shown.clone()), cx);
+            menu
+        });
+        let to = |generation: &str| Sending {
+            generation: generation.into(),
+            name: generation.to_uppercase(),
+            shown: shown.clone(),
+            key: format!("key-{generation}"),
+        };
+        let answered = |cx: &mut gpui::TestAppContext| {
+            let start = Instant::now();
+            loop {
+                cx.run_until_parked();
+                if menu.read_with(cx, |menu, _| !menu.sending()) {
+                    return;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "the share is answered"
+                );
+                std::thread::yield_now();
+            }
+        };
+
+        menu.update(cx, |menu, cx| menu.share(to("a"), cx));
+        answered(cx);
+        menu.update(cx, |menu, cx| menu.share(to("b"), cx));
+        answered(cx);
+
+        menu.read_with(cx, |menu, _| {
+            let (sending, outcome) = menu
+                .outcomes
+                .iter()
+                .find(|(sending, _)| sending.generation == "a")
+                .expect("the first profile keeps its outcome");
+            assert!(matches!(outcome, Outcome::Unknown(_)), "{outcome:?}");
+            assert_eq!(sending.key, "key-a", "its Retry sends the same key");
+        });
     }
 }

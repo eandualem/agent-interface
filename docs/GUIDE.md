@@ -1437,12 +1437,15 @@ wasn't, in Agent Interface Core's words: too large, its title can't be
 shared, the connection stopped, or four shares already wait to leave. If
 Agent Interface Core stops answering mid-way, it says it isn't known whether
 the share went, with **Retry**, which sends the same request again and never
-makes a second share. The menu lists the connected profiles where the profile
+makes a second share. Each profile keeps how its last share of that revision
+went, and one that is no longer connected keeps its row without **Share**.
+The menu lists the connected profiles where the profile
 has Connections; with no profile connected it says so. Without Pro it offers
 **Share with a profile**, which opens the Pro card beside it, and once you
 are signed in, **Connect a profile** if none is connected yet. Below them,
 the same menu saves what you are reading as a file: **Save as a file** for a
-Document, **Save as** XLSX, CSV, TSV or JSON for a Sheet. In a pane narrower
+Document once it has been read, **Save as** XLSX, CSV, TSV or JSON for a
+Sheet. In a pane narrower
 than 900 points **Share** is its icon alone. Escape closes the menu.
 
 When Connections can't be read, the pane
