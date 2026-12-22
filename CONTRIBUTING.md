@@ -79,7 +79,23 @@ pre-sweep step fails, it exits without pruning or running nextest; it skips
 pruning (and still runs nextest) when the target directory is outside the
 checkout, or another build holds its locks or writes to it before the sweep.
 
-Before submitting a change, run the local checks:
+### Look at a view
+
+On macOS, `scenarios::pictures` draws the main window's views to PNG files with
+Metal, without opening a window. Each view is an ignored test of its own:
+
+```sh
+PICTURES=/tmp/pictures cargo nextest run -p agent-interface-app scenarios::pictures --run-ignored only
+```
+
+Add the view's name (`scenarios::pictures::usage`) to draw only that one, and
+set `THEME` for a theme other than dark. The data is a fixture. Documents'
+pages and terminals are not drawn, since they need a web view and tmux.
+
+### Before you submit
+
+Run focused tests while a change grows. Before submitting it, run the local
+checks once in full:
 
 ```sh
 export LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe
