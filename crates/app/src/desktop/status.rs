@@ -92,13 +92,13 @@ fn word_frame(id: impl Into<SharedString>, open: bool) -> gpui::Stateful<gpui::D
 /// more.
 fn count_text(count: usize, more: bool, color: Rgba) -> AnyElement {
     let t = tokens();
+    // After `ui::text`, which would set the key style's heavier weight; the
+    // status row measures counts at this one.
     ui::text(
-        div()
-            .font_family(t.font.mono.clone())
-            .font_weight(FontWeight::NORMAL)
-            .text_color(color),
+        div().font_family(t.font.mono.clone()).text_color(color),
         &t.text.key,
     )
+    .font_weight(FontWeight::NORMAL)
     .child(ui::count_label(count, more))
     .into_any_element()
 }
