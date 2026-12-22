@@ -2616,6 +2616,12 @@ The workbook's tabs sit under the grid. Row and column paging keep large
 workbooks bounded: when a tab has more rows or columns than one page, the rows
 and columns shown and the arrows to the others sit beside the tabs; labels
 retain canonical A1 coordinates under saved views.
+Reading the newest revision of a workbook you opened before, a tab that fits
+on one page is compared with the newest earlier revision you opened: a mark
+beside each changed cell says in its tip what it said before, a moved row has
+one by its number, another tab found changed has a dot, and **N changed** in
+the bar goes to each changed row in turn. Nothing is marked when you opened no
+earlier revision, it cannot be read, or the tab is larger than one page.
 
 The workbook's conversation with its author sits on the right, as it does
 beside Documents and Responses. Open it, write your message and press Enter.

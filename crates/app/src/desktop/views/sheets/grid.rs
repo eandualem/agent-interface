@@ -166,6 +166,29 @@ pub(super) fn looks(open: &Open) -> Vec<Look> {
         .collect()
 }
 
+/// The bar beside what changed since an earlier revision was opened.
+fn change_mark() -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .absolute()
+        .left(px(t.space.s2))
+        .top(px(t.space.s10))
+        .bottom(px(t.space.s10))
+        .w(px(t.size.change_mark))
+        .rounded(px(t.size.change_mark / 2.0))
+        .bg(c.accent)
+        .opacity(0.6)
+}
+
+/// A tip over a changed cell or row; long values are cut.
+fn change_tip(text: String) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+    move |_, cx| {
+        let text = text.clone();
+        cx.new(|_| ui::Tip::new(text).max_width(tokens().size.sheet_prose_max))
+            .into()
+    }
+}
+
 /// A column's cells at the width `look` gives them: fixed, or a share of
 /// the room left between the least and the most a column of sentences
 /// takes.
@@ -426,6 +449,8 @@ impl Sheets {
             return div();
         };
         let r = &open.grid.rows[row];
+        let changes = self.compared.of(open);
+        let moved = changes.is_some_and(|changes| changes.moved(&r.row_id));
         let selected_row = self
             .selection
             .is_some_and(|selection| selection.bounds().0.contains(&row));
@@ -445,6 +470,8 @@ impl Sheets {
             .child(
                 ui::text(
                     div()
+                        .id(SharedString::from(format!("sheet-row-{row}")))
+                        .relative()
                         .w(px(t.size.sheet_number))
                         .flex_shrink_0()
                         .flex()
@@ -464,6 +491,10 @@ impl Sheets {
                         .items_center()
                         .child(r.index.to_string()),
                 )
+                .when(moved, |el| {
+                    el.child(change_mark())
+                        .tooltip(change_tip("Moved since you read it".into()))
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, event: &MouseDownEvent, window, cx| {
@@ -491,6 +522,14 @@ impl Sheets {
             let number = cell.is_some_and(|c| matches!(c.value, Value::Number(_)));
             let error = cell.is_some_and(|c| matches!(c.value, Value::Error(_)));
             let selected = self.selection.is_some_and(|s| s.contains(row, column));
+            let was = changes.and_then(|changes| changes.was(&r.row_id, &col.column_id));
+            let before = was.map(|was| {
+                if was.is_empty() {
+                    "Empty before".to_owned()
+                } else {
+                    format!("Before: {}", was.chars().take(200).collect::<String>())
+                }
+            });
             let value = if display.is_empty() {
                 div()
             } else if number && !first {
@@ -553,6 +592,9 @@ impl Sheets {
                     .when(selected && !one, |el| el.bg(c.accent_soft))
                     .relative()
                     .child(value)
+                    .when_some(before, |el, before| {
+                        el.child(change_mark()).tooltip(change_tip(before))
+                    })
                     // Drawn over the cell, so the ring moves nothing.
                     .when(selected && one, |el| {
                         el.child(
@@ -639,6 +681,11 @@ impl Sheets {
                 // keeps no stale hover.
                 .hover(move |el| el.bg(ui::wash(on)))
                 .child(tab.name.clone())
+                // Another tab of this revision found changed when it was read.
+                .when(
+                    !on && self.compared.changed(&open.record.revision_id, &id),
+                    |el| el.gap(px(t.space.s6)).child(ui::dot(c.accent)),
+                )
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(open) = &s.open {
                         s.open_record(open.record.clone(), Some(id.clone()), 0, 0, cx);

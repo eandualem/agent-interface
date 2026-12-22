@@ -459,6 +459,7 @@ sheet_column = 64.0         # the narrowest a column of short values gets
 sheet_short = 230.0         # the widest a column of short values gets
 sheet_prose = 138.0         # the narrowest a column of sentences gets before the grid scrolls sideways
 sheet_prose_max = 460.0     # the widest a column of sentences grows
+change_mark = 2.0           # the bar beside what changed since an earlier revision was read
 sheet_range = 38.0          # the pill over a sheet's grid naming the selected range
 decision_heading = 18.0     # the count of decisions waiting, atop the queue
 decision_mark = 20.0        # the asking agent's mark on a decision's card

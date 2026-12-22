@@ -242,6 +242,32 @@ pub(super) fn newest_pill(id: &'static str) -> gpui::Stateful<gpui::Div> {
     .child("Show the newest")
 }
 
+/// How many parts changed since an earlier revision was read, going to the
+/// next of them.
+pub(super) fn changed_pill(id: &'static str, count: usize) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s4))
+            .h(px(t.size.action))
+            .pl(px(t.space.s8))
+            .pr(px(t.space.s10))
+            .rounded(px(t.radius.tab))
+            .bg(c.accent_soft)
+            .text_color(c.accent_text)
+            .cursor_pointer()
+            .debug_selector(move || id.into()),
+        &t.text.status,
+    )
+    .font_weight(t.text.row_selected.weight())
+    .child(ui::icon("chevron-down", t.size.icon - 2.0, c.accent_text))
+    .child(format!("{count} changed"))
+}
+
 /// The version being read, by when it was kept, opening the Versions menu.
 pub(super) fn version_button(id: &'static str, stamp: String) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());

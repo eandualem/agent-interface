@@ -22,6 +22,7 @@ use gpui::{
     Context, Entity, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use std::path::PathBuf;
+mod compare;
 mod controls;
 mod grid;
 mod more;
@@ -164,6 +165,8 @@ pub(super) struct Sheets {
     dragging: bool,
     /// Which copy the "Copied" indicator belongs to, and whether it shows.
     copied: (usize, bool),
+    /// What changed in the tabs read since an earlier revision was opened.
+    compared: compare::Compared,
     /// The open workbook's conversation.
     conversation: Entity<Conversation>,
     /// Each workbook's conversation, by workbook identity, so a thread never
@@ -317,6 +320,7 @@ impl Sheets {
             selection: None,
             dragging: false,
             copied: (0, false),
+            compared: Default::default(),
             conversation,
             conversations: RetainedConversations::new(RETAINED_CONVERSATION_CAP),
             message: None,
@@ -938,6 +942,7 @@ impl Sheets {
                             s.versions = None;
                             s.more = false;
                             s.attach_conversation(window, cx);
+                            s.compare_tab(cx);
                         }
                         Err(e) => {
                             s.error = Some(e.message().into());

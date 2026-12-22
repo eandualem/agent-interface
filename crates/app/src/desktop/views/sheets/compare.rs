@@ -1,0 +1,407 @@
+//! What changed in a tab since the newest earlier revision this person
+//! opened, by the rows' and columns' stable identities.
+//!
+//! Only the newest revision is compared, only a tab read whole on one page,
+//! and only once per revision and tab: the earlier revision is read on a
+//! worker after the grid shows, and a failed or too large read shows no
+//! marks and says nothing.
+
+use super::*;
+use std::collections::{HashMap, HashSet};
+
+/// What changed in a tab between two whole reads of it.
+#[derive(Debug, Default)]
+pub(super) struct Changes {
+    /// Cells whose value differs, by row and column, with what each said
+    /// before (empty when it was blank or its row is new).
+    cells: HashMap<Id, HashMap<Id, String>>,
+    /// Rows that were not there before.
+    added: HashSet<Id>,
+    /// How many rows were there before and are gone.
+    removed: usize,
+    /// Rows in both that changed place among the rows in both.
+    moved: HashSet<Id>,
+}
+
+impl Changes {
+    /// What a changed cell said before.
+    pub(super) fn was(&self, row: &Id, column: &Id) -> Option<&str> {
+        self.cells.get(row)?.get(column).map(String::as_str)
+    }
+
+    pub(super) fn moved(&self, row: &Id) -> bool {
+        self.moved.contains(row)
+    }
+
+    /// Whether anything is shown changed: a removed row, or a new one with
+    /// nothing in it, shows nowhere.
+    fn any(&self) -> bool {
+        !self.cells.is_empty() || !self.moved.is_empty()
+    }
+
+    /// Whether a row has a change to show.
+    fn shows(&self, row: &Id) -> bool {
+        self.cells.contains_key(row) || self.moved.contains(row)
+    }
+
+    /// The rows of `grid` with a change to show, in its order.
+    pub(super) fn rows(&self, grid: &Grid) -> Vec<usize> {
+        (0..grid.rows.len())
+            .filter(|at| self.shows(&grid.rows[*at].row_id))
+            .collect()
+    }
+}
+
+/// Compare two whole reads of a tab, `before` an earlier revision of `now`,
+/// leaving out the `heading` row, which names the columns rather than
+/// being drawn.
+pub(super) fn compare(before: &Grid, now: &Grid, heading: Option<&Id>) -> Changes {
+    let earlier: HashMap<&Id, usize> = before
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(at, row)| (&row.row_id, at))
+        .collect();
+    let present: HashSet<&Id> = now.rows.iter().map(|row| &row.row_id).collect();
+    let mut changes = Changes {
+        removed: before
+            .rows
+            .iter()
+            .filter(|row| !present.contains(&row.row_id))
+            .count(),
+        ..Changes::default()
+    };
+    // The rows in both, in their order now, with their place before.
+    let mut kept = Vec::new();
+    for row in now.rows.iter().filter(|row| Some(&row.row_id) != heading) {
+        match earlier.get(&row.row_id) {
+            Some(at) => kept.push((&row.row_id, *at)),
+            None => {
+                changes.added.insert(row.row_id.clone());
+            }
+        }
+        for column in &now.columns {
+            let said = |grid: &Grid| {
+                grid.cell(&row.row_id, &column.column_id)
+                    .map_or(String::new(), |cell| cell.display.clone())
+            };
+            let (was, is) = (said(before), said(now));
+            if was != is {
+                changes
+                    .cells
+                    .entry(row.row_id.clone())
+                    .or_default()
+                    .insert(column.column_id.clone(), was);
+            }
+        }
+    }
+    // The rows that kept their order are the most of them still in the
+    // order they had; the others moved.
+    let places: Vec<usize> = kept.iter().map(|(_, at)| *at).collect();
+    let stayed = in_order(&places);
+    changes.moved = kept
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !stayed.contains(index))
+        .map(|(_, (id, _))| (*id).clone())
+        .collect();
+    changes
+}
+
+/// The indices of a longest increasing run, not necessarily adjacent, of
+/// `places`.
+fn in_order(places: &[usize]) -> HashSet<usize> {
+    let mut length = vec![1; places.len()];
+    let mut previous = vec![None; places.len()];
+    for i in 0..places.len() {
+        for j in 0..i {
+            if places[j] < places[i] && length[j] + 1 > length[i] {
+                length[i] = length[j] + 1;
+                previous[i] = Some(j);
+            }
+        }
+    }
+    let mut at = (0..places.len()).max_by_key(|i| length[*i]);
+    let mut run = HashSet::new();
+    while let Some(i) = at {
+        run.insert(i);
+        at = previous[i];
+    }
+    run
+}
+
+/// The newest revision before `current` in `revisions` (newest first) that
+/// `seen` says this person opened.
+pub(super) fn earlier<'a>(
+    revisions: impl IntoIterator<Item = &'a Id>,
+    current: &Id,
+    mut seen: impl FnMut(&Id) -> bool,
+) -> Option<&'a Id> {
+    revisions
+        .into_iter()
+        .skip_while(|revision| *revision != current)
+        .skip(1)
+        .find(|revision| seen(revision))
+}
+
+/// What changed in each tab of the revision being read: `None` while the
+/// earlier revision is read, or when there is nothing to compare with.
+#[derive(Default)]
+pub(super) struct Compared {
+    revision: Option<Id>,
+    tabs: HashMap<Id, Option<Changes>>,
+}
+
+impl Compared {
+    /// The changes of the tab shown.
+    pub(super) fn of(&self, open: &Open) -> Option<&Changes> {
+        if self.revision.as_ref() != Some(&open.record.revision_id) {
+            return None;
+        }
+        self.tabs.get(&open.grid.tab_id)?.as_ref()
+    }
+
+    /// Whether `tab` of `revision` is compared and changed.
+    pub(super) fn changed(&self, revision: &Id, tab: &Id) -> bool {
+        self.revision.as_ref() == Some(revision)
+            && self
+                .tabs
+                .get(tab)
+                .is_some_and(|changes| changes.as_ref().is_some_and(Changes::any))
+    }
+
+    /// How many rows changed in the tabs of `open`'s revision compared so far.
+    pub(super) fn count(&self, open: &Open) -> usize {
+        if self.revision.as_ref() != Some(&open.record.revision_id) {
+            return 0;
+        }
+        self.tabs
+            .values()
+            .flatten()
+            .map(|changes| {
+                let mut rows: HashSet<&Id> = changes.cells.keys().collect();
+                rows.extend(&changes.moved);
+                rows.len()
+            })
+            .sum()
+    }
+
+    /// Start comparing `tab` of `revision`, unless it already was.
+    fn begin(&mut self, revision: &Id, tab: &Id) -> bool {
+        if self.revision.as_ref() != Some(revision) {
+            self.revision = Some(revision.clone());
+            self.tabs.clear();
+        }
+        if self.tabs.contains_key(tab) {
+            return false;
+        }
+        self.tabs.insert(tab.clone(), None);
+        true
+    }
+}
+
+impl Sheets {
+    /// Compare the tab shown with the newest earlier revision this person
+    /// opened, once, on a worker; the grid is drawn without waiting.
+    pub(super) fn compare_tab(&mut self, cx: &mut Context<Self>) {
+        let (Some(open), Some(client)) = (&self.open, self.client.clone()) else {
+            return;
+        };
+        // A page of a larger tab cannot say what was removed or moved.
+        if open.record.revision_id != open.record.current_revision_id || !self.whole_tab() {
+            return;
+        }
+        let (revision, tab) = (open.record.revision_id.clone(), open.grid.tab_id.clone());
+        if !self.compared.begin(&revision, &tab) {
+            return;
+        }
+        let origin = super::super::seen::origin_key(self.source.identity());
+        let (sheet, query, now) = (
+            open.record.sheet_id.clone(),
+            open.query.clone(),
+            open.grid.clone(),
+        );
+        let heading = grid::heading(open).map(|at| open.grid.rows[at].row_id.clone());
+        let current = revision.clone();
+        let work = cx.background_executor().spawn(async move {
+            let history = client.history(&sheet, None).ok()?;
+            let before = super::super::seen::lookup(&origin, |seen| {
+                earlier(
+                    history.items.iter().map(|record| &record.revision_id),
+                    &current,
+                    |id| seen.sheet(id, &sheet).0,
+                )
+                .cloned()
+            })?;
+            let grid = client
+                .range(&RangeQuery {
+                    revision_id: before,
+                    ..query
+                })
+                .ok()?;
+            let whole = grid.next_row_offset.is_none() && grid.columns.len() >= grid.total_columns;
+            whole.then(|| compare(&grid, &now, heading.as_ref()))
+        });
+        cx.spawn(async move |this, cx| {
+            let changes = work.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.compared.revision.as_ref() == Some(&revision) {
+                    s.compared.tabs.insert(tab, changes);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Select the next changed row of the tab shown after the selection;
+    /// past its last, open the first other tab that changed, or start again.
+    pub(super) fn next_change(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let rows = self
+            .compared
+            .of(open)
+            .map(|changes| changes.rows(&open.grid))
+            .unwrap_or_default();
+        let after = self.selection.map(|selection| selection.end.0);
+        let next = rows
+            .iter()
+            .copied()
+            .find(|row| after.is_none_or(|after| *row > after));
+        if let Some(row) = next {
+            self.select_row(row, cx);
+            return;
+        }
+        let revision = &open.record.revision_id;
+        let other = open
+            .record
+            .tabs
+            .iter()
+            .find(|tab| {
+                tab.tab_id != open.grid.tab_id && self.compared.changed(revision, &tab.tab_id)
+            })
+            .map(|tab| tab.tab_id.clone());
+        if let Some(tab) = other {
+            let record = open.record.clone();
+            self.open_record(record, Some(tab), 0, 0, cx);
+        } else if let Some(row) = rows.first().copied() {
+            // Past the last, back to the first.
+            self.select_row(row, cx);
+        }
+    }
+
+    fn select_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.select_line(false, row, false, cx);
+        self.rows_scroll.scroll_to_item(row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A tab of two columns, its rows by number with their two values.
+    fn grid(rows: &[(u32, &str, &str)]) -> Grid {
+        let id = |n: u32| format!("{n:032x}");
+        let columns = [id(1000), id(1001)];
+        let mut cells = Vec::new();
+        for (n, a, b) in rows {
+            for (column, value) in [&columns[0], &columns[1]].into_iter().zip([a, b]) {
+                if !value.is_empty() {
+                    cells.push(json!({
+                        "row_id": id(*n),
+                        "column_id": column,
+                        "input": { "kind": "text", "value": value },
+                        "value": { "kind": "text", "value": value },
+                        "display": value,
+                        "number_format": null,
+                    }));
+                }
+            }
+        }
+        serde_json::from_value(json!({
+            "sheet_id": id(1),
+            "revision_id": id(2),
+            "tab_id": id(3),
+            "order": "view",
+            "total_rows": rows.len(),
+            "total_columns": 2,
+            "rows": rows.iter().enumerate()
+                .map(|(at, (n, _, _))| json!({ "row_id": id(*n), "index": at + 1 }))
+                .collect::<Vec<_>>(),
+            "columns": [
+                { "column_id": columns[0], "index": 1 },
+                { "column_id": columns[1], "index": 2 },
+            ],
+            "cells": cells,
+            "next_row_offset": null,
+        }))
+        .unwrap()
+    }
+
+    fn row(n: u32) -> Id {
+        Id::parse(format!("{n:032x}")).unwrap()
+    }
+
+    #[test]
+    fn a_changed_cell_keeps_what_it_said_before() {
+        let before = grid(&[(10, "Ada", "open"), (11, "Bo", "open")]);
+        let now = grid(&[(10, "Ada", "closed"), (11, "Bo", "open")]);
+        let changes = compare(&before, &now, None);
+        let status = &now.columns[1].column_id;
+        assert_eq!(changes.was(&row(10), status), Some("open"));
+        assert_eq!(changes.was(&row(11), status), None);
+        assert_eq!(changes.rows(&now), vec![0]);
+    }
+
+    #[test]
+    fn added_and_removed_rows_are_told_apart_from_moved_ones() {
+        let before = grid(&[(10, "Ada", ""), (11, "Bo", ""), (12, "Cy", "")]);
+        let now = grid(&[(10, "Ada", ""), (12, "Cy", ""), (13, "Di", "new")]);
+        let changes = compare(&before, &now, None);
+        assert_eq!(changes.added, HashSet::from([row(13)]));
+        assert_eq!(changes.removed, 1);
+        assert!(changes.moved.is_empty(), "a removed row moves nothing");
+        // Each value of a new row was empty before.
+        assert_eq!(changes.was(&row(13), &now.columns[0].column_id), Some(""));
+        assert_eq!(changes.rows(&now), vec![2]);
+    }
+
+    #[test]
+    fn only_the_row_that_moved_is_marked() {
+        let before = grid(&[
+            (10, "Ada", ""),
+            (11, "Bo", ""),
+            (12, "Cy", ""),
+            (13, "Di", ""),
+        ]);
+        let now = grid(&[
+            (11, "Bo", ""),
+            (12, "Cy", ""),
+            (13, "Di", ""),
+            (10, "Ada", ""),
+        ]);
+        let changes = compare(&before, &now, None);
+        assert_eq!(changes.moved, HashSet::from([row(10)]));
+        assert!(changes.cells.is_empty() && changes.added.is_empty());
+        assert_eq!(changes.rows(&now), vec![3]);
+    }
+
+    #[test]
+    fn without_an_earlier_revision_opened_there_is_nothing_to_compare() {
+        let [newest, middle, oldest] = [row(3), row(2), row(1)];
+        let history = [newest.clone(), middle.clone(), oldest.clone()];
+        // Only the revision being read was opened.
+        assert_eq!(earlier(&history, &newest, |id| *id == newest), None);
+        // The newest earlier one opened, past one never opened.
+        assert_eq!(
+            earlier(&history, &newest, |id| *id != middle),
+            Some(&oldest)
+        );
+        // A revision missing from the history read compares with nothing.
+        assert_eq!(earlier(&history, &row(9), |_| true), None);
+    }
+}

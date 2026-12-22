@@ -49,6 +49,7 @@ impl Sheets {
             )));
         };
         let latest = open.record.current_revision_id == open.record.revision_id;
+        let changed = self.compared.count(open);
         let revision = open.record.revision_id.to_string();
         let label = format!("rev {}", &revision[..revision.len().min(8)]);
         let shown = super::super::share_menu::Shown::Sheet {
@@ -64,6 +65,16 @@ impl Sheets {
             super::super::reader_bar::controls()
                 .debug_selector(|| "sheet-header-controls".into())
                 .min_w_0()
+                .when(latest && changed > 0, |end| {
+                    end.child(
+                        super::super::reader_bar::changed_pill("sheet-changed", changed).on_click(
+                            cx.listener(|s, _, window, cx| {
+                                window.focus(&s.focus, cx);
+                                s.next_change(cx);
+                            }),
+                        ),
+                    )
+                })
                 .when(!latest, |end| {
                     end.child(
                         super::super::reader_bar::newest_pill("sheet-newest").on_click(
