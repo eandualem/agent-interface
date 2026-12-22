@@ -721,7 +721,14 @@ impl ShareMenu {
             _ => {
                 let (name, shown) = (name.clone(), shown.clone());
                 let id = format!("share-with-{generation}");
+                let sheet = matches!(shown, Shown::Sheet { .. });
                 pill(id, "Share", false)
+                    .when(sheet, |el| {
+                        el.tooltip(|_, cx| {
+                            cx.new(|_| ui::Tip::new("Shares the whole workbook, every tab."))
+                                .into()
+                        })
+                    })
                     .when(busy, |el| el.opacity(0.5).cursor_default())
                     .on_click(cx.listener(move |menu, _, window, cx| {
                         cx.stop_propagation();
