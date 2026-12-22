@@ -371,6 +371,7 @@ impl Browser {
         // A new workspace: at the end of the rail's column, which it moves
         // along; beside the strip's slots, which scroll without it.
         let new = slot("new-workspace-slot".into())
+            .debug_selector(|| "new-workspace".into())
             .hover(|el| el.bg(ui::wash(false)))
             .child(ui::icon("plus", t.size.icon_large, c.muted))
             .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New workspace")).into())

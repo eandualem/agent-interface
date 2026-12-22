@@ -318,6 +318,7 @@ impl Browser {
         let height = window.viewport_size().height - px(t.space.s16);
         let body = body
             .id("popover")
+            .debug_selector(|| "popover".into())
             .max_h(height)
             .overflow_y_scroll()
             .occlude();

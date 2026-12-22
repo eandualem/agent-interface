@@ -628,3 +628,60 @@ fn navigation_panel_collapses_to_its_rail_and_keeps_the_choice(cx: &mut TestAppC
     assert!(!settings::load().sidebar_collapsed);
     close_browser(window, &mut vcx);
 }
+
+/// New workspace from the switcher strip opens its picker upward, just above
+/// the strip; by command it opens at the window's top left, not where another
+/// menu last opened.
+#[gpui::test]
+fn new_workspace_opens_above_the_strip_or_at_the_top_left(cx: &mut TestAppContext) {
+    let library_dir = tempfile::tempdir().expect("library tempdir");
+    seed_library(library_dir.path(), &[("Workspace", None, true)]);
+    // A client whose profiles never answer: the picker shows all the same.
+    let client = crate::profiles::Client::for_test(
+        "/usr/bin/false".into(),
+        library_dir.path().to_owned(),
+        Vec::new(),
+    );
+    let (window, mut vcx) = open_browser(
+        Some(library_dir.path().to_path_buf()),
+        Err("no external source".into()),
+        Some(client),
+        cx,
+    );
+    wait_for_browser_loaded(window, &mut vcx);
+    let t = crate::desktop::design::tokens();
+    let picker = |vcx: &mut VisualTestContext| {
+        wait_until(vcx, window, |browser, _| browser.profile_picker.is_some());
+        vcx.refresh().expect("draw the picker");
+        let upward = window
+            .update(vcx, |browser, _, _| browser.menu_upward)
+            .expect("read browser");
+        (vcx.debug_bounds("popover").expect("the picker"), upward)
+    };
+
+    let new = vcx.debug_bounds("new-workspace").expect("New workspace");
+    vcx.simulate_click(new.center(), gpui::Modifiers::none());
+    let (above, upward) = picker(&mut vcx);
+    let strip = vcx.debug_bounds("workspace-switcher").expect("the strip");
+    assert!(upward, "from the strip the picker opens downward");
+    assert!(above.bottom() <= strip.top(), "it covers the strip");
+    assert!(above.top() >= px(0.0), "the picker runs past the top");
+
+    // A menu opened elsewhere leaves the point it opened at.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.close_menus();
+            let at = gpui::point(px(600.0), px(400.0));
+            browser.open_workspace_menu(at, window, cx);
+            browser.begin_workspace(window, cx);
+        })
+        .expect("open a menu, then New workspace");
+    let (placed, upward) = picker(&mut vcx);
+    assert!(!upward, "by command the picker opens upward");
+    assert_eq!(
+        placed.origin,
+        gpui::point(px(t.space.s8), px(t.size.titlebar)),
+        "by command the picker opens where the last menu did"
+    );
+    close_browser(window, &mut vcx);
+}
