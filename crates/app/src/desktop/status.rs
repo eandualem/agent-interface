@@ -44,12 +44,9 @@ const GRIP_DRAG: f32 = 6.0;
 /// A presence's name, and what it tells Agent Interface Core, as the picker says it.
 fn presence_words(state: PresenceState) -> (&'static str, &'static str) {
     match state {
-        PresenceState::Active => ("Active", "At the desk, in Agent Interface"),
-        PresenceState::Reachable => (
-            "Reachable",
-            "Supervisors can contact you through configured channels when a decision needs your attention",
-        ),
-        PresenceState::Dnd => ("Quiet", "Unavailable: hold alerts and messages"),
+        PresenceState::Active => ("Active", "answer me now"),
+        PresenceState::Reachable => ("Reachable", "only what can\u{2019}t wait"),
+        PresenceState::Dnd => ("Quiet", "hold everything"),
     }
 }
 
@@ -1192,11 +1189,17 @@ impl Browser {
         self.close_menus();
         // Choosing again says anew whether it worked.
         self.presence_notice = None;
-        // Opened upward, a little above the status row.
+        // Opened upward, a little above the status row, at its left: its
+        // right is `window_inset` from the window's.
         let t = tokens();
+        let viewport = window.viewport_size();
         let above = t.size.window_inset + t.size.status_row + t.space.s10;
-        let top = window.viewport_size().height - px(above);
-        self.menu_at = Some(gpui::point(at.x, top));
+        let top = viewport.height - px(above);
+        let left = match self.row_width.get() {
+            Some(width) => viewport.width - px(t.size.window_inset) - width,
+            None => at.x,
+        };
+        self.menu_at = Some(gpui::point(left, top));
         self.presence_menu = Some((workspace, connection));
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
@@ -1204,43 +1207,53 @@ impl Browser {
         cx.notify();
     }
 
-    /// The presence picker: the three states, each with what it means, the
-    /// current one checked.
+    /// The presence picker: the three states, each with what it means after
+    /// it, the current one checked.
     pub(super) fn presence_options(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let current = self
             .active_agents()
             .and_then(|agents| agents.presence())
             .map(|presence| presence.state);
-        let mut menu = ui::menu().child(ui::menu_heading("PRESENCE"));
+        let width = px(t.size.presence_menu);
+        let mut menu = ui::menu().min_w(width).w(width);
         for state in PresenceState::ALL {
             let (label, meaning) = presence_words(state);
+            let check = ui::icon("check", t.size.menu_icon, c.accent);
             menu = menu.child(
                 div()
                     .id(SharedString::from(format!("presence-{label}")))
                     .flex()
                     .items_center()
                     .gap(px(t.space.s10))
-                    .px(px(t.space.s10))
-                    .py(px(t.space.s6))
+                    .h(px(t.size.menu_row))
+                    .px(px(t.space.s8))
                     .rounded(px(t.radius.menu_item))
+                    .whitespace_nowrap()
                     .cursor_pointer()
-                    .hover(|el| el.bg(colors().selected))
-                    .child(presence_mark(state))
+                    .hover(|el| el.bg(ui::wash(true)))
                     .child(
                         div()
+                            .w(px(t.size.icon_large))
                             .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_color(c.text).child(label))
-                            .child(
-                                ui::text(div().text_color(c.muted), &t.text.meta).child(meaning),
-                            ),
+                            .flex_shrink_0()
+                            .justify_center()
+                            .child(presence_mark(state)),
                     )
-                    .children(
-                        (current == Some(state)).then(|| ui::icon("check", t.size.icon, c.accent)),
+                    .child(div().flex_shrink_0().text_color(c.text).child(label))
+                    .child(
+                        ui::text(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_color(c.muted),
+                            &t.text.status,
+                        )
+                        .child(meaning),
                     )
+                    .when(current == Some(state), |el| el.child(check))
                     .on_click(cx.listener(move |browser, _, _, cx| {
                         browser.choose_presence(state, cx);
                     })),

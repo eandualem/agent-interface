@@ -272,6 +272,9 @@ impl Browser {
         let t = tokens();
         let mut anchor = gpui::Anchor::TopLeft;
         let body = if let Some((picker, _)) = &self.profile_picker {
+            if self.menu_upward {
+                anchor = gpui::Anchor::BottomLeft;
+            }
             div().child(picker.clone())
         } else if let Some(jump) = self.jump_popover(cx) {
             jump

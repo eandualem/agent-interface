@@ -433,25 +433,28 @@ pub fn menu_subject(name: impl Into<SharedString>, detail: impl IntoElement) -> 
         .child(text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(detail))
 }
 
-/// A section heading inside a menu.
+/// A section heading inside a menu, its words at the foot, over what it
+/// heads.
 pub fn menu_heading(label: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
             .h(px(t.size.menu_heading))
             .px(px(t.space.s8))
+            .pb(px(t.size.menu_heading_foot))
             .flex()
-            .items_center()
+            .items_end()
             .text_color(c.muted),
         &t.text.label,
     )
     .child(label.into())
 }
 
-/// A rule between menu groups.
+/// A rule between menu groups, in the colour of the menu's edge.
 pub fn menu_rule() -> Div {
-    let (t, c) = (tokens(), colors());
-    div().my(px(t.space.s4)).h(px(t.size.hairline)).bg(c.line)
+    let t = tokens();
+    let line = super::design::with_lifted(colors).menu_line;
+    div().my(px(t.space.s4)).h(px(t.size.hairline)).bg(line)
 }
 
 pub use super::agent_status::AgentState;

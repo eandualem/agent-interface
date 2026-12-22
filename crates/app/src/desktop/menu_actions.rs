@@ -386,6 +386,7 @@ impl Browser {
         self.presence_menu = None;
         self.workspace_menu = false;
         self.icon_picker = false;
+        self.menu_upward = false;
     }
 
     pub(super) fn web_content_occluded(&self) -> bool {

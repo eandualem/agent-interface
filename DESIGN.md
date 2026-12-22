@@ -213,8 +213,8 @@ extending an existing component to drawing a similar one in a view.
   `text_2`, are `status_item` high, `status_item_inset` inside their ends, and
   touch; a count is in the mono font, Decisions' in `attention_text`, the
   others `muted`. On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
-  `muted` moon for Quiet) that opens a picker of the three with a line on
-  each, then the For you group (Decisions, Responses, Notes). On the right
+  `muted` moon for Quiet) that opens a picker of the three, `presence_menu`
+  wide and `s10` above the row at its left, each with what it means after it, then the For you group (Decisions, Responses, Notes). On the right
   are Fleet (Plans, Activity, Interactions, Reviews, Usage, Team), Setup
   (Access, Skills, Policies) and the edit control (a `muted` sliders icon,
   `status_edit` wide).
@@ -287,7 +287,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `dot` | Small filled mark: needs you on tabs and slots, and the status row's presence dot |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
-| `menu`, `menu_item`, `menu_subject`, `menu_heading`, `menu_rule` | Menus and tooltips sit on `menu` with a `menu_line` edge and the popover shadow, inset `menu_padding`. Items are `menu_row` tall, with a `menu_icon` icon centred in an `icon_large` slot and the `wash_strong` wash on hover. A subject header pairs the name with its state or ID. Only section labels use uppercase. Items align the mark, label and key. |
+| `menu`, `menu_item`, `menu_subject`, `menu_heading`, `menu_rule` | Menus and tooltips sit on `menu` with a `menu_line` edge and the popover shadow, inset `menu_padding`. Items are `menu_row` tall, with a `menu_icon` icon centred in an `icon_large` slot and the `wash_strong` wash on hover. A subject header pairs the name with its state or ID. A section heading sits at its foot, `menu_heading_foot` over what it heads; a rule is in `menu_line`. Only section labels use uppercase. Items align the mark, label and key; a check goes before the key. The presence picker, workspace menu, a tab's and an agent's menu are `presence_menu`, `workspace_menu`, `tab_menu` and `agent_menu` wide, the New workspace popover `profile_popover`, opening upward from the switcher strip's New workspace button. |
 | `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: a softened `accent` ring with `accent` pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Offline: `faint` horizontal dash. Unknown or stale: dashed `muted` ring with "?" |
 | `script_symbol`, `review_symbol` | Under an agent: a running script's prompt (`run_mark`) with a blinking cursor; a running review's pulsing dot, a queued one's still `faint` ring and dot |
 | `empty_tile`, `empty_state` | Icon tile, title, explanation and actions, centred |

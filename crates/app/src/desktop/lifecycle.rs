@@ -703,6 +703,8 @@ impl Browser {
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
             self.apply(update);
         }
+        // Where a menu opened last is not where this opens.
+        self.menu_at = None;
         // Without Agent Interface Core the name is typed in place, as it always was.
         if matches!(self.profile_client, Some(Err(_))) {
             self.edit_name(None, false, window, cx);

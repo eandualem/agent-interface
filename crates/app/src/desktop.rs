@@ -488,6 +488,8 @@ struct Browser {
     icon_picker: bool,
     icon_ticket: Rc<()>,
     menu_at: Option<gpui::Point<gpui::Pixels>>,
+    /// The New workspace popover's foot, not its head, is at `menu_at`.
+    menu_upward: bool,
     workspace_profiles: workspace_profiles::Registry,
     workspace_rosters: HashMap<
         String,
