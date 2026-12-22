@@ -291,9 +291,7 @@ fn a_changed_draft_asks_before_a_row_audience_or_pill_replaces_it(cx: &mut gpui:
 }
 
 #[gpui::test]
-fn restoring_an_earlier_version_saves_its_text_over_the_current_one(
-    cx: &mut gpui::TestAppContext,
-) {
+fn restoring_an_earlier_version_saves_its_text_over_the_current_one(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
     edit(&mut h);
     let policy = revision(&h.core, "5", DRAFT);

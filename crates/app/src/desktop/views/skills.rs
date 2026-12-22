@@ -185,7 +185,11 @@ fn sections<'a>(pane: &ViewPane, library: &'a SkillLibrary) -> Vec<Section<'a>> 
     let mut sections = vec![
         Section {
             title: "Shared skills",
-            kept: library.store.store.as_deref().map(|store| home(store).into()),
+            kept: library
+                .store
+                .store
+                .as_deref()
+                .map(|store| home(store).into()),
             groups: shared,
         },
         Section {
@@ -508,7 +512,11 @@ fn side(
                         ui::reach_pill(said(tag), Some(count.to_string()))
                     }
                 }))
-                .children(scoped.into_iter().map(|tag| ui::reach_pill(said(tag), None)))
+                .children(
+                    scoped
+                        .into_iter()
+                        .map(|tag| ui::reach_pill(said(tag), None)),
+                )
                 .when(direct > 0, |el| {
                     el.child(ui::reach_pill(said("by name"), Some(direct.to_string())))
                 })
@@ -563,7 +571,11 @@ fn runtime_split(
                 .iter()
                 .filter(move |(name, description)| group || matches(query, name, description))
                 .map(move |(name, description)| {
-                    (at, (*origin, cli.clone(), name.clone()), description.as_str())
+                    (
+                        at,
+                        (*origin, cli.clone(), name.clone()),
+                        description.as_str(),
+                    )
                 })
         })
         .collect();
@@ -775,7 +787,9 @@ fn runtime_column(
     let query = pane.query.trim().to_lowercase();
     let mut column = div()
         .child(ui::group_title("Runtime skills", ""))
-        .children(runtime_notices(library, runtime, &|note| ui::group_note(note.to_owned())));
+        .children(runtime_notices(library, runtime, &|note| {
+            ui::group_note(note.to_owned())
+        }));
     let mut shown = 0;
     for ((origin, cli), skills) in &runtime.groups {
         let source = runtime_source(*origin);
@@ -836,8 +850,10 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
     let mut shown = 0;
     for section in sections(pane, library) {
         // Where the section's skills are kept is under the pointer.
-        let title = ui::group_title(section.title, "")
-            .id(SharedString::from(format!("skills-section-{}", section.title)));
+        let title = ui::group_title(section.title, "").id(SharedString::from(format!(
+            "skills-section-{}",
+            section.title
+        )));
         column = column.child(match section.kept {
             Some(kept) => title
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(kept.clone())).into())
@@ -856,10 +872,7 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
             };
             let label = match group.tone {
                 Some(tone) => ui::tag(name, tone).into_any_element(),
-                None => div()
-                    .text_color(c.text_2)
-                    .child(name)
-                    .into_any_element(),
+                None => div().text_color(c.text_2).child(name).into_any_element(),
             };
             column = column.child(ui::group_label(label, group.note));
             let mut card = ui::group_card();

@@ -686,9 +686,8 @@ fn index(
     // Titles and notes can be selected; a row is a button, so its words
     // cannot be yet.
     let said = |words: &str, cx: &mut Context<ViewPane>| selection::text(pane, words, cx);
-    let title = |title: &str, cx: &mut Context<ViewPane>| {
-        ui::group_heading(said(title, cx), None::<Div>)
-    };
+    let title =
+        |title: &str, cx: &mut Context<ViewPane>| ui::group_heading(said(title, cx), None::<Div>);
     // The policies lead; the base brief they are placed in comes last.
     let mut column = div();
     for category in &library.categories {
@@ -735,9 +734,7 @@ fn index(
                 cx,
             )));
     } else if !base.is_empty() {
-        column = column
-            .child(title("Base brief", cx))
-            .child(card(&base, cx));
+        column = column.child(title("Base brief", cx)).child(card(&base, cx));
     }
     div()
         .size_full()

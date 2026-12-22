@@ -285,7 +285,9 @@ fn predecessors(
         if crew
             || asked.contains(&member.name)
             || (own.is_empty() && !active)
-            || own.iter().any(|change| change.at.is_some_and(|at| at < span))
+            || own
+                .iter()
+                .any(|change| change.at.is_some_and(|at| at < span))
         {
             continue;
         }
@@ -828,9 +830,7 @@ mod tests {
     /// The agent name and time of each observation of a complete history.
     fn observed(activity: &Activity) -> Vec<(String, Option<f64>)> {
         let History::Observed {
-            changes,
-            complete,
-            ..
+            changes, complete, ..
         } = &activity.history
         else {
             panic!("the history was read");
@@ -971,7 +971,7 @@ mod tests {
         let first = read(&api, Span::Hour, None).unwrap();
         server.join().unwrap();
         let seen = ("seen".to_owned(), Some((now - 100) as f64));
-        assert_eq!(observed(&first), [seen.clone()]);
+        assert_eq!(observed(&first), std::slice::from_ref(&seen));
 
         // The next read follows on from the history, so it brings `late`'s
         // observation, and asks for the one before it.
@@ -991,7 +991,10 @@ mod tests {
         let requests = server.join().unwrap();
         assert_eq!(
             requests[0].0,
-            format!("GET /api/agents/states?since={}&limit=500 HTTP/1.1", ago(100))
+            format!(
+                "GET /api/agents/states?since={}&limit=500 HTTP/1.1",
+                ago(100)
+            )
         );
         assert_eq!(
             requests[6].0,
@@ -1190,9 +1193,7 @@ mod tests {
         assert_eq!(first.members[0].role.as_deref(), Some("main"));
         let ids = |activity: &Activity| match &activity.history {
             History::Observed {
-                changes,
-                complete,
-                ..
+                changes, complete, ..
             } => (
                 changes.iter().map(|change| change.id).collect::<Vec<_>>(),
                 *complete,

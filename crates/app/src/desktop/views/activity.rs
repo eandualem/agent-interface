@@ -983,11 +983,11 @@ fn foot(pane: &ViewPane, activity: &Activity, cx: &mut Context<ViewPane>) -> Opt
                 .text_color(c.attention_text),
             &t.text.status,
         )
-        .children(unread.into_iter().map(|words| {
-            div()
-                .min_w_0()
-                .child(selection::text(pane, &words, cx))
-        }))
+        .children(
+            unread
+                .into_iter()
+                .map(|words| div().min_w_0().child(selection::text(pane, &words, cx))),
+        )
     })
 }
 
@@ -1162,9 +1162,7 @@ mod tests {
         let tenth = |at: f32| (at * 10.0).round() / 10.0;
         let placed = |marks: &[Mark]| -> Vec<(f32, f32)> {
             let placed = frame.placed(marks, 8.0);
-            let placed = placed
-                .iter()
-                .map(|bar| (tenth(bar.left), tenth(bar.width)));
+            let placed = placed.iter().map(|bar| (tenth(bar.left), tenth(bar.width)));
             placed.collect()
         };
         let marks = [
@@ -1261,7 +1259,10 @@ mod tests {
         ];
         assert_eq!(
             names(&runs),
-            [Some("gh · failed".to_owned()), Some("gh · passed".to_owned())]
+            [
+                Some("gh · failed".to_owned()),
+                Some("gh · passed".to_owned())
+            ]
         );
         // A bar of one mark leaves what it was to its row.
         assert_eq!(names(&marks[..1]), [None]);

@@ -463,9 +463,8 @@ pub(super) fn controls(pane: &ViewPane, mode: &Mode, cx: &mut Context<ViewPane>)
         Mode::Edit(editor) if editor.discard => bar
             .child("Discard your changes?")
             .child(
-                quiet("policy-keep", "Keep editing").on_click(
-                    cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx)),
-                ),
+                quiet("policy-keep", "Keep editing")
+                    .on_click(cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx))),
             )
             .child(
                 ui::button("policy-discard", "Discard", ui::Button::Danger)
@@ -483,15 +482,20 @@ pub(super) fn controls(pane: &ViewPane, mode: &Mode, cx: &mut Context<ViewPane>)
                 quiet("policy-cancel", "Cancel")
                     .on_click(cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx))),
             )
-            .when(!matches!(editor.state, Save::Check { shown: false, .. }), |bar| {
-                bar.child(
-                    ui::button("policy-save", "Save", ui::Button::Primary)
-                        .h(px(t.size.button - t.space.s4))
-                        .px(px(t.space.s10))
-                        .debug_selector(|| "policy-save".into())
-                        .on_click(cx.listener(|pane, _, window, cx| pane.save_policy(window, cx))),
-                )
-            }),
+            .when(
+                !matches!(editor.state, Save::Check { shown: false, .. }),
+                |bar| {
+                    bar.child(
+                        ui::button("policy-save", "Save", ui::Button::Primary)
+                            .h(px(t.size.button - t.space.s4))
+                            .px(px(t.space.s10))
+                            .debug_selector(|| "policy-save".into())
+                            .on_click(
+                                cx.listener(|pane, _, window, cx| pane.save_policy(window, cx)),
+                            ),
+                    )
+                },
+            ),
         Mode::History(history) => bar
             .when_some(
                 history
@@ -593,28 +597,28 @@ pub(super) fn content(pane: &ViewPane, mode: &Mode, cx: &mut Context<ViewPane>) 
                                 )
                                 .child("Your draft");
                         } else {
-                            body = body.child(
-                                div().flex().child(
-                                    quiet("policy-compare", "Compare current text").on_click(
-                                        cx.listener(|pane, _, _, cx| pane.compare_policy(cx)),
-                                    ),
+                            body = body.child(div().flex().child(
+                                quiet("policy-compare", "Compare current text").on_click(
+                                    cx.listener(|pane, _, _, cx| pane.compare_policy(cx)),
                                 ),
-                            );
+                            ));
                         }
                     } else {
                         let message = message.clone();
                         let unconfirmed = unconfirmed.clone();
                         body = body.child("Could not read the current policy.").child(
-                            div().flex().child(quiet("policy-recheck", "Check again").on_click(
-                                cx.listener(move |pane, _, window, cx| {
-                                    pane.check_policy(
-                                        message.clone(),
-                                        unconfirmed.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                }),
-                            )),
+                            div()
+                                .flex()
+                                .child(quiet("policy-recheck", "Check again").on_click(
+                                    cx.listener(move |pane, _, window, cx| {
+                                        pane.check_policy(
+                                            message.clone(),
+                                            unconfirmed.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    }),
+                                )),
                         );
                     }
                 }
@@ -659,19 +663,14 @@ fn versions(pane: &ViewPane, history: &History, cx: &mut Context<ViewPane>) -> D
         .gap(px(t.space.s12))
         .max_w(px(t.size.reader_width));
     if let Some(snapshot) = &history.selected {
-        return body
-            .child(match &snapshot.content {
-                Some(text) => {
-                    markdown::render(&markdown::document(text), pane, cx).into_any_element()
-                }
-                None => ui::text(div().text_color(c.muted), &t.text.body)
-                    .child("No text was recorded for this version.")
-                    .into_any_element(),
-            });
+        return body.child(match &snapshot.content {
+            Some(text) => markdown::render(&markdown::document(text), pane, cx).into_any_element(),
+            None => ui::text(div().text_color(c.muted), &t.text.body)
+                .child("No text was recorded for this version.")
+                .into_any_element(),
+        });
     }
-    let said = |words: &'static str| {
-        ui::text(div().text_color(c.muted), &t.text.body).child(words)
-    };
+    let said = |words: &'static str| ui::text(div().text_color(c.muted), &t.text.body).child(words);
     if history.reading.is_some() {
         body = body.child(said("Reading…"));
     }
@@ -746,17 +745,20 @@ fn versions(pane: &ViewPane, history: &History, cx: &mut Context<ViewPane>) -> D
             card = card.map(|card| card.child(row));
         }
         body = body.children(card).children(page.before.map(|before| {
-            div().flex().child(quiet("policy-older", "Older versions").on_click(
-                cx.listener(move |pane, _, _, cx| {
-                    pane.policy_versions(Some(before), None, cx)
-                }),
-            ))
+            div()
+                .flex()
+                .child(quiet("policy-older", "Older versions").on_click(
+                    cx.listener(move |pane, _, _, cx| pane.policy_versions(Some(before), None, cx)),
+                ))
         }));
     }
     if history.error.is_some() || history.page.is_some() {
-        body = body.child(div().flex().child(quiet("policy-newest", "Read newest").on_click(
-            cx.listener(|pane, _, _, cx| pane.policy_versions(None, None, cx)),
-        )));
+        body = body.child(
+            div().flex().child(
+                quiet("policy-newest", "Read newest")
+                    .on_click(cx.listener(|pane, _, _, cx| pane.policy_versions(None, None, cx))),
+            ),
+        );
     }
     body
 }
