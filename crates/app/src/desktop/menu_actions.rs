@@ -5,9 +5,25 @@ use std::rc::Rc;
 use gpui::{Context, Window};
 
 use super::{
-    AgentAction, AgentMenu, Browser, TabAction, TabMenu, navigation_origin, workspace_profiles,
+    AgentAction, AgentMenu, Browser, TabAction, TabMenu,
+    agent_status::{AgentState, LiveAgents},
+    navigation_origin, workspace_profiles,
 };
 use crate::library::Library;
+
+/// Whether a question to stop `name` still stands: not once the roster shows
+/// the agent offline, gone, or replaced under its name.
+pub(super) fn stop_stands(agents: &LiveAgents, name: &str, registration: Option<&str>) -> bool {
+    match agents.registered(name) {
+        // An unread roster says nothing about the agent.
+        None => true,
+        Some(registered) => {
+            registered
+                && agents.get(name).state != AgentState::Offline
+                && agents.registration_id(name).as_deref() == registration
+        }
+    }
+}
 
 impl Browser {
     pub(super) fn open_tab_menu(
@@ -112,11 +128,38 @@ impl Browser {
             stale_reason: status.stale_reason.clone(),
             machine,
             in_flight,
+            confirming_stop: false,
         });
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
         cx.notify();
+    }
+
+    /// Ask in the open agent menu whether to stop its agent, or take the
+    /// question back.
+    pub(super) fn ask_agent_stop(&mut self, ticket: &Rc<()>, ask: bool, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.agent_menu
+            && Rc::ptr_eq(&menu.ticket, ticket)
+        {
+            menu.confirming_stop = ask;
+            cx.notify();
+        }
+    }
+
+    /// After a roster update, end a question whose agent is no longer running.
+    pub(super) fn follow_agent_stop(&mut self) {
+        let Some(menu) = &mut self.agent_menu else {
+            return;
+        };
+        let key = menu.connection.connection_key();
+        menu.confirming_stop &= self
+            .workspace_rosters
+            .values()
+            .find(|(connection, _)| *connection == key)
+            .is_some_and(|(_, agents)| {
+                stop_stands(agents, &menu.name, menu.registration_id.as_deref())
+            });
     }
 
     pub(super) fn take_agent_menu(&mut self, ticket: &Rc<()>) -> Option<AgentMenu> {

@@ -42,7 +42,10 @@ enum Work {
         reply: mpsc::Sender<io::Result<bool>>,
     },
     Rows(Range<usize>, mpsc::Sender<io::Result<Screen>>),
-    Paused(bool),
+    /// Sent as the view is shown or hidden, to a grid that may wait without a
+    /// limit: the state says which. A full queue needs none, as the grid looks
+    /// with each piece of work it takes.
+    Wake,
     WriteFailed(io::Error),
 }
 
@@ -57,6 +60,8 @@ struct State {
     spare: Option<Screen>,
     ended: Option<String>,
     paused: bool,
+    /// When a hidden view was last shown.
+    shown: Option<Instant>,
     size: Option<(u16, u16)>,
 }
 
@@ -158,17 +163,25 @@ impl Remote {
     }
 
     fn viewport(&self, paused: Option<bool>, size: Option<(u16, u16)>) -> io::Result<()> {
-        {
+        let turned = {
             let mut state = self.state.lock().unwrap();
             if state.ended.is_some() {
                 return Err(io::Error::other("Remote terminal closed"));
             }
-            if let Some(paused) = paused {
-                state.paused = paused;
+            let turned = paused.is_some_and(|paused| paused != state.paused);
+            if turned {
+                state.paused = !state.paused;
+                if !state.paused {
+                    state.shown = Some(Instant::now());
+                }
             }
             if size.is_some() {
                 state.size = size;
             }
+            turned
+        };
+        if turned {
+            let _ = self.work.try_send(Work::Wake);
         }
         // If full, the queued op will flush the latest viewport state before
         // and after running.
@@ -299,7 +312,6 @@ fn run_writer(
             if need_pause {
                 writer.pause(hide)?;
                 sent_paused = hide;
-                let _ = work.send(Work::Paused(hide));
             }
             if !sent_paused
                 && let Some(wanted) = requested
@@ -341,6 +353,26 @@ fn run_writer(
     }
 }
 
+/// Whether the view is hidden. Shown since `counted`, it gets the repaint's
+/// whole limit from then, unless input waits for the repaint: that must not
+/// arrive long after it was typed.
+fn hidden(
+    state: &Mutex<State>,
+    input_waits: bool,
+    counted: &mut Option<Instant>,
+    repaint_deadline: &mut Instant,
+) -> bool {
+    let state = state.lock().unwrap();
+    if let Some(shown) = state.shown
+        && *counted != Some(shown)
+        && !input_waits
+    {
+        *counted = Some(shown);
+        *repaint_deadline = shown + REPAINT_TIMEOUT;
+    }
+    state.paused
+}
+
 fn run(
     pending: Receiver<Work>,
     mut size: (u16, u16),
@@ -350,10 +382,11 @@ fn run(
 ) -> io::Result<String> {
     let mut terminal = Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
     let mut repaint = true;
-    // Set when a repaint starts, and again when its hidden view is shown,
-    // unless input is held: that must not arrive long after it was typed. A
-    // healthy live or paused view may be silent indefinitely.
+    // Set when a repaint starts, and by [`hidden`] once its view is shown
+    // again. A healthy live or paused view may be silent indefinitely.
     let mut repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
+    // The show the limit was last set from.
+    let mut counted = None;
     // The key or paste that waits for the repaint to end, as the repainted
     // modes decide its bytes. The view sends the next one only once this one is
     // answered. Dropped unanswered, it was not sent.
@@ -375,11 +408,17 @@ fn run(
             return Err(write_failure.take().unwrap().1);
         }
         if repaint && now >= repaint_deadline {
-            if !paused {
-                return Err(io::ErrorKind::TimedOut.into());
+            paused = hidden(state, held.is_some(), &mut counted, &mut repaint_deadline);
+            // Unless a show has just renewed it.
+            if now >= repaint_deadline {
+                // It ends even if shown again while input waited: what was
+                // typed behind that must not go out without it.
+                if !paused {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                // A hidden view may wait for long, but its input does not.
+                refusing |= held.take().is_some();
             }
-            // A hidden view may wait for long, but its input does not.
-            refusing |= held.take().is_some();
         }
         if dirty && !repaint && now >= last + interval {
             publish(&mut terminal, size, access, state, wake)?;
@@ -407,6 +446,7 @@ fn run(
             let Ok(work) = pending.recv() else { break };
             work
         };
+        paused = hidden(state, held.is_some(), &mut counted, &mut repaint_deadline);
         match work {
             Work::Wire(Ok(Event::Output(bytes))) => {
                 terminal.write_stream(&bytes);
@@ -524,14 +564,7 @@ fn run(
                 };
                 let _ = reply.send(result);
             }
-            Work::Paused(hide) => {
-                if hide != paused {
-                    paused = hide;
-                    if !paused && held.is_none() {
-                        repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
-                    }
-                }
-            }
+            Work::Wake => {}
             Work::WriteFailed(error) => {
                 write_failure.get_or_insert_with(|| (Instant::now() + CLOSE_GRACE, error));
             }
