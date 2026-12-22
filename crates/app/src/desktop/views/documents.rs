@@ -2,6 +2,7 @@
 
 mod media;
 mod more;
+mod outline;
 mod versions;
 
 use std::{
@@ -94,6 +95,13 @@ pub(super) struct State {
     /// When a press outside closed the More menu, so that press does not
     /// open it again on its button.
     more_dismissed: Option<((), Instant)>,
+    /// The headings of the page served, read as it was made.
+    headings: Vec<outline::Heading>,
+    /// Whether the Headings menu is open.
+    outline: bool,
+    /// When a press outside closed the Headings menu, so that press does not
+    /// open it again on its button.
+    outline_dismissed: Option<((), Instant)>,
     /// The document whose history could not be read on this visit, by ID:
     /// its bar keeps the older and newer arrows until it is opened again or
     /// read again.
@@ -374,7 +382,7 @@ impl Drop for Figures {
 impl State {
     /// Whether a menu of the reader's bar is open over its page.
     pub fn menu_open(&self) -> bool {
-        self.versions.is_some() || self.more
+        self.versions.is_some() || self.more || self.outline
     }
 
     pub fn clear(&mut self) {
@@ -394,6 +402,7 @@ impl State {
         // The page under it is shown again as the reader next draws.
         self.versions = None;
         self.more = false;
+        self.outline = false;
     }
 
     /// Clear a prior render error and drop any consumed served page so the
@@ -450,7 +459,13 @@ impl State {
     }
 
     /// Serve `page` for `key`, if that revision is still the one loaded.
-    fn finish(&mut self, key: Revision, page: Page, figures: Option<Figures>) -> bool {
+    fn finish(
+        &mut self,
+        key: Revision,
+        page: Page,
+        figures: Option<Figures>,
+        headings: Vec<outline::Heading>,
+    ) -> bool {
         if self.loaded.as_ref().map(revision) != Some(key.clone()) {
             return false;
         }
@@ -459,7 +474,17 @@ impl State {
         self.surface.borrow_mut().clear();
         self.served = Some((key, page));
         self.figures = figures;
+        self.headings = headings;
         true
+    }
+
+    /// The headings of the page shown.
+    fn headings(&self) -> &[outline::Heading] {
+        if self.page().is_some() {
+            &self.headings
+        } else {
+            &[]
+        }
     }
 
     /// The page to show: the one served for the revision loaded.
@@ -1231,6 +1256,13 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     arm_figures(pane, cx);
 }
 
+/// A page made, with its figures and its headings.
+type Built = (
+    Page,
+    Option<crate::code_figures::Prepared>,
+    Vec<outline::Heading>,
+);
+
 /// Off-thread page builder:
 /// 1. Figure scan bounded by `figure_until` (`SCAN_WAIT`, or cancel).
 /// 2. Media-reference tokenization bounded by a fresh `SCAN_WAIT` sharing the
@@ -1239,11 +1271,12 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
 /// 3. Page assembly applying every validated staged asset replacement plus any
 ///    figure markers and media patches, bounded only by `figure_until.is_cancelled()`
 ///    (never by either scan deadline).
+/// 4. The page's headings, read from what it shows, bounded as assembly is.
 fn build_page(
     body: DocumentBody,
     allow_git: bool,
     figure_until: &crate::code_figures::Until,
-) -> Option<Result<(Page, Option<crate::code_figures::Prepared>), String>> {
+) -> Option<Result<Built, String>> {
     let mut prepared = crate::code_figures::prepare_body(&body, allow_git, figure_until);
     if figure_until.is_cancelled() {
         return None;
@@ -1285,7 +1318,10 @@ fn build_page(
             String::from_utf8(caption.ok()??).ok()
         });
     }
-    Some(Ok((Page::new(source, bytes), prepared)))
+    let headings = outline::headings(&String::from_utf8_lossy(&bytes), &|| {
+        !figure_until.is_cancelled()
+    })?;
+    Some(Ok((Page::new(source, bytes), prepared, headings)))
 }
 
 /// Load `document` and, when it is a revision not yet served, scan its HTML
@@ -1335,10 +1371,10 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
             Err(_) => Err(agent_interface_roster::views::DOCUMENT_TEMP_FAILED.into()),
         };
         let _ = pane.update(cx, |pane, cx| match result {
-            Ok((page, prepared)) => {
+            Ok((page, prepared, headings)) => {
                 let figures = prepared.map(|prepared| Figures::new(Arc::new(prepared), folders));
                 // Hidden, the page is kept and drawn on show.
-                if pane.documents.finish(made, page, figures) && pane.visible.get() {
+                if pane.documents.finish(made, page, figures, headings) && pane.visible.get() {
                     cx.notify();
                 }
             }
@@ -1425,7 +1461,8 @@ pub(super) fn watch_unread(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
 /// Close a menu of the reader's bar. Whether one was open.
 pub(super) fn close_menu(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
     let versions = versions::close(pane, cx);
-    more::close(pane, cx) || versions
+    let outline = outline::close(pane, cx);
+    more::close(pane, cx) || versions || outline
 }
 
 pub(super) fn selected(pane: &ViewPane) -> Option<&DocumentMetadata> {
@@ -1865,6 +1902,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 Some(versions::control(pane, metadata, cx))
             },
         )
+        .children(outline::control(pane, cx))
         .children(super::share_menu::origin_line(metadata.origin.as_ref()))
         .children(pane.share.clone())
         .child(more::control(pane, metadata, narrow, cx))
@@ -2019,7 +2057,7 @@ mod tests {
         // 1. An already-expired figure scan deadline returns no figures, yet
         // every asset is still embedded because assets have no time limit.
         let expired = crate::code_figures::Until::new(Instant::now());
-        let (page_expired, figures_expired) =
+        let (page_expired, figures_expired, _) =
             build_page(DocumentBody::Staged(Arc::clone(&staged)), false, &expired)
                 .expect("not cancelled")
                 .expect("staged file readable");
@@ -2030,7 +2068,7 @@ mod tests {
 
         // 2. A live deadline produces both figure markers and every asset in order.
         let live = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
-        let (page_live, figures_live) =
+        let (page_live, figures_live, _) =
             build_page(DocumentBody::Staged(Arc::clone(&staged)), false, &live)
                 .expect("not cancelled")
                 .expect("staged file readable");
@@ -2086,7 +2124,7 @@ mod tests {
         );
 
         let live = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
-        let (page, prepared) = build_page(DocumentBody::Staged(staged), true, &live)
+        let (page, prepared, _) = build_page(DocumentBody::Staged(staged), true, &live)
             .expect("not cancelled")
             .expect("no overlapping patches");
         let prepared = prepared.expect("code and json figures prepared");
@@ -2117,6 +2155,7 @@ mod tests {
             revision(&doc.metadata),
             Page::from_memory(Arc::new("<p>ok</p>".into())),
             None,
+            Vec::new(),
         ));
         assert!(!state.load(&doc.metadata));
         assert!(!state.take_error());

@@ -2278,6 +2278,11 @@ submission. A Document kept from a peer's share is served with
 `script-src 'none'` and `worker-src 'none'` in that policy instead, its other
 directives unchanged: its own scripts never run, while the reader's theme and
 focus scripts, injected as user scripts the policy does not govern, still do.
+The reader's **Headings** menu lists a document's `h1` to `h6`, read off the
+UI thread with `html5ever`'s tokenizer from the page as it is made, skipping
+raw text and `template` contents as the page's own parser does; choosing one
+runs a fixed script of the reader's with that heading's number alone, which
+scrolls it into view and returns nothing.
 Navigation, downloads, new windows and permission requests are
 denied. WebRTC peer connections are disabled in native WebKit preferences before
 loading content, because CSP does not govern their sockets. On macOS this uses WebKit's

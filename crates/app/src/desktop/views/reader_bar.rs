@@ -315,6 +315,26 @@ pub(super) fn more_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .child(ui::icon("ellipsis", t.size.icon, c.muted))
 }
 
+/// The bar's Headings button over a document, opening its headings.
+pub(super) fn headings_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(t.size.reader_control))
+        .rounded(px(t.radius.icon_button))
+        .cursor_pointer()
+        .hover(|el| el.bg(ui::wash(false)))
+        .debug_selector(move || id.into())
+        .role(gpui::accesskit::Role::Button)
+        .aria_label("Headings")
+        .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Headings")).into())
+        .child(ui::icon("align-left", t.size.icon + 1.0, c.muted))
+}
+
 /// A choice in a menu of the bar: its icon, its words, and what it says at
 /// its end, if anything.
 pub(super) fn menu_row(

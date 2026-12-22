@@ -563,6 +563,22 @@ impl Surface {
         }
     }
 
+    /// Scroll the page to its heading `index`, counted among its `h1` to
+    /// `h6` in order, by a script of the reader's own: the page is told one
+    /// number and tells nothing back.
+    pub fn show_heading(&self, index: usize) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(view) = &self.view {
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            let _ = view.evaluate_script(&format!(
+                "(function(i){{var h=document.querySelectorAll('h1,h2,h3,h4,h5,h6')[i];if(h)h.scrollIntoView({{block:'start'}});}})({index})"
+            ));
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let _ = index;
+    }
+
     pub fn focus_parent(&self) {
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
