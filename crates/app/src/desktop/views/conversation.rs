@@ -9,10 +9,10 @@
 //!
 //! A record Core keeps no conversation for gets one-way messages: the
 //! thread holds the messages sent from this pane, and a record's conversation
-//! sends each once through `roster::feedback` with a reference to the record. A view
-//! with its own delivery, such as Sheets where Core keeps no sheet conversation,
-//! receives [`ConversationEvent`]s and reports each outcome back with
-//! [`Conversation::complete`].
+//! sends each once through `roster::feedback` with a reference to the record.
+//! Sheets finishes the feedback an earlier version of the app left with an
+//! unknown outcome: it receives [`ConversationEvent`]s for that message and
+//! reports each outcome back with [`Conversation::complete`].
 
 use std::{
     cell::{Cell, RefCell},
@@ -160,10 +160,9 @@ impl Message {
     }
 }
 
-/// What a view with its own delivery is asked to do with message `index`.
+/// What Sheets is asked to do with message `index`, feedback an earlier
+/// version of the app left with an unknown outcome; or what to show.
 pub(super) enum ConversationEvent {
-    /// Send it for the first time.
-    Send(usize),
     /// Send the same request again.
     Retry(usize),
     /// The person edited or discarded an uncertain owner-delivered message.
@@ -308,9 +307,6 @@ pub(super) struct Conversation {
     /// What the owning view shows now, such as a workbook's selected cells,
     /// which a message written now points at.
     place: Option<stored::Anchor>,
-    /// Where Core keeps no conversation, the owning view delivers each
-    /// message, as a workbook's does.
-    owner_delivers: bool,
     /// Input is held while the owning view cannot accept a message.
     blocked: bool,
     field: Entity<NameField>,
@@ -1144,9 +1140,9 @@ impl Conversation {
         self
     }
 
-    /// A conversation whose owning view delivers each message, in a pane
-    /// that can be seen while `visible`.
-    pub fn delivered_by_owner(
+    /// A conversation bound to no record yet, in a pane that can be seen
+    /// while `visible`.
+    pub fn unbound(
         about: &'static str,
         visible: Rc<Cell<bool>>,
         window: &mut Window,
@@ -1157,8 +1153,8 @@ impl Conversation {
         conversation
     }
 
-    /// A workbook's conversation: the one Core keeps, or, where Core keeps
-    /// none, one its owning view delivers as [`Self::delivered_by_owner`].
+    /// A workbook's conversation, the one Core keeps. Every Core this app
+    /// accepts keeps one, so nothing is sent until Core has answered for it.
     pub fn about_sheet(
         connection: Connection,
         sheet: String,
@@ -1166,8 +1162,7 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut conversation = Self::delivered_by_owner("about this sheet", visible, window, cx);
-        conversation.owner_delivers = true;
+        let mut conversation = Self::unbound("about this sheet", visible, window, cx);
         let origin = connection.identity().clone();
         if let Ok(bound) = stored::Client::new(connection, &origin, Kind::Sheet, sheet) {
             conversation.stored = Some(Stored::new(bound, Kind::Sheet));
@@ -1235,7 +1230,6 @@ impl Conversation {
             anchor: None,
             fixed_anchor: None,
             place: None,
-            owner_delivers: false,
             blocked: false,
             field,
             surface: None,
@@ -2912,11 +2906,9 @@ impl Conversation {
 
     fn can_send(&self, cx: &gpui::App) -> bool {
         let field = self.field.read(cx);
-        // A skill or policy sends only once Core has its conversation.
+        // A workbook, skill or policy sends only once Core has its conversation.
         let ready = self.stored.as_ref().is_none_or(|stored| {
-            (self.record.is_some() && stored.kind != Kind::Interaction)
-                || stored.live()
-                || self.owner_delivers
+            (self.record.is_some() && stored.kind != Kind::Interaction) || stored.live()
         });
         ready
             && !self.blocked
@@ -3017,21 +3009,17 @@ impl Conversation {
                 cx.notify();
             }
             _ if self.record.is_some() => self.deliver(index, cx),
-            _ if self.fixed_anchor.is_some() => {
+            _ => {
                 let what = match self.stored.as_ref().map(|stored| stored.kind) {
                     Some(Kind::Interaction) => "message discussion",
                     Some(Kind::Skill) => "skill discussion",
                     Some(Kind::Policy) => "policy discussion",
+                    Some(Kind::Sheet) => "workbook's conversation",
                     _ => "conversation",
                 };
                 self.messages[index].delivery = Delivery::NotSent(format!(
                     "Agent Interface Core could not open this {what}. Nothing was sent."
                 ));
-                self.redraw(cx);
-            }
-            _ => {
-                self.messages[index].via = Some(Via::Owner);
-                cx.emit(ConversationEvent::Send(index));
                 self.redraw(cx);
             }
         }

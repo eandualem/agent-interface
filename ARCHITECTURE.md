@@ -2915,14 +2915,13 @@ surface on close. A workbook's conversation is Core's stored one
 and, as each message's anchor, the displayed revision with the selected cells
 by stable tab, row and column identity and their label. More than 100 cells
 hold Send with a note instead of cutting the selection. Only the open
-workbook's conversation, shown, reads Core. Where Core keeps no sheet
-conversation (its read answers that the artifact is unknown), the conversation
-falls back to owner delivery: Sheets receives each send and retry as an event,
-handles the provider's feedback transaction and reports the outcome back.
-Feedback carries the immutable observed revision and stable selected cell
-identities. A message from an earlier feedback attempt whose outcome is unknown
-stays on that path, retried with its saved request, and holds the composer until
-it is resolved, so it is neither lost nor sent both ways. Navigation cannot move
+workbook's conversation, shown, reads Core. Every Core the app accepts keeps
+sheet conversations, so a message is sent only once Core has answered for the
+workbook's; nothing waits on that answer or reroutes. Feedback an earlier app
+version sent with an unknown outcome is the one owner-delivered message left:
+Sheets restores it, receives its retry as an event, sends the saved request to
+the provider's feedback endpoint and reports the outcome back, and it holds the
+composer until it is resolved, so it is neither lost nor sent both ways. Navigation cannot move
 a draft to another revision.
 
 A prepared feedback request retains exact bytes and its retry key after an uncertain

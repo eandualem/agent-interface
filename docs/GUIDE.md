@@ -2573,22 +2573,23 @@ beside Documents and Responses. Open it, write your message and press Enter.
 The composer shows the cells it refers to, such as `Runs!C4`. Each message includes the
 displayed revision and selected cells, up to 100: with more selected, the
 message box says so and sends nothing until you select fewer. Without a
-selection it refers to the whole workbook revision. When Agent Interface Core
-keeps the workbook's conversation, the thread is that stored conversation, with
-the author's replies, as beside a Document; otherwise each message goes once as
-feedback to the author. Click the cells named on a message you sent, such as
+selection it refers to the whole workbook revision. The thread is the one
+Agent Interface Core keeps for the workbook, with the author's replies, as
+beside a Document; a message waits to be sent until Core has answered for it.
+A draft written on an earlier revision still names that revision. Click the cells named on a message you sent, such as
 `Runs!C4`, to select them again. It opens their tab when another is shown,
 at its first page, and finds only cells on the shown page. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
 its answer, and until a message whose delivery is unknown has been retried.
 In a workbook, Escape closes an open **Share** or **Export** menu first, then
-returns from revision history to the cells, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
-original operation without creating another feedback message. A message that
-was not sent offers **Edit**, so you can resend it with the current selection.
-Each workbook keeps its own conversation. Delivery status
-does not mean the agent has
-answered. **Copy feedback receipt** preserves the identifiers for checking delivery.
+returns from revision history to the cells, then goes back to the list.
+Feedback an earlier version of the app sent without learning its outcome
+shows in the thread; **Retry the same request** finishes it once, as
+feedback, without creating another message. A message that was not sent
+offers **Edit**, so you can resend it with the current selection. Each
+workbook keeps its own conversation. Delivery status does not mean the agent
+has answered.
 
 The revision control's back arrow opens earlier retained revisions, and its
 forward arrow or the refresh button loads the latest revision. **Copy selected
