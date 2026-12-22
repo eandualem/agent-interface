@@ -144,9 +144,9 @@ in this workspace or another one of the same profile;
 an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
 
-If a session ends before you choose **Stop**, the notice says no session
-was running. If Core confirms it cleared a previous session record, the
-notice reports that cleanup instead.
+If a session ends before you choose **Stop agent**, the notice says no
+session was running. If Core confirms it cleared a previous session record,
+the notice reports that cleanup instead.
 
 Beside an agent or swarm member, a triangle counts running background runs
 and a clock counts queued runs. A ring with pause bars means the agent waits on
@@ -507,9 +507,11 @@ machine. A row shows an agent's state, name and CLI; hover over its name for
 its state in words, what it waits on, its tags, machine and folder. A stopped
 agent's row offers **Resume**, and the menu at a row's end holds **Open its
 card**, **Start a new session** for a stopped agent, and **Restart** and
-**Stop** for a running one. Option-click (Alt-click on
-Linux) also opens a registered agent's card in a pane, with its status,
-background runs, connections, skills, next-start policies and usage;
+**Stop** for a running one. After **Stop**, there and on an agent's card,
+choose **Stop agent** to confirm, or **Keep** to leave it running.
+Option-click (Alt-click on Linux) also opens a registered agent's card in a
+pane, with its status, background runs, connections, skills, next-start
+policies and usage;
 **Activity** shows which agents worked over **Last hour**, **Today** or
 **7 days**, and when. Agents that need you come first, then those working,
 then the rest by who worked last; an agent that did nothing in that time is
@@ -1058,17 +1060,17 @@ seen. An offline agent on another machine is listed, like one on this
 machine, only while its reviews or swarms go on; it is dimmed and listed last
 unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart**,
-**Restart (resume)** and **Stop**, or **Resume** and **Start new** when it is
-offline. The Team view can group agents by **Machine**, and Jump shows each
-agent's state and machine.
+**Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
+**Resume** and **Start new** when it is offline. The Team view can group
+agents by **Machine**, and Jump shows each agent's state and machine.
 
 An offline machine can still have a running agent. If the agent's menu
-offers **Stop**, the app shows **Stopping** with the agent's name while it
-waits for Core's reply. If Core can't reach the machine to check the session,
-it can't send the stop. If the connection fails after it sends the stop,
-the agent may already have stopped. The app shows the reason for a refusal
-or asks you to check the agent's status. Wait for the machine to reconnect
-and check before trying again.
+offers **Stop**, once you confirm it the app shows **Stopping** with the
+agent's name while it waits for Core's reply. If Core can't reach the machine
+to check the session, it can't send the stop. If the connection fails after it
+sends the stop, the agent may already have stopped. The app shows the reason
+for a refusal or asks you to check the agent's status. Wait for the machine to
+reconnect and check before trying again.
 
 To start elsewhere without waiting, see **Settings → Profiles → Machines →
 [Replace agent machine](#leaving-disconnecting-continuing-offline-and-replacing-a-machine)**.

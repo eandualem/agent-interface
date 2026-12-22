@@ -202,6 +202,8 @@ pub(super) struct Card {
     pub(super) shown: bool,
     removal_error: Option<&'static str>,
     action_in_flight: bool,
+    /// Stop was chosen and waits to be confirmed.
+    confirming_stop: bool,
     action_notice: Option<String>,
     /// A background run the person is asking to stop.
     run_stop: agent::RunStop,
@@ -303,6 +305,7 @@ impl Card {
             shown: true,
             removal_error: None,
             action_in_flight: false,
+            confirming_stop: false,
             action_notice: None,
             run_stop: agent::RunStop::None,
             stops_sent: HashSet::new(),
@@ -508,11 +511,24 @@ impl Card {
         cx.notify();
     }
 
+    /// End the question whether to stop the agent.
+    pub(super) fn keep_running(&mut self) {
+        self.confirming_stop = false;
+    }
+
+    /// After a roster update, end the question if the agent is no longer
+    /// running.
+    pub(super) fn follow_stop(&mut self) {
+        self.confirming_stop &=
+            super::stop_stands(&self.agents, &self.name, Some(&self.registration));
+    }
+
     fn run_lifecycle(&mut self, action: super::TeamAgentAction, cx: &mut Context<Self>) {
         if self.action_in_flight || self.removal == Removal::Done {
             return;
         }
         self.action_in_flight = true;
+        self.confirming_stop = false;
         let connection = self.connection.clone();
         let name = self.name.clone();
         let registration = self.registration.clone();
@@ -559,6 +575,7 @@ impl Card {
                 self.invalidate();
                 self._poll = None;
                 self.pending_refresh = false;
+                self.confirming_stop = false;
                 self.clock = super::Clock::default();
             }
         }
@@ -627,6 +644,10 @@ impl Card {
                         }),
                     ),
                 };
+                // An agent read as offline or gone has nothing left to stop.
+                card.confirming_stop &= snapshot
+                    .as_ref()
+                    .is_some_and(|agent| state(agent) != AgentState::Offline);
                 // An unchanged read must not redraw the window.
                 // Kept while hidden; showing the pane draws it.
                 if card.snapshot != snapshot || card.error != error {
@@ -873,21 +894,51 @@ impl Card {
                                         })),
                                 )
                         } else {
-                            header
-                                .child(
-                                    ui::segment("bound-agent-restart", "Restart", false)
-                                        .when(self.action_in_flight, |el| el.opacity(0.4))
-                                        .on_click(cx.listener(|card, _, _, cx| {
-                                            card.run_lifecycle(super::TeamAgentAction::Restart, cx);
-                                        })),
-                                )
-                                .child(
+                            let header = header.child(
+                                ui::segment("bound-agent-restart", "Restart", false)
+                                    .when(self.action_in_flight, |el| el.opacity(0.4))
+                                    .on_click(cx.listener(|card, _, _, cx| {
+                                        card.run_lifecycle(super::TeamAgentAction::Restart, cx);
+                                    })),
+                            );
+                            // Stop asks for a confirm in its place.
+                            if self.confirming_stop {
+                                header
+                                    .child(
+                                        ui::segment("bound-agent-stop-confirm", "", false)
+                                            .debug_selector(|| "bound-agent-stop-confirm".into())
+                                            .on_click(cx.listener(|card, _, _, cx| {
+                                                card.run_lifecycle(
+                                                    super::TeamAgentAction::Stop,
+                                                    cx,
+                                                );
+                                            }))
+                                            // On the label: a segment's hover
+                                            // sets its own colour.
+                                            .child(
+                                                div()
+                                                    .text_color(c.attention_text)
+                                                    .child("Stop agent"),
+                                            ),
+                                    )
+                                    .child(
+                                        ui::segment("bound-agent-stop-keep", "Keep", false)
+                                            .on_click(cx.listener(|card, _, _, cx| {
+                                                card.keep_running();
+                                                cx.notify();
+                                            })),
+                                    )
+                            } else {
+                                header.child(
                                     ui::segment("bound-agent-stop", "Stop", false)
+                                        .debug_selector(|| "bound-agent-stop".into())
                                         .when(self.action_in_flight, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
-                                            card.run_lifecycle(super::TeamAgentAction::Stop, cx);
+                                            card.confirming_stop = !card.action_in_flight;
+                                            cx.notify();
                                         })),
                                 )
+                            }
                         }
                     },
                 )
@@ -904,6 +955,7 @@ impl Card {
                     header.child(ui::segment("bound-agent-remove", "Remove", false).on_click(
                         cx.listener(|card, _, _, cx| {
                             card.removal = Removal::Confirming;
+                            card.confirming_stop = false;
                             card.removal_error = None;
                             cx.notify();
                         }),

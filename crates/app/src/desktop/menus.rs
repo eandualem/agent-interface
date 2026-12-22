@@ -199,7 +199,8 @@ impl Browser {
             } else {
                 c.muted
             };
-            let item = ui::menu_item(id, mark(icon_name, color), label, None);
+            let item = ui::menu_item(id, mark(icon_name, color), label, None)
+                .debug_selector(move || id.into());
             if agent.in_flight {
                 menu.child(item.text_color(c.faint).cursor_default())
             } else {
@@ -260,14 +261,41 @@ impl Browser {
                 false,
                 AgentAction::Restart { resume: true },
             );
-            menu = add(
-                menu,
-                "agent-action-stop",
-                "square",
-                "Stop",
-                true,
-                AgentAction::Stop,
-            );
+            // Stop asks for a confirm in its place.
+            let ask = |ask: bool| {
+                let ticket = ticket.clone();
+                cx.listener(move |browser, _: &gpui::ClickEvent, _, cx| {
+                    browser.ask_agent_stop(&ticket, ask, cx)
+                })
+            };
+            if agent.confirming_stop {
+                menu = add(
+                    menu,
+                    "agent-action-stop-confirm",
+                    "square",
+                    "Stop agent",
+                    true,
+                    AgentAction::Stop,
+                );
+                menu = menu.child(
+                    ui::menu_item("agent-action-stop-keep", None, "Keep", None)
+                        .on_click(ask(false)),
+                );
+            } else {
+                let color = if agent.in_flight {
+                    c.faint
+                } else {
+                    c.attention_text
+                };
+                let stop = ui::menu_item("agent-action-stop", mark("square", color), "Stop", None)
+                    .debug_selector(|| "agent-action-stop".into())
+                    .text_color(color);
+                menu = menu.child(if agent.in_flight {
+                    stop.cursor_default()
+                } else {
+                    stop.on_click(ask(true))
+                });
+            }
         }
         menu
     }

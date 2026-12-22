@@ -462,6 +462,8 @@ struct AgentMenu {
     stale_reason: Option<String>,
     machine: Option<String>,
     in_flight: bool,
+    /// Stop was chosen and waits to be confirmed.
+    confirming_stop: bool,
 }
 
 #[derive(Clone, Copy)]
