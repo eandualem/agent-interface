@@ -407,8 +407,10 @@ impl Conversation {
 
     /// Whether the open panel is only a message box at the foot of its
     /// reader: before the first message, where it does not fill its place.
+    /// A toggle asked for counts already: the panel applies it as it draws,
+    /// after its reader's container has read this.
     pub fn strip(&self) -> bool {
-        self.open && !self.fills && !self.has_thread()
+        (self.open != self.toggle_requested) && !self.fills && !self.has_thread()
     }
 
     /// Whether a message sent from here is drawn after Core's entries.

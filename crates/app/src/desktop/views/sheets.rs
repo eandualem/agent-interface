@@ -1662,11 +1662,15 @@ impl Sheets {
                 .flex()
                 .justify_center()
                 .child(column);
+            // Before the first message the chat is a strip under the
+            // workbook, not a panel beside it.
+            let strip = self.conversation.read(cx).strip();
             div()
                 .relative()
                 .flex_1()
                 .min_h_0()
                 .flex()
+                .when(strip, |el| el.flex_col())
                 .child(centered)
                 .when(self.history.is_none(), |el| {
                     el.child(Conversation::measure_pane(&self.conversation, cx))
