@@ -48,7 +48,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 for old in OUT.glob("*.png"):
     old.unlink()
 from linux_smoke import prepare_profile_env, send_json, start_unix_server  # noqa: E402
-from window import Window, open_window, window_manager  # noqa: E402
+from window import READINGS, Window, open_window, window_manager  # noqa: E402
 
 # --- Time: day dividers need entries on earlier local days. ---------------
 
@@ -690,7 +690,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 ui.start = start
                 steps(ui)
         except Exception as error:  # Keep the other runs going.
-            print(f"run {tag} stopped: {error!r}")
+            print(f"missing the rest of run {tag}: {error!r}")
 
     # --- Run A: one Documents pane. -------------------------------------------
 
@@ -730,6 +730,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 print("missing thread to scroll")
             ui.resize(W, H)
         # 12: a document whose conversation has no entries.
+        # Escape stays in the document while its chat is open.
+        ui.click("Documents", max_y=110)
         doc2_since = len(requests)
         if ui.open_record("homepage", "/api/documents/4", exact=True):
             if ui.open_chat("Message", conv_prefix=f"/api/conversations/document/{DOC2}", since=doc2_since):
