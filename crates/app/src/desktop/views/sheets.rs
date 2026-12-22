@@ -160,7 +160,6 @@ pub(super) struct Sheets {
     /// Shares the open workbook's revision with a connected profile.
     pub(super) share: Entity<super::share_menu::ShareMenu>,
     pending: Option<Prepared>,
-    pending_uncertain: bool,
     pending_meta: Option<PendingMeta>,
     /// Whether the pane holding it can be seen.
     visible: std::rc::Rc<std::cell::Cell<bool>>,
@@ -301,7 +300,6 @@ impl Sheets {
             export_dismissed: None,
             share,
             pending: None,
-            pending_uncertain: false,
             pending_meta: None,
             visible,
             clock: super::Clock::default(),
@@ -426,7 +424,7 @@ impl Sheets {
     /// expired (or origin changed) while keeping the message, original text,
     /// and warning in the conversation so Edit as new and selection work.
     fn release_expired_pending(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.pending_uncertain || self.pending.is_none() {
+        if self.busy || self.pending.is_none() {
             return;
         }
         let blocked = self.pending_meta.as_ref().is_some_and(|meta| {
@@ -435,7 +433,6 @@ impl Sheets {
         });
         if blocked {
             self.pending = None;
-            self.pending_uncertain = false;
             self.pending_meta = None;
             self.sync_conversation(cx);
         }
@@ -1042,7 +1039,6 @@ impl Sheets {
                     .is_some_and(|(pending, at)| *pending == conversation && at == index);
                 if same {
                     s.pending = None;
-                    s.pending_uncertain = false;
                     s.message = None;
                     s.pending_meta = None;
                     s.sync_conversation(cx);
@@ -1220,7 +1216,6 @@ impl Sheets {
                 match result {
                     Ok(receipt) => {
                         s.pending = None;
-                        s.pending_uncertain = false;
                         s.pending_meta = None;
                         conversation.update(cx, |c, cx| {
                             c.complete(
@@ -1236,8 +1231,7 @@ impl Sheets {
                         });
                     }
                     Err(SheetSubmitError::Api(error)) => {
-                        let outcome =
-                            feedback_error(&mut s.pending, &mut s.pending_uncertain, &error);
+                        let outcome = feedback_error(&mut s.pending, &error);
                         if s.pending.is_none() {
                             s.pending_meta = None;
                         }
@@ -1361,14 +1355,9 @@ fn seen_keys(record: &Record, origin: &Identity) -> [String; 2] {
 /// What became of feedback sent again after its earlier attempt's outcome
 /// was unknown. A request conflict means that attempt may have arrived, so
 /// it is sent no more; anything else leaves it unknown, to retry.
-fn feedback_error(
-    pending: &mut Option<Prepared>,
-    uncertain: &mut bool,
-    error: &api::Error,
-) -> Outcome {
+fn feedback_error(pending: &mut Option<Prepared>, error: &api::Error) -> Outcome {
     if *error == api::Error::RequestConflict {
         *pending = None;
-        *uncertain = false;
         Outcome::Unknown(
             "May have been sent; Agent Interface Core reported a conflict on this request ID. Check the sheet, then Edit as new or Discard."
                 .into(),
@@ -1562,7 +1551,6 @@ impl Sheets {
                     )
                 {
                     self.pending = Some(prepared);
-                    self.pending_uncertain = true;
                     self.message = Some((self.conversation.clone(), idx));
                     self.pending_meta = Some(PendingMeta {
                         profile_id: identity.profile_id,
@@ -1820,21 +1808,27 @@ mod tests {
                 .prepare_feedback(&record.sheet_id, &feedback)
                 .unwrap(),
         );
-        // Restored feedback is sent only while its earlier outcome is unknown.
-        let mut uncertain = true;
+        // Restored feedback is sent only while its earlier outcome is unknown;
+        // any error but a conflict keeps it for a retry of the same request.
         let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
         assert!(matches!(
-            feedback_error(&mut pending, &mut uncertain, &err),
+            feedback_error(&mut pending, &err),
             Outcome::Unknown(_)
         ));
-        assert!(uncertain);
+        for error in [api::Error::Refused(401), api::Error::Unavailable] {
+            assert_eq!(
+                feedback_error(&mut pending, &error),
+                Outcome::Unknown(error.message().into())
+            );
+        }
+        assert!(pending.is_some());
         assert!(select_cell(&grid, pending.as_ref(), None, (0, 0), false).is_none());
         let original = requests.try_recv().unwrap();
 
         let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
         assert_eq!(err, api::Error::RequestConflict);
         assert_eq!(
-            feedback_error(&mut pending, &mut uncertain, &err),
+            feedback_error(&mut pending, &err),
             Outcome::Unknown(
                 "May have been sent; Agent Interface Core reported a conflict on this request ID. Check the sheet, then Edit as new or Discard."
                     .into()
@@ -1842,21 +1836,8 @@ mod tests {
         );
         assert_eq!(requests.try_recv().unwrap(), original);
         assert!(pending.is_none());
-        assert!(!uncertain);
         assert!(select_cell(&grid, pending.as_ref(), None, (0, 0), false).is_some());
         server.join().unwrap();
-    }
-
-    #[test]
-    fn uncertain_feedback_retains_its_original_request() {
-        for error in [api::Error::Refused(401), api::Error::Unavailable] {
-            let (mut pending, mut uncertain): (Option<Prepared>, bool) = (None, true);
-            assert_eq!(
-                feedback_error(&mut pending, &mut uncertain, &error),
-                Outcome::Unknown(error.message().into())
-            );
-            assert!(uncertain, "{error:?} stopped the retry");
-        }
     }
 
     #[test]
@@ -2654,7 +2635,7 @@ mod tests {
             open_first_workbook(&mut harness);
             assert!(harness.read(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
-                s.pending.is_some() && s.pending_uncertain
+                s.pending.is_some()
             }));
 
             let can_leave = harness.update(|pane, _, cx| {
@@ -2721,7 +2702,7 @@ mod tests {
             );
             harness.wait_until(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
-                !s.busy && s.pending.is_none() && !s.pending_uncertain
+                !s.busy && s.pending.is_none()
             });
             harness.draw();
             // Once, and never as a conversation message.
@@ -3222,7 +3203,7 @@ mod tests {
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
-                    assert!(s.pending.is_some() && s.pending_uncertain);
+                    assert!(s.pending.is_some());
                     assert_eq!(
                         s.conversation.read(cx).preserved_revision(0),
                         Some((rev_a, Some("rev …aaaaaaaa")))
@@ -3231,7 +3212,7 @@ mod tests {
                         meta.outgoing.request_id = expired_id.clone();
                     }
                     s.release_expired_pending(cx);
-                    assert!(s.pending.is_none() && !s.pending_uncertain);
+                    assert!(s.pending.is_none());
                 });
             });
             harness.draw();
