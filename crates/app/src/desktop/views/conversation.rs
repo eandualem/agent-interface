@@ -606,6 +606,17 @@ impl Stored {
         self.supported == Some(true)
     }
 
+    /// Whether anyone but the person wrote past the divider: the New line
+    /// shows.
+    fn has_unseen(&self) -> bool {
+        self.divider.is_some_and(|divider| {
+            self.earlier
+                .iter()
+                .chain(self.page.iter().flat_map(|page| &page.entries))
+                .any(|entry| entry.id > divider && !matches!(entry.author, stored::Author::Owner))
+        })
+    }
+
     fn entry_key(&self, entry: u64) -> EntryKey {
         let (origin, kind, id) = self.bound.thread();
         (super::seen::origin_key(&origin), kind, id, entry)
@@ -2094,6 +2105,11 @@ impl Conversation {
                 let after_supported = stored.supported;
                 let after_divider = stored.divider;
                 let follow_up = stored.finish_refresh(shown);
+                // Read through with no New line to show: the thread rests
+                // at its foot, and a later reply does not move it.
+                if !follow_up && !stored.has_unseen() {
+                    conversation.reveal_new.set(false);
+                }
                 if reset_earlier {
                     conversation.earlier_error = None;
                     conversation.prune_stored_bodies();
