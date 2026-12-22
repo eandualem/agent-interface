@@ -165,10 +165,17 @@ extending an existing component to drawing a similar one in a view.
   The focused card has a `focus` border and a `focus_halo` glow; the others
   have no outline and their content dimmed to `pane_dim`. A pane whose
   agent needs you has an `attention` border.
-- **Pane header**: what runs there and where; for an agent, at the right, the
-  pixel mark its CLI draws in its own terminal (`cli_mark`) and a shield for
-  whether it starts sandboxed. Settings offers **Always**, **On hover**
-  (overlaid) and **Off**.
+- **Pane header**: what runs there and where, and an agent's state as a
+  `pane_chip` while it works or needs the person; for an agent, at the right,
+  one `pane_account` button, `wash_strong` on hover: the account it runs on
+  (`muted`, `attention_text` when low), left out when the CLI named it and
+  has no other account here and said without the CLI's name, then an arrow
+  and the account it moves to at its next start in `accent_text`, then the
+  pixel mark its CLI draws in its own terminal (`cli_mark`). Its tooltip
+  (`account_pop` wide) draws a bar per window with what is left and when it
+  is full again, and under them a model's own spent limit; with no figure it
+  says what is known in words. Last, a shield for whether it starts
+  sandboxed. Settings offers **Always**, **On hover** (overlaid) and **Off**.
 - **Stopped agent** (`terminal/stopped.rs`): its last output stays, at 70 %
   and at the terminal's own size, moved up by whole rows only as far as its
   last line of text would reach within `over_room` of the pane's foot, under

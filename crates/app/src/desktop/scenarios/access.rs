@@ -819,7 +819,7 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
             let (_, leaf_agents) = browser.tab_leaf_agents(model, &leaves);
             let account = browser.tab_leaf_accounts(&leaves, &leaf_agents);
             let account = account.get(&pane_id).expect("the worker's account");
-            assert_eq!((account.label.as_str(), account.low), ("Personal", true));
+            assert_eq!((account.tag.as_deref(), account.low), (Some("Personal"), true));
         })
         .expect("read the worker's account");
     agent.vcx.refresh().expect("draw the header");
@@ -883,7 +883,7 @@ fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
             let leaves = model.tab().unwrap().tree.leaves();
             let (_, names) = browser.tab_leaf_agents(model, &leaves);
             let badges = browser.tab_leaf_accounts(&leaves, &names);
-            assert_eq!(badges[&agent.pane_id].label, "Remote");
+            assert_eq!(badges[&agent.pane_id].tag.as_deref(), Some("Remote"));
         })
         .unwrap();
 

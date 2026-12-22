@@ -482,6 +482,22 @@ pub(super) fn reset_at(at: Option<&str>) -> Option<String> {
         .map(|at| at.format("%a %-d %b, %H:%M UTC").to_string())
 }
 
+/// When a window is full again, as a pane's account says it beside the
+/// window: "2h 36m" within a day, else the day, "Sat"; nothing once past
+/// or unknown.
+pub(super) fn again(at: Option<&str>, now: DateTime<Utc>) -> String {
+    let Some(at) = at.and_then(parse).filter(|at| *at >= now) else {
+        return String::new();
+    };
+    let minutes = (at - now).num_minutes();
+    match (minutes / 60, minutes % 60) {
+        (hours, _) if hours >= 24 => at.format("%a").to_string(),
+        (0, minutes) => format!("{minutes}m"),
+        (hours, 0) => format!("{hours}h"),
+        (hours, minutes) => format!("{hours}h {minutes}m"),
+    }
+}
+
 /// Where an account stands, when the person should know: "Signed out",
 /// "Waiting for reset" or "Low".
 pub(super) fn state_tag(quota: &Quota) -> Option<&'static str> {

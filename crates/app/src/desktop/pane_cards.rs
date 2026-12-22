@@ -766,128 +766,165 @@ impl Browser {
         };
         let shield = mode_shield(confinement);
         let account_cli = runs_on.clone();
-        // An agent's CLI by the mark it shows in its own terminal, named on
-        // hover; one without a mark here by name.
+        // An agent's CLI by the mark it shows in its own terminal; one
+        // without a mark here by name.
         let mark = runs_on
             .as_deref()
-            .and_then(|runtime| cli_mark(runtime, cards.display_scale))
-            .map(|mark| {
-                let name = runtime_name(runs_on.as_deref().unwrap_or_default()).to_owned();
+            .and_then(|runtime| cli_mark(runtime, cards.display_scale));
+        let runs_on = runs_on
+            .filter(|_| mark.is_none())
+            .map(|runtime| runtime_name(&runtime).to_owned());
+        let named = |name: String| {
+            ui::text(
+                div()
+                    .flex_shrink_0()
+                    .px(px(t.space.s6))
+                    .rounded(px(t.radius.popover))
+                    .border(px(t.size.hairline))
+                    .border_color(c.line_strong)
+                    .text_color(c.text_2),
+                &t.text.meta,
+            )
+            .child(name)
+        };
+        let Some(account) = cards.leaf_accounts.get(&leaf.id).cloned() else {
+            // No account to say: the mark alone, named on hover.
+            let mark = mark.map(|mark| {
+                let name = runtime_name(account_cli.as_deref().unwrap_or_default()).to_owned();
                 div()
                     .id(SharedString::from(format!("pane-cli-{}", leaf.id)))
                     .flex_shrink_0()
                     .child(mark)
                     .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
             });
-        let runs_on = runs_on
-            .filter(|_| mark.is_none())
-            .map(|runtime| runtime_name(&runtime).to_owned());
-        let account = cards.leaf_accounts.get(&leaf.id).cloned().map(|account| {
-            // Outlined like a CLI's name; tinted while the account is low.
-            let (fill, edge, text) = if account.low {
-                (c.attention_soft, c.attention_soft, c.attention_text)
-            } else {
-                (c.surface, c.line_strong, c.text_2)
-            };
-            let tip = account.tip;
-            ui::text(
-                div()
-                    // Named by what it says, so a tooltip shown while it
-                    // changes is drawn again.
-                    .id(SharedString::from(format!(
-                        "pane-account-{}-{tip}",
-                        leaf.id
-                    )))
-                    .debug_selector(|| "pane-account".into())
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s4))
-                    .min_w_0()
-                    .px(px(t.space.s6))
-                    .rounded(px(t.radius.popover))
-                    .border(px(t.size.hairline))
-                    .border_color(edge)
-                    .bg(fill)
-                    .font_family(t.font.mono.clone())
-                    .text_color(text)
-                    .overflow_hidden(),
-                &t.text.meta,
-            )
-            // It gives way before the agent's name when the pane is narrow.
-            .map(|mut el| {
-                el.style().flex_shrink = Some(ACCOUNT_SHRINK);
-                el
-            })
-            .child(ui::icon("user", t.size.icon - t.space.s4, text).flex_shrink_0())
-            // Beside the tmux windows, which take what width is left, it is
-            // its mark alone, named on hover.
-            .when(!show_choices, |el| {
-                el.child(div().min_w_0().text_ellipsis().child(account.label))
-            })
-            // A convenience beside the CLI's own login in the terminal,
-            // which it never stands in the way of.
-            .children(
-                account
-                    .sign_in
-                    .zip(account_cli.clone())
-                    .zip(leaf.attachment.as_ref())
-                    .map(|((machine, runtime), attachment)| {
-                        let agent = attachment.session.clone();
-                        let origin = cards.origin.clone();
-                        div()
-                            .id(SharedString::from(format!("pane-sign-in-{}", leaf.id)))
-                            .debug_selector(|| "pane-sign-in".into())
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .hover(|el| el.text_color(c.text))
-                            .child("Sign in")
-                            .on_click(cx.listener(move |browser, _, window, cx| {
-                                if browser.selected_origin_is_current(origin.as_ref()) {
-                                    browser.sign_in_agent(&agent, &machine, &runtime, window, cx);
-                                }
-                            }))
-                    }),
-            )
-            // Signed out with no sign-in to offer: Usage says what to do.
-            .children(account.show.map(|(machine, id)| {
-                let origin = cards.origin.clone();
-                div()
-                    .id(SharedString::from(format!("pane-show-account-{}", leaf.id)))
-                    .debug_selector(|| "pane-show-account".into())
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .hover(|el| el.text_color(c.text))
-                    .child("Usage")
-                    .on_click(cx.listener(move |browser, _, window, cx| {
-                        if browser.selected_origin_is_current(origin.as_ref()) {
-                            browser.show_account(machine.clone(), id.clone(), window, cx);
-                        }
-                    }))
-            }))
-            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+            return row
+                .children(mark)
+                .children(runs_on.map(named))
+                .children(shield.map(|shield| Self::shield(&leaf.id, shield)));
+        };
+        // One button: the account, where it moves at the next start, and
+        // the CLI's mark.
+        let tag_color = if account.low {
+            c.attention_text
+        } else {
+            c.muted
+        };
+        // Beside the tmux windows, which take what width is left, it is
+        // the CLI's mark alone.
+        let tag = account.tag.clone().filter(|_| !show_choices).map(|tag| {
+            div()
+                .min_w_0()
+                .text_ellipsis()
+                .text_color(tag_color)
+                .child(tag)
         });
-        row.children(account)
-            .children(mark)
-            .children(runs_on.map(|name| {
-                ui::text(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(t.space.s6))
-                        .rounded(px(t.radius.popover))
-                        .border(px(t.size.hairline))
-                        .border_color(c.line_strong)
-                        .text_color(c.text_2),
-                    &t.text.meta,
+        let next = account.next.clone().filter(|_| !show_choices).map(|next| {
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(t.size.pane_account_gap))
+                .child(
+                    ui::icon("arrow-right", t.space.s12 - t.size.hairline, c.faint)
+                        .flex_shrink_0(),
                 )
-                .child(name)
-            }))
-            .children(shield.map(|(icon, label)| {
-                div()
-                    .id(SharedString::from(format!("pane-mode-{}", leaf.id)))
-                    .flex_shrink_0()
-                    .child(ui::icon(icon, t.size.icon, c.muted))
-                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
-            }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .text_color(c.accent_text)
+                        .child(next),
+                )
+        });
+        let tip = account.tip.clone();
+        let button = ui::text(
+            div()
+                // Named by what it says, so a tooltip shown while it
+                // changes is drawn again.
+                .id(SharedString::from(format!(
+                    "pane-account-{}-{tip}",
+                    leaf.id
+                )))
+                .debug_selector(|| "pane-account".into())
+                .flex()
+                .items_center()
+                .gap(px(t.size.pane_account_gap))
+                .min_w_0()
+                .h(px(t.size.pane_account))
+                .px(px(t.size.pane_account_inset))
+                .mr(px(-t.space.s4))
+                .rounded(px(t.radius.icon_button))
+                .hover(|el| el.bg(ui::wash(true)))
+                .overflow_hidden(),
+            &t.text.status,
+        )
+        // It gives way before the agent's name when the pane is narrow.
+        .map(|mut el| {
+            el.style().flex_shrink = Some(ACCOUNT_SHRINK);
+            el
+        })
+        .children(tag)
+        .children(next)
+        .children(mark.map(|mark| div().flex_shrink_0().child(mark)))
+        .children(runs_on.map(named))
+        .tooltip({
+            let account = account.clone();
+            move |_, cx| cx.new(|_| super::views::AccountTip(account.clone())).into()
+        });
+        // A convenience beside the CLI's own login in the terminal, which it
+        // never stands in the way of.
+        let sign_in = account
+            .sign_in
+            .zip(account_cli)
+            .zip(leaf.attachment.as_ref())
+            .map(|((machine, runtime), attachment)| {
+                let agent = attachment.session.clone();
+                let origin = cards.origin.clone();
+                Self::link("pane-sign-in", &leaf.id, "Sign in").on_click(cx.listener(
+                    move |browser, _, window, cx| {
+                        if browser.selected_origin_is_current(origin.as_ref()) {
+                            browser.sign_in_agent(&agent, &machine, &runtime, window, cx);
+                        }
+                    },
+                ))
+            });
+        // Signed out with no sign-in to offer: Usage says what to do.
+        let show = account.show.map(|(machine, id)| {
+            let origin = cards.origin.clone();
+            Self::link("pane-show-account", &leaf.id, "Usage").on_click(cx.listener(
+                move |browser, _, window, cx| {
+                    if browser.selected_origin_is_current(origin.as_ref()) {
+                        browser.show_account(machine.clone(), id.clone(), window, cx);
+                    }
+                },
+            ))
+        });
+        row.child(button)
+            .children(sign_in)
+            .children(show)
+            .children(shield.map(|shield| Self::shield(&leaf.id, shield)))
+    }
+
+    /// A word in an agent pane's header that leads somewhere, by `name`.
+    fn link(name: &'static str, leaf: &str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+        let c = colors();
+        div()
+            .id(SharedString::from(format!("{name}-{leaf}")))
+            .debug_selector(move || name.into())
+            .flex_shrink_0()
+            .cursor_pointer()
+            .text_color(c.muted)
+            .hover(|el| el.text_color(colors().text))
+            .child(label)
+    }
+
+    /// The shield for whether an agent starts sandboxed, named on hover.
+    fn shield(leaf: &str, (icon, label): (&'static str, &'static str)) -> impl IntoElement {
+        div()
+            .id(SharedString::from(format!("pane-mode-{leaf}")))
+            .flex_shrink_0()
+            .child(ui::icon(icon, tokens().size.icon, colors().muted))
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
     }
 
     fn chip(label: &'static str, fill: gpui::Rgba, color: gpui::Rgba) -> gpui::Div {
@@ -895,7 +932,9 @@ impl Browser {
         ui::text(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
+                .h(px(t.size.pane_chip))
                 .px(px(t.space.s6))
                 .rounded(px(t.radius.popover))
                 .bg(fill)

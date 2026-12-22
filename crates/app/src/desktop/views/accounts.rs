@@ -31,6 +31,7 @@ mod sign_in;
 #[cfg(test)]
 mod tests;
 mod words;
+pub(in crate::desktop) use render::AccountTip;
 pub(super) use words::runtime_label;
 
 /// How often the pane reads Core again while shown, besides each change
@@ -2839,9 +2840,18 @@ impl Pane {
 /// What an agent's pane header says of the account it runs on.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::desktop) struct PaneAccount {
-    /// The account's name.
-    pub label: String,
-    /// Said on hover: what is left on it.
+    /// The account's name without its CLI's, when it says more than the
+    /// CLI's mark beside it: its owner named it, or the CLI has others here.
+    pub tag: Option<String>,
+    /// The account the agent moves to at its next start, when another.
+    pub next: Option<String>,
+    /// What is left of each window with a figure, drawn on hover.
+    pub uses: Vec<PaneUse>,
+    /// The limits of some models alone that are low or used up, said
+    /// under them.
+    pub scoped: Vec<String>,
+    /// What is left on it in words: said on hover while no window has a
+    /// figure.
     pub tip: String,
     /// Drawn in the attention colour: signed out, used up or low.
     pub low: bool,
@@ -2851,6 +2861,19 @@ pub(in crate::desktop) struct PaneAccount {
     /// The account's machine and ID, to show in Usage: it is signed out and
     /// its pane can't offer the sign-in.
     pub show: Option<(String, String)>,
+}
+
+/// A window of a pane's account, as its tooltip draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::desktop) struct PaneUse {
+    /// "Session" or "Week".
+    pub name: &'static str,
+    /// The part of it left.
+    pub left: f32,
+    /// Drawn in the attention colour.
+    pub low: bool,
+    /// When it is full again: "2h 36m", "Sat".
+    pub again: String,
 }
 
 /// The account the agent registered as `registration_id` runs `runtime` on,
@@ -2877,7 +2900,10 @@ pub(in crate::desktop) fn pane_account(
                 pool.runtime == runtime && pool.items.is_empty() && pool.can_sign_in(local)
             });
         return first.then(|| PaneAccount {
-            label: "No account".into(),
+            tag: Some("No account".into()),
+            next: None,
+            uses: Vec::new(),
+            scoped: Vec::new(),
             tip: format!(
                 "{} has no account on this machine yet",
                 words::runtime_label(runtime)
@@ -2902,13 +2928,49 @@ pub(in crate::desktop) fn pane_account(
         Some(_) => format!("Runs on {} · {group}{} {window}", account.label, left.text),
         None => format!("Runs on {} · {}", account.label, left.text),
     };
-    for line in words::scoped(&account.quota, chrono::Utc::now()) {
+    let now = chrono::Utc::now();
+    let scoped = words::scoped(&account.quota, now);
+    for line in &scoped {
         tip.push_str(&format!(" · {line}"));
     }
+    let quota = &account.quota;
+    let uses = [
+        ("Session", words::session_left(quota), &quota.session_resets_at),
+        ("Week", words::week_left(quota), &quota.week_resets_at),
+    ]
+    .into_iter()
+    .filter_map(|(name, left, at)| {
+        Some(PaneUse {
+            name,
+            left: left.fraction?,
+            low: left.low,
+            again: words::again(at.as_deref(), now),
+        })
+    })
+    .collect();
+    // A name the CLI gave it says no more than the CLI's mark.
+    let cli = words::runtime_label(runtime);
+    let others = snapshot
+        .runtimes
+        .iter()
+        .any(|pool| pool.runtime == runtime && pool.items.len() > 1);
+    let tag = (others || !account.label.starts_with(cli)).then(|| {
+        let prefix = format!("{cli} ");
+        let own = account.label.strip_prefix(&prefix);
+        own.unwrap_or(&account.label).to_owned()
+    });
+    let next = binding
+        .next_account_id
+        .as_deref()
+        .filter(|next| *next != id)
+        .map(|next| words::label(snapshot, next).to_owned());
     let signed_out = account.quota.state == QuotaState::SignedOut;
     let renewable = snapshot.renewable(runtime, local);
     Some(PaneAccount {
-        label: account.label.clone(),
+        tag,
+        next,
+        uses,
+        scoped,
         tip,
         low: words::needs_attention(&account.quota),
         sign_in: (signed_out && renewable).then(|| snapshot.machine.clone()),

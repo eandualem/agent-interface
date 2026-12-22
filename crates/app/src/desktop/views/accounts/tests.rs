@@ -96,16 +96,36 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     assert_eq!(
         account(&snapshot, "r1"),
         Some(super::PaneAccount {
-            label: "Personal".into(),
+            tag: Some("Personal".into()),
+            next: None,
+            uses: vec![
+                super::PaneUse {
+                    name: "Session",
+                    left: 0.66,
+                    low: false,
+                    again: String::new(),
+                },
+                super::PaneUse {
+                    name: "Week",
+                    left: 0.09,
+                    low: true,
+                    again: String::new(),
+                },
+            ],
+            scoped: Vec::new(),
             tip: "Runs on Personal · 9% left this week".into(),
             low: true,
             sign_in: None,
             show: None,
         })
     );
-    // Pinned to Personal from its next start, it still runs on Work Max.
+    // Pinned to Personal from its next start, it still runs on Work Max,
+    // and says where it moves.
     let editor = account(&snapshot, "r2").unwrap();
-    assert_eq!((editor.label.as_str(), editor.low), ("Work Max", false));
+    assert_eq!(
+        (editor.tag.as_deref(), editor.next.as_deref(), editor.low),
+        (Some("Work Max"), Some("Personal"), false)
+    );
     // Low this session alone: the session is named.
     snapshot.runtimes[0].items[1].quota.session_used_pct = Some(95.0);
     assert_eq!(
@@ -136,6 +156,35 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     assert_eq!(super::pane_account(&snapshot, "r1", "claude", true), None);
     snapshot.agents[0].effective_account_id = None;
     assert_eq!(account(&snapshot, "r1"), None);
+}
+
+#[test]
+fn a_pane_leaves_out_a_name_its_cli_gave_while_the_cli_has_no_other_account() {
+    let mut snapshot = snapshot();
+    let tag = |snapshot: &Snapshot| {
+        super::pane_account(snapshot, "r1", "codex", true)
+            .unwrap()
+            .tag
+    };
+    snapshot.runtimes[0].items[0].label = "Codex 2".into();
+    // Beside another account, said without the CLI's name.
+    assert_eq!(tag(&snapshot).as_deref(), Some("2"));
+    snapshot.runtimes[0].items.truncate(1);
+    assert_eq!(tag(&snapshot), None);
+    // A name its owner gave is always said.
+    snapshot.runtimes[0].items[0].label = "Personal".into();
+    assert_eq!(tag(&snapshot).as_deref(), Some("Personal"));
+}
+
+#[test]
+fn a_window_is_full_again_in_hours_within_a_day_and_on_a_day_after() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 22, 10, 0, 0).unwrap();
+    let again = |at: &str| words::again(Some(at), now);
+    assert_eq!(again("2026-12-22T12:36:00Z"), "2h 36m");
+    assert_eq!(again("2026-12-22T12:00:00Z"), "2h");
+    assert_eq!(again("2026-12-22T10:40:00Z"), "40m");
+    assert_eq!(again("2026-12-26T00:00:00Z"), "Sat");
+    assert_eq!(again("2026-12-22T09:00:00Z"), "");
 }
 
 #[test]
@@ -175,9 +224,9 @@ fn a_pane_offers_sign_in_for_a_signed_out_account_or_a_first_one_where_core_can(
     snapshot.runtimes[0].items.clear();
     let first = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
     assert_eq!(
-        (first.label.as_str(), first.tip.as_str(), first.low),
+        (first.tag.as_deref(), first.tip.as_str(), first.low),
         (
-            "No account",
+            Some("No account"),
             "Codex has no account on this machine yet",
             true
         )
