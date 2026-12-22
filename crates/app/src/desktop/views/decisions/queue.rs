@@ -353,6 +353,7 @@ fn sent(pane: &ViewPane, to: &str, cx: &mut Context<ViewPane>) -> gpui::Div {
     .child(
         div()
             .flex_1()
+            .min_w_0()
             .text_color(c.text)
             .child(selectable(pane, &line, cx)),
     )
@@ -574,12 +575,17 @@ fn card(
                     .text_color(c.attention_text),
                 &t.text.status,
             )
-            .child(selectable(
-                pane,
-                "The question changed since you answered it, so your answer is not sent. \
-                 Read it again, then change your answer or keep it.",
-                cx,
-            ))
+            // A long word wraps inside the row rather than widening it.
+            .child(
+                selectable(
+                    pane,
+                    "The question changed since you answered it, so your answer is not sent. \
+                     Read it again, then change your answer or keep it.",
+                    cx,
+                )
+                .min_w_0()
+                .max_w_full(),
+            )
             .child(
                 act(SharedString::from(format!("waiting-keep-{id}")))
                     .text_color(c.text)
@@ -616,14 +622,19 @@ fn card(
                     .text_color(c.attention_text),
                 &t.text.status,
             )
-            .child(selectable(
-                pane,
-                &format!(
-                    "This question no longer takes a note, so your answer is not sent. Your note: “{}”",
-                    clip(&note, 160)
-                ),
-                cx,
-            ))
+            // The note may hold a long unbroken word: it wraps in the row.
+            .child(
+                selectable(
+                    pane,
+                    &format!(
+                        "This question no longer takes a note, so your answer is not sent. Your note: “{}”",
+                        clip(&note, 160)
+                    ),
+                    cx,
+                )
+                .min_w_0()
+                .max_w_full(),
+            )
             .child(
                 act(SharedString::from(format!("waiting-discard-{id}")))
                     .text_color(c.text)
