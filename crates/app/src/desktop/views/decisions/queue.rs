@@ -131,15 +131,19 @@ pub(super) fn queue(
         .as_ref()
         .map_or(Some(true), |(requests, _)| requests.read(cx).current);
     if command_read == Some(false) {
-        list = list.child(ui::notice(
+        list = list.child(ui::notice_with(
             "triangle-alert",
-            "Couldn't read command requests. Trying again.",
+            selectable(pane, "Couldn't read command requests. Trying again.", cx),
             None,
         ));
     }
     // Over a page, the pane itself says that a later read failed.
     if let Some(error) = pane.error.filter(|_| page.is_none()) {
-        list = list.child(ui::notice("triangle-alert", error, None));
+        list = list.child(ui::notice_with(
+            "triangle-alert",
+            selectable(pane, error, cx),
+            None,
+        ));
     }
     if read[1..].contains(&Some(false)) {
         let (name, said) = if joining + asking > 0 {
@@ -147,9 +151,9 @@ pub(super) fn queue(
         } else {
             ("waiting-unread", UNREAD)
         };
-        list = list.child(div().debug_selector(|| name.into()).child(ui::notice(
+        list = list.child(div().debug_selector(|| name.into()).child(ui::notice_with(
             "triangle-alert",
-            said,
+            selectable(pane, said, cx),
             None,
         )));
     }

@@ -542,12 +542,16 @@ fn reader(
     let authored = |text: &str, look: &markdown::Look, cx: &mut Context<ViewPane>| {
         markdown::render_in(&markdown::authored(text), look, pane, cx)
     };
-    let mut column = ui::reader_column().gap(px(t.space.s16)).children(
-        pane.reports
-            .waiting
-            .link_failure()
-            .map(|failure| ui::notice("triangle-alert", failure.to_owned(), None)),
-    );
+    let mut column =
+        ui::reader_column()
+            .gap(px(t.space.s16))
+            .children(pane.reports.waiting.link_failure().map(|failure| {
+                ui::notice_with(
+                    "triangle-alert",
+                    super::selection::text(pane, failure, cx),
+                    None,
+                )
+            }));
     match &item.content {
         ReportContent::Document(_) => unreachable!("document has an isolated reader"),
         ReportContent::Response {
@@ -559,9 +563,13 @@ fn reader(
             ..
         } => {
             if let Some(id) = *superseded_by {
-                column = column.child(ui::notice(
+                column = column.child(ui::notice_with(
                     "history",
-                    format!("{} published a correction to this answer.", item.author),
+                    super::selection::text(
+                        pane,
+                        &format!("{} published a correction to this answer.", item.author),
+                        cx,
+                    ),
                     Some(
                         div()
                             .id("read-correction")

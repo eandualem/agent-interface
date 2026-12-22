@@ -837,7 +837,11 @@ pub(super) fn body(
             cx,
         ))
         .children(pane.reports.waiting.link_failure().map(|failure| {
-            ui::column_strip(ui::notice("triangle-alert", failure.to_owned(), None))
+            ui::column_strip(ui::notice_with(
+                "triangle-alert",
+                super::selection::text(pane, failure, cx),
+                None,
+            ))
         }))
         .child(listing::over_bottom(split, undo_note(pane, cx)))
         .into_any_element()

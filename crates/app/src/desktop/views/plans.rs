@@ -1234,16 +1234,24 @@ pub(super) fn body(
     };
     // A failed refresh says so above the plans last read.
     let stale = frame.read.then_some(frame.error).flatten().map(|error| {
-        above(ui::notice(
+        above(ui::notice_with(
             "unplug",
-            format!("{} These are the plans last read.", error.message()),
+            super::selection::text(
+                pane,
+                &format!("{} These are the plans last read.", error.message()),
+                cx,
+            ),
             None,
         ))
     });
     // A link's node that is not shown in the plan, and why.
-    let lost = frame
-        .lost
-        .map(|lost| above(ui::notice("triangle-alert", lost.message(), None)));
+    let lost = frame.lost.map(|lost| {
+        above(ui::notice_with(
+            "triangle-alert",
+            super::selection::text(pane, &lost.message(), cx),
+            None,
+        ))
+    });
     // How resuming an agent went.
     let action = pane.team_notice.as_ref().map(|message| {
         let dismiss =
@@ -1251,7 +1259,11 @@ pub(super) fn body(
                 pane.team_notice = None;
                 cx.notify();
             }));
-        above(ui::notice("activity", message.clone(), Some(dismiss)))
+        above(ui::notice_with(
+            "activity",
+            super::selection::text(pane, message, cx),
+            Some(dismiss),
+        ))
     });
     let content = div()
         .relative()
