@@ -1100,33 +1100,49 @@ impl Sheets {
         let Some(open) = &self.open else {
             return;
         };
-        let span = |found: Vec<usize>| Some((*found.iter().min()?, *found.iter().max()?));
-        let rows = span(
+        // Where the anchor's rows and columns are shown, in page order, and
+        // the one it names first.
+        let found = |ids: &[String], shown: Vec<String>| {
+            let at: Vec<usize> = (0..shown.len())
+                .filter(|&at| ids.contains(&shown[at]))
+                .collect();
+            let first = ids
+                .iter()
+                .find_map(|id| shown.iter().position(|it| it == id));
+            (at, first)
+        };
+        let (rows, first_row) = found(
+            &sheet.row_ids,
             open.grid
                 .rows
                 .iter()
-                .enumerate()
-                .filter(|(_, row)| sheet.row_ids.contains(&row.row_id.to_string()))
-                .map(|(at, _)| at)
+                .map(|row| row.row_id.to_string())
                 .collect(),
         );
-        let columns = span(
+        let (columns, first_column) = found(
+            &sheet.column_ids,
             open.grid
                 .columns
                 .iter()
-                .enumerate()
-                .filter(|(_, column)| sheet.column_ids.contains(&column.column_id.to_string()))
-                .map(|(at, _)| at)
+                .map(|column| column.column_id.to_string())
                 .collect(),
         );
-        let Some(((top, bottom), (left, right))) = rows.zip(columns) else {
+        let (Some(row), Some(column)) = (first_row, first_column) else {
             return;
         };
+        let side_by_side = |at: &[usize]| at.windows(2).all(|pair| pair[0] + 1 == pair[1]);
+        // Cells no longer side by side, as after a sort, are not widened to
+        // the cells now between them: only the first is selected.
+        let (anchor, end) = match (rows.first(), rows.last(), columns.first(), columns.last()) {
+            (Some(&top), Some(&bottom), Some(&left), Some(&right))
+                if side_by_side(&rows) && side_by_side(&columns) =>
+            {
+                ((top, left), (bottom, right))
+            }
+            _ => ((row, column), (row, column)),
+        };
         self.text_selection.borrow_mut().clear();
-        self.selection = Some(Selection {
-            anchor: (top, left),
-            end: (bottom, right),
-        });
+        self.selection = Some(Selection { anchor, end });
         self.sync_conversation(cx);
         cx.notify();
     }
@@ -2389,6 +2405,27 @@ mod tests {
             });
             assert_eq!(shown.0, Some(((1, 0), (2, 1))));
             assert_eq!(shown.1, label);
+
+            // Rows a sort moved apart are not widened to the row now between
+            // them: only the first cell named is selected.
+            harness.update(|pane, _, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                let open = s.open.as_ref().unwrap();
+                let mut anchor = s.place(open).unwrap();
+                let row = |at: usize| open.grid.rows[at].row_id.to_string();
+                anchor.sheet.as_mut().unwrap().row_ids = vec![row(2), row(0)];
+                let conversation = s.conversation.clone();
+                conversation.update(cx, |_, cx| cx.emit(ConversationEvent::Show(anchor)));
+            });
+            let shown = harness.read(|pane, cx| {
+                pane.sheets
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .selection
+                    .map(|selection| (selection.anchor, selection.end))
+            });
+            assert_eq!(shown, Some(((2, 0), (2, 0))));
 
             harness.finish();
         }
