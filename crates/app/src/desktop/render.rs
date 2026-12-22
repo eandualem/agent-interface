@@ -458,39 +458,22 @@ impl Render for Browser {
                     &terminal,
                     window,
                     |browser, terminal, _: &crate::view::Focus, window, cx| {
-                        let target = &terminal.read(cx).target;
-                        let expected = target
-                            .connection
-                            .as_ref()
-                            .map(|c| workspace_profiles::Owner::Bound(c.connection_key()))
-                            .unwrap_or(workspace_profiles::Owner::Standalone);
-                        if browser.pane_owner(&target.leaf.id).as_ref() != Some(&expected) {
-                            return;
-                        }
-                        let in_tab = browser.layout.as_ref().is_some_and(|layout| {
-                            layout.model().tab().is_some_and(|tab| {
-                                tab.tree
-                                    .leaves()
-                                    .iter()
-                                    .any(|leaf| target.matches_leaf(leaf))
-                            })
-                        });
-                        if in_tab {
-                            // A terminal that took the keys, as by a right
-                            // click or a file dropped on it, is chosen over
-                            // a draft beside it.
-                            browser.leave_draft();
-                        }
-                        if in_tab && let Some(layout) = &mut browser.layout {
-                            layout.navigate_mut(|m| m.choose_pane(&target.leaf.id));
-                            for (view, _) in browser.views.values() {
-                                view.read(cx).focus_native();
-                            }
-                            cx.notify();
-                        }
-                        // It has the keys now, not a quick view open beside it.
-                        if in_tab {
-                            browser.quick_lets_go(window, cx);
+                        let target = terminal.read(cx).target.clone();
+                        browser.choose_terminal(&target, window, cx);
+                    },
+                )
+                .detach();
+                cx.subscribe_in(
+                    &terminal,
+                    window,
+                    |browser, terminal, _: &terminal::CardPressed, window, cx| {
+                        let target = terminal.read(cx).target.clone();
+                        // The keys leave the pane they were in: this one has
+                        // them once it connects.
+                        if browser.choose_terminal(&target, window, cx)
+                            && !browser.focus_selected(window, cx)
+                        {
+                            browser.terminal_to_focus = Some(target.leaf.id);
                         }
                     },
                 )
@@ -1721,6 +1704,48 @@ impl Browser {
             new_pane::NewPaneEvent::Dismiss => {}
         }
     }
+    /// Choose the pane of the terminal at `target`, which took the keys or
+    /// whose card was pressed; false when the shown tab has it no more.
+    fn choose_terminal(
+        &mut self,
+        target: &terminal::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let expected = target
+            .connection
+            .as_ref()
+            .map(|c| workspace_profiles::Owner::Bound(c.connection_key()))
+            .unwrap_or(workspace_profiles::Owner::Standalone);
+        if self.pane_owner(&target.leaf.id).as_ref() != Some(&expected) {
+            return false;
+        }
+        let in_tab = self.layout.as_ref().is_some_and(|layout| {
+            layout.model().tab().is_some_and(|tab| {
+                tab.tree
+                    .leaves()
+                    .iter()
+                    .any(|leaf| target.matches_leaf(leaf))
+            })
+        });
+        if !in_tab {
+            return false;
+        }
+        // A terminal that took the keys, as by a right click or a file
+        // dropped on it, is chosen over a draft beside it.
+        self.leave_draft();
+        if let Some(layout) = &mut self.layout {
+            layout.navigate_mut(|m| m.choose_pane(&target.leaf.id));
+            for (view, _) in self.views.values() {
+                view.read(cx).focus_native();
+            }
+            cx.notify();
+        }
+        // It has the keys now, not a quick view open beside it.
+        self.quick_lets_go(window, cx);
+        true
+    }
+
     /// Give the keys to the selected pane: its chooser or connected
     /// terminal, whose taking them it returns; else to the panel, which
     /// passes them to a view.
@@ -1886,5 +1911,79 @@ mod tests {
             !still_shown,
             "terminal must be hidden while profile_flow_here(cx) covers the workspace"
         );
+    }
+
+    /// A press on the stopped card chooses its pane and takes the keys from
+    /// the pane beside it, for its terminal to have once it connects.
+    #[gpui::test]
+    fn resume_beside_the_chosen_pane_chooses_its_own(cx: &mut TestAppContext) {
+        let snapshot = Snapshot {
+            states: [("worker".to_owned(), "offline".to_owned())].into(),
+            observed_at: Some(std::time::Instant::now()),
+            ..Default::default()
+        };
+        let (harness, mut vcx) = BrowserHarness::start(Some("resume-beside"), false, snapshot, cx);
+        let profile = harness.server.as_ref().unwrap().profile_id().to_owned();
+        let selected = |vcx: &gpui::VisualTestContext| {
+            harness
+                .window
+                .read_with(vcx, |browser, _| browser.selected_pane_id().unwrap())
+                .unwrap()
+        };
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                browser.layout.as_mut().unwrap().navigate_mut(|model| {
+                    model.attach(Some(agent_interface_model::Attachment {
+                        remote_profile: Some(profile),
+                        session: "worker".into(),
+                        source_socket: None,
+                    }))
+                });
+                cx.notify();
+            })
+            .unwrap();
+        let worker = selected(&vcx);
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                browser.layout.as_mut().unwrap().navigate_mut(|model| {
+                    model.split(
+                        agent_interface_model::Direction::Right,
+                        "/work".into(),
+                        false,
+                    )
+                });
+                cx.notify();
+            })
+            .unwrap();
+        assert_ne!(selected(&vcx), worker);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let resume = loop {
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            if let Some(resume) = vcx.debug_bounds("resume-agent") {
+                break resume;
+            }
+            assert!(std::time::Instant::now() < deadline, "no stopped card");
+            std::thread::yield_now();
+        };
+        vcx.simulate_click(resume.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        let (chosen, waits) = (
+            selected(&vcx),
+            harness
+                .window
+                .read_with(&vcx, |browser, _| browser.terminal_to_focus.clone())
+                .unwrap(),
+        );
+        harness
+            .server
+            .as_ref()
+            .unwrap()
+            .wait_for_request(0, "POST", "/api/agents/worker/start");
+        harness.close(&mut vcx);
+        assert_eq!(chosen, worker);
+        assert_eq!(waits, Some(worker));
     }
 }

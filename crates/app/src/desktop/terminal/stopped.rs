@@ -2,7 +2,7 @@
 //! stopped, **Resume**, **Start new** with its menu of CLIs, and **Detach**;
 //! then what it is starting, or why Agent Interface Core refused.
 
-use super::{Detach, LiveTerminal, retry::Ended};
+use super::{CardPressed, Detach, LiveTerminal, retry::Ended};
 use crate::desktop::{
     components as ui,
     design::{self, colors, tokens},
@@ -331,6 +331,11 @@ impl LiveTerminal {
                 .id("stopped-card")
                 .debug_selector(|| "stopped-card".into())
                 .occlude()
+                .capture_any_mouse_down(cx.listener(|_, event: &gpui::MouseDownEvent, _, cx| {
+                    if event.button == gpui::MouseButton::Left {
+                        cx.emit(CardPressed);
+                    }
+                }))
                 .w_full()
                 .max_w(px(t.size.over_width))
                 .min_h(px(least))

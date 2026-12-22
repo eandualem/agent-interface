@@ -435,6 +435,9 @@ fn maintenance_tasks(
 }
 
 pub(super) struct Detach;
+/// The stopped card was pressed. It covers the pane from the pointer, so the
+/// pane does not see the press itself.
+pub(super) struct CardPressed;
 pub(super) struct RefreshProfile;
 /// The sign-in session this pane showed is over.
 pub(super) struct SignInEnded;
@@ -445,6 +448,7 @@ pub(super) struct Connected;
 
 impl gpui::EventEmitter<RefreshProfile> for LiveTerminal {}
 impl gpui::EventEmitter<Detach> for LiveTerminal {}
+impl gpui::EventEmitter<CardPressed> for LiveTerminal {}
 impl gpui::EventEmitter<SignInEnded> for LiveTerminal {}
 impl gpui::EventEmitter<OpenTerminal> for LiveTerminal {}
 impl gpui::EventEmitter<Connected> for LiveTerminal {}
