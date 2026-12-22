@@ -590,18 +590,6 @@ fn about(words: impl IntoElement, scale: f32) -> gpui::Div {
         .child(words)
 }
 
-/// The cover's outer corners, and its picture's, rounded as the card's
-/// inside its border: the top two, or on its side the left two.
-fn corners<E: Styled>(el: E, slim: bool) -> E {
-    let t = tokens();
-    let radius = px(t.radius.card - t.size.hairline);
-    if slim {
-        el.rounded_l(radius)
-    } else {
-        el.rounded_t(radius)
-    }
-}
-
 /// What a card's cover says: the document's summary, else its title.
 fn cover_words(entry: &Entry) -> &str {
     entry.line.as_deref().unwrap_or(&entry.title)
@@ -625,6 +613,9 @@ fn card(
     let open = document.item.clone();
     // A card on its side shows the page as the boards do: smaller.
     let scale = if slim { listing::SLIM_SCALE } else { 1.0 };
+    // The cover's outer corners are rounded as the card's inside its
+    // border: the top two, or on its side the left two.
+    let corner = px(t.radius.card - t.size.hairline);
     let cover = div()
         .relative()
         .flex_shrink_0()
@@ -639,7 +630,13 @@ fn card(
                 .h_full()
                 .border_r(px(t.size.hairline))
         })
-        .map(|el| corners(el, slim));
+        .map(|el| {
+            if slim {
+                el.rounded_l(corner)
+            } else {
+                el.rounded_t(corner)
+            }
+        });
     let cover = match &document.picture {
         // The picture keeps its shape at the card's width, from the top of
         // the page; a wider card shows less of its height.
@@ -650,7 +647,15 @@ fn card(
                     div().w_full().aspect_ratio(1. / pictures::RATIO).child(
                         gpui::img(shot.path.clone())
                             .size_full()
-                            .map(|el| corners(el, slim))
+                            // On its side the picture ends above the
+                            // card's foot: only its top left is a corner.
+                            .map(|el| {
+                                if slim {
+                                    el.rounded_tl(corner)
+                                } else {
+                                    el.rounded_t(corner)
+                                }
+                            })
                             .object_fit(gpui::ObjectFit::Cover)
                             .with_fallback(move || {
                                 about(fallback.clone(), scale).into_any_element()

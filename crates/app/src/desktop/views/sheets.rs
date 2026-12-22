@@ -1715,7 +1715,8 @@ impl Sheets {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .when(self.busy, |e| {
+                // The shelf's first read says so in the list itself.
+                .when(self.busy && self.client.is_some(), |e| {
                     e.child(
                         ui::text(
                             div()
