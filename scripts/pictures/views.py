@@ -654,10 +654,11 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     shot(v, "core")
                 if click("Expand", tries=5):
                     shot(v, "burst-expanded")
-                if click("blocking", tries=5):  # the accounts swarm's round-2 report, with a list
-                    shot(v, "open-message")
                 if click("arrive", tries=5):  # the brief to the delivery swarm
                     shot(v, "brief")
+                # An open message leaves the rows only their first words.
+                if click("Round", tries=5):  # the accounts swarm's round-2 report, with a list
+                    shot(v, "open-message")
                 if click("Sent", tries=3):
                     shot(v, "sent-only")
                     click("Both", tries=3)
@@ -687,10 +688,11 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     shot(v, "long-body")
                     scroll(12)
                     shot(v, "long-body-scrolled")
+                bar = dict(min_x=ui.size[0] // 2, max_y=ui.size[1] // 2)
                 for seg in ("Repository", "User-level", "Runtime"):
-                    if click(seg, tries=3):
+                    if click(seg, tries=6, **bar):
                         shot(v, seg.lower())
-                click("Shared", tries=3)
+                click("Shared", tries=6, **bar)
 
             def policies(v):
                 if click("Edit", tries=3):  # the editor on the open policy; Cancel leaves it, nothing is saved
@@ -698,7 +700,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     click("Cancel", tries=3)
                 if click("Versions", tries=3):  # a read; Delete and Restore are never pressed
                     shot(v, "versions")
-                    if click("v2", tries=3):
+                    if click("Read", tries=5):
                         shot(v, "earlier-version")
                     click("Back", tries=3)
                 if click("working-with-requests"):
@@ -713,9 +715,9 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 if click("Complete"):
                     time.sleep(2)
                     shot(v, "open")
-                    if click("Where", tries=3):
+                    if click("going", tries=5):
                         shot(v, "why")
-                        click("Where", tries=3)
+                        click("going", tries=5)
                     if click("membership_generation", last=True, tries=3):
                         shot(v, "step")
 
@@ -743,9 +745,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
             ACTIONS = dict(activity=activity, interactions=interactions, access=access_view, skills=skills, policies=policies,
                          plans=plans, usage=usage, team=team, reviews=reviews)
             # Before the default shot: a normal policy, not the base brief the empty view left open.
-            PREP = dict(policies=lambda v: click("process-safety", tries=5),
-                        # The empty scene stays until the messages it offers are accepted.
-                        interactions=lambda v: click("new", tries=5))
+            PREP = dict(policies=lambda v: click("process-safety", tries=5))
 
             ui.shot("00-main")
             for v in CHOSEN:

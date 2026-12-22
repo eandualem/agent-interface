@@ -258,18 +258,19 @@ with tempfile.TemporaryDirectory(prefix="ai-library-") as d:
             if ui.click("sandboxed", tries=6, min_x=PANEL):
                 time.sleep(4)
                 ui.shot("08-a-document")
-                # The version menu and the more menu, when the bar draws them.
-                if ui.click("changed", tries=2, min_x=PANEL):
-                    ui.shot("08b-changed")
-                    ui.key("Escape")
-                for label in ("Share", "⋯", "..."):
-                    if ui.click(label, tries=1, min_x=PANEL):
-                        ui.shot("08c-menu-" + ("share" if label == "Share" else "more"))
+                # The version menu, then Share's.
+                for word, name in (("Today", "08b-menu-version"), ("Share", "08c-menu-share")):
+                    if ui.click(word, tries=4, min_x=W // 2, max_y=100):
+                        ui.shot(name)
                         ui.key("Escape")
-                # The Headings button has no words: it sits just left of Share
-                # (Share's text starts 29 px into its button; bar gap ~8; button 26).
-                sh = ui.find("Share", min_x=PANEL)
+                # The More and Headings buttons have no words: they sit just right and
+                # left of Share (its text starts 29 px into its button; bar gap ~8;
+                # button 26).
+                sh = ui.poll(lambda: ui.find("Share", min_x=W // 2, max_y=100), 4)
                 if sh:
+                    ui.click_at(sh["left"] + sh["width"] + 30, ui.middle(sh)[1])
+                    ui.shot("08c-menu-more")
+                    ui.key("Escape")
                     hx, hy = sh["left"] - 50, ui.middle(sh)[1]
                     ui.click_at(hx, hy)
                     ui.shot("08d-menu-headings")
@@ -309,9 +310,7 @@ with tempfile.TemporaryDirectory(prefix="ai-library-") as d:
                 ui.shot("09-a-document-beside")
             # Responses (quick view, owned elsewhere): must look the same before and after.
             tab(1)
-            r = ui.find("Responses", last=True, min_y=H - 60)
-            if r:
-                ui.click_on(r, settle=3)
+            if ui.click("Responses", last=True, min_x=PANEL, min_y=H // 2, settle=3):
                 ui.shot("30-responses")
                 ui.key("Escape")
             # Narrow window: the lists and a reader in a narrow pane.

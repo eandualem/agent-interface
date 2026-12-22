@@ -288,7 +288,7 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                     ui.click_at(x, y)
                     ui.shot("01-account-pop")
                     close_popover()
-                if ui.click("Quiet", last=True):
+                if ui.click("Quiet", last=True, min_x=PANEL, max_x=W // 2, min_y=H // 2):
                     ui.shot("01-pop-quiet")
                     # Reachable chosen in the picker, then the picker again, it checked.
                     ui.click("Reachable", settle=2, last=True)
