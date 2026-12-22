@@ -353,18 +353,14 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
             .child(selection::text(pane, note, cx))
         }));
     }
-    // The first policy is open until another is chosen, also when a later
-    // read lists another first.
-    let opened = pane.open.as_ref().map(|open| &open.target);
-    if (opened.is_none() || opened == pane.first_policy.as_ref())
-        && let Some(first) = first.filter(|first| opened != Some(first))
+    // The first policy is open until another is chosen.
+    if pane.open.is_none()
+        && let Some(first) = first
     {
         cx.spawn(async move |pane, cx| {
             let _ = pane.update(cx, |pane, cx| {
-                let opened = pane.open.as_ref().map(|open| &open.target);
-                if opened.is_none() || opened == pane.first_policy.as_ref() {
-                    pane.open(first.clone(), cx);
-                    pane.first_policy = Some(first);
+                if pane.open.is_none() {
+                    pane.open(first, cx);
                 }
             });
         })
@@ -998,7 +994,6 @@ mod tests {
         test_core::{BoundViewHarness, FakeReply},
     };
     use agent_interface_model::{View, ViewKind};
-    use agent_interface_roster::views::PolicyCategory;
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
 
@@ -1219,72 +1214,6 @@ mod tests {
             *lock.lock().unwrap() = true;
             condvar.notify_all();
         }
-        harness.finish();
-    }
-
-    #[gpui::test]
-    fn the_first_policy_listed_stays_open_until_another_is_chosen(cx: &mut gpui::TestAppContext) {
-        let mut harness = BoundViewHarness::open(
-            "policies-first",
-            View::of(ViewKind::Policies),
-            |core| {
-                core.route("GET", "/api/policies", FakeReply::ok(json!({ "items": [] })));
-                core.route("GET", "/api/amendments", FakeReply::ok(json!({ "items": [] })));
-            },
-            cx,
-        );
-        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Policies(_))));
-        harness
-            .visual
-            .simulate_resize(gpui::size(px(1200.0), px(700.0)));
-        let source = |name: &str, kind| Source {
-            name: name.into(),
-            path: name.into(),
-            kind,
-            text: Some("Words of its own.".into()),
-            ..Source::default()
-        };
-        let base = source("base", SourceKind::Base);
-        let library = |first: &[&str]| PolicyLibrary {
-            base: vec![base.clone()],
-            categories: if first.is_empty() {
-                Vec::new()
-            } else {
-                vec![PolicyCategory {
-                    category: Category::Universal,
-                    sources: first
-                        .iter()
-                        .map(|name| source(name, SourceKind::Policy))
-                        .collect(),
-                }]
-            },
-            ..PolicyLibrary::default()
-        };
-        let show = |harness: &mut BoundViewHarness, library: PolicyLibrary| {
-            harness.update(|pane, _, cx| {
-                pane.data = Some(Data::Policies(Box::new(library)));
-                cx.notify();
-            });
-            harness.draw();
-            harness.visual.run_until_parked();
-            harness.draw();
-            harness.read(|pane, _| pane.open.as_ref().map(|open| open.target.clone()))
-        };
-        let policy = |name: &str| Some(Target::Policy(name.into()));
-
-        // A read that lists only the base brief opens it; the next read,
-        // which lists a policy first, opens that.
-        assert_eq!(show(&mut harness, library(&[])), policy("base"));
-        assert_eq!(
-            show(&mut harness, library(&["process-safety"])),
-            policy("process-safety")
-        );
-        // One chosen stays open whatever is listed first.
-        harness.update(|pane, _, cx| pane.open(Target::Policy("base".into()), cx));
-        assert_eq!(
-            show(&mut harness, library(&["agent-memory", "process-safety"])),
-            policy("base")
-        );
         harness.finish();
     }
 

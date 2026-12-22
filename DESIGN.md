@@ -161,8 +161,7 @@ extending an existing component to drawing a similar one in a view.
   Access, Skills and Policies put their list (`reader::list_column`,
   `quick_list` wide: a search well, plain capital headings and `row` high
   rows in the interface font) beside the open item once the frame is
-  `quick_split` wide, the first item listed open until another is chosen;
-  the open item's name, its actions and a `Quiet` **Copy**, and whom it
+  `quick_split` wide, the first item open; the open item's name, its actions and a `Quiet` **Copy**, and whom it
   reaches in `reach_pill`s stay above its scrolling text, at most
   `quick_prose` wide, which a skill's description leads as a plain
   paragraph. The lifted page is `chrome` a step toward `text`, its wells a
