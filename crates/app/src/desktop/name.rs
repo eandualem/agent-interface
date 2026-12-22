@@ -584,9 +584,6 @@ impl NameField {
     }
 
     fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
-            return;
-        }
         // The platform input method owns navigation and confirmation while composing.
         if self.text.marked.is_some() {
             return;
@@ -594,6 +591,10 @@ impl NameField {
         let key = &event.keystroke;
         let mods = key.modifiers;
         let command = super::shortcuts::command_modifier(mods);
+        // Read-only text can still be selected whole and copied.
+        if self.read_only && !(command && matches!(key.key.as_str(), "a" | "c")) {
+            return;
+        }
         let before = self.text.value.clone();
         let range = self.text.selection();
         match key.key.as_str() {
@@ -1427,7 +1428,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn read_only_name_field_blocks_key_and_ime_edits(cx: &mut gpui::TestAppContext) {
+    fn read_only_name_field_blocks_edits_but_copies(cx: &mut gpui::TestAppContext) {
         let window = cx.add_window(|window, cx| {
             let mut field = NameField::feedback(window, cx);
             field.set_value("hello\nworld", cx);
@@ -1461,6 +1462,18 @@ mod tests {
                 );
                 assert_eq!(field.value(), "hello\nworld");
                 assert!(!field.composing());
+
+                // Its text can still be selected whole and copied.
+                field.key(&super::super::edit_key("a"), window, cx);
+                field.key(&super::super::edit_key("c"), window, cx);
+                assert_eq!(
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("hello\nworld")
+                );
+                field.key(&super::super::edit_key("x"), window, cx);
+                assert_eq!(field.value(), "hello\nworld");
 
                 // Unlocking permits IME composition and unmark_text emits Changed for multiline fields.
                 field.set_read_only(false);
