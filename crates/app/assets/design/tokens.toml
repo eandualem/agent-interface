@@ -421,6 +421,7 @@ interaction_gap_max = 160.0
 interaction_group_label = 34.0
 interaction_member_row = 32.0
 interaction_agent = 32.0          # a row of Interactions' agents
+interaction_swarm = 30.0          # a running swarm, under the agent that started it
 interaction_edge_row = 40.0
 interaction_time = 38.0
 interaction_who = 120.0

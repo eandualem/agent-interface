@@ -315,6 +315,7 @@ group!(
         interaction_group_label: f32 = number,
         interaction_member_row: f32 = number,
         interaction_agent: f32 = number,
+        interaction_swarm: f32 = number,
         interaction_edge_row: f32 = number,
         interaction_time: f32 = number,
         interaction_who: f32 = number,

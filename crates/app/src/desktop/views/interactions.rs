@@ -269,6 +269,8 @@ pub(super) struct Interactions {
     menu_at: Option<gpui::Point<gpui::Pixels>>,
     origin: Rc<Cell<gpui::Point<gpui::Pixels>>>,
     expanded: HashSet<String>,
+    /// Swarms whose members show under them in the agents.
+    swarms_open: HashSet<String>,
     back: Vec<(String, Option<Interaction>)>,
     /// The agent was opened from another view, which backing out returns to.
     return_on_back: bool,
@@ -487,6 +489,7 @@ impl Interactions {
             menu_at: None,
             origin: Rc::new(Cell::new(gpui::point(gpui::px(0.), gpui::px(0.)))),
             expanded: HashSet::new(),
+            swarms_open: HashSet::new(),
             back: vec![],
             return_on_back: false,
             scroll: ScrollHandle::new(),
@@ -810,9 +813,9 @@ impl Interactions {
             && self.snapshot.is_some()
             && self.split()
             && self.agent.is_none()
-            && let Some(id) = render::ordered(self)
+            && let Some(id) = render::led(self)
                 .first()
-                .and_then(|a| a.agent.id.clone())
+                .and_then(|lead| lead.agent.agent.id.clone())
         {
             self.open_agent(id, cx);
         }
@@ -2718,6 +2721,57 @@ mod tests {
                 assert!(v.split());
             });
         });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn a_running_swarm_sits_under_the_agent_that_started_it(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-swarm-rows", |_| {}, cx);
+        let identity = harness.core.connection().identity().clone();
+        let swarm = agent_interface_roster::Swarm {
+            name: "fix-7".into(),
+            initiator: "writer".into(),
+            members: vec!["coordinator".into()],
+            integration: None,
+        };
+        let agents = crate::desktop::agent_status::LiveAgents::for_identity(
+            identity,
+            agent_interface_roster::Snapshot {
+                swarms: vec![swarm],
+                swarms_read: true,
+                ..Default::default()
+            },
+        );
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, _| {
+                v.agents = agents;
+                let led: Vec<_> = render::led(v)
+                    .iter()
+                    .map(|lead| {
+                        let swarms: Vec<_> = lead
+                            .swarms
+                            .iter()
+                            .map(|(s, members)| {
+                                let names: Vec<_> =
+                                    members.iter().map(|m| m.agent.name.as_str()).collect();
+                                (s.name.clone(), names.join(" "))
+                            })
+                            .collect();
+                        (lead.agent.agent.name.clone(), swarms)
+                    })
+                    .collect();
+                // The member is listed under its swarm, not beside the agent
+                // that started it.
+                assert_eq!(
+                    led,
+                    vec![(
+                        "writer".to_owned(),
+                        vec![("fix-7".to_owned(), "coordinator".to_owned())]
+                    )]
+                );
+            });
+        });
+        harness.draw();
         harness.finish();
     }
 

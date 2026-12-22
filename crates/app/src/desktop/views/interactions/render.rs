@@ -45,6 +45,53 @@ pub(super) fn ordered(view: &Interactions) -> Vec<&api::AgentSummary> {
     });
     agents.into_iter().map(|(_, _, agent)| agent).collect()
 }
+
+/// An agent listed in the agents, with the running swarms it started that
+/// have spoken in the window, each with its members.
+pub(super) struct Lead<'a> {
+    pub(super) agent: &'a api::AgentSummary,
+    pub(super) swarms: Vec<(agent_interface_roster::Swarm, Vec<&'a api::AgentSummary>)>,
+}
+
+/// The agents as [`ordered`], a running swarm's members under the agent
+/// that started it rather than among them.
+pub(super) fn led(view: &Interactions) -> Vec<Lead<'_>> {
+    let agents = ordered(view);
+    let listed = |name: &str| {
+        agents
+            .iter()
+            .any(|a| !a.agent.retired && a.agent.name == name)
+    };
+    let inside = |swarms: &[agent_interface_roster::Swarm], name: &str| {
+        swarms.iter().any(|s| s.members.iter().any(|m| m == name))
+    };
+    let mut swarms = view.agents.swarms();
+    swarms.retain(|s| listed(&s.initiator));
+    // A swarm started inside another one stays with its members.
+    let nested: Vec<bool> = swarms.iter().map(|s| inside(&swarms, &s.initiator)).collect();
+    let mut nested = nested.into_iter();
+    swarms.retain(|_| !nested.next().unwrap_or(false));
+    let members = |swarm: &agent_interface_roster::Swarm| {
+        agents
+            .iter()
+            .copied()
+            .filter(|a| !a.agent.retired && swarm.members.contains(&a.agent.name))
+            .collect::<Vec<_>>()
+    };
+    agents
+        .iter()
+        .filter(|a| a.agent.retired || !inside(&swarms, &a.agent.name))
+        .map(|&agent| Lead {
+            agent,
+            swarms: swarms
+                .iter()
+                .filter(|s| s.initiator == agent.agent.name)
+                .map(|s| (s.clone(), members(s)))
+                .filter(|(_, members)| members.iter().any(|m| m.latest.is_some()))
+                .collect(),
+        })
+        .collect()
+}
 /// 0 for an agent that needs you, 1 for one working, 2 otherwise; a stale
 /// or retired agent's last state is not its state now.
 fn urgency(view: &Interactions, agent: &api::AgentSummary) -> u8 {
@@ -1585,102 +1632,43 @@ fn quick_split(
 }
 
 /// The quick view's agents: search, then a line for each with its state, a
-/// warning when a message of its was not delivered, and when it last spoke.
+/// warning when a message of its was not delivered, and when it last spoke;
+/// under one, the running swarms it started, which open to their members.
 fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     let query = view.find.read(cx).value().to_lowercase();
+    let hit = |name: &str| name.to_lowercase().contains(&query);
+    // A member's line starts under its swarm's name.
+    let step = t.size.agent_symbol + t.space.s8;
     let mut rows = div().gap(px(t.space.s2));
-    for item in ordered(view)
-        .into_iter()
-        .filter(|item| query.is_empty() || item.agent.name.to_lowercase().contains(&query))
-    {
-        let Some(id) = item.agent.id.clone() else {
+    for lead in led(view) {
+        // A swarm found by its name or a member's keeps the agent above it.
+        let own = query.is_empty() || hit(&lead.agent.agent.name);
+        let swarms: Vec<_> = lead
+            .swarms
+            .iter()
+            .filter(|(s, members)| {
+                own || hit(&s.name) || members.iter().any(|m| hit(&m.agent.name))
+            })
+            .collect();
+        if !own && swarms.is_empty() {
             continue;
-        };
-        let chosen = view.agent.as_ref() == Some(&id);
-        let status = view.agents.get(if item.agent.retired {
-            ""
-        } else {
-            &item.agent.name
-        });
-        // Its state, stale or retired too, is under the pointer.
-        let state = SharedString::from(if item.agent.retired {
-            "retired".to_owned()
-        } else {
-            status.label.clone()
-        });
-        let failed = item.counts.not_delivered;
-        let latest = item.latest.as_ref().map(|l| time(epoch(&l.time)));
-        rows = rows.child(
-            ui::text(
-                div()
-                    .id(SharedString::from(format!("interaction-agent-{id}")))
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .h(px(t.size.interaction_agent))
-                    .pl(px(t.space.s10))
-                    .pr(px(t.space.s8))
-                    .rounded(px(t.radius.row))
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .when(chosen, |row| row.bg(c.selected))
-                    .when(!chosen, |row| row.hover(|row| row.bg(c.hover)))
-                    .aria_label(format!(
-                        "{}, {state}: {} sent, {} received, {failed} not delivered",
-                        item.agent.name, item.counts.sent, item.counts.received
-                    )),
-                &t.text.row,
-            )
-            .child(ui::agent_symbol(ui::shown_state(
-                status.state,
-                status.stale,
-            )))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(if chosen { c.text } else { c.text_2 })
-                    .child(item.agent.name.clone()),
-            )
-            .when(failed > 0, |row| {
-                let tip = SharedString::from(format!("{failed} not delivered"));
-                row.child(
-                    div()
-                        .id(SharedString::from(format!("interaction-agent-failed-{id}")))
-                        .flex_shrink_0()
-                        .flex()
-                        .child(ui::icon(
-                            "triangle-alert",
-                            t.size.icon - 1.,
-                            c.attention_text,
-                        ))
-                        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
-                )
-            })
-            .when_some(latest, |row, latest| {
-                row.child(ui::text(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(t.font.mono.clone())
-                        .text_color(c.muted)
-                        .child(latest),
-                    &t.text.key,
-                ))
-            })
-            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(state.clone())).into())
-            .on_click(cx.listener(move |view, _, _, cx| {
-                if view.agent.as_ref() != Some(&id) {
-                    // Another agent beside it keeps the way back.
-                    let returning = view.return_on_back;
-                    view.open_agent(id.clone(), cx);
-                    view.return_on_back = returning;
-                }
-            })),
-        );
+        }
+        rows = rows.children(agent_row(view, lead.agent, 0., cx));
+        for (swarm, members) in swarms {
+            let open = view.swarms_open.contains(&swarm.name)
+                || members
+                    .iter()
+                    .any(|m| m.agent.id.is_some() && m.agent.id == view.agent);
+            let shown: Vec<_> = members
+                .iter()
+                .filter(|m| open || (!query.is_empty() && hit(&m.agent.name)))
+                .collect();
+            rows = rows.child(swarm_row(view, swarm, members, !shown.is_empty(), step, cx));
+            for member in shown {
+                rows = rows.children(agent_row(view, member, step * 2., cx));
+            }
+        }
     }
     crate::desktop::views::reader::list_column(
         "interaction-quick-agents",
@@ -1690,6 +1678,176 @@ fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
             cx,
         )),
         rows,
+    )
+}
+
+/// A running swarm under the agent that started it: the users icon, in the
+/// accent while a member works, its name and its members' latest time.
+/// Pressing it shows or hides its members.
+fn swarm_row(
+    view: &Interactions,
+    swarm: &agent_interface_roster::Swarm,
+    members: &[&api::AgentSummary],
+    open: bool,
+    indent: f32,
+    cx: &mut Context<Interactions>,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let working = members.iter().any(|m| {
+        let status = view.agents.get(&m.agent.name);
+        !status.stale && status.state.working()
+    });
+    let latest = members
+        .iter()
+        .filter_map(|m| m.latest.as_ref().map(|l| epoch(&l.time)))
+        .max_by(f64::total_cmp)
+        .map(time);
+    let name = swarm.name.clone();
+    ui::text(
+        div()
+            .id(SharedString::from(format!("interaction-swarm-{name}")))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s8))
+            .h(px(t.size.interaction_swarm))
+            .pl(px(t.space.s10 + indent))
+            .pr(px(t.space.s8))
+            .rounded(px(t.radius.row))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|row| row.bg(c.hover))
+            .aria_expanded(open)
+            .aria_label(format!("Swarm {name}, {} members", members.len())),
+        &t.text.row,
+    )
+    .child(ui::icon(
+        "users",
+        t.size.icon,
+        if working { c.accent } else { c.muted },
+    ))
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .text_color(c.text_2)
+            .child(name.clone()),
+    )
+    .when_some(latest, |row, latest| {
+        row.child(ui::text(
+            div()
+                .flex_shrink_0()
+                .font_family(t.font.mono.clone())
+                .text_color(c.muted)
+                .child(latest),
+            &t.text.key,
+        ))
+    })
+    .on_click(cx.listener(move |view, _, _, cx| {
+        if !view.swarms_open.remove(&name) {
+            view.swarms_open.insert(name.clone());
+        }
+        cx.notify();
+    }))
+    .into_any_element()
+}
+
+/// One agent's line in the quick view's agents, `indent` further in under a
+/// swarm.
+fn agent_row(
+    view: &Interactions,
+    item: &api::AgentSummary,
+    indent: f32,
+    cx: &mut Context<Interactions>,
+) -> Option<AnyElement> {
+    let (t, c) = (tokens(), colors());
+    let id = item.agent.id.clone()?;
+    let chosen = view.agent.as_ref() == Some(&id);
+    let status = view.agents.get(if item.agent.retired {
+        ""
+    } else {
+        &item.agent.name
+    });
+    // Its state, stale or retired too, is under the pointer.
+    let state = SharedString::from(if item.agent.retired {
+        "retired".to_owned()
+    } else {
+        status.label.clone()
+    });
+    let failed = item.counts.not_delivered;
+    let latest = item.latest.as_ref().map(|l| time(epoch(&l.time)));
+    Some(
+        ui::text(
+            div()
+                .id(SharedString::from(format!("interaction-agent-{id}")))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(t.space.s8))
+                .h(px(t.size.interaction_agent))
+                .pl(px(t.space.s10 + indent))
+                .pr(px(t.space.s8))
+                .rounded(px(t.radius.row))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .when(chosen, |row| row.bg(c.selected))
+                .when(!chosen, |row| row.hover(|row| row.bg(c.hover)))
+                .aria_label(format!(
+                    "{}, {state}: {} sent, {} received, {failed} not delivered",
+                    item.agent.name, item.counts.sent, item.counts.received
+                )),
+            &t.text.row,
+        )
+        .child(ui::agent_symbol(ui::shown_state(
+            status.state,
+            status.stale,
+        )))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(if chosen { c.text } else { c.text_2 })
+                .child(item.agent.name.clone()),
+        )
+        .when(failed > 0, |row| {
+            let tip = SharedString::from(format!("{failed} not delivered"));
+            row.child(
+                div()
+                    .id(SharedString::from(format!("interaction-agent-failed-{id}")))
+                    .flex_shrink_0()
+                    .flex()
+                    .child(ui::icon(
+                        "triangle-alert",
+                        t.size.icon - 1.,
+                        c.attention_text,
+                    ))
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
+            )
+        })
+        .when_some(latest, |row, latest| {
+            row.child(ui::text(
+                div()
+                    .flex_shrink_0()
+                    .font_family(t.font.mono.clone())
+                    .text_color(c.muted)
+                    .child(latest),
+                &t.text.key,
+            ))
+        })
+        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(state.clone())).into())
+        .on_click(cx.listener(move |view, _, _, cx| {
+            if view.agent.as_ref() != Some(&id) {
+                // Another agent beside it keeps the way back.
+                let returning = view.return_on_back;
+                view.open_agent(id.clone(), cx);
+                view.return_on_back = returning;
+            }
+        }))
+        .into_any_element(),
     )
 }
 
