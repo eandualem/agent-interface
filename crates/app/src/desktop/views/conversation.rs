@@ -1159,6 +1159,7 @@ impl Conversation {
     /// A workbook's conversation, the one Core keeps. Every Core this app
     /// accepts keeps one, so nothing is sent until Core has answered for it.
     pub fn about_sheet(
+        agents: crate::desktop::agent_status::LiveAgents,
         connection: Connection,
         sheet: String,
         visible: Rc<Cell<bool>>,
@@ -1166,6 +1167,7 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut conversation = Self::unbound(visible, window, cx);
+        conversation.agents = agents;
         let origin = connection.identity().clone();
         if let Ok(bound) = stored::Client::new(connection, &origin, Kind::Sheet, sheet) {
             conversation.stored = Some(Stored::new(bound, Kind::Sheet));
@@ -1349,6 +1351,24 @@ impl Conversation {
             field.set_value(text, cx);
             cx.emit(NameEvent::Save);
         });
+    }
+
+    /// A message Core refused, waiting to be retried or discarded.
+    #[cfg(test)]
+    pub(super) fn add_not_sent_for_test(&mut self, text: &str) {
+        self.messages.push(Message::local(
+            "not-sent".into(),
+            Some(Via::Stored),
+            text.into(),
+            None,
+            0.0,
+            Delivery::NotSent("Refused.".into()),
+        ));
+    }
+
+    #[cfg(test)]
+    pub(super) fn agents_for_test(&self) -> &crate::desktop::agent_status::LiveAgents {
+        &self.agents
     }
 
     /// Whether Core keeps this conversation, once it answered, and the text

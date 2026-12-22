@@ -895,6 +895,9 @@ impl ViewPane {
         if let Some(interactions) = &self.interactions {
             interactions.update(cx, |interactions, cx| interactions.release_images(cx));
         }
+        if let Some(sheets) = &self.sheets {
+            sheets.update(cx, |sheets, cx| sheets.release_images(cx));
+        }
     }
 
     /// Whether this pane holds unfinished user work (unsent decision answers or
@@ -916,6 +919,10 @@ impl ViewPane {
                 .interactions
                 .as_ref()
                 .is_some_and(|interactions| interactions.read(cx).has_retained_conversations(cx))
+            || self
+                .sheets
+                .as_ref()
+                .is_some_and(|sheets| sheets.read(cx).has_retained_conversations(cx))
             || self
                 .accounts
                 .as_ref()
@@ -986,8 +993,9 @@ impl ViewPane {
         documents::wake(self, cx);
     }
 
-    /// Whether the open record's conversation shows an image over the
-    /// whole window, above which no native page may draw.
+    /// Whether a conversation shown here, the open record's or an
+    /// interaction's or a workbook's, shows an image over the whole window,
+    /// above which no native page may draw.
     pub fn covers_window(&self, cx: &gpui::App) -> bool {
         self.conversation
             .as_ref()
@@ -996,6 +1004,10 @@ impl ViewPane {
                 .interactions
                 .as_ref()
                 .is_some_and(|interactions| interactions.read(cx).covers_window(cx))
+            || self
+                .sheets
+                .as_ref()
+                .is_some_and(|sheets| sheets.read(cx).covers_window(cx))
     }
 
     /// Hide its page while something is over it; returns whether the page
@@ -1850,7 +1862,8 @@ impl ViewPane {
         self.plans_shown(false, cx);
         if self.sheets.is_none() {
             let visible = self.visible.clone();
-            let sheets = cx.new(|cx| sheets::Sheets::new(source, visible, window, cx));
+            let agents = self.agents.clone();
+            let sheets = cx.new(|cx| sheets::Sheets::new(source, agents, visible, window, cx));
             // An opened workbook trades the section bar for its own.
             self._search
                 .push(cx.observe(&sheets, |_, _, cx| cx.notify()));
@@ -2291,13 +2304,6 @@ impl ViewPane {
             cx.notify();
             return;
         }
-        // A conversation's draft or undelivered message is lost with the
-        // pane: say so once, and leave when asked again.
-        if !std::mem::take(&mut self.leave_warned) && self.unfinished(cx) {
-            self.leave_warned = true;
-            cx.notify();
-            return;
-        }
         if let Some(sheets) = self.sheets.clone()
             && !sheets.update(cx, |sheets, cx| sheets.can_leave(cx))
         {
@@ -2308,15 +2314,26 @@ impl ViewPane {
             cx.notify();
             return;
         }
+        // A conversation's draft or undelivered message is lost with the
+        // pane: say so once, and leave when asked again.
+        if !std::mem::take(&mut self.leave_warned) && self.unfinished(cx) {
+            self.leave_warned = true;
+            cx.notify();
+            return;
+        }
         cx.emit(ViewEvent::Leave);
     }
 
     /// Whether leaving would lose work: a conversation's draft or message
-    /// not yet delivered.
+    /// not yet delivered, a document's or a workbook's.
     fn unfinished(&self, cx: &gpui::App) -> bool {
         self.conversations
             .values()
             .any(|conversation| conversation.read(cx).unfinished(cx))
+            || self
+                .sheets
+                .as_ref()
+                .is_some_and(|sheets| sheets.read(cx).unfinished(cx))
     }
 
     /// Close the open record, back to the list it came from, or to

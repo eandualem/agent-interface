@@ -143,6 +143,8 @@ pub(super) struct Sheets {
     rows_scroll: ScrollHandle,
     columns_scroll: ScrollHandle,
     source: Source,
+    /// The pane's agents, so a workbook's conversation shows its agent at work.
+    agents: crate::desktop::agent_status::LiveAgents,
     client: Option<Client>,
     catalog: Vec<Record>,
     open: Option<Open>,
@@ -239,6 +241,7 @@ fn same_shelf(shelf: &[Record], first: &Page) -> bool {
 impl Sheets {
     pub fn new(
         source: Source,
+        agents: crate::desktop::agent_status::LiveAgents,
         visible: std::rc::Rc<std::cell::Cell<bool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -315,6 +318,7 @@ impl Sheets {
             rows_scroll: ScrollHandle::new(),
             columns_scroll: ScrollHandle::new(),
             source,
+            agents,
             client: None,
             linked: None,
             catalog: Vec::new(),
@@ -377,10 +381,12 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
-            // The menu left open does not reopen on return.
+            // The menus left open do not reopen on return.
             self.share.update(cx, |share, cx| {
                 share.dismiss(cx);
             });
+            self.close_versions(cx);
+            self.close_more(cx);
             // A link waiting on the shelf's first read opens nothing later.
             self.linked = None;
             self.asking = None;
@@ -488,20 +494,51 @@ impl Sheets {
         }
     }
 
-    /// Whether the pane may close this view: no draft and no feedback an
-    /// earlier version left with an unknown outcome. Says why when not.
+    /// Whether the pane may close this view: no feedback an earlier version
+    /// left with an unknown outcome. Says why when not. A draft or a message
+    /// not yet delivered is the pane's to warn about: see [`Self::unfinished`].
     pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
         self.release_expired_pending(cx);
-        let message = if !self.conversation.read(cx).draft(cx).is_empty() {
-            "Send or clear the feedback draft before leaving Sheets."
-        } else if self.pending.is_some() {
-            "Retry the feedback whose delivery is unknown before leaving Sheets."
-        } else {
+        if self.pending.is_none() {
             return true;
-        };
-        self.fail(message, cx);
+        }
+        self.fail(
+            "Retry the feedback whose delivery is unknown before leaving Sheets.",
+            cx,
+        );
         cx.notify();
         false
+    }
+
+    /// The open workbook's conversation and every other workbook's it keeps.
+    fn every_conversation(&self) -> impl Iterator<Item = &Entity<Conversation>> {
+        std::iter::once(&self.conversation).chain(self.conversations.values())
+    }
+
+    /// Whether leaving would lose a workbook conversation's draft, images
+    /// included, or a message not yet delivered.
+    pub(super) fn unfinished(&self, cx: &gpui::App) -> bool {
+        self.every_conversation()
+            .any(|conversation| conversation.read(cx).unfinished(cx))
+    }
+
+    /// Whether any workbook's conversation holds what switching to another
+    /// workspace and back must keep.
+    pub(super) fn has_retained_conversations(&self, cx: &gpui::App) -> bool {
+        self.every_conversation()
+            .any(|conversation| conversation.read(cx).keep_for_eviction(cx))
+    }
+
+    /// Whether the open workbook's conversation shows an image over the window.
+    pub fn covers_window(&self, cx: &gpui::App) -> bool {
+        self.shown && self.conversation.read(cx).covers_window()
+    }
+
+    /// Let go of its conversations' images, as its pane leaves the layout.
+    pub fn release_images(&mut self, cx: &mut Context<Self>) {
+        for conversation in self.every_conversation() {
+            conversation.update(cx, |conversation, cx| conversation.release_hidden(cx));
+        }
     }
 
     /// Up one level: the archive question or the list's menu closes; in an
@@ -1567,6 +1604,7 @@ impl Sheets {
                 let focus = self.focus.clone();
                 let conversation = cx.new(|cx| {
                     Conversation::about_sheet(
+                        self.agents.clone(),
                         self.source.0.clone(),
                         open.record.sheet_id.to_string(),
                         self.visible.clone(),
@@ -3622,6 +3660,107 @@ mod tests {
                     .any(|r| r.method == "POST" && r.path.ends_with("/feedback")),
                 "a new message goes to the workbook's conversation"
             );
+            harness.finish();
+        }
+
+        /// The fixture's workbook, open, with Core keeping its conversation.
+        fn open_workbook(label: &str, cx: &mut gpui::TestAppContext) -> BoundViewHarness {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let range = view_range_from_fixture(&fixture);
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+            let mut harness = open_sheets_shelf(
+                label,
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+            harness
+        }
+
+        #[gpui::test]
+        fn a_workbook_message_not_sent_is_unfinished_work(cx: &mut gpui::TestAppContext) {
+            let mut harness = open_workbook("sheets-unfinished-work", cx);
+            harness.update(|pane, _, cx| {
+                assert!(!pane.has_unfinished_work(cx));
+                let conversation = pane.sheets.as_ref().unwrap().read(cx).conversation.clone();
+                conversation.update(cx, |c, _| c.add_not_sent_for_test("Check row 4"));
+                assert!(pane.has_unfinished_work(cx));
+            });
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn leaving_warns_once_about_a_message_not_sent_in_another_workbook(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let mut harness = open_workbook("sheets-leave-unfinished", cx);
+            harness.update(|pane, window, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    s.conversation
+                        .update(cx, |c, _| c.add_not_sent_for_test("Check row 4"));
+                    // Another workbook opened: the first one's thread is kept,
+                    // no longer the one shown.
+                    let visible = s.visible.clone();
+                    let other = cx.new(|cx| Conversation::unbound(visible, window, cx));
+                    s.conversation = other;
+                });
+                pane.leave(cx);
+            });
+            harness.draw();
+            assert!(harness.read(|pane, _| pane.leave_warned));
+            assert!(
+                harness
+                    .events
+                    .borrow()
+                    .iter()
+                    .all(|e| !matches!(e, crate::desktop::views::ViewEvent::Leave))
+            );
+
+            // Asked again, it leaves, as a document's conversation does.
+            harness.update(|pane, _, cx| pane.leave(cx));
+            assert!(
+                harness
+                    .events
+                    .borrow()
+                    .iter()
+                    .any(|e| matches!(e, crate::desktop::views::ViewEvent::Leave))
+            );
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn another_section_closes_the_workbook_menus(cx: &mut gpui::TestAppContext) {
+            let mut harness = open_workbook("sheets-menus-hidden", cx);
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    s.toggle_versions(cx);
+                    s.more = true;
+                    s.set_shown(false, cx);
+                    assert!(s.versions.is_none() && !s.more);
+                });
+            });
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_workbook_conversation_follows_the_panes_agents(cx: &mut gpui::TestAppContext) {
+            let harness = open_workbook("sheets-conversation-agents", cx);
+            let same = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                s.conversation.read(cx).agents_for_test().source_id() == pane.agents.source_id()
+            });
+            assert!(same);
             harness.finish();
         }
     }
