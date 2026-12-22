@@ -2483,17 +2483,21 @@ hours** or **Custom…**, a start and end in local time; hover it for the
 exact span. The list shows each
 agent's sent and received counts, messages not delivered and retained
 activity; choose an agent to see its messages under hour headings, each marked
-with its direction and the other party. With an agent open, **Both**, **Sent**
+with its direction and the other party, and the start of its text wherever
+there is room. A row's mark is what Agent Interface Core recorded: ✓
+delivered, ✓✓ acknowledged, a warning for not delivered; other states are
+said in words, and no read receipt is assumed. With an agent open, **Both**, **Sent**
 and **Received** filter by direction, and **Anyone** opens the counterparty
 menu, which narrows the list to one other party; the chosen one stays shown,
 even in a time window without its messages, until you clear it with **×**. Two kinds of row gather messages. Two or more
-messages in a row with you or with one agent, close together in time, show as
-a group; choose **Expand** to list its messages and **Collapse** to fold them
+messages in a row with you, with one agent or with the members of one running
+swarm, close together in time, show as a group; a swarm's group names the
+swarm and its messages name each member. Choose **Expand** to list its messages and **Collapse** to fold them
 again. A group can contain messages from different hours. A message, or
 several in a row, from one recorded conversation about a message shows as a
 conversation row, **Your conversation about …**; choosing it opens that
 conversation in the panel when the message it is about is still available and
-Agent Interface Core supports discussing it. Choose a message to read it; for a message with
+Agent Interface Core supports discussing it. Choose a message to read it, and choose it again to close it; for a message with
 another agent, **Center …’s messages** shows that agent's messages in the same
 time window. A message's links open what they name; a link to a progress
 report, or to a conversation about a report or a plan, which Agent Interface Core
@@ -2510,8 +2514,8 @@ agent** searches the agents, those that need you first, then those
 working, then the rest by when they last spoke. Each shows its state, a
 warning when a message of its was not delivered (hover it for how many) and
 when it last spoke, and the first opens by itself.
-The messages keep their groups, **Expand** and the timeline; in a narrow
-column a row shows the time, the other party and the state, without the text.
+The messages keep their groups, **Expand** and the timeline, and a row
+keeps the start of its text wherever the column leaves room for it.
 A chosen message opens in the third column, and a recorded conversation
 opens in its place. In a narrow frame the agents step aside while a
 message is open. Escape closes the open message, then the view. Narrower
