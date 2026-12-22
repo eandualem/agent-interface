@@ -252,8 +252,6 @@ impl Conversation {
             .unwrap_or_else(|| self.agent.clone())
     }
 
-    /// Under a message: when it was written and a button that copies it,
-    /// shown while the pointer is over the message unless `shown`.
     /// The time and Copy under a message; under the person's own (`mine`),
     /// a check too once Core says it was delivered. Out of sight until the
     /// pointer is over the message unless `shown`.
@@ -308,7 +306,12 @@ impl Conversation {
             .flex()
             .items_center()
             .gap(px(t.space.s6))
-            .child(div().font_family(t.font.mono.clone()).child(time))
+            .child(
+                div()
+                    .font_family(t.font.mono.clone())
+                    .whitespace_nowrap()
+                    .child(time),
+            )
             .when(mine == Some(true), |stamp| {
                 stamp.child(
                     div()

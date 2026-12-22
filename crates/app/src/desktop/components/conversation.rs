@@ -352,7 +352,8 @@ pub fn thread_alert(message: impl Into<SharedString>, retry: Stateful<Div>) -> D
     .child(link(retry.underline()).text_color(c.attention_text))
 }
 
-/// The small line under a message: its state, or its time and actions.
+/// The small line under a message: its state, or its time and actions,
+/// as tall as its buttons either way so it keeps its height as it changes.
 pub fn message_meta() -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -361,7 +362,7 @@ pub fn message_meta() -> Div {
             .flex_wrap()
             .items_center()
             .gap(px(t.space.s6))
-            .min_h(px(t.size.anchor))
+            .min_h(px(t.size.message_action))
             .text_color(c.muted),
         &t.text.label,
     )
