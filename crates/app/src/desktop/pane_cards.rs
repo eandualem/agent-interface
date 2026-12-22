@@ -864,6 +864,9 @@ impl Browser {
                     leaf.id
                 )))
                 .debug_selector(|| "pane-account".into())
+                .role(gpui::accesskit::Role::Button)
+                .aria_label(tip.clone())
+                .cursor_pointer()
                 .flex()
                 .items_center()
                 .gap(px(t.size.pane_account_gap))
@@ -888,52 +891,100 @@ impl Browser {
         .tooltip({
             let account = account.clone();
             move |_, cx| cx.new(|_| super::views::AccountTip(account.clone())).into()
-        });
-        // A convenience beside the CLI's own login in the terminal, which it
-        // never stands in the way of.
-        let sign_in = account
-            .sign_in
-            .zip(account_cli)
-            .zip(leaf.attachment.as_ref())
-            .map(|((machine, runtime), attachment)| {
-                let agent = attachment.session.clone();
-                let origin = cards.origin.clone();
-                Self::link("pane-sign-in", &leaf.id, "Sign in").on_click(cx.listener(
-                    move |browser, _, window, cx| {
-                        if browser.selected_origin_is_current(origin.as_ref()) {
-                            browser.sign_in_agent(&agent, &machine, &runtime, window, cx);
-                        }
-                    },
-                ))
-            });
-        // Signed out with no sign-in to offer: Usage says what to do.
-        let show = account.show.map(|(machine, id)| {
-            let origin = cards.origin.clone();
-            Self::link("pane-show-account", &leaf.id, "Usage").on_click(cx.listener(
-                move |browser, _, window, cx| {
-                    if browser.selected_origin_is_current(origin.as_ref()) {
-                        browser.show_account(machine.clone(), id.clone(), window, cx);
-                    }
-                },
-            ))
+        })
+        .on_click({
+            let (origin, leaf) = (cards.origin.clone(), leaf.id.clone());
+            cx.listener(move |browser, _, _, cx| {
+                if browser.selected_origin_is_current(origin.as_ref()) {
+                    browser.open_account_menu(&leaf, cx);
+                }
+            })
         });
         row.child(button)
-            .children(sign_in)
-            .children(show)
             .children(shield.map(|shield| Self::shield(&leaf.id, shield)))
     }
 
-    /// A word in an agent pane's header that leads somewhere, by `name`.
-    fn link(name: &'static str, leaf: &str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-        let c = colors();
-        div()
-            .id(SharedString::from(format!("{name}-{leaf}")))
-            .debug_selector(move || name.into())
-            .flex_shrink_0()
-            .cursor_pointer()
-            .text_color(c.muted)
-            .hover(|el| el.text_color(colors().text))
-            .child(label)
+    /// Open the account menu of the agent pane `leaf`, under its header at
+    /// its right. The terminal keeps the keys; Escape closes it.
+    fn open_account_menu(&mut self, leaf: &str, cx: &mut Context<Self>) {
+        let t = tokens();
+        let Some(card) = self.pane_bounds.borrow().get(leaf).copied() else {
+            return;
+        };
+        self.close_menus();
+        self.menu_at = Some(point(
+            card.right() - px(t.space.s6),
+            card.top() + px(t.size.pane_header + t.space.s2),
+        ));
+        self.account_menu = Some(leaf.to_owned());
+        cx.notify();
+    }
+
+    /// The account menu of the agent pane `leaf`: its CLI's accounts on the
+    /// machine, each leading to itself in Usage, a sign-in where the pane
+    /// offers one, and Usage; none once the pane or its account is gone.
+    pub(super) fn account_options(&self, leaf: &str, cx: &Context<Self>) -> Option<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        let model = self.layout.as_ref()?.model();
+        let leaves = model.tab()?.tree.leaves();
+        let shown = *leaves.iter().find(|shown| shown.id == leaf)?;
+        let (_, agents) = self.tab_leaf_agents(model, &[shown]);
+        let mut accounts = self.tab_leaf_accounts(&[shown], &agents);
+        let account = accounts.remove(leaf)?;
+        let runtime = agents.get(leaf)?.0.clone()?;
+        let agent = shown.attachment.as_ref()?.session.clone();
+        let machine = account.machine.clone();
+        let item = |id: &'static str, icon: &'static str, label: &'static str| {
+            ui::menu_item(id, Some(ui::icon(icon, t.size.icon, c.muted)), label, None)
+                .debug_selector(move || id.into())
+        };
+        // A convenience beside the CLI's own login in the terminal, which it
+        // never stands in the way of.
+        let sign_in = account.sign_in.clone().map(|machine| {
+            let runtime = runtime.clone();
+            item("pane-sign-in", "user", "Sign in").on_click(cx.listener(
+                move |browser, _, window, cx| {
+                    browser.close_menus();
+                    browser.sign_in_agent(&agent, &machine, &runtime, window, cx);
+                    cx.notify();
+                },
+            ))
+        });
+        let choices = account.accounts.iter().map(|choice| {
+            let (machine, id) = (machine.clone(), choice.id.clone());
+            let key = SharedString::from(format!("pane-account-pick-{}", choice.id));
+            super::views::pane_choice(key.clone(), choice)
+                .debug_selector(move || key.to_string())
+                .on_click(cx.listener(move |browser, _, window, cx| {
+                    browser.close_menus();
+                    browser.show_account(machine.clone(), id.clone(), window, cx);
+                    cx.notify();
+                }))
+        });
+        // Usage, at the account it is signed out of, else the one checked.
+        let shows = account.show.clone().or_else(|| {
+            let on = account.accounts.iter().find(|choice| choice.on)?;
+            Some((machine.clone(), on.id.clone()))
+        });
+        let usage = item("pane-show-account", "chart-line", "Open Usage").on_click(cx.listener(
+            move |browser, _, window, cx| {
+                browser.close_menus();
+                match shows.clone() {
+                    Some((machine, id)) => browser.show_account(machine, id, window, cx),
+                    None => browser.open_usage_tab(super::views::UsageTab::Accounts, window, cx),
+                }
+                cx.notify();
+            },
+        ));
+        Some(
+            ui::menu()
+                .w(px(t.size.account_pop))
+                .child(ui::menu_heading(runtime_name(&runtime).to_uppercase()))
+                .children(sign_in)
+                .children(choices)
+                .child(ui::menu_rule())
+                .child(usage),
+        )
     }
 
     /// The shield for whether an agent starts sandboxed, named on hover.

@@ -622,6 +622,8 @@ struct Browser {
     name_click: Option<(String, bool)>,
     tab_menu: Option<TabMenu>,
     agent_menu: Option<AgentMenu>,
+    /// The account menu of an agent pane, by its leaf.
+    account_menu: Option<String>,
     /// The card of the agent under the pointer.
     peek: plan_peek::PlanPeek,
     /// The presence picker: the workspace it was opened in and the

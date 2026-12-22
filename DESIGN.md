@@ -176,7 +176,13 @@ extending an existing component to drawing a similar one in a view.
   the mark. Its tooltip (`account_pop` wide) draws a bar for the session and
   the week of the limit the account is read by, with what is left and when it
   is full again (the day the person's own), and under them a model's own
-  spent limit; with no figure it says what is known in words. Last, a shield
+  spent limit; with no figure it says what is known in words. A click opens
+  its menu, `account_pop` wide at the pane's right under its header: the
+  CLI's name as its heading, **Sign in** first where the pane offers it, the
+  CLI's accounts on the machine, each with a bar `account_pick_bar` wide and
+  what is left beside it, an `accent_text` check on the one the agent runs on
+  or moves to, and its reset on hover, then **Open Usage**. Picking an
+  account shows it in Usage, where an agent is pinned to it. Last, a shield
   for whether it starts sandboxed. Settings offers **Always**, **On hover**
   (overlaid) and **Off**.
 - **Stopped agent** (`terminal/stopped.rs`): its last output stays, at 70 %

@@ -1297,6 +1297,7 @@ impl Render for Browser {
                     if (browser.tab_menu.is_some()
                         || browser.agent_menu.is_some()
                         || browser.peer_menu.is_some()
+                        || browser.account_menu.is_some()
                         || browser.presence_menu.is_some()
                         || browser.workspace_menu
                         || browser.icon_picker)
@@ -1467,6 +1468,7 @@ impl Render for Browser {
                         && browser.tab_menu.is_none()
                         && browser.agent_menu.is_none()
                         && browser.peer_menu.is_none()
+                        && browser.account_menu.is_none()
                         && browser.presence_menu.is_none()
                         && !browser.workspace_menu
                         && !browser.icon_picker

@@ -382,6 +382,7 @@ impl Browser {
         self.tab_menu = None;
         self.agent_menu = None;
         self.peer_menu = None;
+        self.account_menu = None;
         self.presence_menu = None;
         self.workspace_menu = false;
         self.icon_picker = false;
@@ -401,6 +402,7 @@ impl Browser {
             || self.tab_menu.is_some()
             || self.agent_menu.is_some()
             || self.peer_menu.is_some()
+            || self.account_menu.is_some()
             || self
                 .presence_menu
                 .as_ref()

@@ -282,6 +282,17 @@ impl Browser {
             self.agent_options(cx)
         } else if let Some(target) = self.peer_menu.clone() {
             self.peer_options(target, cx)?
+        } else if let Some(leaf) = self.account_menu.clone() {
+            // A pane no longer shown, or whose agent's account is no longer
+            // known, closes it.
+            let Some(menu) = self.account_options(&leaf, cx) else {
+                self.account_menu = None;
+                cx.notify();
+                return None;
+            };
+            // It opens leftward from the pane's right.
+            anchor = gpui::Anchor::TopRight;
+            menu
         } else if let Some((workspace, connection)) = &self.presence_menu {
             // A picker whose workspace, profile or presence is no longer
             // shown closes.

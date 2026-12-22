@@ -117,6 +117,23 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
             low: true,
             sign_in: None,
             show: None,
+            machine: snapshot.machine.clone(),
+            accounts: vec![
+                super::PaneChoice {
+                    id: "a".into(),
+                    name: "Personal".into(),
+                    left: Some(0.09),
+                    again: String::new(),
+                    on: true,
+                },
+                super::PaneChoice {
+                    id: "b".into(),
+                    name: "Work Max".into(),
+                    left: Some(0.78),
+                    again: String::new(),
+                    on: false,
+                },
+            ],
         })
     );
     // Pinned to Personal from its next start, it still runs on Work Max,
@@ -126,6 +143,9 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
         (editor.tag.as_deref(), editor.next.as_deref(), editor.low),
         (Some("Work Max"), Some("Personal"), false)
     );
+    // Its menu checks the account it moves to.
+    let on: Vec<_> = editor.accounts.iter().map(|choice| choice.on).collect();
+    assert_eq!(on, [true, false]);
     // Low this session alone: the session is named.
     snapshot.runtimes[0].items[1].quota.session_used_pct = Some(95.0);
     assert_eq!(

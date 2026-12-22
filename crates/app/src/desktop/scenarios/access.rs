@@ -827,7 +827,26 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
         .expect("read the worker's account");
     agent.vcx.refresh().expect("draw the header");
     agent.vcx.run_until_parked();
-    assert!(agent.vcx.debug_bounds("pane-account").is_some());
+    let button = agent.vcx.debug_bounds("pane-account").expect("the button");
+
+    // It opens the CLI's accounts; the one picked is shown in Usage.
+    agent
+        .vcx
+        .simulate_click(button.center(), gpui::Modifiers::none());
+    agent.vcx.refresh().expect("draw the menu");
+    assert!(agent.vcx.debug_bounds("pane-show-account").is_some());
+    let work = agent.vcx.debug_bounds("pane-account-pick-b");
+    let work = work.expect("Work Max in the menu");
+    agent
+        .vcx
+        .simulate_click(work.center(), gpui::Modifiers::none());
+    agent
+        .window
+        .read_with(&agent.vcx, |browser, _| {
+            assert!(browser.account_menu.is_none());
+            assert_eq!(browser.quick.open(), Some(Quick::Usage));
+        })
+        .expect("read the window");
 
     // Once a read fails, the agent may have moved: no account is named.
     agent.core.route(

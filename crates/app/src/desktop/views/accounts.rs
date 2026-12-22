@@ -31,7 +31,7 @@ mod sign_in;
 #[cfg(test)]
 mod tests;
 mod words;
-pub(in crate::desktop) use render::AccountTip;
+pub(in crate::desktop) use render::{AccountTip, pane_choice};
 pub(super) use words::runtime_label;
 
 /// How often the pane reads Core again while shown, besides each change
@@ -2861,6 +2861,24 @@ pub(in crate::desktop) struct PaneAccount {
     /// The account's machine and ID, to show in Usage: it is signed out and
     /// its pane can't offer the sign-in.
     pub show: Option<(String, String)>,
+    /// The machine its CLI's accounts are on, by ID.
+    pub machine: String,
+    /// Its CLI's accounts there, as the pane's account menu lists them.
+    pub accounts: Vec<PaneChoice>,
+}
+
+/// One of the CLI's accounts in a pane's account menu.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::desktop) struct PaneChoice {
+    pub id: String,
+    pub name: String,
+    /// The part left of the window it is read by, when known.
+    pub left: Option<f32>,
+    /// When that window is full again: "2h 36m", "Sat".
+    pub again: String,
+    /// The account the agent moves to at its next start, else the one it
+    /// runs on.
+    pub on: bool,
 }
 
 /// A window of a pane's account, as its tooltip draws it.
@@ -2911,6 +2929,8 @@ pub(in crate::desktop) fn pane_account(
             low: true,
             sign_in: Some(snapshot.machine.clone()),
             show: None,
+            machine: snapshot.machine.clone(),
+            accounts: Vec::new(),
         });
     };
     if binding.binding != BindingKind::Managed {
@@ -2963,6 +2983,23 @@ pub(in crate::desktop) fn pane_account(
         .as_deref()
         .filter(|next| *next != id)
         .map(|next| own(words::label(snapshot, next)));
+    let runs = binding.next_account_id.as_deref().unwrap_or(id);
+    let accounts = snapshot
+        .runtimes
+        .iter()
+        .filter(|pool| pool.runtime == runtime)
+        .flat_map(|pool| &pool.items)
+        .map(|item| {
+            let read = words::tightest(&item.quota);
+            PaneChoice {
+                id: item.id.clone(),
+                name: item.label.clone(),
+                left: words::week_left(&read.quota).fraction,
+                again: words::again(read.quota.week_resets_at.as_deref(), &today),
+                on: item.id == runs,
+            }
+        })
+        .collect();
     let signed_out = account.quota.state == QuotaState::SignedOut;
     let renewable = snapshot.renewable(runtime, local);
     Some(PaneAccount {
@@ -2974,6 +3011,8 @@ pub(in crate::desktop) fn pane_account(
         low,
         sign_in: (signed_out && renewable).then(|| snapshot.machine.clone()),
         show: (signed_out && !renewable).then(|| (snapshot.machine.clone(), account.id.clone())),
+        machine: snapshot.machine.clone(),
+        accounts,
     })
 }
 

@@ -36,7 +36,7 @@ use super::{
 };
 pub(super) use access::refusal as access_refusal;
 pub(super) use accounts::{
-    AccountTip, BEHIND_EVERY, BEHIND_TRIES, PaneAccount, follow_accounts, pane_account,
+    AccountTip, BEHIND_EVERY, BEHIND_TRIES, PaneAccount, follow_accounts, pane_account, pane_choice,
 };
 use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};

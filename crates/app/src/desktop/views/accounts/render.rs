@@ -1,7 +1,8 @@
 //! Drawing the Accounts and Agents tabs.
 use super::super::selection;
 use super::{
-    Change, Modelling, Pane, PaneAccount, PaneUse, Plan, Popup, StrategyTarget, Tab, words,
+    Change, Modelling, Pane, PaneAccount, PaneChoice, PaneUse, Plan, Popup, StrategyTarget, Tab,
+    words,
 };
 use crate::desktop::{
     components::{self as ui, Button, Tone},
@@ -450,6 +451,67 @@ impl Render for AccountTip {
         .children(account.uses.iter().map(line))
         .children(account.scoped.iter().map(|said| div().child(said.clone())))
     }
+}
+
+/// One of the CLI's accounts in a pane's account menu, by `id`: its name,
+/// a bar of what is left with the figure, and a check on the one the agent
+/// runs on or moves to; when it is full again on hover.
+pub(in crate::desktop) fn pane_choice(id: SharedString, choice: &PaneChoice) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let bar = t.size.account_pick_bar;
+    let filled = match choice.left {
+        Some(left) => meter(left, c.muted, bar),
+        None => track(bar),
+    };
+    let figure = choice
+        .left
+        .map(|left| format!("{}%", (left * 100.0).round()));
+    let check = choice
+        .on
+        .then(|| ui::icon("check", t.size.icon, c.accent_text));
+    let again = format!("Full again {}", choice.again);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(t.space.s10))
+        .h(px(t.size.menu_row))
+        .px(px(t.space.s8))
+        .rounded(px(t.radius.menu_item))
+        .cursor_pointer()
+        .hover(|el| el.bg(ui::wash(true)))
+        .whitespace_nowrap()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(choice.name.clone()),
+        )
+        .child(filled)
+        .child(
+            ui::text(
+                div()
+                    .w(px(t.size.account_pick_left))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .text_color(c.muted),
+                &t.text.status,
+            )
+            .children(figure),
+        )
+        .child(
+            div()
+                .w(px(t.size.icon))
+                .flex_shrink_0()
+                .flex()
+                .children(check),
+        )
+        .when(!choice.again.is_empty(), |el| {
+            el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(again.clone())).into())
+        })
 }
 
 /// No reading: a dashed track `width` wide, never an empty bar that would
