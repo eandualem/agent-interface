@@ -1612,7 +1612,12 @@ there), or the whole profile, and the ten capabilities, each with Agent Interfac
 Core's sentence on what it lets this agent do. A capability can be switched
 only once that sentence has been read.
 
-**Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents:
+The toolbar's chips narrow the list, each with how many agents it keeps:
+**All**, **Manage others** (those whose capabilities reach other agents),
+**Uses a browser** and **Unsandboxed**.
+
+**Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents
+(**Done** leaves it):
 choose them in the list, then add a repository, folder or Docker grant, revoke
 one grant or, chosen as such, every grant of a kind, or set a capability. To
 revoke access to a single file, open its agent, or revoke every folder and file

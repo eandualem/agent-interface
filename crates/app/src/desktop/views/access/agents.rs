@@ -76,62 +76,63 @@ impl Pane {
             .when(!sheet, |el| el.child(self.tabs(cx)))
     }
 
-    /// The tabs between the agents and the browsers, with how many there
-    /// are.
+    /// The tabs between the agents, the browsers and GitHub.
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
-        let browsers = self
-            .model
-            .as_ref()
-            .map_or(0, |model| model.browsers.items.len());
-        let tab = |shown: Shown, label: &'static str, count: usize| {
-            let text = match count {
-                0 => label.to_owned(),
-                n => format!("{label} · {n}"),
-            };
+        let tab = |shown: Shown, label: &'static str| {
             ui::segment(
                 SharedString::from(format!("access-view-{label}")),
-                text,
+                label,
                 self.shown == shown,
             )
             .on_click(cx.listener(move |pane, _, window, cx| pane.show(shown, window, cx)))
         };
         ui::segments()
-            .child(tab(Shown::Agents, "Agents", 0))
-            .child(tab(Shown::Browsers, "Browsers", browsers))
-            .child(tab(Shown::GitHub, "GitHub", 0))
+            .child(tab(Shown::Agents, "Agents"))
+            .child(tab(Shown::Browsers, "Browsers"))
+            .child(tab(Shown::GitHub, "GitHub"))
     }
 
     fn toolbar(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
+        let c = colors();
         let chips = model::Filter::ALL.into_iter().map(|filter| {
             let label = match filter {
                 model::Filter::All => "All",
-                model::Filter::AboveOthers => "Above others",
+                model::Filter::ManageOthers => "Manage others",
                 model::Filter::Browser => "Uses a browser",
                 model::Filter::Unsandboxed => "Unsandboxed",
             };
-            ui::chip(
-                SharedString::from(format!("access-filter-{label}")),
-                format!("{label} · {}", filter.count(model)),
-                self.filter == filter,
-            )
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.filter = filter;
-                cx.notify();
-            }))
+            let on = self.filter == filter;
+            // The count is quieter than the name, and part of its button.
+            ui::chip(SharedString::from(format!("access-filter-{label}")), label, on)
+                .gap(px(tokens().space.s6))
+                .aria_label(format!("{label}, {}", filter.count(model)))
+                .child(
+                    div()
+                        .text_color(if on { c.text_2 } else { c.faint })
+                        .child(filter.count(model).to_string()),
+                )
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.filter = filter;
+                    cx.notify();
+                }))
         });
+        let editing = self.bulk.is_some();
         ui::wrapping_view_toolbar()
             .children(chips)
             .child(div().flex_1())
             .child(
-                ui::chip("access-bulk-open", "Bulk edit", self.bulk.is_some()).on_click(
-                    cx.listener(|pane, _, window, cx| {
-                        if pane.bulk.take().is_none() {
-                            pane.restart.clear_draft();
-                            pane.open_bulk(window, cx);
-                        }
-                        cx.notify();
-                    }),
-                ),
+                ui::button(
+                    "access-bulk-open",
+                    if editing { "Done" } else { "Bulk edit" },
+                    Button::Quiet,
+                )
+                .on_click(cx.listener(|pane, _, window, cx| {
+                    if pane.bulk.take().is_none() {
+                        pane.restart.clear_draft();
+                        pane.open_bulk(window, cx);
+                    }
+                    cx.notify();
+                })),
             )
     }
 

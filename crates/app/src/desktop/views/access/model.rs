@@ -80,8 +80,8 @@ pub(super) struct SwarmGroup<'a> {
 pub(super) enum Filter {
     #[default]
     All,
-    /// Orchestrators and coordinators.
-    AboveOthers,
+    /// Those whose capabilities reach other agents.
+    ManageOthers,
     /// Agents granted the browser.
     Browser,
     Unsandboxed,
@@ -90,7 +90,7 @@ pub(super) enum Filter {
 impl Filter {
     pub const ALL: [Self; 4] = [
         Self::All,
-        Self::AboveOthers,
+        Self::ManageOthers,
         Self::Browser,
         Self::Unsandboxed,
     ];
@@ -98,7 +98,10 @@ impl Filter {
     pub fn matches(self, model: &Model, agent: &Agent) -> bool {
         match self {
             Self::All => true,
-            Self::AboveOthers => matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator)),
+            Self::ManageOthers => matches!(
+                agent.access.target_scope.kind,
+                ScopeKind::Team | ScopeKind::Profile
+            ),
             Self::Browser => browsers(model, agent) > 0,
             // Set so, or running so until it restarts.
             Self::Unsandboxed => {
@@ -1416,12 +1419,14 @@ mod tests {
             },
             GrantStatus::ActiveInLaunch,
         ));
-        let coord = agent(
+        orch.access.target_scope.kind = ScopeKind::Profile;
+        let mut coord = agent(
             "coord",
             Some(Role::Coordinator),
             Some("chief"),
             Mode::Unsandboxed,
         );
+        coord.access.target_scope.kind = ScopeKind::Team;
         let reviewer = agent("rev", Some(Role::Reviewer), Some("coord"), Mode::Sandboxed);
 
         // Swarm tag overrides membership list; member without tag uses membership list;
@@ -1480,7 +1485,7 @@ mod tests {
         );
 
         // Filters and case-insensitive query.
-        assert_eq!(Filter::AboveOthers.count(&model), 2);
+        assert_eq!(Filter::ManageOthers.count(&model), 2);
         assert_eq!(Filter::Browser.count(&model), 1);
         assert_eq!(Filter::Unsandboxed.count(&model), 1);
         // One still running unsandboxed until it restarts counts too.
@@ -1488,7 +1493,7 @@ mod tests {
         assert!(!Filter::Unsandboxed.matches(&model, &running));
         running.access.live_mode = Some(Mode::Unsandboxed);
         assert!(Filter::Unsandboxed.matches(&model, &running));
-        let filtered = matching(&model, Filter::AboveOthers, "  COOR ");
+        let filtered = matching(&model, Filter::ManageOthers, "  COOR ");
         assert!(filtered.orchestrators.is_empty());
         assert_eq!(filtered.coordinators.len(), 1);
         assert_eq!(filtered.coordinators[0].name, "coord");
