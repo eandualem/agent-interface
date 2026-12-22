@@ -127,9 +127,18 @@ impl LiveTerminal {
         if self.card.since == since && self.card.runtime == runtime {
             return;
         }
-        // Stopped again since its launch was asked for: what Core started
-        // ended before the roster listed it running.
-        if let (Some(now), Some((at, before))) = (since, self.card.asked)
+        self.card.since = since;
+        self.card.runtime = runtime;
+        self.forget_ended_launch();
+        cx.notify();
+    }
+
+    /// Forget a launch Core started once the roster lists the agent stopped
+    /// since it was asked for: what Core started ended before the roster
+    /// listed it running, whether that was heard before or after Core's
+    /// answer.
+    pub(super) fn forget_ended_launch(&mut self) {
+        if let (Some(now), Some((at, before))) = (self.card.since, self.card.asked)
             && now > before.unwrap_or(at)
             && matches!(
                 self.launch_result,
@@ -140,9 +149,6 @@ impl LiveTerminal {
             self.launch_result_agent = None;
             self.launched = false;
         }
-        self.card.since = since;
-        self.card.runtime = runtime;
-        cx.notify();
     }
 
     /// `agent` is the stopped agent the pane may start now.

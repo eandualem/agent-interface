@@ -666,6 +666,7 @@ impl LiveTerminal {
                     }
                     terminal.launch_result = Some(result);
                     terminal.launch_result_agent = Some(agent);
+                    terminal.forget_ended_launch();
                     if closed && !refused {
                         terminal.start(cx);
                     }
@@ -2391,6 +2392,57 @@ mod tests {
         });
         terminal.read_with(vcx, |terminal, _| {
             assert!(terminal.launch_result.is_none());
+        });
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("resume-agent").is_some());
+    }
+
+    #[gpui::test]
+    fn an_agent_listed_stopped_again_before_its_start_returns_offers_its_buttons(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::tests::FakeReply;
+        let (core, terminal, vcx) = stopped_worker("stopped-before-start-returns", cx);
+        core.route(
+            "POST",
+            "/api/agents/worker/start",
+            FakeReply::json(
+                200,
+                serde_json::json!({
+                    "ok": true,
+                    "session": "worker",
+                    "already_existed": false,
+                    "ready": "not_waited"
+                }),
+            ),
+        );
+        core.route(
+            "POST",
+            "/api/terminals/open",
+            FakeReply::json(
+                403,
+                serde_json::json!({
+                    "detail": { "code": "forbidden", "message": "Not allowed to open worker" }
+                }),
+            ),
+        );
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_stopped_detail(Some(100.0), None, cx);
+            terminal.launch(Launch::Resume, cx);
+            // What Core starts ends, and the roster says so before Core answers.
+            terminal.set_stopped_detail(Some(200.0), None, cx);
+        });
+        core.wait_for_request(0, "POST", "/api/agents/worker/start");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        vcx.run_until_parked();
+        while terminal.read_with(vcx, |terminal, _| terminal.launching || terminal.connecting) {
+            assert!(Instant::now() < deadline, "the start or the open did not end");
+            std::thread::sleep(Duration::from_millis(5));
+            vcx.run_until_parked();
+        }
+        terminal.read_with(vcx, |terminal, _| {
+            assert!(terminal.launch_result.is_none());
+            assert!(!terminal.launched);
         });
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("resume-agent").is_some());
