@@ -279,7 +279,7 @@ fn refresh(id: &'static str, cx: &mut Context<Interactions>) -> gpui::Stateful<g
 }
 
 /// A quick view's header: its name, the way back to Decisions, the window
-/// with its exact span on hover, newer messages waiting, and refresh.
+/// with its exact span on hover, and refresh.
 fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
     let span = SharedString::from(view.window.label());
     ui::quick_header("Interactions")
@@ -301,12 +301,9 @@ fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
                 .flex_shrink_0()
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(span.clone())).into()),
         )
-        // Narrower, newer messages and refresh are on the toolbar under it.
+        // Narrower, refresh is on the toolbar under it.
         .when(view.split(), |el| {
-            el.when(view.pending.is_some(), |el| {
-                el.child(new_activity(view, cx).flex_shrink_0())
-            })
-            .child(refresh("interaction-refresh", cx).flex_shrink_0())
+            el.child(refresh("interaction-refresh", cx).flex_shrink_0())
         })
 }
 
@@ -1894,19 +1891,31 @@ fn agent_row(
     )
 }
 
-/// Over the chosen agent's messages: its name and counts, Both, Sent or
-/// Received, and the counterparty while the messages have the width.
+/// Over the chosen agent's messages: its name and what they hold as
+/// filtered, newer messages waiting, the counterparty while there is more
+/// than one, and Both, Sent or Received.
 fn messages_bar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let agent = view.agent.clone().unwrap_or_default();
-    let counts = summary(view)
-        .and_then(|s| {
-            s.items
+    // An open message takes the place of the counts.
+    let open = view.selected.is_some();
+    let counts = (!open).then(|| {
+        view.with_ledger_cache(|cache| {
+            let items = view.items();
+            let sent = cache
+                .filtered
                 .iter()
-                .find(|a| a.agent.id.as_deref() == Some(agent.as_str()))
+                .filter(|&&i| outgoing(&items[i], &agent))
+                .count();
+            format!("{sent} sent · {} received", cache.filtered.len() - sent)
         })
-        .map(|a| format!("{} sent · {} received", a.counts.sent, a.counts.received))
-        .unwrap_or_default();
+    });
+    let parties = view
+        .items()
+        .iter()
+        .map(|m| actor_key(counterparty(m, &agent)))
+        .collect::<HashSet<_>>()
+        .len();
     ui::text(
         div()
             .flex()
@@ -1938,12 +1947,16 @@ fn messages_bar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
             .min_w_0()
             .overflow_hidden()
             .text_ellipsis()
-            .child(counts),
+            .children(counts),
     )
-    .child(directions(view, cx).flex_shrink_0())
-    .when(view.selected.is_none(), |bar| {
+    .when(view.pending.is_some(), |bar| {
+        bar.child(new_activity(view, cx).flex_shrink_0())
+    })
+    // A counterparty chosen stays in sight to be changed.
+    .when(parties > 1 && (!open || view.peer.is_some()), |bar| {
         bar.child(peers(view, cx).flex_shrink_0())
     })
+    .child(directions(view, cx).flex_shrink_0())
 }
 
 fn recorded_link(from: &Interaction, to: &Interaction) -> bool {

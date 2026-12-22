@@ -398,9 +398,13 @@ and stable message anchors. Loading, error, empty and stale states are distinct.
 
 Interactions lifts in Activity's panel and keeps its place. Its header holds
 the name, the way back to Decisions when opened from there, the time windows
-(the exact span on hover), newer messages waiting and refresh. At
+(the exact span on hover) and refresh. At
 `quick_split` wide, the agents (`quick_list`, searchable), the chosen agent's
-messages and the open message are three columns. Each agent is one
+messages and the open message are three columns. Over the messages, a bar
+holds the agent's name, how many of the messages shown it sent and received
+(not while a message is open), newer messages waiting, the counterparty while
+there is more than one (still there with a message open once one is chosen)
+and Both, Sent or Received; narrower, the toolbar holds them. Each agent is one
 `interaction_agent` line: its symbol, its name, a warning icon when a message
 of its was not delivered (how many on hover) and its latest time in mono;
 its state, stale or retired too, is on hover.
