@@ -291,10 +291,17 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
         .filter(|_| pane.audience.is_none())
     {
         rows = rows
-            .child(super::reader::list_heading("policy-amendments", "Amendments", None))
+            .child(super::reader::list_heading(
+                "policy-amendments",
+                "Amendments",
+                None,
+            ))
             .child(
-                ui::text(div().px(px(t.space.s10)).text_color(c.muted), &t.text.status)
-                    .child(unread),
+                ui::text(
+                    div().px(px(t.space.s10)).text_color(c.muted),
+                    &t.text.status,
+                )
+                .child(unread),
             );
     }
     // The first policy is open until another is chosen.

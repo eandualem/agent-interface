@@ -6,7 +6,7 @@
 
 use gpui::{AnyElement, Context, Div, div, prelude::*, px};
 
-use super::{ViewPane, markdown, mono, selection};
+use super::{ViewPane, markdown, selection};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -196,7 +196,7 @@ pub(super) fn render(
                         },
                     )),
                 )
-                .child(mono(page.name).min_w_0().text_color(c.text)),
+                .child(name(&page.name, pane, cx)),
         )
         .child(controls);
     let content: AnyElement = match page.text {
@@ -204,10 +204,10 @@ pub(super) fn render(
             .child("Reading…")
             .into_any_element(),
         Text::Failed(error) => ui::text(div().text_color(c.attention_text), &t.text.body)
-            .child(error)
+            .child(selection::text(pane, error, cx))
             .into_any_element(),
         Text::Note(note) => ui::text(div().text_color(c.muted), &t.text.body)
-            .child(note)
+            .child(selection::text(pane, note, cx))
             .into_any_element(),
         Text::Ready(text) => match &page.frame {
             Some(frame) => framed(frame, pane, cx).into_any_element(),
@@ -254,6 +254,20 @@ pub(super) fn render(
             ),
         )
         .into_any_element()
+}
+
+/// A document's name over or beside it, on one line that ends in an
+/// ellipsis where it does not fit.
+fn name(name: &str, pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
+    let (t, c) = (tokens(), colors());
+    let line = div()
+        .min_w_0()
+        .max_w_full()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_color(c.text);
+    ui::text(line, &t.text.group_title).child(selection::text(pane, name, cx))
 }
 
 /// The document open beside a quick view's list.
@@ -359,7 +373,7 @@ pub(super) fn list_heading(
         &t.text.label,
     )
     .child(label.to_uppercase())
-    .when_some(note, |el, note| {
+    .when_some(note.filter(|note| !note.is_empty()), |el, note| {
         el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(note.clone())).into())
     })
 }
@@ -448,20 +462,17 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .gap_x(px(t.space.s12))
         .gap_y(px(t.space.s6))
         .min_h(px(t.size.row))
-        .child(
-            ui::text(div().max_w_full().text_color(c.text), &t.text.group_title)
-                .child(side.name),
-        )
+        .child(name(&side.name, pane, cx))
         .child(controls);
     let content: AnyElement = match side.text {
         Text::Loading => ui::text(div().text_color(c.muted), &t.text.body)
             .child("Reading…")
             .into_any_element(),
         Text::Failed(error) => ui::text(div().text_color(c.attention_text), &t.text.body)
-            .child(error)
+            .child(selection::text(pane, error, cx))
             .into_any_element(),
         Text::Note(note) => ui::text(div().text_color(c.muted), &t.text.body)
-            .child(note)
+            .child(selection::text(pane, note, cx))
             .into_any_element(),
         Text::Ready(text) => match &side.frame {
             Some(frame) => framed(frame, pane, cx).into_any_element(),
