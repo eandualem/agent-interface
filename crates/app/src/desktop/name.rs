@@ -1476,7 +1476,18 @@ mod tests {
                 assert_eq!(field.value(), "hello\nworld");
 
                 // Unlocking permits IME composition and unmark_text emits Changed for multiline fields.
+                // The caret goes to the end first: typing now would replace
+                // what Select All chose.
                 field.set_read_only(false);
+                field.key(
+                    &gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("end").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
                 field.replace_and_mark_text_in_range(None, "!", None, window, cx);
                 assert!(field.composing());
                 assert_eq!(field.value(), "hello\nworld!");
