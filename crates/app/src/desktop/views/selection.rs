@@ -524,8 +524,9 @@ fn block<V: Selectable>(
                     });
                 },
             )
+            // Over the text: with no edge given, it would lie below it.
             .absolute()
-            .size_full(),
+            .inset_0(),
         )
 }
 

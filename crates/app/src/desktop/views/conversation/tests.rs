@@ -1897,6 +1897,58 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn a_text_counts_as_painted_where_it_is(cx: &mut gpui::TestAppContext) {
+        let harness = open_long("conv-long-places", 50, 1_050, cx);
+        let (texts, thread) = harness.read(|c| {
+            let selection = c.selection.borrow();
+            let texts: Vec<_> = (1..=50)
+                .filter_map(|part| selection.painted_at(part))
+                .collect();
+            (texts, c.thread.list.viewport_bounds())
+        });
+        assert!(texts.len() > 1);
+        for pair in texts.windows(2) {
+            assert!(pair[0].bottom() < pair[1].top(), "{pair:?} overlap");
+        }
+        assert!(texts.last().unwrap().bottom() < thread.bottom());
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn dragging_selects_across_messages_scrolled_out_of_sight(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_long("conv-long-drag", 50, 1_050, cx);
+        let point = |harness: &ConvHarness, key: &thread::Key| {
+            harness.read(|c| {
+                let row = c.thread.rows.iter().find(|row| row.key == *key).unwrap();
+                let text = c.selection.borrow().painted_at(row.part).unwrap();
+                text.origin + gpui::point(px(30.), px(10.))
+            })
+        };
+        let (from, _) = harness.first_in_sight();
+        let at = point(&harness, &from);
+        harness
+            .visual
+            .simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+        for _ in 0..8 {
+            harness.wheel(300.);
+        }
+        assert_eq!(harness.down(&from), None, "it is still in sight");
+        let (to, _) = harness.first_in_sight();
+        let at = point(&harness, &to);
+        harness
+            .visual
+            .simulate_mouse_move(at, gpui::MouseButton::Left, Default::default());
+        draw_window(&mut harness.visual);
+        let id = |key: &thread::Key| match key {
+            thread::Key::Stored(id, _) => *id as usize,
+            _ => unreachable!(),
+        };
+        let blocks = harness.read(|c| c.selection.borrow().selected().split("\n\n").count());
+        assert_eq!(blocks, id(&from) - id(&to) + 1);
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn a_short_chat_rests_on_its_message_box(cx: &mut gpui::TestAppContext) {
         let harness = open_long("conv-short", 1, 1_001, cx);
         let (text, thread) = harness.read(|c| {
