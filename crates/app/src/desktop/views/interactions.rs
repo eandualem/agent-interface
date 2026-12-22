@@ -2845,6 +2845,47 @@ mod tests {
         harness.finish();
     }
 
+    /// A message of several lines opens on one line of its row.
+    #[gpui::test]
+    fn a_message_of_several_lines_keeps_its_row_to_one(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-one-line", |_| {}, cx);
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.items().is_empty()
+        });
+        let mut heights = |preview: &str| -> Vec<gpui::Pixels> {
+            let ids = harness.update(|pane, _, cx| {
+                pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                    let page = v.snapshot.as_mut().unwrap().history.as_mut().unwrap();
+                    for item in &mut page.items {
+                        item.preview = preview.into();
+                    }
+                    cx.notify();
+                    page.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>()
+                })
+            });
+            harness.draw();
+            ids.into_iter()
+                .filter_map(|id| {
+                    let drawn: &'static str = format!("interaction-preview-text-{id}").leak();
+                    Some(harness.visual.debug_bounds(drawn)?.size.height)
+                })
+                .collect()
+        };
+        let one = heights("The fix is in.");
+        assert!(!one.is_empty(), "no preview drawn");
+        assert_eq!(
+            heights("The fix is in.\n\n- One coder\n- Two reviewers"),
+            one
+        );
+        harness.finish();
+    }
+
     #[gpui::test]
     fn a_running_swarm_sits_under_the_agent_that_started_it(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-swarm-rows", |_| {}, cx);

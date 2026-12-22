@@ -842,11 +842,18 @@ fn shows_preview(width: f32, member: bool, peer: bool, compact: bool) -> bool {
     room >= t.size.interaction_preview
 }
 
-/// Whether `text` is drawn, in the row's type, wider than the least room
+/// How a message opens, on its row's one line: Core keeps the line breaks
+/// of what was written, and a row would show the middle of such a text.
+fn preview_line(item: &Interaction) -> SharedString {
+    crate::desktop::views::listing::one_line(Some(&item.preview))
+        .unwrap_or_default()
+        .into()
+}
+
+/// Whether `line` is drawn, in the row's type, wider than the least room
 /// a preview keeps.
-fn wider_than_preview(text: &str, window: &Window) -> bool {
+fn wider_than_preview(line: &SharedString, window: &Window) -> bool {
     let t = tokens();
-    let line = text.lines().next().unwrap_or_default();
     let run = gpui::TextRun {
         len: line.len(),
         font: gpui::Font {
@@ -859,10 +866,9 @@ fn wider_than_preview(text: &str, window: &Window) -> bool {
         underline: None,
         strikethrough: None,
     };
-    let shaped =
-        window
-            .text_system()
-            .shape_line(line.to_owned().into(), t.text.row.size(), &[run], None);
+    let shaped = window
+        .text_system()
+        .shape_line(line.clone(), t.text.row.size(), &[run], None);
     f32::from(shaped.width) > t.size.interaction_preview
 }
 
@@ -1045,6 +1051,7 @@ fn message_row(
     .when(!shows_peer && !preview, |el| el.child(div().flex_1()))
     // An unknown sender is said by the name; the other facts are tags.
     .when(preview, |el| {
+        let line = preview_line(item);
         el.child(
             div()
                 .id(SharedString::from(format!(
@@ -1061,11 +1068,12 @@ fn message_row(
                 // what clips. A shorter one leaves no gap before its tags.
                 .child(
                     div()
-                        .when(wider_than_preview(&item.preview, window), |el| {
+                        .debug_selector(|| format!("interaction-preview-text-{}", item.id))
+                        .when(wider_than_preview(&line, window), |el| {
                             el.min_w(px(t.size.interaction_preview))
                         })
                         .text_ellipsis()
-                        .child(item.preview.clone()),
+                        .child(line),
                 )
                 .children(tags.into_iter().map(|(tag, dashed)| {
                     ui::tag(tag, ui::Tone::Quiet)
@@ -1449,7 +1457,7 @@ fn ledger(view: &mut Interactions, window: &Window, cx: &mut Context<Interaction
                                             div()
                                                 .min_w_0()
                                                 .text_ellipsis()
-                                                .child(latest.preview.clone()),
+                                                .child(preview_line(latest)),
                                         ),
                                 )
                             } else {
