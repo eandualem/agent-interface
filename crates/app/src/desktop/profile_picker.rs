@@ -629,9 +629,8 @@ impl Render for ProfilePicker {
                         div()
                             .px(px(t.space.s10))
                             .pt(px(t.space.s8))
-                            .pb(px(t.space.s6))
-                            .font_weight(t.text.row_selected.weight()),
-                        &t.text.row,
+                            .pb(px(t.space.s6)),
+                        &t.text.row_selected,
                     )
                     .child(format!("Profile for {name}")),
                 ),
