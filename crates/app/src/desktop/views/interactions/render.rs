@@ -1513,10 +1513,13 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                     expanded: false,
                     ..
                 }
-                | Row::Conversation { members, .. } => members
-                    .iter()
-                    .map(|i| (*i, line.mark(message_time(&view.items()[*i]))))
-                    .collect(),
+                | Row::Conversation { members, .. } => {
+                    let times: Vec<f64> = members
+                        .iter()
+                        .map(|i| message_time(&view.items()[*i]))
+                        .collect();
+                    members.iter().copied().zip(line.marks(&times)).collect()
+                }
                 _ => vec![],
             };
             for (i, y) in &marks {

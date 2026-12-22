@@ -375,7 +375,8 @@ arrow and the actor name communicate direction without relying on colour;
 own selectable frame, separate from a later conversation.
 
 The rail scrolls with the rows and uses their geometry. A message mark sits at
-its row centre; collapsed runs contain each actual message mark and a bracket.
+its row centre; collapsed runs contain each actual message mark and a bracket,
+marks of one moment kept a step apart in order.
 Labels hold time still. Gaps use `6 × √minutes`, capped at 160 px, with a threshold
 of 2, 5 or 10 minutes for the hour, seven-hour/custom and day windows. Busy stretches
 of at least two contiguous messages with one counterparty, or with members of
