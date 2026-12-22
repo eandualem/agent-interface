@@ -399,7 +399,7 @@ type MergeError = (Vec<String>, String);
 /// Tokens since removed, as group and name. A theme written for an earlier
 /// version may still set them (a customized 0.4.2 theme always carries
 /// `color.edge`, the pane outline); they change nothing.
-const RETIRED: [(&str, &str); 33] = [
+const RETIRED: [(&str, &str); 34] = [
     ("color", "edge"),
     ("size", "browser_header"),
     ("size", "browser_heading"),
@@ -407,6 +407,7 @@ const RETIRED: [(&str, &str); 33] = [
     ("size", "browser_row"),
     ("size", "browser_sheet"),
     ("size", "choice_button"),
+    ("size", "composer_field"),
     ("size", "connections_split"),
     ("size", "interaction_reader"),
     ("size", "interaction_reader_chat"),
