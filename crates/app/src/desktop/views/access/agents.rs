@@ -103,23 +103,27 @@ impl Pane {
             };
             let on = self.filter == filter;
             // The count is quieter than the name, and part of its button.
-            ui::chip(SharedString::from(format!("access-filter-{label}")), label, on)
-                .gap(px(t.space.s6))
-                .aria_label(format!("{label}, {}", filter.count(model)))
-                .child(
-                    div()
-                        .text_color(if on { c.text_2 } else { c.muted })
-                        .child(filter.count(model).to_string()),
-                )
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.filter = filter;
-                    // The detail shows an agent the list does.
-                    if pane.bulk.is_none() {
-                        let query = pane.query.read(cx).value().to_owned();
-                        pane.keep_listed(filter, &query, cx);
-                    }
-                    cx.notify();
-                }))
+            ui::chip(
+                SharedString::from(format!("access-filter-{label}")),
+                label,
+                on,
+            )
+            .gap(px(t.space.s6))
+            .aria_label(format!("{label}, {}", filter.count(model)))
+            .child(
+                div()
+                    .text_color(if on { c.text_2 } else { c.muted })
+                    .child(filter.count(model).to_string()),
+            )
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                pane.filter = filter;
+                // The detail shows an agent the list does.
+                if pane.bulk.is_none() {
+                    let query = pane.query.read(cx).value().to_owned();
+                    pane.keep_listed(filter, &query, cx);
+                }
+                cx.notify();
+            }))
         });
         let editing = self.bulk.is_some();
         ui::wrapping_view_toolbar()
@@ -294,7 +298,12 @@ impl Pane {
         if !groups.reviewers.is_empty() {
             list = list.child(heading("Reviewers"));
             first = false;
-            list = list.children(groups.reviewers.iter().map(|a| self.agent_row(a, false, cx)));
+            list = list.children(
+                groups
+                    .reviewers
+                    .iter()
+                    .map(|a| self.agent_row(a, false, cx)),
+            );
         }
         if first {
             // An empty column would read as still loading.
@@ -331,14 +340,19 @@ impl Pane {
                 }),
             None => reader::list_row(id, agent.name.clone(), selected, false),
         };
-        row.when(member, |row| row.pl(px(t.space.s10 + t.size.icon + t.space.s8)))
+        row.when(member, |row| {
+            row.pl(px(t.space.s10 + t.size.icon + t.space.s8))
+        })
         // Words for how it runs are on hover; the mark says it is not
         // sandboxed now or from its next start.
         .when_some(row_mode(agent.access.confinement()), |row, mode| {
             let tip = SharedString::from(capitalized(mode));
             row.child(
                 div()
-                    .id(SharedString::from(format!("access-unsandboxed-{}", agent.name)))
+                    .id(SharedString::from(format!(
+                        "access-unsandboxed-{}",
+                        agent.name
+                    )))
                     .flex_shrink_0()
                     .flex()
                     .aria_label(tip.clone())

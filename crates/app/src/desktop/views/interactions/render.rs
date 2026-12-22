@@ -859,9 +859,10 @@ fn wider_than_preview(text: &str, window: &Window) -> bool {
         underline: None,
         strikethrough: None,
     };
-    let shaped = window
-        .text_system()
-        .shape_line(line.to_owned().into(), t.text.row.size(), &[run], None);
+    let shaped =
+        window
+            .text_system()
+            .shape_line(line.to_owned().into(), t.text.row.size(), &[run], None);
     f32::from(shaped.width) > t.size.interaction_preview
 }
 

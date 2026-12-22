@@ -1524,12 +1524,7 @@ impl Pane {
 
     /// Keep the chosen agent while the list `filter` and `query` leave
     /// shows it; otherwise choose the first one it shows, or none.
-    pub(super) fn keep_listed(
-        &mut self,
-        filter: model::Filter,
-        query: &str,
-        cx: &mut Context<Self>,
-    ) {
+    fn keep_listed(&mut self, filter: model::Filter, query: &str, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
         let groups = model::matching(model, filter, query);
         // Main agents in the list's own order, those running first.
