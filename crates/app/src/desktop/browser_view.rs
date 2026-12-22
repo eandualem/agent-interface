@@ -87,9 +87,9 @@ pub(super) struct BrowserView {
     typed: Option<(Keystroke, bool)>,
     /// The text an input method is composing.
     marked: Option<String>,
-    /// Where the person last pressed, near which the input method shows its
-    /// window.
-    caret: Option<Point<Pixels>>,
+    /// The page point the person last pressed, near which the input method
+    /// shows its window.
+    caret: Option<(f32, f32)>,
     /// The agent's clean browser this view watches.
     clean: Option<CleanView>,
 }
@@ -470,7 +470,7 @@ impl BrowserView {
         if !self.showing() {
             return;
         }
-        self.caret = Some(event.position);
+        self.caret = Some(at);
         let pressed = self.pointing.press(at, button, event.click_count);
         self.send(pressed);
     }
@@ -930,11 +930,14 @@ impl EntityInputHandler for BrowserView {
     fn bounds_for_range(
         &mut self,
         _: Range<usize>,
-        frame: Bounds<Pixels>,
+        shown: Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let at = self.caret.unwrap_or(frame.origin);
+        let at = match (self.caret, &self.frame) {
+            (Some(at), Some(frame)) => window_point(at, shown, frame.page()),
+            _ => shown.origin,
+        };
         Some(Bounds::new(at, gpui::size(px(1.), px(tokens().size.icon))))
     }
 
@@ -1090,6 +1093,15 @@ fn page_point(
         return None;
     }
     Some((across.clamp(0., 1.) * page.0, down.clamp(0., 1.) * page.1))
+}
+
+/// Where the page point `at` is in the window: the inverse of [`page_point`].
+fn window_point(at: (f32, f32), shown: Bounds<Pixels>, page: (f32, f32)) -> Point<Pixels> {
+    shown.origin
+        + gpui::point(
+            shown.size.width * (at.0 / page.0),
+            shown.size.height * (at.1 / page.1),
+        )
 }
 
 /// A wheel turn's distance in the page's CSS pixels, positive down and
@@ -3400,6 +3412,33 @@ mod tests {
 
         let first = text_rx.recv_timeout(Duration::from_secs(5)).ok();
         assert_eq!(first.as_deref(), Some("live"));
+
+        // The input method's window stays by the page point clicked when the
+        // page is drawn elsewhere and larger, as in a pane made wider.
+        window
+            .update(&mut vcx, |bv, window, cx| {
+                let shown = |left, side| {
+                    Bounds::new(
+                        gpui::point(px(left), px(40.)),
+                        gpui::size(px(side), px(side)),
+                    )
+                };
+                let click = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: gpui::point(px(125.), px(90.)),
+                    click_count: 1,
+                    ..Default::default()
+                };
+                let page = bv.frame.as_ref().unwrap().page();
+                bv.pressed(
+                    &click,
+                    page_point(click.position, shown(100., 100.), page, false),
+                );
+                let mut at = |shown| bv.bounds_for_range(0..0, shown, window, cx).unwrap().origin;
+                assert_eq!(at(shown(100., 100.)), click.position);
+                assert_eq!(at(shown(200., 200.)), gpui::point(px(250.), px(140.)));
+            })
+            .unwrap();
 
         let _ = window.update(&mut vcx, |_, window, _| window.remove_window());
         vcx.run_until_parked();
