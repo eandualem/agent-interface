@@ -195,7 +195,7 @@ group!(
         key: TextStyle = style, empty_title: TextStyle = style, body: TextStyle = style,
         figure: TextStyle = style, group_title: TextStyle = style, doc_title: TextStyle = style,
         doc_heading: TextStyle = style, doc_body: TextStyle = style, quote: TextStyle = style,
-        quick_title: TextStyle = style,
+        view_title: TextStyle = style,
         card_title: TextStyle = style, step_mark: TextStyle = style,
         scene_title: TextStyle = style, setup_title: TextStyle = style, scene_line: TextStyle = style,
     }

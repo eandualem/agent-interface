@@ -155,7 +155,7 @@ extending an existing component to drawing a similar one in a view.
   error on the left with Retry saving and Discard on the right.
 - **Quick views** (`quick.rs`): a view opened from the row lifts over the
   panes in one frame (`pane` corners, its foot `s12` above the status row; a
-  `quick_header` high header with the title in `quick_title`, its controls,
+  `quick_header` high header with the title in `view_title`, its controls,
   and close at the end) and lays its content out for that frame. A choice
   among a few is `segments`: a well with its ring, the chosen one washed.
   Access, Skills and Policies put their list (`reader::list_column`,

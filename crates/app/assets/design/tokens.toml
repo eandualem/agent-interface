@@ -182,7 +182,7 @@ weight = 400
 size = 15.0
 weight = 500
 
-[text.quick_title]          # a quick view's title in its header
+[text.view_title]          # a view's title in its header, as a quick view's
 size = 13.5
 weight = 600
 

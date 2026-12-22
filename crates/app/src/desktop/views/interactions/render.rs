@@ -230,7 +230,7 @@ fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
     .child(
         ui::text(
             div().flex_shrink_0().text_color(c.text),
-            &t.text.quick_title,
+            &t.text.view_title,
         )
         .child("Interactions"),
     )

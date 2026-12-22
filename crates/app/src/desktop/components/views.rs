@@ -37,7 +37,7 @@ pub fn quick_header(title: impl Into<SharedString>) -> Div {
             .whitespace_nowrap(),
         &t.text.status,
     )
-    .child(text(div().text_color(c.text), &t.text.quick_title).child(title.into()))
+    .child(text(div().text_color(c.text), &t.text.view_title).child(title.into()))
 }
 
 /// [`view_header`] with `lead`, such as the button that leaves the view,
