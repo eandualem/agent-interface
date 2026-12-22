@@ -2053,6 +2053,20 @@ mod tests {
         }
 
         fn open_first_workbook(harness: &mut BoundViewHarness) {
+            choose_first_workbook(harness);
+            // Open, and Core has said whether it keeps the conversation.
+            harness.wait_until(|pane, cx| {
+                pane.sheets.as_ref().is_some_and(|s| {
+                    let s = s.read(cx);
+                    !s.busy
+                        && s.open.is_some()
+                        && s.conversation.read(cx).stored_for_test().0.is_some()
+                })
+            });
+            harness.draw();
+        }
+
+        fn choose_first_workbook(harness: &mut BoundViewHarness) {
             harness.update(|pane, window, cx| {
                 let sheets = pane.sheets.clone().expect("sheets entity");
                 sheets.update(cx, |s, cx| {
@@ -2070,16 +2084,6 @@ mod tests {
                     assert!(s.list_key(&enter, window, cx));
                 });
             });
-            // Open, and Core has said whether it keeps the conversation.
-            harness.wait_until(|pane, cx| {
-                pane.sheets.as_ref().is_some_and(|s| {
-                    let s = s.read(cx);
-                    !s.busy
-                        && s.open.is_some()
-                        && s.conversation.read(cx).stored_for_test().0.is_some()
-                })
-            });
-            harness.draw();
         }
 
         #[gpui::test]
@@ -2183,8 +2187,31 @@ mod tests {
                 cx,
             );
             let since = harness.core.requests().len();
-            open_first_workbook(&mut harness);
+            // Its pane is hidden while the workbook loads: the workbook's
+            // chat waits to read Core until the pane shows.
+            harness.update(|pane, _, cx| {
+                let _ = pane.set_visible(false, false, cx);
+            });
+            choose_first_workbook(&mut harness);
             harness.drive_until_request(since, "GET", &expected_path);
+            harness.wait_until(|pane, cx| {
+                pane.sheets.as_ref().is_some_and(|s| {
+                    let s = s.read(cx);
+                    !s.busy && s.open.is_some()
+                })
+            });
+            harness.visual.run_until_parked();
+            assert!(
+                !harness.core.requests()[since..]
+                    .iter()
+                    .any(|r| r.path.starts_with("/api/conversations/")),
+                "a hidden workbook's chat read Core"
+            );
+            harness.update(|pane, _, cx| {
+                let _ = pane.set_visible(true, false, cx);
+                pane.wake(cx);
+            });
+            harness.drive_until_request_prefix(since, "GET", "/api/conversations/sheet/");
 
             let (rows, cols, seen_rev) = harness.read(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);

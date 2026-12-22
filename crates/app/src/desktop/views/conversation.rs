@@ -1946,8 +1946,9 @@ impl Conversation {
         }
     }
 
-    /// Whether the person can see this conversation; only a seen one reads
-    /// Core or moves its read marker.
+    /// Whether its view shows this conversation; only one the person can
+    /// see reads Core or moves its read marker, so one made active in a
+    /// hidden pane reads when the pane shows ([`Self::read_now`]).
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         let was = self.active;
         self.active = active;
@@ -1956,8 +1957,7 @@ impl Conversation {
             self.release_hidden(cx);
         }
         if active && !was {
-            self.refresh(cx);
-            self.start_polling(cx);
+            self.read_now(cx);
         }
     }
 
