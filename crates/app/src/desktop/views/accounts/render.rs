@@ -395,47 +395,49 @@ impl Render for AccountTip {
         if account.uses.is_empty() {
             return ui::menu().child(account.tip.clone());
         }
-        let line = |used: &PaneUse| {
-            let (fill, figure) = if used.low {
-                (c.attention, c.attention_text)
-            } else {
-                (c.text_2, c.text)
+        let line =
+            |used: &PaneUse| {
+                let (fill, figure) = if used.low {
+                    (c.attention, c.attention_text)
+                } else {
+                    (c.text_2, c.text)
+                };
+                div()
+                    .h(px(t.size.keycap))
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s10))
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .w(px(t.size.account_use_name))
+                            .flex_shrink_0()
+                            .child(used.name),
+                    )
+                    .child(meter(used.left, fill, 0.0).flex_1())
+                    .child(
+                        div()
+                            .w(px(t.size.account_use_left))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .text_color(figure)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(format!("{}%", (used.left * 100.0).round())),
+                    )
+                    .child(
+                        div()
+                            .w(px(t.size.account_use_again))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s4))
+                            .children((!used.again.is_empty()).then(|| {
+                                ui::icon("refresh-cw", t.space.s10, c.muted).flex_shrink_0()
+                            }))
+                            .child(used.again.clone()),
+                    )
             };
-            div()
-                .h(px(t.size.keycap))
-                .flex()
-                .items_center()
-                .gap(px(t.space.s10))
-                .child(
-                    div()
-                        .w(px(t.size.account_use_name))
-                        .flex_shrink_0()
-                        .child(used.name),
-                )
-                .child(meter(used.left, fill, 0.0).flex_1())
-                .child(
-                    div()
-                        .w(px(t.size.account_use_left))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .text_color(figure)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(format!("{}%", (used.left * 100.0).round())),
-                )
-                .child(
-                    div()
-                        .w(px(t.size.account_use_again))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s4))
-                        .children((!used.again.is_empty()).then(|| {
-                            ui::icon("refresh-cw", t.space.s10, c.muted).flex_shrink_0()
-                        }))
-                        .child(used.again.clone()),
-                )
-        };
         ui::text(
             ui::menu()
                 .w(px(t.size.account_pop))

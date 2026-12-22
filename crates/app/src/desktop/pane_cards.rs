@@ -112,16 +112,7 @@ pub(super) fn cli_mark_spec(runtime: &str) -> Option<(&'static [&'static str], C
 /// header adds 1 layout node instead of 45–100 nested divs.
 pub(super) fn cli_mark(runtime: &str, display_scale: f32) -> Option<gpui::Canvas<()>> {
     let (rows, colour) = cli_mark_spec(runtime)?;
-    let scale = if display_scale.is_finite() && display_scale > 0.0 {
-        display_scale
-    } else {
-        1.0
-    };
-    // Match GPUI's `round_half_toward_zero` device-pixel snapping used for
-    // explicit layout lengths (`(v.abs() - 0.5).ceil()` for positive values).
-    let raw = (tokens().size.icon / 10.0) * scale;
-    let cell = px((raw - 0.5).ceil().max(1.0) / scale);
-    let cols = rows.iter().map(|row| row.len()).max().unwrap_or(0);
+    let (cell, cols) = mark_cell(rows, display_scale);
     let fallback = colors().text;
     Some(
         gpui::canvas(
@@ -160,6 +151,27 @@ pub(super) fn cli_mark(runtime: &str, display_scale: f32) -> Option<gpui::Canvas
         .w(cell * (cols as f32))
         .h(cell * (rows.len() as f32)),
     )
+}
+
+/// How wide a CLI's mark is drawn, when it has one.
+fn cli_mark_width(runtime: &str, display_scale: f32) -> Option<Pixels> {
+    let (cell, cols) = mark_cell(cli_mark_spec(runtime)?.0, display_scale);
+    Some(cell * cols as f32)
+}
+
+/// A mark's cell and how many cells wide it is.
+fn mark_cell(rows: &[&str], display_scale: f32) -> (Pixels, usize) {
+    let scale = if display_scale.is_finite() && display_scale > 0.0 {
+        display_scale
+    } else {
+        1.0
+    };
+    // Match GPUI's `round_half_toward_zero` device-pixel snapping used for
+    // explicit layout lengths (`(v.abs() - 0.5).ceil()` for positive values).
+    let raw = (tokens().size.icon / 10.0) * scale;
+    let cell = px((raw - 0.5).ceil().max(1.0) / scale);
+    let cols = rows.iter().map(|row| row.len()).max().unwrap_or(0);
+    (cell, cols)
 }
 
 /// A CLI by the name people know it by; one this list lacks, as reported.
@@ -771,6 +783,9 @@ impl Browser {
         let mark = runs_on
             .as_deref()
             .and_then(|runtime| cli_mark(runtime, cards.display_scale));
+        let mark_width = runs_on
+            .as_deref()
+            .and_then(|runtime| cli_mark_width(runtime, cards.display_scale));
         let runs_on = runs_on
             .filter(|_| mark.is_none())
             .map(|runtime| runtime_name(&runtime).to_owned());
@@ -814,6 +829,7 @@ impl Browser {
         let tag = account.tag.clone().filter(|_| !show_choices).map(|tag| {
             div()
                 .min_w_0()
+                .overflow_hidden()
                 .text_ellipsis()
                 .text_color(tag_color)
                 .child(tag)
@@ -825,17 +841,19 @@ impl Browser {
                 .items_center()
                 .gap(px(t.size.pane_account_gap))
                 .child(
-                    ui::icon("arrow-right", t.space.s12 - t.size.hairline, c.faint)
-                        .flex_shrink_0(),
+                    ui::icon("arrow-right", t.space.s12 - t.size.hairline, c.faint).flex_shrink_0(),
                 )
                 .child(
                     div()
                         .min_w_0()
+                        .overflow_hidden()
                         .text_ellipsis()
                         .text_color(c.accent_text)
                         .child(next),
                 )
         });
+        // Only the account's words give way, never the CLI's mark.
+        let least = mark_width.unwrap_or_default() + px(2.0 * t.size.pane_account_inset);
         let tip = account.tip.clone();
         let button = ui::text(
             div()
@@ -849,7 +867,7 @@ impl Browser {
                 .flex()
                 .items_center()
                 .gap(px(t.size.pane_account_gap))
-                .min_w_0()
+                .min_w(least)
                 .h(px(t.size.pane_account))
                 .px(px(t.size.pane_account_inset))
                 .mr(px(-t.space.s4))

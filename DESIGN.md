@@ -168,14 +168,17 @@ extending an existing component to drawing a similar one in a view.
 - **Pane header**: what runs there and where, and an agent's state as a
   `pane_chip` while it works or needs the person; for an agent, at the right,
   one `pane_account` button, `wash_strong` on hover: the account it runs on
-  (`muted`, `attention_text` when low), left out when the CLI named it and
-  has no other account here and said without the CLI's name, then an arrow
-  and the account it moves to at its next start in `accent_text`, then the
-  pixel mark its CLI draws in its own terminal (`cli_mark`). Its tooltip
-  (`account_pop` wide) draws a bar per window with what is left and when it
-  is full again, and under them a model's own spent limit; with no figure it
-  says what is known in words. Last, a shield for whether it starts
-  sandboxed. Settings offers **Always**, **On hover** (overlaid) and **Off**.
+  (`muted`, `attention_text` when low), left out when the CLI named it, has
+  no other account here and it is not low, and said without the CLI's name,
+  then an arrow and the account it moves to at its next start in
+  `accent_text`, named the same way, then the pixel mark its CLI draws in
+  its own terminal (`cli_mark`). In a narrow pane the names give way, never
+  the mark. Its tooltip (`account_pop` wide) draws a bar for the session and
+  the week of the limit the account is read by, with what is left and when it
+  is full again (the day the person's own), and under them a model's own
+  spent limit; with no figure it says what is known in words. Last, a shield
+  for whether it starts sandboxed. Settings offers **Always**, **On hover**
+  (overlaid) and **Off**.
 - **Stopped agent** (`terminal/stopped.rs`): its last output stays, at 70 %
   and at the terminal's own size, moved up by whole rows only as far as its
   last line of text would reach within `over_room` of the pane's foot, under

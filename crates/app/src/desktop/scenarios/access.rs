@@ -819,7 +819,10 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
             let (_, leaf_agents) = browser.tab_leaf_agents(model, &leaves);
             let account = browser.tab_leaf_accounts(&leaves, &leaf_agents);
             let account = account.get(&pane_id).expect("the worker's account");
-            assert_eq!((account.tag.as_deref(), account.low), (Some("Personal"), true));
+            assert_eq!(
+                (account.tag.as_deref(), account.low),
+                (Some("Personal"), true)
+            );
         })
         .expect("read the worker's account");
     agent.vcx.refresh().expect("draw the header");

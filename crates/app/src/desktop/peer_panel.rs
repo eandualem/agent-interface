@@ -106,9 +106,12 @@ impl Browser {
         let (t, c) = (tokens(), colors());
         let name = entry.name.as_deref();
         let unnamed = name.is_none_or(|s| s.trim().is_empty());
-        let mark = ui::text(peer_rows::peer_mark(name, t.size.agent_symbol), &t.text.mark)
-            .rounded(px(t.radius.key))
-            .when(!unnamed, |mark| mark.bg(c.surface).border_0());
+        let mark = ui::text(
+            peer_rows::peer_mark(name, t.size.agent_symbol),
+            &t.text.mark,
+        )
+        .rounded(px(t.radius.key))
+        .when(!unnamed, |mark| mark.bg(c.surface).border_0());
         if let Some(edit) = self.peer_edit.as_ref().filter(|e| e.target.matches(&entry)) {
             let field = edit.field.clone();
             let input = ui::field_frame(true)

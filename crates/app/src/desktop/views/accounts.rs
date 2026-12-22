@@ -2929,41 +2929,40 @@ pub(in crate::desktop) fn pane_account(
         None => format!("Runs on {} · {}", account.label, left.text),
     };
     let now = chrono::Utc::now();
+    let today = now.with_timezone(&chrono::Local);
     let scoped = words::scoped(&account.quota, now);
     for line in &scoped {
         tip.push_str(&format!(" · {line}"));
     }
-    let quota = &account.quota;
-    let uses = [
-        ("Session", words::session_left(quota), &quota.session_resets_at),
-        ("Week", words::week_left(quota), &quota.week_resets_at),
-    ]
-    .into_iter()
-    .filter_map(|(name, left, at)| {
-        Some(PaneUse {
-            name,
-            left: left.fraction?,
-            low: left.low,
-            again: words::again(at.as_deref(), now),
+    let uses = words::windows(&account.quota)
+        .into_iter()
+        .filter_map(|(name, left, at)| {
+            Some(PaneUse {
+                name,
+                left: left.fraction?,
+                low: left.low,
+                again: words::again(at, &today),
+            })
         })
-    })
-    .collect();
-    // A name the CLI gave it says no more than the CLI's mark.
+        .collect();
+    // A name the CLI gave it says no more than the CLI's mark, unless
+    // its colour is the one warning the header gives.
+    let low = words::needs_attention(&account.quota);
     let cli = words::runtime_label(runtime);
     let others = snapshot
         .runtimes
         .iter()
         .any(|pool| pool.runtime == runtime && pool.items.len() > 1);
-    let tag = (others || !account.label.starts_with(cli)).then(|| {
-        let prefix = format!("{cli} ");
-        let own = account.label.strip_prefix(&prefix);
-        own.unwrap_or(&account.label).to_owned()
-    });
+    // Beside the mark, a name leaves the CLI's out.
+    let prefix = format!("{cli} ");
+    let own = |label: &str| label.strip_prefix(&prefix).unwrap_or(label).to_owned();
+    let named = low || others || !account.label.starts_with(cli);
+    let tag = named.then(|| own(&account.label));
     let next = binding
         .next_account_id
         .as_deref()
         .filter(|next| *next != id)
-        .map(|next| words::label(snapshot, next).to_owned());
+        .map(|next| own(words::label(snapshot, next)));
     let signed_out = account.quota.state == QuotaState::SignedOut;
     let renewable = snapshot.renewable(runtime, local);
     Some(PaneAccount {
@@ -2972,7 +2971,7 @@ pub(in crate::desktop) fn pane_account(
         uses,
         scoped,
         tip,
-        low: words::needs_attention(&account.quota),
+        low,
         sign_in: (signed_out && renewable).then(|| snapshot.machine.clone()),
         show: (signed_out && !renewable).then(|| (snapshot.machine.clone(), account.id.clone())),
     })

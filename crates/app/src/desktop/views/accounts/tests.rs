@@ -169,7 +169,16 @@ fn a_pane_leaves_out_a_name_its_cli_gave_while_the_cli_has_no_other_account() {
     snapshot.runtimes[0].items[0].label = "Codex 2".into();
     // Beside another account, said without the CLI's name.
     assert_eq!(tag(&snapshot).as_deref(), Some("2"));
+    // So is the account it moves to.
+    snapshot.runtimes[0].items[1].label = "Codex 3".into();
+    snapshot.agents[0].next_account_id = Some("b".into());
+    let moves = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
+    assert_eq!(moves.next.as_deref(), Some("3"));
+    snapshot.agents[0].next_account_id = Some("a".into());
     snapshot.runtimes[0].items.truncate(1);
+    // Low, it is said all the same: its colour is the header's warning.
+    assert_eq!(tag(&snapshot).as_deref(), Some("2"));
+    snapshot.runtimes[0].items[0].quota.week_used_pct = Some(10.0);
     assert_eq!(tag(&snapshot), None);
     // A name its owner gave is always said.
     snapshot.runtimes[0].items[0].label = "Personal".into();
@@ -179,12 +188,15 @@ fn a_pane_leaves_out_a_name_its_cli_gave_while_the_cli_has_no_other_account() {
 #[test]
 fn a_window_is_full_again_in_hours_within_a_day_and_on_a_day_after() {
     let now = Utc.with_ymd_and_hms(2026, 12, 22, 10, 0, 0).unwrap();
-    let again = |at: &str| words::again(Some(at), now);
+    let again = |at: &str| words::again(Some(at), &now);
     assert_eq!(again("2026-12-22T12:36:00Z"), "2h 36m");
     assert_eq!(again("2026-12-22T12:00:00Z"), "2h");
     assert_eq!(again("2026-12-22T10:40:00Z"), "40m");
     assert_eq!(again("2026-12-26T00:00:00Z"), "Sat");
     assert_eq!(again("2026-12-22T09:00:00Z"), "");
+    // The day is the person's own: west of UTC, that midnight is Friday.
+    let west = now.with_timezone(&chrono::FixedOffset::west_opt(5 * 3600).unwrap());
+    assert_eq!(words::again(Some("2026-12-26T00:00:00Z"), &west), "Fri");
 }
 
 #[test]
@@ -922,6 +934,15 @@ fn a_spent_model_limit_is_said_apart_from_the_account() {
         "{}",
         badge.tip
     );
+    // On hover, the bars are the account's own group's, the model's limit
+    // said under them.
+    let bars: Vec<_> = badge
+        .uses
+        .iter()
+        .map(|used| (used.name, used.left))
+        .collect();
+    assert_eq!(bars, [("Session", 0.8), ("Week", 0.25)]);
+    assert_eq!(badge.scoped.len(), 1);
     // The account's own week low is the account's warning, not Fable's.
     quota.groups.as_mut().unwrap()[0].windows[1].used_pct = Some(92.0);
     assert_eq!(words::state_tag(&quota), Some("Low"));

@@ -111,6 +111,38 @@ pub(super) fn session_left(quota: &Quota) -> Left {
     left(quota, quota.session_left())
 }
 
+/// The session and week of the group an account is read by, with what is
+/// left of each and when it resets; a window switched off is left out.
+pub(super) fn windows(quota: &Quota) -> Vec<(&'static str, Left, Option<&str>)> {
+    let Some(groups) = &quota.groups else {
+        return vec![
+            (
+                "Session",
+                session_left(quota),
+                quota.session_resets_at.as_deref(),
+            ),
+            ("Week", week_left(quota), quota.week_resets_at.as_deref()),
+        ];
+    };
+    let Some(at) = tightest(quota).at else {
+        return Vec::new();
+    };
+    [("Session", "session"), ("Week", "week")]
+        .into_iter()
+        .filter_map(|(name, id)| {
+            let window = groups[at]
+                .windows
+                .iter()
+                .find(|window| window.id == id && !window.disabled)?;
+            Some((
+                name,
+                left(quota, window.left()),
+                window.resets_at.as_deref(),
+            ))
+        })
+        .collect()
+}
+
 /// Whether the account needs the owner: signed out, used up or low.
 pub(super) fn needs_attention(quota: &Quota) -> bool {
     state_tag(quota).is_some()
@@ -483,13 +515,20 @@ pub(super) fn reset_at(at: Option<&str>) -> Option<String> {
 }
 
 /// When a window is full again, as a pane's account says it beside the
-/// window: "2h 36m" within a day, else the day, "Sat"; nothing once past
-/// or unknown.
-pub(super) fn again(at: Option<&str>, now: DateTime<Utc>) -> String {
-    let Some(at) = at.and_then(parse).filter(|at| *at >= now) else {
+/// window: "2h 36m" within a day, else the day in `now`'s time zone, "Sat";
+/// nothing once past or unknown.
+pub(super) fn again<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let Some(at) = at
+        .and_then(parse)
+        .map(|at| at.with_timezone(&now.timezone()))
+        .filter(|at| at >= now)
+    else {
         return String::new();
     };
-    let minutes = (at - now).num_minutes();
+    let minutes = at.clone().signed_duration_since(now).num_minutes();
     match (minutes / 60, minutes % 60) {
         (hours, _) if hours >= 24 => at.format("%a").to_string(),
         (0, minutes) => format!("{minutes}m"),
