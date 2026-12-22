@@ -58,6 +58,14 @@ enum State {
     },
     Failed,
 }
+/// What is open under a start the computer couldn't sandbox, one at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Help {
+    /// The commands that find and lift what stops the sandbox.
+    Fix,
+    /// Setup's own reason.
+    Details,
+}
 /// What another machine's tools are.
 enum Elsewhere {
     Reading,
@@ -143,6 +151,10 @@ pub(super) struct Form {
     /// Something was changed since the start stopped, so Try again sends the
     /// new choices rather than the same request.
     changed: bool,
+    /// What is open under a refused sandbox.
+    help: Option<Help>,
+    /// The command under How to fix it that was copied last.
+    copied: Option<&'static str>,
     /// The person picked a tool. Unlike `changed`, a start never clears it,
     /// so a later account read never swaps it for a signed-in one.
     picked: bool,
@@ -222,6 +234,8 @@ impl Form {
             start: None,
             refreshed: None,
             changed: false,
+            help: None,
+            copied: None,
             picked: false,
             focus: cx.focus_handle(),
         };
@@ -753,8 +767,23 @@ impl Form {
         self.refreshed = None;
         self.start = Some((pane, subscriptions));
         self.changed = false;
+        self.help = None;
+        self.copied = None;
         self.error = None;
         cx.notify();
+    }
+
+    /// Setup's reason the last start was refused, when this computer can't
+    /// sandbox the agent.
+    fn sandbox_refused(&self, cx: &gpui::App) -> Option<String> {
+        self.start.as_ref()?.0.read(cx).sandbox_refused()
+    }
+
+    /// [`Self::sandbox_refused`] while it speaks for what the screen shows.
+    /// Its request is closed, so once a choice changed, Start is an ordinary
+    /// new start again.
+    fn shown_refusal(&self, cx: &gpui::App) -> Option<String> {
+        self.sandbox_refused(cx).filter(|_| !self.changed)
     }
 
     /// Where the agent works, and whether setup makes that folder: the one
@@ -1300,6 +1329,27 @@ fn eligible(runtime: &Runtime, setup: bool) -> bool {
     }
     runtime.id != "shell" && runtime.available && runtime.launch_supported
 }
+/// What finds and lifts the reason a computer can't sandbox an agent: when
+/// to run each command, and the command. The app only shows them.
+const SANDBOX_FIX: &[(&str, &str)] = if cfg!(target_os = "linux") {
+    &[
+        ("See what blocks it", "agent-interface doctor"),
+        (
+            "1 means AppArmor does",
+            "sysctl kernel.apparmor_restrict_unprivileged_userns",
+        ),
+        (
+            "What the sandbox needs",
+            "agent-interface docs getting-started",
+        ),
+        ("Once it is fixed", "agent-interface service restart"),
+    ]
+} else {
+    &[
+        ("See what blocks it", "agent-interface doctor"),
+        ("Once it is fixed", "agent-interface service restart"),
+    ]
+};
 /// The tools setup starts a first agent in.
 const SETUP_RUNTIMES: [&str; 3] = ["claude", "codex", "antigravity"];
 /// What a tool's card says about it: whether the agent can start signed in.

@@ -36,6 +36,11 @@ the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
 
+The agent starts in a sandbox. If this computer can't make one, the step says
+so and no agent is added. **How to fix it** lists the commands to run in a
+terminal, and **Details** shows Agent Interface Core's reason. Fix it, then
+choose **Try again**.
+
 The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.

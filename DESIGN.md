@@ -660,7 +660,11 @@ ring and dot for the current step and empty rings for later steps. The
 opposite end holds Quit or Skip for now. New profile tracks just Profile
 and Orchestrator with Cancel or Skip for now.
 
-Errors are `meta` in `attention_text` under the button. When something needs
+Errors are `meta` in `attention_text` under the button. An orchestrator this
+computer can't sandbox is one sentence there, with Try again as the button and
+How to fix it and Details as text actions under the sentence. One of them opens
+at a time, as `meta` on `field`: the commands to run, each with Copy, or the
+reason in the mono font. Changing any choice clears the refusal. When something needs
 the person, the same shape holds the screen for it: under "Install tmux to
 continue" (or Git, or both) one button, Install tmux (Try again after a
 failed install), with Check again and, where terminals still work, Continue

@@ -620,7 +620,9 @@ impl Form {
         let failure = self
             .start
             .as_ref()
+            .filter(|_| self.sandbox_refused(cx).is_none())
             .and_then(|(pane, _)| pane.read(cx).failure());
+        let refused = self.shown_refusal(cx);
         let typed = self.name.read(cx).value().to_owned();
         let name = agent_name(&typed);
         let valid = agent_interface_roster::valid_agent(&name);
@@ -833,11 +835,15 @@ impl Form {
         // Start, and what it is doing.
         let tool = self.runtime().is_some();
         let ready = self.can_start(cx);
-        let again = failure.as_ref().map(|_| {
-            self.start
-                .as_ref()
-                .and_then(|(pane, _)| pane.read(cx).again_label())
-        });
+        let again = if refused.is_some() {
+            Some(Some("Try again"))
+        } else {
+            failure.as_ref().map(|_| {
+                self.start
+                    .as_ref()
+                    .and_then(|(pane, _)| pane.read(cx).again_label())
+            })
+        };
         let start = start_label(busy, again, tool, valid, &name);
         let status = self
             .start
@@ -877,6 +883,7 @@ impl Form {
                     .pt(px(t.space.s10))
                     .child(note(status.into(), false).w_full().text_center())
             }))
+            .children(refused.map(|reason| self.sandbox_help(&name, reason, cx)))
             .children(problem.map(|problem| {
                 div()
                     .pt(px(t.space.s10))
@@ -925,6 +932,97 @@ impl Form {
                 ui::SetupStep::Orchestrator,
                 skip,
             )))
+    }
+
+    /// Under Try again: that this computer can't sandbox the agent, then how
+    /// to fix it and setup's own `reason`, each opened in place.
+    fn sandbox_help(&self, name: &str, reason: String, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let toggle = |id: &'static str, label: &'static str, help: Help, cx: &mut Context<Self>| {
+            let open = self.help == Some(help);
+            ui::text_action(id, label)
+                .child(ui::icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    t.size.icon - t.space.s2,
+                    c.muted,
+                ))
+                .on_click(cx.listener(move |form, _, _, cx| {
+                    form.help = (!open).then_some(help);
+                    form.copied = None;
+                    cx.notify();
+                }))
+        };
+        let opened = || {
+            ui::text(
+                div()
+                    .mt(px(t.space.s6))
+                    .px(px(t.space.s10))
+                    .py(px(t.space.s8))
+                    .rounded(px(t.radius.row))
+                    .bg(c.field)
+                    .border(px(t.size.hairline))
+                    .border_color(c.line)
+                    .text_color(c.muted),
+                &t.text.meta,
+            )
+        };
+        let actions = div()
+            .pt(px(t.space.s6))
+            .flex()
+            .justify_center()
+            .gap(px(t.space.s12))
+            .child(toggle("sandbox-fix", "How to fix it", Help::Fix, cx))
+            .when(!reason.is_empty(), |el| {
+                el.child(toggle("sandbox-details", "Details", Help::Details, cx))
+            });
+        let panel =
+            self.help.map(|help| match help {
+                Help::Details => opened().font_family(t.font.mono.clone()).child(reason),
+                Help::Fix => opened().flex().flex_col().gap(px(t.space.s10)).children(
+                    SANDBOX_FIX.iter().map(|&(when, command)| {
+                        let copied = self.copied == Some(command);
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .child(
+                                div().flex_1().min_w_0().child(when).child(
+                                    div()
+                                        .text_color(c.code)
+                                        .font_family(t.font.mono.clone())
+                                        .child(command),
+                                ),
+                            )
+                            .child(
+                                ui::text_action(command, if copied { "Copied" } else { "Copy" })
+                                    .on_click(cx.listener(move |form, _, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            command.into(),
+                                        ));
+                                        form.copied = Some(command);
+                                        cx.notify();
+                                    })),
+                            )
+                    }),
+                ),
+            });
+        div()
+            .pt(px(t.space.s10))
+            .flex()
+            .flex_col()
+            .child(
+                attention(
+                    format!("This computer can't sandbox {name}, so it didn't start.").into(),
+                )
+                .w_full()
+                .text_center(),
+            )
+            .child(actions)
+            .children(panel)
     }
 
     /// Folder, instructions, model, greeting and orchestrator, in one group: what setup

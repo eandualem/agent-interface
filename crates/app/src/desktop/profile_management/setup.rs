@@ -953,6 +953,20 @@ impl Pane {
             .or_else(|| Some("It stopped before it was ready. Try again.".to_owned()))
     }
 
+    /// Setup's reason, as it words it, when this start stopped because the
+    /// computer can't sandbox the agent and its request is closed: nothing
+    /// was added, and only a new request can follow.
+    pub fn sandbox_refused(&self) -> Option<String> {
+        self.failure()?;
+        let Page::Operation { snapshot, .. } = &self.page else {
+            return None;
+        };
+        let snapshot = snapshot.as_deref().filter(|s| s.closed())?;
+        let event = snapshot.first_result.as_ref()?;
+        (event.code.as_deref() == Some("sandbox_unavailable"))
+            .then(|| event.message.clone().unwrap_or_default())
+    }
+
     /// The saved request this start made, while it is open: whether it can
     /// be sent again. `None` when none is open, so new choices may make a
     /// new request.

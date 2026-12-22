@@ -365,6 +365,7 @@ if [ "$1" = "runtimes" ]; then
 fi
 if [ "$1" = "setup" ] && [ "$2" = "--file" ] && [ "$4" = "--jsonl" ]; then
     req=$(/bin/cat "$3")
+    printf '%s\n' "$req" >> "$SETUP_FILE.sent"
     req_id=$(printf '%s' "$req" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
     sed "s/__REQ_ID__/$req_id/g" "$SETUP_FILE"
     printf '\n'
@@ -1051,6 +1052,67 @@ fn sandbox_refused() -> Value {
     })
 }
 
+#[gpui::test]
+fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = root.join("guide-home");
+    std::fs::create_dir(&project).unwrap();
+    let refused = sandbox_refused();
+    let (_server, profile, connection, client) =
+        setup_guide_fixture("choices-sandbox-refused", &root, Some((3, &refused)));
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        let mut form = Form::new(client, root.clone(), profile, "Skip", window, cx);
+        form.project = Some(project);
+        form.as_guide(true, Some(connection), window, cx);
+        form
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    for _ in 0..2 {
+        form.update_in(cx, |view, _, cx| {
+            assert!(view.can_start(cx));
+            let ticket = view.ticket.0.clone();
+            view.submit(&ticket, cx);
+            assert_eq!(view.help, None);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(
+                view.sandbox_refused(cx).as_deref(),
+                refused["message"].as_str()
+            );
+            assert!(!view.changed);
+            view.help = Some(Help::Fix);
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+    }
+
+    let sent = std::fs::read_to_string(root.join("setup_reply.json.sent")).unwrap();
+    let sent: Vec<Value> = sent
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
+    assert_eq!(sent[0]["agent"], sent[1]["agent"]);
+
+    // Another name is another start: the button offers it by name again.
+    form.update_in(cx, |view, _, cx| {
+        view.name
+            .update(cx, |field, cx| field.set_value("lead", cx));
+    });
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.can_start(cx));
+        assert_eq!(view.shown_refusal(cx), None);
+    });
+}
+
 /// The guide's screen to look at, as first run stages it.
 #[cfg(target_os = "macos")]
 mod pictures {
@@ -1136,6 +1198,29 @@ mod pictures {
             if frame == 0 {
                 start(form, cx);
             }
+        });
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn guide_refused_fix() {
+        guide("guide-refused-fix", (1040., 860.), |form, frame, cx| {
+            if frame == 0 {
+                start(form, cx);
+            }
+            form.help = Some(Help::Fix);
+            form.copied = Some(SANDBOX_FIX[0].1);
+        });
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn guide_refused_details_narrow() {
+        guide("guide-refused-details", (420., 900.), |form, frame, cx| {
+            if frame == 0 {
+                start(form, cx);
+            }
+            form.help = Some(Help::Details);
         });
     }
 }
