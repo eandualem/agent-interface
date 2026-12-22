@@ -825,13 +825,22 @@ impl Browser {
                 Some(cx.observe_global::<agent_status::Sources>(|browser, cx| {
                     browser.follow_restarts(cx);
                     browser.follow_agent_stop();
-                    // A changed roster already redraws every window; a hidden
-                    // window draws its closed tabs when it shows.
-                    if browser.close_finished_swarm_tabs(cx) && !browser.window_hidden {
+                    let closed = browser.close_finished_swarm_tabs(cx);
+                    let changed = browser.drawn_rosters != browser.roster_revisions();
+                    // A hidden window draws both when it shows.
+                    if (changed || closed) && !browser.window_hidden {
                         cx.notify();
                     }
                 }));
         }
+    }
+
+    /// The roster of each workspace here, by its source, and its revision.
+    pub(super) fn roster_revisions(&self) -> HashMap<String, (u64, u64)> {
+        self.workspace_rosters
+            .iter()
+            .map(|(id, (_, agents))| (id.clone(), (agents.source_id(), agents.revision())))
+            .collect()
     }
 
     /// A delayed retry may only reset the unavailable workspace it displayed.

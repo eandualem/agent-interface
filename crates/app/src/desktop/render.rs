@@ -14,10 +14,13 @@ use super::{
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        super::tests::count_draw(cx.entity_id());
         // The cards laid out below note themselves again; a closed pane's
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
         self.refresh_profiles(cx);
+        self.drawn_rosters = self.roster_revisions();
         self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
         self.settle_peek(cx);

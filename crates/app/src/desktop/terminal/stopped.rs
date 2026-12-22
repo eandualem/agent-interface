@@ -130,7 +130,7 @@ impl LiveTerminal {
         self.card.since = since;
         self.card.runtime = runtime;
         self.forget_ended_launch();
-        cx.notify();
+        self.redraw(cx);
     }
 
     /// Forget a launch Core started once the roster lists the agent stopped

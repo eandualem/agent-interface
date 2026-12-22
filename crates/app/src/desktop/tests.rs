@@ -31,6 +31,21 @@ pub(in crate::desktop) fn write_test_script(
     target
 }
 
+std::thread_local! {
+    static DRAWS: std::cell::RefCell<HashMap<gpui::EntityId, usize>> = Default::default();
+}
+
+/// Count one drawing of a window or pane, for [`draws`].
+pub(in crate::desktop) fn count_draw(view: gpui::EntityId) {
+    DRAWS.with_borrow_mut(|draws| *draws.entry(view).or_default() += 1);
+}
+
+/// How often `view` was drawn in this test, not counting frames that reused
+/// what was drawn before.
+pub(in crate::desktop) fn draws(view: gpui::EntityId) -> usize {
+    DRAWS.with_borrow(|draws| draws.get(&view).copied().unwrap_or(0))
+}
+
 /// One API request captured by [`FakeCore`] (excluding auto-served
 /// `/health`, `/api/profile`, and `/api/stream*` boilerplate requests).
 #[derive(Clone, Debug, PartialEq, Eq)]

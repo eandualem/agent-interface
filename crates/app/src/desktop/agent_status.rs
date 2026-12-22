@@ -1212,11 +1212,7 @@ impl Sources {
 /// Whether each open navigation window is visible. Only those windows show
 /// the roster.
 #[derive(Default)]
-struct Windows {
-    visible: HashMap<gpui::WindowId, bool>,
-    /// A roster changed while none was visible; the next to show redraws.
-    missed: bool,
-}
+struct Windows(HashMap<gpui::WindowId, bool>);
 impl Global for Windows {}
 
 /// Whether the rosters are shown: while any navigation window is visible,
@@ -1227,24 +1223,19 @@ fn shown<K>(windows: &HashMap<K, bool>) -> bool {
 
 fn rosters_shown(cx: &App) -> bool {
     cx.try_global::<Windows>()
-        .is_none_or(|windows| shown(&windows.visible))
+        .is_none_or(|windows| shown(&windows.0))
 }
 
 /// Note whether a navigation window is visible, or `None` once it closed,
 /// and pace every profile's roster to match: slowed while none is visible,
-/// read at once when one is. Redraws the windows only for a roster change
-/// none was visible to draw.
+/// read at once when one is.
 pub(super) fn window_shown(window: gpui::WindowId, visible: Option<bool>, cx: &mut App) {
-    let windows = cx.default_global::<Windows>();
+    let windows = &mut cx.default_global::<Windows>().0;
     match visible {
-        Some(visible) => windows.visible.insert(window, visible),
-        None => windows.visible.remove(&window),
+        Some(visible) => windows.insert(window, visible),
+        None => windows.remove(&window),
     };
-    let redraw = visible == Some(true) && std::mem::take(&mut windows.missed);
-    let closed = windows.visible.is_empty();
-    if redraw {
-        cx.refresh_windows();
-    }
+    let closed = windows.is_empty();
     // The last window closing leaves the pace as it was; the rosters go
     // with it, and a new first window sets it again.
     if closed {
@@ -1417,17 +1408,13 @@ pub(super) fn start_bound(connection: Connection, cx: &mut App) -> Option<LiveAg
                 let Some(source) = source.upgrade() else {
                     return;
                 };
-                if let Some(changed) = LiveAgents(source).take_update() {
-                    // Notify even on unchanged status: each window's observer
-                    // tries its pending swarm-tab closures again, which may
-                    // have waited for a save or edit to finish.
+                if LiveAgents(source).take_update().is_some() {
+                    // Each window and view redraws for a change in a roster it
+                    // shows, a hidden one when it shows again. Notify even on
+                    // unchanged status: each window's observer tries its
+                    // pending swarm-tab closures again, which may have waited
+                    // for a save or edit to finish.
                     cx.update_global::<Sources, _>(|_, _| {});
-                    // While no window is visible, the change is drawn when one shows.
-                    if changed && rosters_shown(cx) {
-                        cx.refresh_windows();
-                    } else if changed {
-                        cx.default_global::<Windows>().missed = true;
-                    }
                 }
             });
         }

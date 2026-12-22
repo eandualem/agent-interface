@@ -1295,9 +1295,10 @@ impl ViewPane {
                 }
             }));
         // An agent that is no longer running ends the question to stop it. A
-        // changed roster already redraws every window.
+        // hidden pane draws a changed roster when it shows.
+        let mut drawn = pane.agents.revision();
         pane._search
-            .push(cx.observe_global::<agent_status::Sources>(|pane, cx| {
+            .push(cx.observe_global::<agent_status::Sources>(move |pane, cx| {
                 if let Some(card) = &pane.bound_agent {
                     card.update(cx, |card, _| card.follow_stop());
                 }
@@ -1306,6 +1307,10 @@ impl ViewPane {
                     && !stop_stands(&pane.agents, name, registration.as_deref())
                 {
                     menu.stopping = None;
+                }
+                let now = pane.agents.revision();
+                if std::mem::replace(&mut drawn, now) != now && pane.visible.get() {
+                    cx.notify();
                 }
             }));
         if pane.connection.is_none() && pane.view.registration_id.is_some() {
@@ -2880,6 +2885,8 @@ impl Drop for ViewPane {
 
 impl Render for ViewPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        crate::desktop::tests::count_draw(cx.entity_id());
         Clock::begin();
         let drawn = self.draw(window, cx).into_any_element();
         self.clock.end(self.visible.clone(), cx);
