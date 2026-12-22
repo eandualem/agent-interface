@@ -2949,7 +2949,7 @@ fn live_unknown_summary(access: &agent_interface_roster::profiles::access::Agent
             "asks on next start, live state unknown",
             Summary::Warm,
         ),
-        Mode::Unknown => Said::new("Live state unknown", Summary::Quiet),
+        Mode::Unknown => Said::new("Live state unknown", Summary::Warm),
     }
 }
 
@@ -3000,13 +3000,13 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
                 "Unsandboxed",
                 Summary::Plain,
                 "skips prompts on next start",
-                Summary::Warm,
+                Summary::Quiet,
             ),
             Mode::Unsandboxed => Said::noted(
                 "Unsandboxed",
                 Summary::Plain,
                 "asks on next start",
-                Summary::Warm,
+                Summary::Quiet,
             ),
             Mode::Unknown => Said::new("Not known", Summary::Quiet),
         };
@@ -3025,7 +3025,7 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
                 "live mode unknown",
                 Summary::Warm,
             ),
-            Mode::Unknown => Said::new("Live mode unknown", Summary::Quiet),
+            Mode::Unknown => Said::new("Live mode unknown", Summary::Warm),
         };
     }
     match access.live_mode {

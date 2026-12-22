@@ -4850,6 +4850,8 @@ fn restart_to_apply_shows_while_changes_wait_and_opens_the_confirmation(
         .read_with(&h.visual, |pane, _| pane.restart.confirming.is_some());
     assert!(confirming.unwrap());
     assert!(!h.drawn(APPLY));
+
+    h.finish();
 }
 
 #[gpui::test]
