@@ -2440,14 +2440,15 @@ fn sign_in_lines(view: &GitHub, cx: &Context<GitHub>, sign_in: &SignIn, mut line
     match sign_in.state {
         SignInState::Pending => {
             if !sign_in.affected_agents.is_empty() {
-                lines = lines.child(row(false).child(meta("Once you sign in:")).children(
+                lines = lines.child(row(true).child(meta("Once you sign in:")).children(
                     sign_in.affected_agents.iter().map(|agent| {
                         meta(format!("{} acts as {}", agent.name, acting(&agent.after)))
                     }),
                 ));
             }
             let code = sign_in.user_code.clone().unwrap_or_default();
-            let mut code_row = row(false)
+            // The first line, unless the agents it changes come first.
+            let mut code_row = row(sign_in.affected_agents.is_empty())
                 .child(ui::icon("lock", t.size.icon, c.muted))
                 .child(ui::text(
                     ui::mono_with(selection::text(view, &code, cx)).text_color(c.text),
@@ -2492,7 +2493,7 @@ fn sign_in_lines(view: &GitHub, cx: &Context<GitHub>, sign_in: &SignIn, mut line
                     format!(" · {}", account.scopes.join(", "))
                 };
                 lines = lines.child(
-                    row(false)
+                    row(true)
                         .child(ui::icon("circle-check", t.size.icon, c.ok))
                         .child(format!("Signed in here as {}{scopes}", account.login)),
                 );
@@ -2503,7 +2504,7 @@ fn sign_in_lines(view: &GitHub, cx: &Context<GitHub>, sign_in: &SignIn, mut line
         | SignInState::Expired
         | SignInState::Failed => {
             lines = lines.child(
-                row(false)
+                row(true)
                     .text_color(c.attention_text)
                     .child(ui::icon("triangle-alert", t.size.icon, c.attention_text))
                     .child(div().flex_1().min_w_0().child(selection::text(
