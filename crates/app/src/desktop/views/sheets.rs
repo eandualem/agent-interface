@@ -1158,7 +1158,6 @@ impl Sheets {
             return;
         };
         let meta = self.pending_meta.clone();
-        let sent_request_id = meta.as_ref().map(|m| m.outgoing.request_id.clone());
         if let Some(meta) = &meta
             && let Err(why) =
                 drafts::mark_outgoing(&meta.profile_id, &meta.key, meta.outgoing.clone(), None)
@@ -1182,14 +1181,7 @@ impl Sheets {
                 )
                 .is_err()
             {
-                let settlement = drafts::settle_refused_on_worker(
-                    &meta.profile_id,
-                    &meta.key,
-                    &meta.outgoing.request_id,
-                    None,
-                    Some(drafts::not_saved(true)),
-                );
-                return (Err(SheetSubmitError::PersistFailed), settlement);
+                return Err(SheetSubmitError::PersistFailed);
             }
             let result = client.submit(&request).map_err(SheetSubmitError::Api);
             if let Some(meta) = &meta {
@@ -1219,17 +1211,12 @@ impl Sheets {
                     Err(SheetSubmitError::PersistFailed) => {}
                 }
             }
-            (result, drafts::RefusalSettlement::Cleared)
+            result
         });
         cx.spawn(async move |this, cx| {
-            let (result, settlement) = work.await;
+            let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
-                if let Some(req_id) = sent_request_id.as_deref() {
-                    conversation.update(cx, |c, _| {
-                        c.apply_refusal_settlement(index, settlement, req_id);
-                    });
-                }
                 match result {
                     Ok(receipt) => {
                         s.pending = None;
