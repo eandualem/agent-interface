@@ -668,7 +668,7 @@ mod view_tests {
             },
             cx,
         );
-        // Put away, then opened again while the read bringing #11 is slow.
+        // Put away, then opened again; the read bringing #11 has not landed.
         harness
             .window
             .update(&mut harness.visual, |c, window, cx| {
@@ -676,26 +676,37 @@ mod view_tests {
                 c.toggle(window, cx);
             })
             .unwrap();
-        let held = harness
-            .core
-            .enqueue_held("GET", &path, FakeReply::ok(later));
+        harness.core.enqueue("GET", &path, FakeReply::ok(later));
+        // The update that reopens it draws it, from what it had. A test runs
+        // background work on its own thread, so its read waits for the next
+        // run of the executor, which this check does not do.
         harness
             .window
             .update(&mut harness.visual, |c, window, cx| c.toggle(window, cx))
             .unwrap();
-        draw_window(&mut harness.visual);
         harness
             .window
-            .update(&mut harness.visual, |c, _, _| {
+            .read_with(&harness.visual, |c, _| {
+                assert!(
+                    c.scroll.bounds().size.height > gpui::px(0.),
+                    "the reopened chat was not drawn"
+                );
+                let stored = c.stored.as_ref().unwrap();
+                assert!(stored.reading, "its read is not under way");
+                assert!(
+                    stored
+                        .page
+                        .as_ref()
+                        .is_some_and(|p| p.entries.iter().all(|entry| entry.id != 11)),
+                    "#11 landed before the reopened chat was drawn"
+                );
                 assert!(
                     c.reveal_new.get(),
                     "drawn from what it had, it stopped looking"
                 );
             })
             .unwrap();
-        held.wait_arrived();
         let since = harness.core.request_cursor();
-        held.release();
         wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
             c.stored
                 .as_ref()
