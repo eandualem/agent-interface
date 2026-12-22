@@ -202,8 +202,8 @@ impl Browser {
                     .overflow_hidden()
                     .py(px(t.space.s4))
             } else {
-                // A strip in a well over the panel's foot, as wide as its
-                // slots up to the panel's width.
+                // A strip over the panel's foot, straight on the panel, as
+                // wide as its slots up to the panel's width.
                 row.absolute()
                     .left(px(t.space.s8))
                     .bottom(px(t.space.s8))
@@ -211,8 +211,6 @@ impl Browser {
                     .h(px(t.size.slot_row))
                     .p(px(t.space.s4))
                     .gap(px(t.size.slot_gap))
-                    .rounded(px(t.radius.well))
-                    .bg(c.well)
                     .debug_selector(|| "workspace-switcher".into())
             }
         });

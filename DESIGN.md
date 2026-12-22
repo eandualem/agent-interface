@@ -131,7 +131,7 @@ extending an existing component to drawing a similar one in a view.
   profile, the collapse button; Command-K opens Jump under it), the tab list,
   the agents and connections
   sections (when the active workspace's profile has them, `s8` apart, the
-  last `s8` above the switcher) and the workspace switcher: a strip (`slot_row`) in a `well`, `s8` from the panel's foot and
+  last `s8` above the switcher) and the workspace switcher: a strip (`slot_row`) straight on the panel, `s8` from the panel's foot and
   left edge, as wide as its slots up to the panel's width. Its workspaces
   scroll inside it, `slot_gap` apart, a `slot_dot` on each that needs the
   person; New workspace and Settings (a gear) stay at its end. Its right edge drags
