@@ -7,7 +7,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{AnyElement, Context, Entity, SharedString, canvas, div, prelude::*, px};
 
-use super::{Shown, ViewPane, listing, reports, selection};
+use super::{Shown, ViewPane, listing, reports};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -35,7 +35,8 @@ impl Room {
         if room <= 0.0 {
             return t.size.bar_menu_max;
         }
-        (room - 2.0 * t.space.s8).clamp(t.size.row, t.size.bar_menu_max)
+        (room - 2.0 * t.space.s8)
+            .clamp(t.size.row, t.size.bar_menu_max)
     }
 
     /// Records the height it is drawn at, laid over the room under the bar,
@@ -90,7 +91,7 @@ pub(super) fn frame(
         &t.text.reader_title,
     )
     .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
-    .child(selection::text(pane, &reader.title, cx));
+    .child(reader.title);
     let writer = (!narrow).then(|| {
         ui::text(
             div()
@@ -100,7 +101,7 @@ pub(super) fn frame(
                 .text_color(c.muted),
             &t.text.status,
         )
-        .child(selection::text(pane, &reader.writer, cx))
+        .child(reader.writer)
     });
     let bar = div()
         .debug_selector(|| "reader-bar".into())
@@ -123,7 +124,7 @@ pub(super) fn frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(listing::measure(&pane.reports.width, &cx.entity(), |_| {}))
+        .child(listing::measure(&pane.reports.width, &cx.entity()))
         .child(bar)
         .child(
             div()

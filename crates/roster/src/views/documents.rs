@@ -606,7 +606,9 @@ fn decode_newest(body: &[u8]) -> Result<Option<Newest>, &'static str> {
 /// and by whom.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentVersion {
+    /// The revision's ID.
     pub id: u64,
+    /// When it was kept.
     pub created_at: String,
     /// Display author name when it was kept.
     pub author_name: String,
@@ -618,7 +620,9 @@ pub struct DocumentVersion {
 /// next, older page is read before, when there is one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DocumentVersions {
+    /// This page's revisions, newest first.
     pub items: Vec<DocumentVersion>,
+    /// The revision the next, older page is read before; `None` at the end.
     pub older: Option<u64>,
 }
 
@@ -1056,7 +1060,10 @@ mod tests {
         assert_eq!(versions.items[0].id, 500);
         assert_eq!(versions.items[0].author_name, "writer");
         assert_eq!(versions.older, Some(500 - VERSIONS as u64 + 1));
-        assert_eq!(decode_versions(&page(&[3, 2], false), None).unwrap().older, None);
+        assert_eq!(
+            decode_versions(&page(&[3, 2], false), None).unwrap().older,
+            None
+        );
         // Out of order, repeated, at or after the cursor, no valid ID, more
         // than a page, or more to come after nothing.
         let over: Vec<u64> = (0..=VERSIONS as u64).map(|i| 500 - i).collect();
@@ -1068,7 +1075,10 @@ mod tests {
             (&over[..], None, false),
             (&[][..], None, true),
         ] {
-            assert_eq!(decode_versions(&page(ids, has_more), before), Err(UNREADABLE));
+            assert_eq!(
+                decode_versions(&page(ids, has_more), before),
+                Err(UNREADABLE)
+            );
         }
         assert_eq!(decode_versions(b"[[]]", None), Err(UNREADABLE));
     }

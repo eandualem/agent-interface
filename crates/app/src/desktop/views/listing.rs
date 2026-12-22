@@ -148,7 +148,10 @@ impl Filter {
                 self.agent = None;
             }
             Pick::Writer(agent) => {
-                let again = self.agent.as_ref().is_some_and(|chosen| chosen.id == agent.id);
+                let again = self
+                    .agent
+                    .as_ref()
+                    .is_some_and(|chosen| chosen.id == agent.id);
                 self.agent = (!again).then_some(agent);
                 self.shelf = Shelf::All;
             }
@@ -207,7 +210,9 @@ impl Filter {
 
     /// Whether `agent` is the writer chosen.
     pub fn chose(&self, agent: &Agent) -> bool {
-        self.agent.as_ref().is_some_and(|chosen| chosen.id == agent.id)
+        self.agent
+            .as_ref()
+            .is_some_and(|chosen| chosen.id == agent.id)
     }
 
     /// Whether `entry` passes the shelf, the writer and `query`, the search
@@ -486,8 +491,13 @@ impl Width {
 }
 
 /// Records the width it is drawn at into `width`, and on the next frame
-/// when it changed, calls `resized` on `owner` and redraws it.
-pub(super) fn measure<V: 'static>(
+/// when it changed redraws `owner`.
+pub(super) fn measure<V: 'static>(width: &Width, owner: &Entity<V>) -> impl IntoElement {
+    measure_then(width, owner, |_| {})
+}
+
+/// [`measure`], calling `resized` on `owner` before it is redrawn.
+pub(super) fn measure_then<V: 'static>(
     width: &Width,
     owner: &Entity<V>,
     resized: impl FnOnce(&mut V) + 'static,
@@ -628,7 +638,7 @@ pub(super) fn body<V: 'static>(
         .flex_1()
         .min_h_0()
         .flex()
-        .child(measure(width, owner, resized))
+        .child(measure_then(width, owner, resized))
         .children(side)
         .child(
             div()
@@ -836,7 +846,9 @@ pub(super) fn choices_button<V: 'static>(
             // button under the menu would open it again.
             .on_click(|_, _, cx| cx.stop_propagation())
             .children(choices);
-        button = button.relative().child(gpui::deferred(menu).with_priority(1));
+        button = button
+            .relative()
+            .child(gpui::deferred(menu).with_priority(1));
     }
     button
 }
@@ -888,7 +900,9 @@ pub(super) fn sort_button<V: 'static>(
                 })),
             );
         }
-        button = button.relative().child(gpui::deferred(menu).with_priority(1));
+        button = button
+            .relative()
+            .child(gpui::deferred(menu).with_priority(1));
     }
     button
 }
@@ -949,11 +963,11 @@ pub(super) fn grid(width: &Width, wide: usize, cards: Vec<AnyElement>) -> Div {
         let mut row = div().flex().gap(px(t.space.s14));
         for _ in 0..columns {
             row = row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .children(cards.next().map(|card| div().flex_1().min_w_0().child(card))),
+                div().flex_1().min_w_0().flex().children(
+                    cards
+                        .next()
+                        .map(|card| div().flex_1().min_w_0().child(card)),
+                ),
             );
         }
         grid = grid.child(row);
@@ -1486,7 +1500,10 @@ mod tests {
             (at(2025, 12, 30, 9), "December 2025", "30 Dec 2025"),
             (0.0, "", ""),
         ] {
-            assert_eq!((day(when, today).as_str(), stamp(when, today).as_str()), (group, stamped));
+            assert_eq!(
+                (day(when, today).as_str(), stamp(when, today).as_str()),
+                (group, stamped)
+            );
         }
         for (when, version) in [
             (at(2026, 12, 22, 4), "Today, 04:00"),
@@ -1500,7 +1517,14 @@ mod tests {
     #[test]
     fn pins_take_part_in_search_writer_and_shelves() {
         let today = today();
-        let mut pinned = entry("p", "Pinned plan", "alice", at(2026, 12, 22, 8), true, false);
+        let mut pinned = entry(
+            "p",
+            "Pinned plan",
+            "alice",
+            at(2026, 12, 22, 8),
+            true,
+            false,
+        );
         pinned.tag = Some("updated");
         let mut entries = vec![
             pinned,
@@ -1531,7 +1555,10 @@ mod tests {
         assert!(shown.pinned.is_empty());
         assert_eq!(shown.order().collect::<Vec<_>>(), vec![0]);
         filter.query = "searchword".into();
-        assert_eq!(show(&entries, &filter, today).order().collect::<Vec<_>>(), vec![2]);
+        assert_eq!(
+            show(&entries, &filter, today).order().collect::<Vec<_>>(),
+            vec![2]
+        );
 
         // A writer keeps its pins as cards; the shelf of new items holds the pin.
         filter.query.clear();
@@ -1540,18 +1567,31 @@ mod tests {
         assert_eq!((shown.pinned.clone(), shown.order().count()), (vec![0], 2));
         filter.pick(Pick::Shelf(Shelf::Changed));
         assert_eq!(filter.agent, None);
-        assert_eq!(show(&entries, &filter, today).order().collect::<Vec<_>>(), vec![0]);
+        assert_eq!(
+            show(&entries, &filter, today).order().collect::<Vec<_>>(),
+            vec![0]
+        );
 
         // The archive shows only archived items, pinned or not, as rows.
         filter.pick(Pick::Shelf(Shelf::Archived));
         let shown = show(&entries, &filter, today);
-        assert_eq!((shown.pinned.is_empty(), shown.order().collect::<Vec<_>>()), (true, vec![3]));
+        assert_eq!(
+            (shown.pinned.is_empty(), shown.order().collect::<Vec<_>>()),
+            (true, vec![3])
+        );
     }
 
     #[test]
     fn a_writer_picked_again_clears_and_a_chosen_writer_with_nothing_stays() {
         let today = today();
-        let entries = vec![entry("a", "Alpha", "bob", at(2026, 12, 22, 9), false, false)];
+        let entries = vec![entry(
+            "a",
+            "Alpha",
+            "bob",
+            at(2026, 12, 22, 9),
+            false,
+            false,
+        )];
         let ghost = Agent {
             name: "ghost".into(),
             id: "g9".into(),
@@ -1580,11 +1620,20 @@ mod tests {
         entries[1].rows = Some(9);
         let mut filter = Filter::default();
         filter.order_by(Sort::Title);
-        assert_eq!(show(&entries, &filter, today).groups, vec![(String::new(), vec![1, 0])]);
+        assert_eq!(
+            show(&entries, &filter, today).groups,
+            vec![(String::new(), vec![1, 0])]
+        );
         filter.order_by(Sort::Title);
-        assert_eq!(show(&entries, &filter, today).groups, vec![(String::new(), vec![0, 1])]);
+        assert_eq!(
+            show(&entries, &filter, today).groups,
+            vec![(String::new(), vec![0, 1])]
+        );
         filter.order_by(Sort::Rows);
-        assert_eq!(show(&entries, &filter, today).groups, vec![(String::new(), vec![1, 0])]);
+        assert_eq!(
+            show(&entries, &filter, today).groups,
+            vec![(String::new(), vec![1, 0])]
+        );
     }
 
     #[test]

@@ -272,9 +272,10 @@ impl Sheets {
                         .into_any_element()
                 })
                 .collect();
-            scroll = scroll
-                .child(listing::head("Pinned"))
-                .child(listing::grid(&self.width, 3, cards));
+            scroll =
+                scroll
+                    .child(listing::head("Pinned"))
+                    .child(listing::grid(&self.width, 3, cards));
         }
         // A writer's own sheets need no writer on each line.
         let writer = !slim && self.list.agent.is_none();
@@ -284,8 +285,16 @@ impl Sheets {
                 .enumerate()
                 .map(|(n, &i)| {
                     let focused = self.list.cursor.as_deref() == Some(entries[i].key.as_str());
-                    self.list_row(&self.catalog[i], &entries[i], n == 0, focused, writer, today, cx)
-                        .into_any_element()
+                    self.list_row(
+                        &self.catalog[i],
+                        &entries[i],
+                        n == 0,
+                        focused,
+                        writer,
+                        today,
+                        cx,
+                    )
+                    .into_any_element()
                 })
                 .collect();
             scroll = scroll
@@ -307,7 +316,11 @@ impl Sheets {
             .flex_col()
             .relative()
             .child(listing::body(&self.width, &cx.entity(), list, side, scroll))
-            .children(self.asking.clone().map(|(id, title)| self.question(id, title, cx)))
+            .children(
+                self.asking
+                    .clone()
+                    .map(|(id, title)| self.question(id, title, cx)),
+            )
             .into_any_element()
     }
 
@@ -333,7 +346,12 @@ impl Sheets {
         let shelf = |shelf: Shelf| filter.agent.is_none() && filter.shelf == shelf;
         let mut choices: Vec<gpui::AnyElement> = [
             ("sheets-all", "layers", "All sheets", Shelf::All),
-            ("sheets-changed", "sparkles", "New and updated", Shelf::Changed),
+            (
+                "sheets-changed",
+                "sparkles",
+                "New and updated",
+                Shelf::Changed,
+            ),
             ("sheets-archived", "archive", "Archived", Shelf::Archived),
         ]
         .into_iter()
@@ -492,18 +510,20 @@ impl Sheets {
         use super::super::listing;
         let id = entry.key.clone();
         if entry.archived {
-            return vec![listing::restore_action("sheet", place, &id).on_click(
-                cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    super::super::archive::set(
-                        s.source.identity(),
-                        super::super::archive::Kind::Sheet,
-                        &id,
-                        false,
-                        cx,
-                    );
-                }),
-            )];
+            return vec![
+                listing::restore_action("sheet", place, &id).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        super::super::archive::set(
+                            s.source.identity(),
+                            super::super::archive::Kind::Sheet,
+                            &id,
+                            false,
+                            cx,
+                        );
+                    },
+                )),
+            ];
         }
         let (pin, ask) = (id.clone(), (id.clone(), record.title.clone()));
         vec![
@@ -659,27 +679,26 @@ impl Sheets {
                     for (index, cell) in cells.iter().enumerate() {
                         let number = index > 0 && preview.numeric.get(index) == Some(&true);
                         let column = widths.get(index).copied().unwrap_or(Column::LONG);
-                        line = line.child(
-                            div()
-                                .flex_grow(column.grow)
-                                .flex_shrink(column.shrink)
-                                .flex_basis(at(column.basis))
-                                .min_w(at(column.least))
-                                .flex()
-                                .when(number, |el| el.justify_end())
-                                .text_color(match (head, index) {
-                                    (true, _) => c.muted,
-                                    (false, 0) => c.text,
-                                    (false, _) => c.text_2,
-                                })
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(super::super::selection::row_text(self, cell, cx)),
-                                ),
-                        );
+                        line =
+                            line.child(
+                                div()
+                                    .flex_grow(column.grow)
+                                    .flex_shrink(column.shrink)
+                                    .flex_basis(at(column.basis))
+                                    .min_w(at(column.least))
+                                    .flex()
+                                    .when(number, |el| el.justify_end())
+                                    .text_color(match (head, index) {
+                                        (true, _) => c.muted,
+                                        (false, 0) => c.text,
+                                        (false, _) => c.text_2,
+                                    })
+                                    .child(
+                                        div().min_w_0().overflow_hidden().text_ellipsis().child(
+                                            super::super::selection::row_text(self, cell, cx),
+                                        ),
+                                    ),
+                            );
                     }
                     line
                 };

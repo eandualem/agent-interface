@@ -244,7 +244,11 @@ fn tab(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::
             .rounded(px(t.radius.tab))
             .whitespace_nowrap()
             .cursor_pointer(),
-        if on { &t.text.row_selected } else { &t.text.row },
+        if on {
+            &t.text.row_selected
+        } else {
+            &t.text.row
+        },
     )
     .text_color(if on { c.text } else { c.text_2 })
     .when(on, |el| el.bg(ui::wash(true)))

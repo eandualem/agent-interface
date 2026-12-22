@@ -2624,12 +2624,7 @@ impl ViewPane {
         {
             return true;
         }
-        // On Sheets the pane's selection is only the reader bar's words: it
-        // copies them when they are selected, and leaves the sheet its keys.
-        if (self.shown != Shown::Sheets
-            || (key.key == "c" && self.selection.borrow().has_selection()))
-            && self.selection.borrow_mut().key(key, cx)
-        {
+        if self.selection.borrow_mut().key(key, cx) {
             return true;
         }
         // ⌘↵ submits the answers written on Waiting on You.
@@ -2949,14 +2944,11 @@ impl ViewPane {
             conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
         }
         if let Some(sheets) = sheets {
-            // Only the reader bar's words are selected through the pane here:
-            // a hidden document's words must not be copied on the Sheets tab.
-            let frame = loop {
-                self.selection.borrow_mut().begin();
-                let opened = sheets.read(cx).opened();
-                let frame = if let Some(controls) =
-                    sheets.update(cx, |s, cx| s.header_controls(window, cx))
-                {
+            // A hidden reader must not handle Copy on the Sheets tab.
+            self.selection.take();
+            let opened = sheets.read(cx).opened();
+            let frame =
+                if let Some(controls) = sheets.update(cx, |s, cx| s.header_controls(window, cx)) {
                     match opened {
                         Some((title, writer)) => {
                             let reader = reader_bar::Reader {
@@ -2964,23 +2956,14 @@ impl ViewPane {
                                 writer,
                                 controls,
                             };
-                            reader_bar::frame(self, reader, sheets.clone(), cx)
+                            reader_bar::frame(self, reader, sheets, cx)
                         }
-                        None => reports::column_bar_frame(self, controls, sheets.clone(), cx),
+                        None => reports::column_bar_frame(self, controls, sheets, cx),
                     }
                 } else {
-                    reports::section_frame(self, sheets.clone(), cx)
+                    reports::section_frame(self, sheets, cx)
                 };
-                if !self.selection.borrow_mut().finish() {
-                    break frame;
-                }
-            };
-            return div()
-                .relative()
-                .size_full()
-                .bg(colors().surface)
-                .child(frame)
-                .child(selection::events(cx));
+            return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(plans) = plans {
             // Plans show no agent filter; it does not come back open behind them.
@@ -3157,7 +3140,7 @@ impl ViewPane {
             .flex_col()
             .bg(c.surface)
             .when(self.quick, |el| {
-                el.child(listing::measure(&self.split, &cx.entity(), |_| {}))
+                el.child(listing::measure(&self.split, &cx.entity()))
             })
             .child(
                 div()

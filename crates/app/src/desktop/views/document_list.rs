@@ -192,9 +192,11 @@ pub(super) fn body(
                 card(pane, &documents[i], focused, reveal, slim, today, cx).into_any_element()
             })
             .collect();
-        scroll = scroll
-            .child(listing::head("Pinned"))
-            .child(listing::grid(&pane.reports.width, 4, cards));
+        scroll = scroll.child(listing::head("Pinned")).child(listing::grid(
+            &pane.reports.width,
+            4,
+            cards,
+        ));
     }
     // A writer's own documents need no writer on each line.
     let writer = !slim && filter.agent.is_none();
@@ -204,8 +206,16 @@ pub(super) fn body(
             .enumerate()
             .map(|(n, &i)| {
                 let focused = filter.cursor.as_deref() == Some(documents[i].entry.key.as_str());
-                row(pane, &documents[i], n == 0, focused.then_some(reveal), writer, today, cx)
-                    .into_any_element()
+                row(
+                    pane,
+                    &documents[i],
+                    n == 0,
+                    focused.then_some(reveal),
+                    writer,
+                    today,
+                    cx,
+                )
+                .into_any_element()
             })
             .collect();
         scroll = scroll
@@ -265,7 +275,13 @@ pub(super) fn body(
         None => None,
     };
     let controls = controls
-        .child(listing::sort_button("documents-sort", filter, false, list, cx))
+        .child(listing::sort_button(
+            "documents-sort",
+            filter,
+            false,
+            list,
+            cx,
+        ))
         .children(add(pane, slim, cx));
     let content = div()
         .size_full()
@@ -308,7 +324,12 @@ fn choices(
     let shelf = |shelf: Shelf| filter.agent.is_none() && filter.shelf == shelf;
     let mut choices: Vec<AnyElement> = [
         ("documents-all", "layers", "All documents", Shelf::All),
-        ("documents-changed", "sparkles", "New and updated", Shelf::Changed),
+        (
+            "documents-changed",
+            "sparkles",
+            "New and updated",
+            Shelf::Changed,
+        ),
         ("documents-archived", "archive", "Archived", Shelf::Archived),
     ]
     .into_iter()
@@ -334,9 +355,9 @@ fn choices(
                 today,
                 filter.chose(agent),
             )
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pick(pane, Pick::Writer(chosen.clone()), cx)
-            }))
+            .on_click(
+                cx.listener(move |pane, _, _, cx| pick(pane, Pick::Writer(chosen.clone()), cx)),
+            )
             .into_any_element(),
         );
     }
@@ -873,7 +894,10 @@ mod tests {
             cx,
         );
         let texts = harness.read(|pane, _| pane.selection.borrow().texts());
-        assert!(texts.iter().any(|text| text == "Release checklist"), "{texts:?}");
+        assert!(
+            texts.iter().any(|text| text == "Release checklist"),
+            "{texts:?}"
+        );
         harness.finish();
     }
 

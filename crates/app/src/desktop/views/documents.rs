@@ -1704,9 +1704,8 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .map(|(_, head)| *head);
     let newest = head.or(next).map(|next| {
         let newest = revision_of(metadata, next);
-        super::reader_bar::newest_pill("document-newest").on_click(cx.listener(
-            move |pane, _, _, cx| open(pane, newest.clone(), cx),
-        ))
+        super::reader_bar::newest_pill("document-newest")
+            .on_click(cx.listener(move |pane, _, _, cx| open(pane, newest.clone(), cx)))
     });
     let chat = pane
         .conversation
@@ -1716,28 +1715,30 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .debug_selector(|| "document-header-controls".into())
         .min_w_0()
         .children(newest)
-        .child(if pane.documents.unversioned.as_ref() == Some(&metadata.document_id) {
-            ui::revision_stepper(
-                revision_step(
-                    metadata,
-                    "document-revision-older",
-                    "chevron-left",
-                    metadata.supersedes_id,
-                    cx,
-                ),
-                format!("rev #{id}"),
-                next.is_none(),
-                revision_step(
-                    metadata,
-                    "document-revision-newer",
-                    "chevron-right",
-                    next,
-                    cx,
-                ),
-            )
-        } else {
-            versions::control(pane, metadata, cx)
-        })
+        .child(
+            if pane.documents.unversioned.as_ref() == Some(&metadata.document_id) {
+                ui::revision_stepper(
+                    revision_step(
+                        metadata,
+                        "document-revision-older",
+                        "chevron-left",
+                        metadata.supersedes_id,
+                        cx,
+                    ),
+                    format!("rev #{id}"),
+                    next.is_none(),
+                    revision_step(
+                        metadata,
+                        "document-revision-newer",
+                        "chevron-right",
+                        next,
+                        cx,
+                    ),
+                )
+            } else {
+                versions::control(pane, metadata, cx)
+            },
+        )
         .children(super::share_menu::origin_line(metadata.origin.as_ref()))
         .children(pane.share.clone())
         .child(
@@ -1752,7 +1753,9 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 pane.reports.open = None;
                 pane.reports.agent = None;
                 // The list then shows that author, chosen among its writers.
-                pane.reports.list.pick(super::listing::Pick::Shelf(super::listing::Shelf::All));
+                pane.reports
+                    .list
+                    .pick(super::listing::Pick::Shelf(super::listing::Shelf::All));
                 pane.reports.list.agent = Some(super::listing::Agent {
                     name: author_name.clone(),
                     id: author_id.clone(),

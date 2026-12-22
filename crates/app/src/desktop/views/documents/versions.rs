@@ -75,7 +75,10 @@ pub(super) fn control(
             );
         }
         if menu.reading.is_some() {
-            list = list.child(reader_bar::menu_note("document-versions-reading", "Reading…"));
+            list = list.child(reader_bar::menu_note(
+                "document-versions-reading",
+                "Reading…",
+            ));
         } else if let Some(before) = menu.older {
             list = list.child(
                 reader_bar::menu_note("document-versions-older", "Older versions")
