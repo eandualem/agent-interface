@@ -178,6 +178,22 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     assert_eq!(account(&snapshot, "r1"), None);
 }
 
+/// A signed-out account in a pane's account menu says no time it is full
+/// again: it is not, until it is signed in.
+#[test]
+fn a_signed_out_account_in_a_panes_menu_is_never_full_again() {
+    let mut snapshot = snapshot();
+    let later = (Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+    for item in &mut snapshot.runtimes[0].items {
+        item.quota.week_resets_at = Some(later.clone());
+    }
+    snapshot.runtimes[0].items[1].quota.state = QuotaState::SignedOut;
+    let menu = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
+    let again: Vec<_> = menu.accounts.iter().map(|choice| &choice.again).collect();
+    assert!(again[0].starts_with("Full again"), "{again:?}");
+    assert!(again[1].is_empty(), "{again:?}");
+}
+
 #[test]
 fn a_pane_leaves_out_a_name_its_cli_gave_while_the_cli_has_no_other_account() {
     let mut snapshot = snapshot();

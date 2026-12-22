@@ -854,8 +854,8 @@ impl Browser {
                         .child(next),
                 )
         });
-        // Only the words give way, the gap after them (before an empty
-        // last child) with them, never the CLI's mark.
+        // Only the words give way, with the gap before the CLI's mark (an
+        // empty last child), never the mark.
         let words = (tag.is_some() || next.is_some()).then(|| {
             div()
                 .flex()
@@ -865,7 +865,7 @@ impl Browser {
                 .overflow_hidden()
                 .children(tag)
                 .children(next)
-                .child(div())
+                .when(mark.is_some(), |el| el.child(div()))
         });
         // The button's least width is set: left to its content, it would
         // be the words' whole text, which no shrinking inside it lowers.
@@ -941,11 +941,17 @@ impl Browser {
 
     /// The account menu of the agent pane `leaf`: its CLI's accounts on the
     /// machine, each leading to itself in Usage, a sign-in where the pane
-    /// offers one, and Usage; none once the pane or its account is gone.
+    /// offers one, and Usage; none once the pane is gone or out of sight,
+    /// or its account is no longer known.
     pub(super) fn account_options(&self, leaf: &str, cx: &Context<Self>) -> Option<gpui::Div> {
         let (t, c) = (tokens(), colors());
         let model = self.layout.as_ref()?.model();
-        let leaves = model.tab()?.tree.leaves();
+        let tab = model.tab()?;
+        // In focus mode, only the focused pane is shown.
+        if model.focus_mode() && tab.focus != leaf {
+            return None;
+        }
+        let leaves = tab.tree.leaves();
         let shown = *leaves.iter().find(|shown| shown.id == leaf)?;
         let (_, agents) = self.tab_leaf_agents(model, &[shown]);
         let mut accounts = self.tab_leaf_accounts(&[shown], &agents);

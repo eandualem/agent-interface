@@ -450,9 +450,7 @@ impl Browser {
         self.workspace_profiles = workspace_profiles::Registry::default();
         self.workspace_rosters.clear();
         self.pane_owners.clear();
-        self.profile_picker = None;
-        self.profile_picker_requested = false;
-        self.profile_change = None;
+        self.close_menus();
         self.binding_report = None;
         self.profile_flow = None;
         // First run belongs to the default library: another library ends it,
@@ -485,9 +483,6 @@ impl Browser {
         self.pane_drag = None;
         self.pane_motion = None;
         self.name_click = None;
-        self.tab_menu = None;
-        self.agent_menu = None;
-        self.presence_menu = None;
         self.presence_notice = None;
         self.folded_agents.clear();
         self.collapsed_swarms.clear();
@@ -640,11 +635,16 @@ impl Browser {
                 match layout.refresh(document, "layouts.db".as_ref()) {
                     Ok(result) if result.conflict => {
                         self.reset_focus = true;
+                        self.account_menu = None;
                         self.error =
                             Some("The library changed. Showing the latest saved layout.".into());
                     }
                     Ok(result) => {
                         self.reset_focus |= result.active_tree_changed;
+                        // Its pane may have moved from under it.
+                        if result.active_tree_changed {
+                            self.account_menu = None;
+                        }
                     }
                     Err(error) => self.error = Some(error.to_string()),
                 }

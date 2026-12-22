@@ -1642,8 +1642,8 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
     close_browser(window, &mut vcx);
 }
 
-/// A new tab's finder takes the keys: menus over it close, and a quick
-/// view stays open without them.
+/// A new tab's or a split's finder takes the keys: menus over it close,
+/// and a quick view stays open without them.
 #[gpui::test]
 fn a_new_tab_takes_the_keys_from_what_is_open_over_its_finder(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
@@ -1654,6 +1654,7 @@ fn a_new_tab_takes_the_keys_from_what_is_open_over_its_finder(cx: &mut TestAppCo
         .update(&mut vcx, |browser, window, cx| {
             browser.open_quick(Quick::Notes, window, cx);
             browser.icon_picker = true;
+            browser.account_menu = Some("pane".into());
             let target = browser.creation_target();
             browser.begin_draft(None, target.as_ref(), window, cx);
             assert!(browser.draft.is_some(), "no finder opened");
@@ -1666,8 +1667,18 @@ fn a_new_tab_takes_the_keys_from_what_is_open_over_its_finder(cx: &mut TestAppCo
                 !browser.icon_picker,
                 "the icon picker stayed over the finder"
             );
+            assert!(browser.account_menu.is_none(), "a pane's accounts stayed");
+            // A split's finder as well.
+            assert!(browser.drop_draft(cx), "the new tab's finder stayed");
+            browser.account_menu = Some("pane".into());
+            let target = browser.creation_target();
+            let split = Some(agent_interface_model::Direction::Right);
+            browser.begin_draft(split, target.as_ref(), window, cx);
+            let draft = browser.draft.as_ref().expect("a split's finder");
+            assert!(draft.split.is_some());
+            assert!(browser.account_menu.is_none(), "a pane's accounts stayed");
         })
-        .expect("begin a new tab");
+        .expect("begin a new tab, then a split");
     close_browser(window, &mut vcx);
 }
 

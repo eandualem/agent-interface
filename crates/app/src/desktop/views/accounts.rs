@@ -2992,11 +2992,16 @@ pub(in crate::desktop) fn pane_account(
         .flat_map(|pool| &pool.items)
         .map(|item| {
             let read = words::tightest(&item.quota);
+            // A signed-out account is never full again until signed in.
+            let again = match item.quota.state {
+                QuotaState::SignedOut => String::new(),
+                _ => words::full_again(read.quota.week_resets_at.as_deref(), &today),
+            };
             PaneChoice {
                 id: item.id.clone(),
                 name: item.label.clone(),
                 left: words::week_left(&read.quota).fraction,
-                again: words::full_again(read.quota.week_resets_at.as_deref(), &today),
+                again,
                 on: item.id == runs,
             }
         })
