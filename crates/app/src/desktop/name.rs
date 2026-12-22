@@ -859,10 +859,7 @@ impl NameField {
             return;
         };
         // Grown for another width: grow again.
-        if self.grows()
-            && !self.text.value.is_empty()
-            && self.measured != Some(bounds.size.width)
-        {
+        if self.grows() && !self.text.value.is_empty() && self.measured != Some(bounds.size.width) {
             Self::again(window, cx);
         }
         self.feedback_lines = lines.into_vec();
@@ -1203,20 +1200,33 @@ mod tests {
             vcx.refresh().unwrap();
             field.read_with(vcx, |field, _| {
                 let height = field.bounds.unwrap().size.height;
-                (f32::from(height), f32::from(field.line_height), field.scroll)
+                (
+                    f32::from(height),
+                    f32::from(field.line_height),
+                    field.scroll,
+                )
             })
         };
         let close = |a: f32, b: f32| (a - b).abs() < 1.0;
         drawn("", vcx);
         let (height, line, _) = drawn("", vcx);
-        assert!(close(height, line), "an empty note is one line, not {height}");
+        assert!(
+            close(height, line),
+            "an empty note is one line, not {height}"
+        );
         let (height, line, scroll) = drawn("one\ntwo\nthree", vcx);
-        assert!(close(height, line * 3.0), "three lines are not {height} tall");
+        assert!(
+            close(height, line * 3.0),
+            "three lines are not {height} tall"
+        );
         assert_eq!(scroll, px(0.), "lines that fit scrolled");
         let window = vcx.update(|window, _| f32::from(window.viewport_size().height));
         let most = window * super::super::design::tokens().size.writing_most;
         let (height, _, scroll) = drawn(&"line\n".repeat(200), vcx);
-        assert!(close(height, most), "a long note is {height} tall, not {most}");
+        assert!(
+            close(height, most),
+            "a long note is {height} tall, not {most}"
+        );
         assert!(scroll > px(0.), "the caret at its end is not scrolled to");
         let (height, line, _) = drawn("", vcx);
         assert!(close(height, line), "an emptied note did not shrink back");
