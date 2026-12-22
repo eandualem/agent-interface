@@ -56,6 +56,8 @@ wash_strong = 0.09          # the same for selected rows, keycaps and hover insi
 well = "#0d0e1057"          # the sunk block the pinned tabs sit in (34 %)
 layout_agent = 0.42         # text laid at this opacity: an agent's cell in a tab's layout picture
 layout_pane = 0.2           # the same for any other pane's cell
+menu = "#34363b"            # popover menus' ground
+menu_line = "#45474d"       # their edge
 
 [color.light]
 outgoing_surface = "#efede8"
@@ -102,6 +104,8 @@ wash_strong = 0.09
 well = "#1b1c1e12"
 layout_agent = 0.42
 layout_pane = 0.2
+menu = "#ffffff"
+menu_line = "#d3d0ca"
 
 # Terminal defaults per theme: text, background, cursor, selection and the 16 ANSI colours.
 # Dark's 16 ANSI colours are Ghostty's defaults; light is Tomorrow, darkened so the default text and the six chromatic colours pass 4.5:1.
@@ -354,6 +358,9 @@ theme_card = 50.0            # a theme card's swatch on the Appearance page
 empty_icon = 40.0           # tile above empty and error messages
 empty_width = 300.0         # text width in empty and error states
 menu_heading = 26.0         # heading inside a menu
+menu_row = 28.0             # a menu's items
+menu_padding = 5.0          # inside a menu's edge
+menu_icon = 13.0            # an item's icon, centred in an `icon_large` slot
 profile_popover = 308.0     # the New workspace popover
 profile_mark = 20.0         # a profile's letter mark in lists
 keycap = 16.0               # keycap line height

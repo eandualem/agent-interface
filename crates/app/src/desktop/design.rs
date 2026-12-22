@@ -164,6 +164,7 @@ group!(
         mark_glyph: Rgba = color, mark_eye: Rgba = color, mark_glow: Rgba = color,
         pane_dim: f32 = number, chrome_fade: f32 = number, wash: f32 = number, wash_strong: f32 = number,
         well: Rgba = color, layout_agent: f32 = number, layout_pane: f32 = number,
+        menu: Rgba = color, menu_line: Rgba = color,
     }
 );
 
@@ -265,6 +266,7 @@ group!(
         setup_mark: f32 = number, setup_control: f32 = number, settings_nav: f32 = number, theme_card: f32 = number,
         empty_icon: f32 = number, empty_width: f32 = number,
         menu_heading: f32 = number, keycap: f32 = number, hairline: f32 = number,
+        menu_row: f32 = number, menu_padding: f32 = number, menu_icon: f32 = number,
         profile_popover: f32 = number, profile_mark: f32 = number,
         minimap_stroke: f32 = number, workspace_block_padding: f32 = number,
         pane_number_width: f32 = number, view_toolbar: f32 = number, toolbar_title: f32 = number, view_bar: f32 = number,
