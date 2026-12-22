@@ -1651,7 +1651,11 @@ impl Sheets {
                     };
                     e.child(
                         ui::text(
-                            div().flex_shrink_0().py(px(t.space.s4)).text_color(c.muted),
+                            div()
+                                .flex_shrink_0()
+                                .px(px(t.space.s12))
+                                .py(px(t.space.s4))
+                                .text_color(c.muted),
                             &t.text.meta,
                         )
                         .child(busy_text),
@@ -1662,6 +1666,7 @@ impl Sheets {
                         ui::text(
                             div()
                                 .flex_shrink_0()
+                                .px(px(t.space.s12))
                                 .py(px(t.space.s8))
                                 .text_color(c.attention_text),
                             &t.text.meta,
@@ -1672,7 +1677,11 @@ impl Sheets {
                 .when_some(self.notice.clone(), |e, message| {
                     e.child(
                         ui::text(
-                            div().flex_shrink_0().py(px(t.space.s8)).text_color(c.muted),
+                            div()
+                                .flex_shrink_0()
+                                .px(px(t.space.s12))
+                                .py(px(t.space.s8))
+                                .text_color(c.muted),
                             &t.text.meta,
                         )
                         .child(super::selection::text(self, &message, cx)),

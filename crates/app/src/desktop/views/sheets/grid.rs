@@ -582,7 +582,9 @@ impl Sheets {
                     div()
                         .min_w_0()
                         .line_height(px(t.space.s20))
+                        // A value cut at three lines ends in an ellipsis.
                         .line_clamp(3)
+                        .text_ellipsis()
                         .text_color(if error {
                             c.attention_text
                         } else if !first && look.width.is_none() {

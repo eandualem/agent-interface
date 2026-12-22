@@ -590,6 +590,18 @@ fn about(words: impl IntoElement, scale: f32) -> gpui::Div {
         .child(words)
 }
 
+/// The cover's outer corners, and its picture's, rounded as the card's
+/// inside its border: the top two, or on its side the left two.
+fn corners<E: Styled>(el: E, slim: bool) -> E {
+    let t = tokens();
+    let radius = px(t.radius.card - t.size.hairline);
+    if slim {
+        el.rounded_l(radius)
+    } else {
+        el.rounded_t(radius)
+    }
+}
+
 /// What a card's cover says: the document's summary, else its title.
 fn cover_words(entry: &Entry) -> &str {
     entry.line.as_deref().unwrap_or(&entry.title)
@@ -626,7 +638,8 @@ fn card(
             el.w(px(t.size.list_slim_cover))
                 .h_full()
                 .border_r(px(t.size.hairline))
-        });
+        })
+        .map(|el| corners(el, slim));
     let cover = match &document.picture {
         // The picture keeps its shape at the card's width, from the top of
         // the page; a wider card shows less of its height.
@@ -637,6 +650,7 @@ fn card(
                     div().w_full().aspect_ratio(1. / pictures::RATIO).child(
                         gpui::img(shot.path.clone())
                             .size_full()
+                            .map(|el| corners(el, slim))
                             .object_fit(gpui::ObjectFit::Cover)
                             .with_fallback(move || {
                                 about(fallback.clone(), scale).into_any_element()
@@ -704,7 +718,10 @@ fn card(
                             .min_w_0()
                             .text_color(c.text)
                             .line_height(gpui::relative(listing::TITLE_LEADING))
-                            .line_clamp(2),
+                            // On its side the card has room for one line;
+                            // a title cut short ends in an ellipsis.
+                            .line_clamp(if slim { 1 } else { 2 })
+                            .text_ellipsis(),
                         &t.text.row_selected,
                     )
                     .child(super::selection::row_text(pane, &entry.title, cx)),

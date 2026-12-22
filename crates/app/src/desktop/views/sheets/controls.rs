@@ -265,8 +265,12 @@ impl Sheets {
                 .child(listing::head(heading.clone()))
                 .child(listing::rows(rows));
         }
-        if shown.is_empty() {
+        // Before its first read the shelf is not known to be empty: it says
+        // so while reading, and after a failed read the error says why.
+        if self.client.is_some() && shown.is_empty() {
             scroll = scroll.child(listing::nothing(shown.nothing(&self.list, "No sheets yet")));
+        } else if self.client.is_none() && self.busy {
+            scroll = scroll.child(listing::nothing("Reading…"));
         }
         // A slim list's search and choices are in the bar.
         let side = (!slim).then(|| {
@@ -531,14 +535,9 @@ impl Sheets {
             .gap(px(t.space.s8))
             .child(
                 ui::text(div().min_w_0().text_color(c.text), &t.text.workspace)
-                    // On its side the title has two lines, as a document's has.
-                    .when(slim, |el| {
-                        el.line_height(gpui::relative(listing::TITLE_LEADING))
-                            .line_clamp(2)
-                    })
-                    .when(!slim, |el| {
-                        el.overflow_hidden().text_ellipsis().whitespace_nowrap()
-                    })
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
                     .child(super::super::selection::row_text(self, &entry.title, cx)),
             )
             .children(entry.tag.map(listing::tag));
