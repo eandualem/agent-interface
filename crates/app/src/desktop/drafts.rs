@@ -119,7 +119,8 @@ impl DraftKey {
     }
 }
 
-/// Serializable mirror of [`SheetAnchor`] for exact Sheet feedback replay.
+/// Serializable mirror of [`SheetAnchor`], read back to finish Sheet feedback
+/// an earlier version sent whose outcome was never read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(in crate::desktop) struct PersistedSheetAnchor {
     pub tab_id: String,
@@ -128,14 +129,6 @@ pub(in crate::desktop) struct PersistedSheetAnchor {
 }
 
 impl PersistedSheetAnchor {
-    pub(in crate::desktop) fn from_anchor(anchor: &SheetAnchor) -> Self {
-        Self {
-            tab_id: anchor.tab_id.to_string(),
-            row_ids: anchor.row_ids.iter().map(ToString::to_string).collect(),
-            column_ids: anchor.column_ids.iter().map(ToString::to_string).collect(),
-        }
-    }
-
     pub(in crate::desktop) fn to_anchor(&self) -> Option<SheetAnchor> {
         let tab_id = SheetId::parse(&self.tab_id)?;
         let row_ids = self

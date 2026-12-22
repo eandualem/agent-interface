@@ -1162,7 +1162,7 @@ mod tests {
 
     #[gpui::test]
     fn the_wheel_scrolls_a_long_note_and_it_stays_scrolled(cx: &mut gpui::TestAppContext) {
-        let (field, vcx) = cx.add_window_view(|window, cx| NameField::feedback(window, cx));
+        let (field, vcx) = cx.add_window_view(NameField::feedback);
         field.update(vcx, |field, cx| field.set_value(&"line\n".repeat(40), cx));
         vcx.run_until_parked();
         vcx.refresh().unwrap();
