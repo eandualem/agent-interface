@@ -111,9 +111,10 @@ fn reopen(h: &mut BoundViewHarness, id: &str, text: &str) {
 fn reviewer_policy_edits_reads_an_earlier_version_and_restores(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
     edit(&mut h);
-    // Width is measured during layout and selects the reader on the next
-    // frame. Finish the resize while the editor still owns the whole view.
+    // Width is measured during layout: the first frame after the resize
+    // measures it and asks for the next, which lays out the narrow editor.
     h.visual.simulate_resize(gpui::size(px(550.), px(760.)));
+    h.draw();
     h.draw();
     assert!(h.read(|pane, _| !pane.split_shown()));
     let policy = revision(&h.core, "5", DRAFT);
