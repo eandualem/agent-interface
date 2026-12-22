@@ -252,15 +252,19 @@ impl Conversation {
 
     /// Under a message: when it was written and a button that copies it,
     /// shown while the pointer is over the message unless `shown`.
+    /// The time and Copy under a message; under the person's own (`mine`),
+    /// a check too once Core says it was delivered. Out of sight until the
+    /// pointer is over the message unless `shown`.
     pub(super) fn actions(
         &self,
         group: &SharedString,
         time: String,
         text: &str,
-        own: bool,
+        mine: Option<bool>,
         shown: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let t = tokens();
         let done = self.copied.as_ref() == Some(group);
         // Out of sight until the pointer is over the message, or until Copy
         // has keyboard focus, which shows the button with its ring.
@@ -298,15 +302,31 @@ impl Conversation {
         .on_click(cx.listener(move |conversation, _, _, cx| {
             conversation.copy(&activated.0, activated.1.clone(), cx);
         }));
-        let time = div().child(time).when(hidden, |el| {
-            el.opacity(0.0)
-                .group_hover(group.clone(), |style| style.opacity(1.0))
-        });
+        let stamp = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s6))
+            .child(div().font_family(t.font.mono.clone()).child(time))
+            .when(mine == Some(true), |stamp| {
+                stamp.child(
+                    div()
+                        .id(SharedString::from(format!("{group}-delivered")))
+                        .role(gpui::accesskit::Role::Image)
+                        .aria_label("Delivered")
+                        .child(ui::icon("check", t.size.icon - 2.0, colors().muted)),
+                )
+            })
+            .when(hidden, |el| {
+                el.opacity(0.0)
+                    .group_hover(group.clone(), |style| style.opacity(1.0))
+            });
+        // The button's icon lines up with the edge of the message above it.
+        let inset = px((t.size.icon - 2.0 - t.size.message_action) / 2.0);
         let meta = ui::message_meta();
-        if own {
-            meta.child(time).child(copy)
+        if mine.is_some() {
+            meta.child(stamp).child(copy.mr(inset))
         } else {
-            meta.child(copy).child(time)
+            meta.child(copy.ml(inset)).child(stamp)
         }
     }
 
@@ -385,6 +405,13 @@ impl Conversation {
         self.open && !self.fills && !self.has_thread()
     }
 
+    /// Whether a message sent from here is drawn after Core's entries.
+    fn has_local(&self) -> bool {
+        self.messages
+            .iter()
+            .any(|message| !matches!(message.delivery, Delivery::Moved | Delivery::Stored))
+    }
+
     /// Whether the thread has anything to show.
     pub(super) fn has_thread(&self) -> bool {
         self.stored
@@ -398,10 +425,7 @@ impl Conversation {
                         .as_ref()
                         .is_some_and(|page| !page.entries.is_empty())
             })
-            || self
-                .messages
-                .iter()
-                .any(|message| !matches!(message.delivery, Delivery::Moved | Delivery::Stored))
+            || self.has_local()
     }
 
     /// Core's entries in order, with the "new" divider and day dividers.
@@ -428,8 +452,14 @@ impl Conversation {
         let reply = |entry: &stored::Entry| {
             !matches!(entry.author, Author::Owner) && matches!(entry.body, Body::Message { .. })
         };
-        // The latest reply keeps its time and actions in view.
+        // The latest reply keeps its time and actions in view, and so does
+        // the person's own message when the thread ends with it.
         let latest = entries.iter().rposition(|entry| reply(entry));
+        let last_own = entries.len().checked_sub(1).filter(|&at| {
+            !self.has_local()
+                && matches!(entries[at].author, Author::Owner)
+                && matches!(entries[at].body, Body::Message { .. })
+        });
         let agent = self.agent();
         let mut out = Vec::new();
         if stored.earlier_cursor.is_some() {
@@ -538,7 +568,14 @@ impl Conversation {
                                     .text_color(c.attention_text),
                                 )
                         } else {
-                            self.actions(&group, time, text, true, false, cx)
+                            self.actions(
+                                &group,
+                                time,
+                                text,
+                                Some(*delivery == Some(stored::Delivery::Delivered)),
+                                last_own == Some(at),
+                                cx,
+                            )
                         };
                         let pictures = self.thumbnails(
                             &group,
@@ -572,7 +609,7 @@ impl Conversation {
                             _ => "Agent Interface Core",
                         };
                         let meta = self
-                            .actions(&group, time, text, false, latest == Some(at), cx)
+                            .actions(&group, time, text, None, latest == Some(at), cx)
                             .children(label.map(ui::anchor));
                         ui::message_reply(
                             group,
@@ -748,6 +785,10 @@ impl Conversation {
             .children(entries);
         // A retry waits, like Send, while an earlier message's images go up.
         let retryable = !self.sending_images(cx);
+        let last = self
+            .messages
+            .iter()
+            .rposition(|message| !matches!(message.delivery, Delivery::Moved | Delivery::Stored));
         for (index, message) in self.messages.iter().enumerate() {
             if matches!(message.delivery, Delivery::Moved | Delivery::Stored) {
                 continue;
@@ -777,7 +818,14 @@ impl Conversation {
                         message.request_id
                     ))))
                     .child("Sending…"),
-                Delivery::Sent => self.actions(&group, time, &message.text, true, false, cx),
+                Delivery::Sent => self.actions(
+                    &group,
+                    time,
+                    &message.text,
+                    Some(false),
+                    last == Some(index),
+                    cx,
+                ),
                 Delivery::NotSent(reason) => {
                     let origin_mismatch = self.not_sent_origin_mismatch(message);
                     let note = if origin_mismatch {

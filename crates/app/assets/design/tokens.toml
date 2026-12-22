@@ -399,6 +399,7 @@ composer_dock = 640.0       # the widest the message box is before the first mes
 writing_most = 0.4          # the share of the window's height a field the person writes in grows to; past it, its lines scroll
 send_button = 30.0
 anchor = 18.0               # what a message refers to: a revision or cells
+message_action = 22.0       # a button under a message in a conversation, such as Copy
 chooser_height = 84.0       # the most the recipient chooser takes before it scrolls
 keep_owners = 200.0         # the most the agents a kept sheet can go to take before they scroll
 plan_dot = 14.0             # the mark beside a direction, work item or step

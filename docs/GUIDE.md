@@ -2168,7 +2168,8 @@ reference to the exact record being read. In a stored conversation, if no
 active responsible agent is named (for example, after an author retires), the
 composer lets you pick an active recipient; one-way feedback checks that the
 author is still registered before sending. A message shows **Sending…** until Agent
-Interface Core answers, then the time it was sent; **Not sent** offers **Retry**,
+Interface Core answers, then the time it was sent, with a check once Agent
+Interface Core has delivered it; **Not sent** offers **Retry**,
 and **Edit** to move the text back into an empty message field. It is kept until
 you retry, edit or discard it, and the next message waits for that.
 When Agent Interface Core knows the record, the thread is the record's stored
