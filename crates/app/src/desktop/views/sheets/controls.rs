@@ -58,6 +58,7 @@ impl Sheets {
         self.share.update(cx, |share, cx| {
             share.show(Some(shown), cx);
             share.set_narrow(narrow);
+            share.set_menu_height(menu_height);
         });
         Some(
             super::super::reader_bar::controls()

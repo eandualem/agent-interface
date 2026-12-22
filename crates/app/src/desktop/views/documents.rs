@@ -1805,12 +1805,14 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     let id = metadata.id;
     let narrow = super::reader_bar::narrow(pane);
     let saveable = pane.documents.page().is_some();
+    let menu_height = pane.documents.room.menu_height();
     if let Some(share) = &pane.share {
         let shown = super::share_menu::Shown::Document { revision_id: id };
         share.update(cx, |share, cx| {
             share.show(Some(shown), cx);
             share.set_narrow(narrow);
             share.set_saveable(saveable);
+            share.set_menu_height(menu_height);
         });
     }
     // A bar menu dropped with the revision it was over shows the page again.

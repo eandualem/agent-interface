@@ -407,7 +407,11 @@ impl Sheets {
             if !self.list_key(key, window, cx) {
                 return;
             }
-        } else if self.versions.is_some() || self.more || self.asking.is_some() {
+        } else if self.versions.is_some()
+            || self.more
+            || self.asking.is_some()
+            || self.share.read(cx).is_open()
+        {
             // An open menu or question holds the sheet's plain keys until it
             // closes; the rest pass, as over a document.
             if key.modifiers.modified() {

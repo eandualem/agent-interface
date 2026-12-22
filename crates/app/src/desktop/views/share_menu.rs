@@ -216,6 +216,8 @@ pub(in crate::desktop) struct ShareMenu {
     narrow: bool,
     /// The reader has the file to save; a Document still reading does not.
     saveable: bool,
+    /// The tallest the menu may be, as for the reader's other bar menus.
+    menu_height: f32,
     /// Sharing without Pro: the card beside the menu.
     gate: gate::ShareGate,
     /// Optional focus handle restored on Share button and menu clicks so an
@@ -238,6 +240,7 @@ impl ShareMenu {
             unsaved: None,
             narrow: false,
             saveable: true,
+            menu_height: tokens().size.bar_menu_max,
             gate: gate::ShareGate::default(),
             return_focus: None,
         }
@@ -272,6 +275,11 @@ impl ShareMenu {
     /// Whether the bar has room for the button's word, or its icon only.
     pub fn set_narrow(&mut self, narrow: bool) {
         self.narrow = narrow;
+    }
+
+    /// The tallest the menu may be under the bar; a longer one scrolls.
+    pub fn set_menu_height(&mut self, height: f32) {
+        self.menu_height = height;
     }
 
     /// Whether the reader has what it shows as a file to save.
@@ -584,7 +592,9 @@ impl ShareMenu {
         let mut menu = ui::menu()
             .id("share-menu")
             .debug_selector(|| "share-menu".into())
-            .w(px(t.size.share_menu));
+            .w(px(t.size.share_menu))
+            .max_h(px(self.menu_height))
+            .overflow_y_scroll();
         if gated {
             menu = menu
                 .child(self.pro_entry(cx))

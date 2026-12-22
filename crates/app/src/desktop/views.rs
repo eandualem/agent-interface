@@ -2687,7 +2687,8 @@ impl ViewPane {
         // closes it, and the rest wait until it is closed.
         if self.shown == Shown::Records
             && documents::selected(self).is_some()
-            && self.documents.menu_open()
+            && (self.documents.menu_open()
+                || self.share.as_ref().is_some_and(|s| s.read(cx).is_open()))
         {
             if key.key == "escape" {
                 documents::close_menu(self, cx);
