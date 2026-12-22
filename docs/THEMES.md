@@ -162,7 +162,7 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `page_title` | Settings page titles |
 | `workspace` | Workspace name in the panel |
 | `row`, `row_selected` | Rows and menus; the selected row |
-| `status` | Status row, pane headers |
+| `status` | Status row, pane headers; the counts on agent and swarm rows |
 | `meta` | Secondary details on rows |
 | `label` | Uppercase section labels (AGENTS, CONNECTIONS) |
 | `key` | Keycaps and numbers, in `mono` |

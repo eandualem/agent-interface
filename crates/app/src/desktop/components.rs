@@ -587,10 +587,10 @@ pub fn script_symbol() -> Div {
         .size(px(t.size.agent_symbol))
         .flex()
         .items_center()
-        .child(icon("chevron-right", t.size.glance_icon, c.accent))
+        .child(icon("chevron-right", t.size.run_mark, c.accent))
         .child(script_cursor_mark(
             t.space.s4 + 1.0,
-            t.size.glance_icon - t.space.s2,
+            t.size.run_mark - t.space.s2,
             c.accent,
         ))
 }
@@ -723,7 +723,7 @@ pub fn glance_counts(
                 .flex_wrap()
                 .justify_end()
                 .whitespace_nowrap(),
-            &t.text.meta,
+            &t.text.status,
         )
         .child(div().w(px(0.)).h(px(line)))
         .children(items.into_iter().map(|(glance, number, tone)| {
@@ -745,7 +745,7 @@ pub fn glance_counts(
                 .pl(px(t.space.s8))
                 .flex()
                 .items_center()
-                .gap(px(t.space.s2 + 1.0))
+                .gap(px(t.space.s4))
                 .text_color(color)
                 .child(mark)
                 .children(number.map(|number| number.to_string()))
