@@ -75,7 +75,7 @@ pub(super) fn queue(
         .children(sites.map(|(_, group)| group))
         .children(commands);
     if let Some(to) = pane.reports.waiting.sent.clone() {
-        list = list.child(sent(&to, cx));
+        list = list.child(sent(pane, &to, cx));
     }
     for (question, reason) in &pane.reports.waiting.gone {
         list = list.child(ui::notice_with(
@@ -265,7 +265,9 @@ fn joins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> Option<(usize, gpui
         return None;
     }
     let (t, c) = (tokens(), colors());
-    let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.row).child(text);
+    let meta = |text: &str| {
+        ui::text(div().text_color(c.muted), &t.text.row).child(selectable(pane, text, cx))
+    };
     let waiting = requests.waiting.len();
     let group = column()
         .debug_selector(|| "waiting-joins".into())
@@ -281,14 +283,14 @@ fn joins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> Option<(usize, gpui
                     }),
             )
         })
-        .children(requests.refused.map(|refused| meta(refused.into())))
+        .children(requests.refused.map(meta))
         .children(
             requests
                 .waiting
                 .iter()
                 .map(|request| join_requests::card(entity, request, cx)),
         )
-        .children(requests.closed.clone().map(meta));
+        .children(requests.closed.as_deref().map(meta));
     Some((waiting, group))
 }
 
@@ -329,7 +331,7 @@ fn sites(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> Option<(usize, gpui
 }
 
 /// The confirmation after a submission.
-fn sent(to: &str, cx: &mut Context<ViewPane>) -> gpui::Div {
+fn sent(pane: &ViewPane, to: &str, cx: &mut Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let line = format!("Sent to {to}.");
     ui::text(
@@ -348,7 +350,12 @@ fn sent(to: &str, cx: &mut Context<ViewPane>) -> gpui::Div {
         &t.text.row,
     )
     .child(ui::icon("check", t.size.icon, c.ok))
-    .child(div().flex_1().text_color(c.text).child(line))
+    .child(
+        div()
+            .flex_1()
+            .text_color(c.text)
+            .child(selectable(pane, &line, cx)),
+    )
     .child(
         ui::text(
             div()
@@ -495,18 +502,24 @@ fn card(
     }
     if let Some(count) = over {
         card = card.child(
-            ui::text(div().text_color(c.attention_text), &t.text.status).child(format!(
-                "The note is {} characters over the limit of 2,000.",
-                count - decisions::NOTE_LIMIT
+            ui::text(div().text_color(c.attention_text), &t.text.status).child(selectable(
+                pane,
+                &format!(
+                    "The note is {} characters over the limit of 2,000.",
+                    count - decisions::NOTE_LIMIT
+                ),
+                cx,
             )),
         );
     }
     if refused_characters(waiting, decision, cx) {
         card = card.child(
-            ui::text(div().text_color(c.attention_text), &t.text.status).child(
+            ui::text(div().text_color(c.attention_text), &t.text.status).child(selectable(
+                pane,
                 "The note holds hidden characters Agent Interface Core does not take, such as \
                  ones that turn the direction of writing. Remove them to send it.",
-            ),
+                cx,
+            )),
         );
     }
     if let Some(submitted) = submitted {
@@ -531,9 +544,11 @@ fn card(
     }
     if waiting.prior_may_have_arrived.contains(&id) {
         card = card.child(
-            ui::text(div().text_color(c.attention_text), &t.text.status).child(
+            ui::text(div().text_color(c.attention_text), &t.text.status).child(selectable(
+                pane,
                 "An earlier submission for this note may have been sent. Check History before submitting again.",
-            ),
+                cx,
+            )),
         );
     }
     if let Some(reason) = waiting.refused.get(&id) {
@@ -559,10 +574,12 @@ fn card(
                     .text_color(c.attention_text),
                 &t.text.status,
             )
-            .child(
+            .child(selectable(
+                pane,
                 "The question changed since you answered it, so your answer is not sent. \
                  Read it again, then change your answer or keep it.",
-            )
+                cx,
+            ))
             .child(
                 act(SharedString::from(format!("waiting-keep-{id}")))
                     .text_color(c.text)
@@ -599,9 +616,13 @@ fn card(
                     .text_color(c.attention_text),
                 &t.text.status,
             )
-            .child(format!(
-                "This question no longer takes a note, so your answer is not sent. Your note: “{}”",
-                clip(&note, 160)
+            .child(selectable(
+                pane,
+                &format!(
+                    "This question no longer takes a note, so your answer is not sent. Your note: “{}”",
+                    clip(&note, 160)
+                ),
+                cx,
             ))
             .child(
                 act(SharedString::from(format!("waiting-discard-{id}")))
@@ -1134,7 +1155,7 @@ fn submit_bar(
     } else {
         "Ctrl↵"
     });
-    let summary = |first: String, second: String| {
+    let summary = |first: String, second: Stateful<gpui::Div>| {
         // At no narrower than its longest line the text would push Submit
         // below it and run past the pane's edge; it wraps beside Submit.
         ui::text(div().flex_1().min_w_0().flex().flex_col(), &t.text.row)
@@ -1157,17 +1178,17 @@ fn submit_bar(
         let n = batch.answers.len();
         let blocked =
             unconfirmed_replay_block(waiting, pane.connection.as_ref().map(|c| c.identity()));
+        let said = if waiting.sending {
+            "Sending…"
+        } else if let Some(reason) = &blocked {
+            reason.as_str()
+        } else {
+            "Agent Interface Core did not confirm them. Submit again; they are taken once."
+        };
         row = row
             .child(summary(
                 format!("{} may have been sent", plural(n, "answer", "answers")),
-                if waiting.sending {
-                    "Sending…".to_owned()
-                } else if let Some(reason) = &blocked {
-                    reason.clone()
-                } else {
-                    "Agent Interface Core did not confirm them. Submit again; they are taken once."
-                        .to_owned()
-                },
+                selectable(pane, said, cx),
             ))
             .when(blocked.is_some() && !waiting.sending, |row| {
                 row.child(
@@ -1227,7 +1248,7 @@ fn submit_bar(
         row = row
             .child(summary(
                 format!("{} ready", plural(ready.len(), "answer", "answers")),
-                status,
+                selectable(pane, &status, cx),
             ))
             .child(keycap)
             .child(
