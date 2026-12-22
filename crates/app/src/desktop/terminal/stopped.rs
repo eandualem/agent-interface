@@ -485,8 +485,13 @@ impl LiveTerminal {
         let (own, others) = self.card.clis();
         let (t, c) = (tokens(), colors());
         let scale = window.scale_factor();
-        let row = |id: SharedString, runtime: Option<String>, mark: &str, cli: String| {
-            let own = runtime.is_none();
+        // `cli` names the CLI it starts in, when known.
+        let row = |id: SharedString,
+                   runtime: Option<String>,
+                   mark: &str,
+                   label: String,
+                   cli: Option<String>| {
+            let ticked = runtime.is_none() && cli.is_some();
             div()
                 .id(id)
                 .flex()
@@ -512,23 +517,28 @@ impl LiveTerminal {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .child(cli.clone()),
+                        .child(label),
                 )
-                .when(own, |el| el.child(ui::icon("check", t.size.icon, c.accent)))
+                .when(ticked, |el| el.child(ui::icon("check", t.size.icon, c.accent)))
                 .on_click(cx.listener(move |terminal, _, _, cx| {
-                    terminal.pick(runtime.clone(), Some(cli.clone()), cx)
+                    terminal.pick(runtime.clone(), cli.clone(), cx)
                 }))
         };
-        let own = own.map(|cli| {
-            let mark = self.card.runtime.clone().unwrap_or_default();
-            row("start-in-own".into(), None, &mark, cli)
-        });
+        // With its CLI unknown, a plain new conversation is still offered.
+        let own = match own {
+            Some(cli) => {
+                let mark = self.card.runtime.clone().unwrap_or_default();
+                row("start-in-own".into(), None, &mark, cli.clone(), Some(cli))
+            }
+            None => row("start-in-own".into(), None, "", "Current CLI".into(), None),
+        };
         let others = others.into_iter().map(|(runtime, cli)| {
             row(
                 SharedString::from(format!("start-in-{runtime}")),
                 Some(runtime.clone()),
                 runtime.as_str(),
-                cli,
+                cli.clone(),
+                Some(cli),
             )
         });
         let body = ui::menu()
@@ -553,7 +563,7 @@ impl LiveTerminal {
                 cx.notify();
             }))
             .child(ui::menu_heading("NEW CONVERSATION IN"))
-            .children(own)
+            .child(own)
             .children(others);
         Some(
             gpui::deferred(

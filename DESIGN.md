@@ -168,7 +168,8 @@ extending an existing component to drawing a similar one in a view.
   When the agent's machine can start it in another CLI, Start new has a
   chevron and opens
   a `start_menu`-wide menu, **NEW CONVERSATION IN**, of those CLIs: its own
-  first, ticked, then the others, each by its `cli_mark`; otherwise it
+  first, ticked (**Current CLI**, unmarked and unticked, when Core does not
+  name it), then the others, each by its `cli_mark`; otherwise it
   starts the agent's own. The age is redrawn only when it reads otherwise.
 - **Status row** (`status.rs`): under the panes only, with no fill or line.
   On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
