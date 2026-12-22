@@ -350,7 +350,8 @@ impl BrowserView {
         else {
             return;
         };
-        let (width, height) = room((across, down), scale, frame.page(), frame.scale);
+        let page = frame.page();
+        let (width, height) = limit(room((across, down), scale, page, frame.scale), page);
         // Folded away: frames of no size are not worth asking for.
         if width > 0 && height > 0 {
             stream.limit((width, height));
@@ -794,7 +795,8 @@ impl Render for BrowserView {
                 canvas(
                     move |area, window, _| {
                         let band = window.insert_hitbox(area, HitboxBehavior::Normal);
-                        let (area, scale) = (window.pixel_snap_bounds(area), window.scale_factor());
+                        let scale = window.scale_factor();
+                        let area = snapped(area, scale);
                         let most = room(points(area.size), scale, page, browser);
                         let shown = Bounds::new(area.origin, fit(pixels, most, scale));
                         (
@@ -1591,10 +1593,10 @@ impl Settle {
 }
 
 /// The most `page` is drawn at in `area`, a width and height in points, on a
-/// screen of `scale`: in the screen's pixels, and the size its frames are
-/// asked at. A page whose `browser` draws above 1x is sharp at its own size and
-/// is never enlarged beyond it, nor drawn above one point per CSS pixel, as a
-/// browser at 100%. A 1x page fills the area.
+/// screen of `scale`: in the screen's pixels. A page whose `browser` draws
+/// above 1x is sharp at its own size and is never enlarged beyond it, nor
+/// drawn above one point per CSS pixel, as a browser at 100%. A 1x page fills
+/// the area.
 fn room(area: (f32, f32), scale: f32, page: (f32, f32), browser: f32) -> (u32, u32) {
     let side = |points: f32, css: f32| {
         let own = if browser > 1. {
@@ -1605,6 +1607,19 @@ fn room(area: (f32, f32), scale: f32, page: (f32, f32), browser: f32) -> (u32, u
         (points * scale).min(own).round() as u32
     };
     (side(area.0, page.0), side(area.1, page.1))
+}
+
+/// The largest frame to ask for of `page` in `room`: the side that decides its
+/// size as it is, and the other as the page's proportions give it, so that room
+/// the page leaves free asks for nothing new. That side is rounded up: rounded
+/// down, it would decide, and cost the frame a pixel of the first.
+fn limit(room: (u32, u32), page: (f32, f32)) -> (u32, u32) {
+    let (across, down) = (room.0 as f32, room.1 as f32);
+    if across * page.1 <= down * page.0 {
+        (room.0, (across * page.1 / page.0).ceil() as u32)
+    } else {
+        ((down * page.0 / page.1).ceil() as u32, room.1)
+    }
 }
 
 /// The size in points a frame of `pixels` is drawn at in `room`, both in the
@@ -1622,6 +1637,16 @@ fn fit(pixels: Size<f32>, room: (u32, u32), scale: f32) -> Size<Pixels> {
         (across / pixels.width).min(down / pixels.height)
     };
     pixels.map(|side| px((side * by).round() / scale))
+}
+
+/// `area` between the whole pixels of a screen of `scale` its edges are drawn
+/// at. The renderer rounds each edge, a half towards zero, so the size comes
+/// from the edges: rounded by itself, it could be a pixel out.
+fn snapped(area: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let snap = |corner: Point<Pixels>| {
+        corner.map(|side| px((f32::from(side) * scale - 0.5).ceil() / scale))
+    };
+    Bounds::from_corners(snap(area.origin), snap(area.bottom_right()))
 }
 
 fn points(size: Size<Pixels>) -> (f32, f32) {
@@ -2910,6 +2935,23 @@ mod tests {
     }
 
     #[test]
+    fn only_the_side_that_decides_the_size_asks_for_other_frames() {
+        let page = (1440., 900.);
+        let asked = |across, down| limit(room((across, down), 2., page, 2.), page);
+        // The width decides: 1266.25 pixels high, rounded up.
+        assert_eq!(asked(1013., 700.), (2026, 1267));
+        assert_eq!(asked(1013., 701.), (2026, 1267));
+        assert_eq!(asked(1014., 700.), (2028, 1268));
+        // The height decides.
+        assert_eq!(asked(1013., 500.), (1600, 1000));
+        assert_eq!(asked(1014., 500.), (1600, 1000));
+        assert_eq!(asked(1013., 501.), (1604, 1002));
+        // At its own size, more room on either side asks for nothing.
+        assert_eq!(asked(1800., 1200.), (2880, 1800));
+        assert_eq!(asked(1900., 1300.), (2880, 1800));
+    }
+
+    #[test]
     fn a_frame_that_fills_the_room_covers_its_own_pixels() {
         // The screen's pixels it covers, from the pane's corner, as the
         // renderer rounds each edge.
@@ -2931,6 +2973,22 @@ mod tests {
             // A frame of another size, as while the pane moves, is fitted.
             assert_eq!(covered(2026., 1266., (1013, 900), scale), (1013., 633.));
         }
+    }
+
+    #[test]
+    fn a_page_reaches_the_pixel_its_pane_ends_at() {
+        // On a 2x screen, from pixel 202.5, drawn at 202, to 2229: 2027
+        // pixels, though the pane's width alone rounds to 2026.
+        let pane = Bounds::new(
+            gpui::point(px(101.25), px(40.)),
+            gpui::size(px(1013.25), px(700.)),
+        );
+        let area = snapped(pane, 2.);
+        assert_eq!(area.origin.x, px(101.));
+        let most = room(points(area.size), 2., (1440., 900.), 2.);
+        assert_eq!(most, (2027, 1400));
+        let shown = fit(gpui::size(2027., 1267.), most, 2.);
+        assert_eq!(area.origin.x + shown.width, px(2229. / 2.));
     }
 
     #[test]

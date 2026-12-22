@@ -3445,7 +3445,8 @@ pane below its header, pinned to the pane's top left corner: a band left by a
 different shape falls to the right or below, in the pane's own surface.
 `browser_view::room` limits that size. A page whose browser draws above 1x is
 never enlarged beyond its own pixels, nor drawn above one point per CSS
-pixel, as a browser at 100%, so a wider pane leaves a band beside it. A 1x
+pixel, as a browser at 100%, so a wider pane leaves a band beside it. With the
+interface size above 100% it stops at its own pixels too. A 1x
 page still fills a larger pane. The stream takes the browser's scale from its
 first live frame, the pixels it holds for each CSS pixel, and limits only the
 frames after it (below); a screenshot, which does not say the page's
@@ -3497,9 +3498,10 @@ after the pane settles, or the page has another size, the view asks for
 stream restarts the screencast with them when they differ from the last.
 Chrome fits the page in them before it encodes a frame, and never enlarges
 it, so the request is the same at any browser scale: a 2880x1800 page in a
-2026 pixel wide pane comes 2026 pixels wide. The limit is the room the page
-has, not the drawn frame's rounded size, whose rounding could cost a pixel on
-the other side. While the screencast restarts, the view keeps the last frame
+2026 pixel wide pane comes 2026 pixels wide. The side that decides the size
+is asked exactly, and the other rounded up from the page's proportions, so
+its rounding costs no pixel of the first, and a pane that changes only the
+room the page leaves free restarts nothing. While the screencast restarts, the view keeps the last frame
 and the page keeps taking input. If Chrome refuses the restart, the picture
 stays, but input is dropped until the first frame of the new connection.
 
