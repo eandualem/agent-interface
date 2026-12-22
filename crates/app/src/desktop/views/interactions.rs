@@ -1765,6 +1765,8 @@ impl Interactions {
         // The run it belongs to opens with it.
         if self.expanded.insert(id.clone()) {
             self.expanded_rev = self.expanded_rev.wrapping_add(1);
+            // Its row may now be out of sight.
+            self.reveal = true;
         }
         self.link_generation += 1;
         self.selected = self.items().iter().find(|i| i.id == id).cloned();

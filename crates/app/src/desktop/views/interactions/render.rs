@@ -154,7 +154,7 @@ fn radio(id: String, label: &str, on: bool) -> gpui::Stateful<gpui::Div> {
             .border_color(colors().focus)
     })
 }
-fn actor(actor: &Actor) -> gpui::Div {
+fn actor(actor: &Actor, name: &str) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -173,7 +173,7 @@ fn actor(actor: &Actor) -> gpui::Div {
                 matches!(actor.kind.as_str(), "unknown" | "external"),
                 |el| el.text_color(c.muted).italic(),
             )
-            .child(actor_name(actor).to_owned()),
+            .child(name.to_owned()),
         &t.text.meta,
     )
 }
@@ -638,7 +638,7 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
             .flex()
             .items_center()
             .gap(px(t.space.s8))
-            .child(actor(&item.agent))
+            .child(actor(&item.agent, actor_name(&item.agent)))
             .when(!compact, |el| el.child(ui::badge(item.runtime.clone())))
             .child(ui::agent_status(&status));
         if item.latest.is_none() {
@@ -824,15 +824,24 @@ fn shows_preview(width: f32, member: bool, peer: bool, compact: bool) -> bool {
     room >= t.size.interaction_preview
 }
 
+/// What the rows of one ledger draw share.
+struct RowSpace<'a> {
+    compact: bool,
+    /// Beside the rail; unmeasured, none.
+    width: f32,
+    /// The running swarms the ledger's runs were built with.
+    swarms: &'a [agent_interface_roster::Swarm],
+}
+
 fn message_row(
     view: &Interactions,
     index: usize,
     member: bool,
     same: bool,
-    compact: bool,
-    width: f32,
+    space: &RowSpace<'_>,
     cx: &mut Context<Interactions>,
 ) -> AnyElement {
+    let compact = space.compact;
     let item = &view.items()[index];
     let agent = view.agent.as_deref().unwrap_or_default();
     let sent = outgoing(item, agent);
@@ -840,12 +849,16 @@ fn message_row(
     let peer = counterparty(item, agent);
     let selected = view.selected.as_ref().is_some_and(|s| s.id == item.id);
     let (t, c) = (tokens(), colors());
-    let swarms = view.agents.swarms();
-    let team = super::team(&swarms, peer);
+    let team = super::team(space.swarms, peer);
     // Under a run with one counterparty, its messages leave it out.
     let shows_peer = !member || team.is_some();
     let agent_peer = peer.kind == "agent";
-    let preview = shows_preview(width, member, shows_peer, compact);
+    // A swarm member is named without the swarm's name; whole on hover.
+    let name = team.map_or(actor_name(peer), |team| {
+        crate::desktop::agent_groups::short_name(team, &peer.name)
+    });
+    let full = (name != actor_name(peer)).then(|| SharedString::from(peer.name.clone()));
+    let preview = shows_preview(space.width, member, shows_peer, compact);
     // Checks only for steps Core recorded; no read receipt is inferred.
     let failed = item.status.value == "failed";
     let acknowledged = item.status.value == "acknowledged"
@@ -863,6 +876,22 @@ fn message_row(
     } else {
         None
     };
+    // Said as the icon shows it.
+    let said = state.map_or_else(|| status.clone(), |(_, label)| label.to_owned());
+    // Tags give way to the state; what width cuts stays on hover.
+    let mut tags: Vec<(String, bool)> = Vec::new();
+    if item.body.level != "full" {
+        tags.push(("preview only".into(), true));
+    }
+    tags.extend(wait_label(item).map(|label| (label, false)));
+    if item.kind != "message" {
+        tags.push((item.kind.replace('_', " "), false));
+    }
+    let facts = tags
+        .iter()
+        .map(|(tag, _)| tag.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ");
     let id = item.id.clone();
     let hover_id = id.clone();
     let linked = view
@@ -879,7 +908,7 @@ fn message_row(
         if sent { "Sent to" } else { "Received from" },
         actor_name(peer),
         time(epoch(&item.accepted_at)),
-        status,
+        said,
         item.preview
     ))
     .when(linked && !selected, |el| {
@@ -938,6 +967,7 @@ fn message_row(
     .when(shows_peer, |el| {
         el.child(
             div()
+                .id(SharedString::from(format!("interaction-peer-{}", item.id)))
                 .map(|el| {
                     if preview {
                         el.w(px(t.size.interaction_who)).flex_shrink_0()
@@ -950,7 +980,7 @@ fn message_row(
                 .items_center()
                 .gap(px(t.space.s4))
                 .child(
-                    actor(peer)
+                    actor(peer, name)
                         .when(agent_peer, |el| el.font_weight(gpui::FontWeight::MEDIUM)),
                 )
                 // A swarm's run names it already.
@@ -963,28 +993,40 @@ fn message_row(
                             .child(team.to_owned()),
                         &t.text.status,
                     )
-                })),
+                }))
+                .when_some(full, |el, full| {
+                    el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(full.clone())).into())
+                }),
         )
     })
     .when(!shows_peer && !preview, |el| el.child(div().flex_1()))
+    // An unknown sender is said by the name; the other facts are tags.
     .when(preview, |el| {
         el.child(
             div()
+                .id(SharedString::from(format!("interaction-preview-{}", item.id)))
                 .flex_1()
                 .min_w_0()
-                .text_ellipsis()
-                .child(item.preview.clone()),
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s6))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(item.preview.clone()),
+                )
+                .children(tags.into_iter().map(|(tag, dashed)| {
+                    ui::tag(tag, ui::Tone::Quiet)
+                        .flex_shrink_0()
+                        .when(dashed, |el| el.border_dashed())
+                }))
+                .when(!facts.is_empty(), |el| {
+                    let facts = SharedString::from(facts);
+                    el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(facts.clone())).into())
+                }),
         )
-        .when(item.body.level != "full", |el| {
-            el.child(ui::tag("preview only", ui::Tone::Quiet).border_dashed())
-        })
-        .when(item.sender.kind == "unknown", |el| {
-            el.child(ui::tag("sender not recorded", ui::Tone::Quiet).border_dashed())
-        })
-        .children(wait_label(item).map(|label| ui::tag(label, ui::Tone::Quiet)))
-        .when(item.kind != "message", |el| {
-            el.child(ui::tag(item.kind.replace('_', " "), ui::Tone::Quiet))
-        })
     })
     .child(ui::text(
         div()
@@ -1074,6 +1116,11 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
     let (mut rows, selected_y) = view.with_ledger_cache(|cache| {
         let rail = &cache.rail;
         let spans = &cache.spans;
+        let space = RowSpace {
+            compact,
+            width: row_w,
+            swarms: &cache.key.swarms,
+        };
         let mut rows = div()
             .relative()
             .w_full()
@@ -1158,8 +1205,8 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                     > 1
             };
             let body = match &line.value {
-                Row::Message(i) => message_row(view, *i, false, same(*i), compact, row_w, cx),
-                Row::Member(i) => message_row(view, *i, true, same(*i), compact, row_w, cx),
+                Row::Message(i) => message_row(view, *i, false, same(*i), &space, cx),
+                Row::Member(i) => message_row(view, *i, true, same(*i), &space, cx),
                 Row::Group {
                     label,
                     count,
@@ -1260,8 +1307,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                     let items = view.items();
                     let latest = &items[members[0]];
                     let peer = counterparty(latest, agent);
-                    let swarms = view.agents.swarms();
-                    let team = super::team(&swarms, peer);
+                    let team = super::team(&cache.key.swarms, peer);
                     let sent = members
                         .iter()
                         .filter(|i| outgoing(&items[**i], agent))
@@ -1334,7 +1380,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .child(team.to_owned()),
                                         ),
-                                    None => el.child(actor(peer)),
+                                    None => el.child(actor(peer, actor_name(peer))),
                                 }),
                         )
                         .map(|el| {
