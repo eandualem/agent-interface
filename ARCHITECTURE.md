@@ -1913,9 +1913,11 @@ come from every item not archived, and the archived shelf shows no cards.
 Each entry carries its author's one-line text, a document revision's `summary`
 or a workbook's `description`, with its whitespace collapsed; both are
 optional, absent from an older service, and kept with a pinned or archived
-document's metadata as last read. A card shows it under the title on up to two
-lines, a row in place of its quiet line (a document's publication note, a
-workbook's tab names), and the search matches it.
+document's metadata as last read. A row shows it after the title; a card
+shows it in the tip on its time, after the exact time and the detail (a
+document's correction, a workbook's rows and tabs), and a document's card with
+no picture of its page shows it, else the title, in the picture's place. The
+search matches it.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native record lists retain their usual rendering cache.
 

@@ -457,16 +457,10 @@ impl Width {
         width > 0.0 && width < tokens().size.list_slim
     }
 
-    /// How many cards at least `least` wide fit in one row of the list's
-    /// page; two, on their side, in a slim list.
-    fn columns(&self, least: f32) -> usize {
-        if self.slim() {
-            return 2;
-        }
-        let t = tokens();
-        let room = self.get() - t.size.list_side - t.space.s24 - t.space.s28;
-        let gap = t.space.s14;
-        (((room + gap) / (least + gap)).floor() as usize).max(1)
+    /// How many cards a row of the list's page holds: `wide`, or two, on
+    /// their side, in a slim list.
+    fn columns(&self, wide: usize) -> usize {
+        if self.slim() { 2 } else { wide }
     }
 }
 
@@ -645,25 +639,15 @@ pub(super) fn side(search: Div, choices: Vec<AnyElement>) -> Div {
         )
 }
 
-/// In a slim list, the search and the button that opens the choices, over
-/// the list's page.
-pub(super) fn strip(search: Div, choices: Stateful<Div>) -> Div {
+/// In a slim list, its search in the bar, before the button that opens
+/// the choices.
+pub(super) fn slim_find(search: Div) -> Div {
     let t = tokens();
     div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(t.space.s8))
-        .pt(px(t.space.s12))
-        .px(px(t.space.s18))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .max_w(px(t.size.list_slim_search))
-                .child(search),
-        )
-        .child(choices)
+        .flex_shrink(1.)
+        .w(px(t.size.list_slim_search))
+        .min_w(px(t.size.list_slim_search / 2.0))
+        .child(search)
 }
 
 /// The list's search field, with its hint while empty.
@@ -794,6 +778,7 @@ pub(super) fn choices_button<V: 'static>(
     )
     .child(label.into())
     .child(icon("chevron-down", t.size.icon - 2.0, c.muted))
+    .debug_selector(move || id.into())
     .on_click(cx.listener(move |view, _, _, cx| {
         list(view).toggle(Menu::Choices);
         cx.notify();
@@ -811,6 +796,9 @@ pub(super) fn choices_button<V: 'static>(
                 list(view).close();
                 cx.notify();
             }))
+            // A choice closes the menu; its press goes no further, or the
+            // button under the menu would open it again.
+            .on_click(|_, _, cx| cx.stop_propagation())
             .children(choices);
         button = button.relative().child(gpui::deferred(menu).with_priority(1));
     }
@@ -904,12 +892,15 @@ pub(super) fn head(label: impl Into<SharedString>) -> Div {
     .child(label.into())
 }
 
-/// The pinned cards on a grid: as many columns at least `least` wide as
-/// fit, each card the same width, so a lone card never stretches across
-/// the row.
-pub(super) fn grid(width: &Width, least: f32, cards: Vec<AnyElement>) -> Div {
+/// How much smaller a card on its side, in a slim list, shows its page or
+/// its rows, as the boards do.
+pub(super) const SLIM_SCALE: f32 = 0.43;
+
+/// The pinned cards on a grid of `wide` columns, or two in a slim list,
+/// each card the same width, so a lone card never stretches across the row.
+pub(super) fn grid(width: &Width, wide: usize, cards: Vec<AnyElement>) -> Div {
     let t = tokens();
-    let columns = width.columns(least);
+    let columns = width.columns(wide);
     let mut grid = div()
         .w_full()
         .flex_shrink_0()
@@ -944,7 +935,7 @@ pub(super) fn rows(rows: Vec<AnyElement>) -> Div {
         .rounded(px(t.radius.popover))
         .border(px(t.size.hairline))
         .border_color(ui::rule())
-        .bg(c.panel)
+        .bg(c.field)
         .overflow_hidden()
         .children(rows)
 }
@@ -952,7 +943,7 @@ pub(super) fn rows(rows: Vec<AnyElement>) -> Div {
 /// A row's frame: a rule above it unless `first`, and a ground while the
 /// pointer is on it or it has the keyboard.
 pub(super) fn row(id: impl Into<SharedString>, focused: bool, first: bool) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     let id: SharedString = id.into();
     text(
         div()
@@ -970,10 +961,33 @@ pub(super) fn row(id: impl Into<SharedString>, focused: bool, first: bool) -> St
                 el.border_t(px(t.size.hairline)).border_color(ui::rule())
             })
             .cursor_pointer()
-            .when(focused, |el| el.bg(c.hover))
-            .hover(|el| el.bg(colors().hover)),
+            .when(focused, |el| el.bg(lit()))
+            .hover(|el| el.bg(lit())),
         &t.text.row,
     )
+}
+
+/// The ground of a row under the pointer or the keyboard: a step off its
+/// card's, lighter in the dark theme and darker in the light one, as the
+/// card is to the pane.
+fn lit() -> gpui::Rgba {
+    let c = colors();
+    if crate::desktop::design::is_light() {
+        c.hover
+    } else {
+        c.selected
+    }
+}
+
+/// The ground of a document card's cover, where its page is pictured: the
+/// page's, a step off the card's as [`lit`] is.
+pub(super) fn page_ground() -> gpui::Rgba {
+    let c = colors();
+    if crate::desktop::design::is_light() {
+        c.surface
+    } else {
+        c.selected
+    }
 }
 
 /// A row's line: its title and tag, what it is about, its writer unless
@@ -1029,15 +1043,22 @@ pub(super) fn line<V: Selectable>(
     line
 }
 
-/// When an item changed, with the exact time and its detail in a tip.
+/// When an item changed, with the exact time, its detail and what it is
+/// about in a tip: a card shows no line of what it is about.
 fn time(entry: &Entry, today: NaiveDate) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
+    let when = [exact(entry.at), entry.detail.clone()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     let tip = SharedString::from(
-        [exact(entry.at), entry.detail.clone()]
+        [Some(when), entry.line.clone()]
             .into_iter()
+            .flatten()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
-            .join(" · "),
+            .join("\n"),
     );
     text(
         div()
@@ -1048,17 +1069,21 @@ fn time(entry: &Entry, today: NaiveDate) -> Stateful<Div> {
         &t.text.meta,
     )
     .when(!tip.is_empty(), |el| {
-        el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+        el.tooltip(move |_, cx| {
+            cx.new(|_| ui::Tip::new(tip.clone()).max_width(tokens().size.list_tip))
+                .into()
+        })
     })
     .child(stamp(entry.at, today))
 }
 
-/// A card's last line: who, which can be selected in `view`, the tag, and
-/// when.
+/// A card's last line: who, which can be selected in `view`, the tag
+/// unless the card shows it by its title, and when.
 pub(super) fn footer<V: Selectable>(
     view: &V,
     entry: &Entry,
     today: NaiveDate,
+    tagged: bool,
     cx: &Context<V>,
 ) -> Div {
     let (t, c) = (tokens(), colors());
@@ -1079,7 +1104,7 @@ pub(super) fn footer<V: Selectable>(
             .text_ellipsis()
             .child(row_text(view, &entry.who, cx)),
     )
-    .children(entry.tag.map(tag))
+    .children(entry.tag.filter(|_| tagged).map(tag))
     .child(div().flex_1())
     .child(time(entry, today))
 }
@@ -1096,7 +1121,7 @@ pub(super) fn card(id: impl Into<SharedString>, focused: bool) -> Stateful<Div> 
         .flex()
         .flex_col()
         .rounded(px(t.radius.card))
-        .bg(c.panel)
+        .bg(c.field)
         .border(px(t.size.hairline))
         .border_color(if focused {
             ui::rule_strong()
@@ -1108,8 +1133,8 @@ pub(super) fn card(id: impl Into<SharedString>, focused: bool) -> Stateful<Div> 
         .overflow_hidden()
 }
 
-/// A card's or row's actions over its top right corner: hidden, and taking
-/// no room, until it is hovered or has the keyboard.
+/// A card's or row's actions over its top right corner, on a menu's ground:
+/// hidden, and taking no room, until it is hovered or has the keyboard.
 pub(super) fn overlay(
     group: SharedString,
     focused: bool,
@@ -1180,7 +1205,8 @@ pub(super) fn action(
         .justify_center()
         .rounded(px(t.radius.icon_button))
         .cursor_pointer()
-        .hover(|el| el.bg(colors().hover))
+        // On the overlay, which has a menu's ground.
+        .hover(|el| el.bg(with_lifted(colors).hover))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
         .child(icon(name, t.size.icon - 1.0, c.text_2))
@@ -1499,7 +1525,6 @@ mod tests {
         let shown = show(&entries, &filter, today);
         assert!(shown.is_empty());
         assert_eq!(shown.writers.last(), Some(&(ghost.clone(), 0.0)));
-        assert_eq!(shown.nothing(&filter, "No documents yet"), "Nothing matches");
         filter.pick(Pick::Writer(ghost));
         assert_eq!(filter.agent, None);
     }

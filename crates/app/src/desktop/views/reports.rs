@@ -180,7 +180,7 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
         .overflow_x_scroll()
         .gap(px(t.space.s2))
         .child(
-            ui::choice_pill("reports-Documents", "Documents", documents)
+            tab("reports-Documents", "Documents", documents)
                 .debug_selector(|| "reports-Documents".into())
                 .on_click(cx.listener(|pane, _, _, cx| {
                     if pane.shown == Shown::Records
@@ -194,7 +194,7 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
                 })),
         )
         .child(
-            ui::choice_pill("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
+            tab("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
                 .debug_selector(|| "reports-Sheets".into())
                 .on_click(cx.listener(|pane, _, window, cx| {
                     if pane.shown == Shown::Sheets {
@@ -228,6 +228,30 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
                 .bg(ui::rule_strong()),
         )
         .child(place)
+}
+
+/// Documents or Sheets in a pane's bar, `on` while it shows.
+fn tab(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(t.size.view_tab))
+            .px(px(t.space.s10))
+            .rounded(px(t.radius.tab))
+            .whitespace_nowrap()
+            .cursor_pointer(),
+        if on { &t.text.row_selected } else { &t.text.row },
+    )
+    .text_color(if on { c.text } else { c.text_2 })
+    .when(on, |el| el.bg(ui::wash(true)))
+    // Registered when on too, so a tab turned off while unhovered keeps no
+    // stale hover.
+    .hover(move |el| el.bg(ui::wash(on)))
+    .child(label)
 }
 
 /// How far the bar reaches across its pane.
@@ -289,7 +313,7 @@ fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
                 .gap_x(px(t.space.s8))
                 .gap_y(px(t.space.s6))
                 .w_full()
-                .min_h(px(t.size.view_bar))
+                .min_h(px(t.size.quick_header))
                 .py(px(t.space.s6))
                 .pl(px(left))
                 .pr(px(right))

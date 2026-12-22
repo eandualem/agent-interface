@@ -2933,7 +2933,9 @@ impl ViewPane {
         if let Some(sheets) = sheets {
             // A hidden reader must not handle Copy on the Sheets tab.
             self.selection.take();
-            let frame = if let Some(controls) = sheets.update(cx, |s, cx| s.header_controls(cx)) {
+            let frame = if let Some(controls) =
+                sheets.update(cx, |s, cx| s.header_controls(window, cx))
+            {
                 reports::column_bar_frame(self, controls, sheets, cx)
             } else {
                 reports::section_frame(self, sheets, cx)

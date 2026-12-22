@@ -228,6 +228,7 @@ pill = 11.0                 # filter chips
 bubble = 16.0               # the person's message; its tail corner uses `icon_button`
 card = 12.0                 # an open conversation
 composer = 14.0             # the message box in a conversation
+tab = 7.0                   # a tab in a pane's bar: Documents, Sheets
 
 # ---------------------------------------------------------------- sizes
 
@@ -355,6 +356,7 @@ pane_number_width = 8.0     # tab numbers in the panel
 view_toolbar = 36.0         # a view's control row
 toolbar_title = 120.0       # the narrowest a reader's title gets before the controls after it go to a second line
 view_bar = 44.0             # the bar every workspace view shares
+view_tab = 28.0             # a tab in a pane's bar: Documents, Sheets
 view_footer = 30.0          # a view's key-hint row
 chip = 22.0                 # filter chips and segmented controls
 meter = 6.0                 # a bar in a table cell
@@ -376,8 +378,6 @@ list_side = 256.0           # the Documents and Sheets lists' column: search, sh
 list_slim = 900.0           # under this width those lists fold their column into a button and lay cards on their side
 list_slim_search = 190.0    # the most their search takes then
 list_menu = 420.0           # the most the folded column's menu grows before it scrolls
-list_card = 240.0           # the least width of a pinned document's card
-list_sheet_card = 320.0     # the least width of a pinned sheet's card
 list_card_height = 236.0    # a pinned document's card
 list_cover = 146.0          # the picture of the page atop it
 list_slim_card = 78.0       # a pinned card on its side, in a slim list
@@ -392,6 +392,7 @@ list_head = 34.0            # with s6 less, Responses' search field
 list_search = 220.0         # the most that search takes
 list_note = 420.0           # the most the archived note with Undo takes
 list_dialog = 360.0         # the question before a sheet is archived
+list_tip = 320.0            # the most an item's time tip takes before it wraps
 share_note = 360.0          # the most a share's word takes in a reader's bar, and its menu note
 reader_width = 680.0        # the widest a record reader's column grows
 conversation_avatar = 24.0  # an agent's mark this size or larger takes the meta type

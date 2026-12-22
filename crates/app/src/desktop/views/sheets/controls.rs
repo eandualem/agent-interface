@@ -5,11 +5,35 @@ impl Sheets {
     /// An open workbook's controls elevated into the shared top bar: revision
     /// stepper, origin, Copy values, Share, Export, and Chat. On the shelf,
     /// the list's sort, with the Share menu cleared.
-    pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub fn header_controls(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        use super::super::listing;
         let Some(open) = self.open.as_ref() else {
             // The shelf shares nothing.
             self.share.update(cx, |share, cx| share.show(None, cx));
-            return Some(ui::toolbar_end().child(super::super::listing::sort_button(
+            // A slim list's search and choices are in the bar, before its sort.
+            let mut controls = ui::toolbar_end();
+            if self.width.slim() {
+                let today = listing::today();
+                let shown = listing::show(&self.entries(), &self.list, today);
+                let choices = self.choices(&shown, today, cx);
+                let label = match (&self.list.agent, self.list.shelf) {
+                    (Some(agent), _) => agent.name.clone(),
+                    (None, listing::Shelf::All) => "All sheets".into(),
+                    (None, listing::Shelf::Changed) => "New and updated".into(),
+                    (None, listing::Shelf::Archived) => "Archived".into(),
+                };
+                controls = controls
+                    .child(listing::slim_find(self.find(window, cx)))
+                    .child(listing::choices_button(
+                        "sheets-choices",
+                        label,
+                        &self.list,
+                        choices,
+                        list,
+                        cx,
+                    ));
+            }
+            return Some(controls.child(listing::sort_button(
                 "sheets-sort",
                 &self.list,
                 true,
@@ -197,11 +221,14 @@ impl Sheets {
                     rows: Some(rows),
                     about: tab_names(record),
                     line: listing::one_line(record.description.as_deref()),
-                    detail: format!(
-                        "{rows} {} · {}",
-                        if rows == 1 { "row" } else { "rows" },
-                        tab_names(record)
-                    ),
+                    detail: [
+                        format!("{rows} {}", if rows == 1 { "row" } else { "rows" }),
+                        tab_names(record),
+                    ]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                 }
             })
             .collect()
@@ -212,8 +239,7 @@ impl Sheets {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        use super::super::listing::{self, Shelf};
-        let t = tokens();
+        use super::super::listing;
         let today = listing::today();
         let entries = self.entries();
         let shown = listing::show(&entries, &self.list, today);
@@ -232,7 +258,7 @@ impl Sheets {
                 .collect();
             scroll = scroll
                 .child(listing::head("Pinned"))
-                .child(listing::grid(&self.width, t.size.list_sheet_card, cards));
+                .child(listing::grid(&self.width, 3, cards));
         }
         // A writer's own sheets need no writer on each line.
         let writer = !slim && self.list.agent.is_none();
@@ -253,36 +279,30 @@ impl Sheets {
         if shown.is_empty() {
             scroll = scroll.child(listing::nothing(shown.nothing(&self.list, "No sheets yet")));
         }
-        let find = listing::find(
-            &self.search,
-            "Find a sheet",
-            self.search.read(cx).focus.is_focused(window),
-            cx,
-        );
-        let choices = self.choices(&shown, today, cx);
-        let (side, strip) = if slim {
-            let label = match (&self.list.agent, self.list.shelf) {
-                (Some(agent), _) => agent.name.clone(),
-                (None, Shelf::All) => "All sheets".into(),
-                (None, Shelf::Changed) => "New and updated".into(),
-                (None, Shelf::Archived) => "Archived".into(),
-            };
-            let button =
-                listing::choices_button("sheets-choices", label, &self.list, choices, list, cx);
-            (None, Some(listing::strip(find, button)))
-        } else {
-            (Some(listing::side(find, choices)), None)
-        };
+        // A slim list's search and choices are in the bar.
+        let side = (!slim).then(|| {
+            let choices = self.choices(&shown, today, cx);
+            listing::side(self.find(window, cx), choices)
+        });
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .relative()
-            .children(strip)
             .child(listing::body(&self.width, &cx.entity(), side, scroll))
             .children(self.asking.clone().map(|(id, title)| self.question(id, title, cx)))
             .into_any_element()
+    }
+
+    /// The list's search field.
+    fn find(&self, window: &Window, cx: &gpui::App) -> gpui::Div {
+        super::super::listing::find(
+            &self.search,
+            "Find a sheet",
+            self.search.read(cx).focus.is_focused(window),
+            cx,
+        )
     }
 
     /// The shelves, then the writers.
@@ -491,8 +511,8 @@ impl Sheets {
     }
 
     /// A pinned workbook's card: its title and tag, its first rows, then
-    /// who keeps it and when it was written. In a slim list, on its side
-    /// without the rows.
+    /// who keeps it and when it was written. In a slim list, on its side,
+    /// its rows smaller beside the title.
     fn card(
         &self,
         record: &Record,
@@ -506,63 +526,90 @@ impl Sheets {
         let (t, c) = (tokens(), colors());
         let id = SharedString::from(format!("sheet-card-{}", entry.key));
         let open = record.clone();
-        listing::card(id.clone(), focused)
-            .when(slim, |el| el.h(px(t.size.list_slim_card)).justify_between())
-            .children(focused.then(|| self.reveal.mark()))
+        let title = div()
+            .flex()
+            .gap(px(t.space.s8))
             .child(
-                div()
-                    .flex()
+                ui::text(div().min_w_0().text_color(c.text), &t.text.workspace)
+                    // On its side the title has two lines, as a document's has.
+                    .when(slim, |el| el.line_clamp(2))
+                    .when(!slim, |el| {
+                        el.overflow_hidden().text_ellipsis().whitespace_nowrap()
+                    })
+                    .child(super::super::selection::row_text(self, &entry.title, cx)),
+            )
+            .children(entry.tag.map(listing::tag));
+        let footer = listing::footer(self, entry, today, false, cx);
+        let card = listing::card(id.clone(), focused).children(focused.then(|| self.reveal.mark()));
+        let card = if slim {
+            card.h(px(t.size.list_slim_card))
+                .flex_row()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(t.size.list_slim_cover))
+                        .h_full()
+                        .overflow_hidden()
+                        .border_r(px(t.size.hairline))
+                        .border_color(ui::rule())
+                        .child(self.preview(record, listing::SLIM_SCALE, cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .gap(px(t.space.s6))
+                        .pt(px(t.space.s10))
+                        .px(px(t.space.s12))
+                        .pb(px(t.space.s10))
+                        .child(title.items_start())
+                        .child(footer),
+                )
+        } else {
+            card.child(
+                title
                     .items_center()
-                    .gap(px(t.space.s8))
                     .pt(px(t.space.s12))
                     .px(px(t.space.s14))
-                    .pb(px(t.space.s10))
-                    .child(
-                        ui::text(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_color(c.text),
-                            &t.text.workspace,
-                        )
-                        .child(super::super::selection::row_text(self, &entry.title, cx)),
-                    )
-                    .children(entry.tag.map(listing::tag)),
+                    .pb(px(t.space.s10)),
             )
-            .when(!slim, |el| el.child(self.preview(record, cx)))
-            .child(
-                listing::footer(self, entry, today, cx)
-                    .h(px(if slim { t.size.list_row } else { t.size.list_group }))
-                    .px(px(t.space.s14)),
-            )
-            .child(listing::overlay(
-                id,
-                focused,
-                self.actions(record, entry, "card", cx),
-                true,
-            ))
-            .on_click(cx.listener(move |s, event: &gpui::ClickEvent, _, cx| {
-                s.open_unless_dragged(&open, event, cx)
-            }))
+            .child(self.preview(record, 1.0, cx))
+            .child(footer.h(px(t.size.list_group)).px(px(t.space.s14)))
+        };
+        card.child(listing::overlay(
+            id,
+            focused,
+            self.actions(record, entry, "card", cx),
+            true,
+        ))
+        .on_click(cx.listener(move |s, event: &gpui::ClickEvent, _, cx| {
+            s.open_unless_dragged(&open, event, cx)
+        }))
     }
 
-    /// The first tab's header and first rows, once they are read: the first
-    /// column in the text colour, a column of numbers to the right.
-    fn preview(&self, record: &Record, cx: &mut Context<Self>) -> gpui::Div {
+    /// The first tab's header and first rows at `scale`, once they are read:
+    /// the first column in the text colour, a column of numbers to the
+    /// right; a short column as wide as its words, the room left to the
+    /// longer ones.
+    fn preview(&self, record: &Record, scale: f32, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
+        let at = |size: f32| px(size * scale);
         let key = (record.sheet_id.to_string(), record.revision_id.to_string());
         let mut frame = div()
             .flex()
             .flex_col()
-            .h(px((t.size.list_preview_row + t.size.hairline) * PREVIEW_ROWS as f32));
+            .h(at((t.size.list_preview_row + t.size.hairline) * PREVIEW_ROWS as f32));
+        // What it says before or instead of the rows is read at its own size.
         let note = |text: &'static str| {
             ui::text(
                 div()
                     .flex()
                     .items_center()
-                    .h(px(t.size.list_preview_row))
+                    .min_h(px(t.size.list_preview_row))
+                    .py(px(t.space.s4))
                     .px(px(t.space.s14))
                     .text_color(c.faint),
                 &t.text.meta,
@@ -571,27 +618,29 @@ impl Sheets {
         };
         match self.previews.get(&key) {
             Some(super::PreviewRead::Shown(preview)) => {
+                let widths = columns(preview, t.text.meta.size);
                 let line = |cells: &[String], head: bool| {
-                    let mut line = ui::text(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s12))
-                            .h(px(t.size.list_preview_row))
-                            .px(px(t.space.s14))
-                            .border_t(px(t.size.hairline))
-                            .border_color(ui::rule())
-                            .whitespace_nowrap(),
-                        &t.text.meta,
-                    );
+                    let mut line = div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(at(t.space.s12))
+                        .h(at(t.size.list_preview_row))
+                        .px(at(t.space.s14))
+                        .border_b(px(t.size.hairline))
+                        .border_color(ui::rule())
+                        .whitespace_nowrap()
+                        .text_size(at(t.text.meta.size))
+                        .font_weight(t.text.meta.weight());
                     for (index, cell) in cells.iter().enumerate() {
                         let number = index > 0 && preview.numeric.get(index) == Some(&true);
+                        let column = widths.get(index).copied().unwrap_or(Column::LONG);
                         line = line.child(
                             div()
-                                .flex_1()
-                                .when(index == 0, |el| el.flex_grow(1.8))
-                                .min_w_0()
+                                .flex_grow(column.grow)
+                                .flex_shrink(column.shrink)
+                                .flex_basis(at(column.basis))
+                                .min_w(at(column.least))
                                 .flex()
                                 .when(number, |el| el.justify_end())
                                 .text_color(match (head, index) {
@@ -1072,6 +1121,71 @@ impl Sheets {
 /// How many lines a pinned workbook's card reads: its header and five rows.
 const PREVIEW_ROWS: usize = 6;
 
+/// The width of an average character of the interface's font, as a share
+/// of its size.
+const CHAR_WIDTH: f32 = 0.56;
+
+/// How a column of a card's rows takes the card's width, in points at full
+/// size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Column {
+    grow: f32,
+    shrink: f32,
+    basis: f32,
+    /// Its heading's width.
+    least: f32,
+}
+
+impl Column {
+    /// A long column with nothing known of it: an even share of the room.
+    const LONG: Self = Self {
+        grow: 1.0,
+        shrink: 1.0,
+        basis: 0.0,
+        least: 0.0,
+    };
+}
+
+/// How each of `preview`'s columns takes the card's width, its words `size`
+/// points high: a column of at most 21 characters first or 15 after is as
+/// wide as its longest, and only the first gives way on a narrow card; a
+/// longer one shares the room left by its length. None is narrower than
+/// its heading.
+fn columns(preview: &Preview, size: f32) -> Vec<Column> {
+    let lines = || preview.header.iter().chain(&preview.rows);
+    let chars = |text: &String| text.chars().count() as f32 * size * CHAR_WIDTH;
+    let count = lines().map(Vec::len).max().unwrap_or(0);
+    (0..count)
+        .map(|i| {
+            let longest = lines()
+                .filter_map(|line| line.get(i))
+                .map(|cell| cell.chars().count())
+                .max()
+                .unwrap_or(0);
+            let least = preview
+                .header
+                .as_ref()
+                .and_then(|header| header.get(i))
+                .map_or(0.0, chars);
+            if longest <= if i == 0 { 21 } else { 15 } {
+                Column {
+                    grow: 0.0,
+                    shrink: if i == 0 { 1.0 } else { 0.0 },
+                    basis: longest as f32 * size * CHAR_WIDTH + tokens().space.s6,
+                    least,
+                }
+            } else {
+                Column {
+                    grow: (longest as f32 / 8.0).min(5.0),
+                    shrink: 1.0,
+                    basis: 0.0,
+                    least,
+                }
+            }
+        })
+        .collect()
+}
+
 /// The Sheets list's filter, for the list's shared controls.
 fn list(sheets: &mut Sheets) -> &mut super::super::listing::Filter {
     &mut sheets.list
@@ -1129,4 +1243,32 @@ fn prepare_feedback_with_id(
     client
         .prepare_feedback(&record.sheet_id, &feedback)
         .map(|prepared| (prepared, anchor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_columns_take_their_words_and_long_ones_the_room() {
+        let cells = |cells: &[&str]| cells.iter().map(|cell| (*cell).to_owned()).collect();
+        let preview = Preview {
+            header: Some(cells(&["Name", "Notes", "Count"])),
+            rows: vec![cells(&[
+                "Alpha project",
+                "A longer note that reads as prose",
+                "12",
+            ])],
+            numeric: vec![false, false, true],
+        };
+        let columns = columns(&preview, 10.0);
+        let (name, notes, count) = (columns[0], columns[1], columns[2]);
+        // Short ones are as wide as their longest words, the first giving way.
+        assert_eq!((name.grow, name.shrink), (0.0, 1.0));
+        assert_eq!((count.grow, count.shrink), (0.0, 0.0));
+        assert!(name.basis > count.basis);
+        // The long one shares the rest, never narrower than its heading.
+        assert!(notes.grow > 0.0 && notes.basis == 0.0);
+        assert!(notes.least > 0.0);
+    }
 }

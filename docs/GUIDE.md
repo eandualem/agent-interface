@@ -2125,13 +2125,15 @@ documents as cards at the top, then every other document on one line, the
 newest revision of each, grouped by day: **Today**, **Yesterday**, **Last
 week**, then by month. A line shows the title, **new** or **updated** until you
 open it, the summary its author gave, the author and the time; hold the pointer
-on the time for the exact date, and whether the document was corrected. The
+on the time for the exact date, whether the document was corrected and, on a
+card, its summary. The
 column at the left holds **Find a document**, which searches titles, summaries
 and authors, then **All documents**, **New and updated** (with a dot while
 anything is unread) and **Archived**, then **Written by**: each author, the
 latest first, with when they last wrote. Choose an author to see only what they
 wrote, and again to see everyone's. In a pane narrower than 900 points the
-column folds into the search and a button that opens the same choices. Moving
+column folds into a search and a button in the bar that opens the same choices,
+and pinned cards lie on their side, two to a row. Moving
 to Sheets and back starts the list again without its search, shelf or author.
 
 The sort button in the bar orders the list newest first, by title, or by
@@ -2142,7 +2144,8 @@ the title is the first 240 characters of the filename without its extension.
 The list holds the newest 500 documents; **Older documents** and **Newer
 documents** step through pages of up to 500. Open a document and choose **More
 from** its author to follow that stable author even after an agent is renamed
-or removed; the list then shows that author chosen. A document an agent
+or removed; the list then shows that author chosen. Adding a document shows
+every author's documents again, the new one among them. A document an agent
 publishes appears within a few seconds, without leaving the list.
 
 Hover a card or line, or move to it with the arrow keys, to show its pin and
@@ -2571,7 +2574,7 @@ workbooks show as cards with their first rows; the rest are lines grouped by
 day, with the same column, search and sort as Documents, and a sort by most
 rows. A workbook's description, when its author gave one, shows on its line;
 the search finds it and its tab names too, and the tip on its time gives its
-rows and tabs. Pins work as they do for Documents, except that a pinned
+rows and tabs and, on a card, its description. Pins work as they do for Documents, except that a pinned
 workbook Agent Interface Core no longer lists is only hidden. Archiving a
 workbook asks first; it keeps every row and its history, agents can still write
 to it, and **Archived** restores it.

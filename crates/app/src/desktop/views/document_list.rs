@@ -174,7 +174,6 @@ pub(super) fn body(
     window: &Window,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let t = tokens();
     let today = listing::today();
     let unlisted = unlisted(pane, page);
     let documents = documents(pane, page, &unlisted);
@@ -195,7 +194,7 @@ pub(super) fn body(
             .collect();
         scroll = scroll
             .child(listing::head("Pinned"))
-            .child(listing::grid(&pane.reports.width, t.size.list_card, cards));
+            .child(listing::grid(&pane.reports.width, 4, cards));
     }
     // A writer's own documents need no writer on each line.
     let writer = !slim && filter.agent.is_none();
@@ -245,17 +244,27 @@ pub(super) fn body(
         .as_ref()
         .map(|field| listing::find(field, "Find a document", focused, cx));
     let choices = choices(pane, &shown, today, cx);
-    let (side, strip) = match find {
+    // A slim list's search and choices are in the bar, before its sort.
+    let mut controls = ui::toolbar_end();
+    let side = match find {
         Some(find) if slim => {
             let label = choice_label(filter);
-            let button =
-                listing::choices_button("documents-choices", label, filter, choices, list, cx);
-            (None, Some(listing::strip(find, button)))
+            controls = controls
+                .child(listing::slim_find(find))
+                .child(listing::choices_button(
+                    "documents-choices",
+                    label,
+                    filter,
+                    choices,
+                    list,
+                    cx,
+                ));
+            None
         }
-        Some(find) => (Some(listing::side(find, choices)), None),
-        None => (None, None),
+        Some(find) => Some(listing::side(find, choices)),
+        None => None,
     };
-    let controls = ui::toolbar_end()
+    let controls = controls
         .child(listing::sort_button("documents-sort", filter, false, list, cx))
         .children(add(pane, slim, cx));
     let content = div()
@@ -268,7 +277,6 @@ pub(super) fn body(
         .children(
             super::additions::note(pane, super::additions::Kind::Document).map(ui::column_strip),
         )
-        .children(strip)
         .child(listing::body(
             &pane.reports.width,
             &cx.entity(),
@@ -348,6 +356,21 @@ fn pick(pane: &mut ViewPane, pick: Pick, cx: &mut Context<ViewPane>) {
     pane.reports.list.pick(pick);
     pane.reports.reveal.to_top();
     cx.notify();
+}
+
+/// After a document is added, the first page of every writer's documents,
+/// where it is: More from goes, and with it the writer it chose.
+pub(super) fn show_added(pane: &mut ViewPane) {
+    if matches!(
+        pane.reports.query,
+        views::ReportQuery::Documents(_, Some(_))
+    ) {
+        pane.reports.list.pick(Pick::Shelf(Shelf::All));
+    }
+    pane.reports.query = views::ReportQuery::Documents(None, None);
+    pane.reports.agent = None;
+    pane.reports.previous.clear();
+    pane.reports.reveal.to_top();
 }
 
 /// Add document, on a profile connection: its icon alone in a slim list.
@@ -528,20 +551,19 @@ fn archive_now(pane: &mut ViewPane, metadata: &DocumentMetadata, cx: &mut Contex
 }
 
 /// What a card's cover shows without a picture: `words`, what the document
-/// is about as its author wrote it, else its title; none on a card on its
-/// side, which has no room to read them.
-fn about(words: Option<impl IntoElement>) -> gpui::Div {
+/// is about as its author wrote it, else its title; at `scale`, as a card
+/// on its side shows the page smaller.
+fn about(words: impl IntoElement, scale: f32) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    ui::text(
-        div()
-            .size_full()
-            .overflow_hidden()
-            .px(px(t.space.s20))
-            .py(px(t.space.s18))
-            .text_color(c.text_2),
-        &t.text.body,
-    )
-    .children(words)
+    div()
+        .size_full()
+        .overflow_hidden()
+        .px(px(t.space.s20 * scale))
+        .py(px(t.space.s18 * scale))
+        .text_color(c.text_2)
+        .text_size(px(t.text.body.size * scale))
+        .font_weight(t.text.body.weight())
+        .child(words)
 }
 
 /// What a card's cover says: the document's summary, else its title.
@@ -565,11 +587,13 @@ fn card(
     let entry = &document.entry;
     let id = SharedString::from(format!("document-card-{}", entry.key));
     let open = document.item.clone();
+    // A card on its side shows the page as the boards do: smaller.
+    let scale = if slim { listing::SLIM_SCALE } else { 1.0 };
     let cover = div()
         .relative()
         .flex_shrink_0()
         .overflow_hidden()
-        .bg(c.ground)
+        .bg(listing::page_ground())
         .border_color(ui::rule())
         .when(!slim, |el| {
             el.h(px(t.size.list_cover)).border_b(px(t.size.hairline))
@@ -583,17 +607,19 @@ fn card(
         // The picture keeps its shape at the card's width, from the top of
         // the page; a wider card shows less of its height.
         Some(shot) => {
-            let fallback = (!slim).then(|| SharedString::from(cover_words(entry).to_owned()));
+            let fallback = SharedString::from(cover_words(entry).to_owned());
             cover
                 .child(
                     div().w_full().aspect_ratio(1. / pictures::RATIO).child(
                         gpui::img(shot.path.clone())
                             .size_full()
                             .object_fit(gpui::ObjectFit::Cover)
-                            .with_fallback(move || about(fallback.clone()).into_any_element()),
+                            .with_fallback(move || {
+                                about(fallback.clone(), scale).into_any_element()
+                            }),
                     ),
                 )
-                .children((!shot.current && !slim).then(|| {
+                .children((!shot.current).then(|| {
                     ui::text(
                         div()
                             .absolute()
@@ -615,10 +641,10 @@ fn card(
                     .child("Earlier version")
                 }))
         }
-        None => {
-            let words = (!slim).then(|| super::selection::row_text(pane, cover_words(entry), cx));
-            cover.child(about(words))
-        }
+        None => cover.child(about(
+            super::selection::row_text(pane, cover_words(entry), cx),
+            scale,
+        )),
     };
     listing::card(id.clone(), focused)
         .h(px(if slim {
@@ -648,7 +674,7 @@ fn card(
                     )
                     .child(super::selection::row_text(pane, &entry.title, cx)),
                 )
-                .child(listing::footer(pane, entry, today, cx)),
+                .child(listing::footer(pane, entry, today, true, cx)),
         )
         .child(listing::overlay(
             id,

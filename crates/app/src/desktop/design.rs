@@ -215,6 +215,7 @@ group!(
         row: f32 = number,
         slot: f32 = number, pane: f32 = number, popover: f32 = number, pill: f32 = number,
         bubble: f32 = number, card: f32 = number, composer: f32 = number,
+        tab: f32 = number,
     }
 );
 
@@ -266,6 +267,7 @@ group!(
         profile_popover: f32 = number, profile_mark: f32 = number,
         minimap_stroke: f32 = number, workspace_block_padding: f32 = number,
         pane_number_width: f32 = number, view_toolbar: f32 = number, toolbar_title: f32 = number, view_bar: f32 = number,
+        view_tab: f32 = number,
         view_footer: f32 = number, view_tile: f32 = number,
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
@@ -279,11 +281,11 @@ group!(
         tag_card_label: f32 = number, grouped_width: f32 = number,
         group_row: f32 = number, reader_width: f32 = number,
         list_width: f32 = number, list_side: f32 = number, list_slim: f32 = number, list_slim_search: f32 = number,
-        list_menu: f32 = number, list_card: f32 = number, list_sheet_card: f32 = number, list_card_height: f32 = number,
+        list_menu: f32 = number, list_card_height: f32 = number,
         list_cover: f32 = number, list_slim_card: f32 = number, list_slim_cover: f32 = number, list_preview_row: f32 = number,
         list_group: f32 = number, list_row: f32 = number, list_who: f32 = number, list_when: f32 = number, list_empty: f32 = number,
         list_head: f32 = number, list_search: f32 = number,
-        list_note: f32 = number, list_dialog: f32 = number, share_note: f32 = number,
+        list_note: f32 = number, list_dialog: f32 = number, list_tip: f32 = number, share_note: f32 = number,
         conversation_avatar: f32 = number,
         conversation_chip: f32 = number,
         conversation_width: f32 = number, conversation_header: f32 = number,
