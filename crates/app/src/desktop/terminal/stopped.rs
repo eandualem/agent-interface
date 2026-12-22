@@ -130,6 +130,7 @@ impl LiveTerminal {
         self.card.since = since;
         self.card.runtime = runtime;
         self.forget_ended_launch();
+        self.stale.set(true);
         cx.notify();
     }
 

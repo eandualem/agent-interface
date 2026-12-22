@@ -24,7 +24,7 @@ use agent_interface_roster::profiles::terminal::RUN_VIEW_ENDED;
 use agent_interface_tmux::connection::SessionWindow;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui::{Context, Entity, Render, Task, Window, div, prelude::*};
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{cell::Cell, path::PathBuf, sync::Arc, time::Instant};
 
 static CONNECTION_ATTEMPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -386,6 +386,9 @@ pub(super) struct LiveTerminal {
     launch_result_agent: Option<String>,
     /// The card over a stopped agent's last output.
     card: stopped::Card,
+    /// Whether what the browser sets as it draws changed since this terminal
+    /// was drawn: GPUI does not redraw a cached view notified during a draw.
+    stale: Cell<bool>,
     /// Whether the browser shows this terminal. A hidden one keeps its
     /// connection but does not follow its session's window list.
     shown: bool,
@@ -523,6 +526,7 @@ impl LiveTerminal {
                 let size = self.default_size.filter(|_| protect_size);
                 view.update(cx, |view, cx| view.set_agent_default(size, cx));
             }
+            self.stale.set(true);
         }
         if self.agent != agent {
             // Another stopped state is not the one this pane started from.
@@ -551,6 +555,7 @@ impl LiveTerminal {
             }
             self.retry = Retry::default();
             self.sync_reconnect_task(cx);
+            self.stale.set(true);
             cx.notify();
         }
     }
@@ -579,8 +584,14 @@ impl LiveTerminal {
         self.restart_step(step, cx);
         self.sync_reconnect_task(cx);
         if self.restarts != before {
+            self.stale.set(true);
             cx.notify();
         }
+    }
+
+    /// Whether to draw it anew rather than from the cache, asked once a frame.
+    pub fn take_stale(&self) -> bool {
+        self.stale.take()
     }
 
     /// Whether the client of a session this pane attached has closed. An
@@ -865,6 +876,7 @@ impl LiveTerminal {
             launch_result: None,
             launch_result_agent: None,
             card: Default::default(),
+            stale: Cell::new(false),
             shown: true,
             window_hidden: false,
             applied_appearance: None,
@@ -1518,6 +1530,7 @@ impl LiveTerminal {
             launch_result: None,
             launch_result_agent: None,
             card: Default::default(),
+            stale: Cell::new(false),
             shown: true,
             window_hidden: false,
             applied_appearance: None,
@@ -1533,6 +1546,8 @@ impl LiveTerminal {
 
 impl Render for LiveTerminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        super::tests::count_draw(cx.entity_id());
         let (t, c) = (design::tokens(), design::colors());
         // Settings changes apply to terminals that are already connected.
         if let Some(view) = &self.view {

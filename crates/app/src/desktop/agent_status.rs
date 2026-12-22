@@ -1418,14 +1418,13 @@ pub(super) fn start_bound(connection: Connection, cx: &mut App) -> Option<LiveAg
                     return;
                 };
                 if let Some(changed) = LiveAgents(source).take_update() {
-                    // Notify even on unchanged status: each window's observer
-                    // tries its pending swarm-tab closures again, which may
-                    // have waited for a save or edit to finish.
+                    // Each window and view redraws for a change in a roster it
+                    // shows. Notify even on unchanged status: each window's
+                    // observer tries its pending swarm-tab closures again,
+                    // which may have waited for a save or edit to finish.
                     cx.update_global::<Sources, _>(|_, _| {});
                     // While no window is visible, the change is drawn when one shows.
-                    if changed && rosters_shown(cx) {
-                        cx.refresh_windows();
-                    } else if changed {
+                    if changed && !rosters_shown(cx) {
                         cx.default_global::<Windows>().missed = true;
                     }
                 }
