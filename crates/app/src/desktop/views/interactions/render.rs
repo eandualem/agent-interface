@@ -1899,6 +1899,15 @@ fn messages_bar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
     let agent = view.agent.clone().unwrap_or_default();
     // An open message takes the place of the counts.
     let open = view.selected.is_some();
+    // Counted from the pages read so far, they are at least that many until
+    // the window's history is read in full.
+    let partial = view.is_loading_more()
+        || view
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.history.as_ref())
+            .is_some_and(|page| page.coverage.truncated);
+    let more = if partial { "+" } else { "" };
     let counts = (!open).then(|| {
         view.with_ledger_cache(|cache| {
             let items = view.items();
@@ -1907,7 +1916,8 @@ fn messages_bar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
                 .iter()
                 .filter(|&&i| outgoing(&items[i], &agent))
                 .count();
-            format!("{sent} sent · {} received", cache.filtered.len() - sent)
+            let received = cache.filtered.len() - sent;
+            format!("{sent}{more} sent · {received}{more} received")
         })
     });
     let parties = view

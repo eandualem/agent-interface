@@ -402,7 +402,8 @@ the name, the way back to Decisions when opened from there, the time windows
 `quick_split` wide, the agents (`quick_list`, searchable), the chosen agent's
 messages and the open message are three columns. Over the messages, a bar
 holds the agent's name, how many of the messages shown it sent and received
-(not while a message is open), newer messages waiting, the counterparty while
+(a trailing + while the window's history is not read in full; not while a
+message is open), newer messages waiting, the counterparty while
 there is more than one (still there with a message open once one is chosen)
 and Both, Sent or Received; narrower, the toolbar holds them. Each agent is one
 `interaction_agent` line: its symbol, its name, a warning icon when a message
