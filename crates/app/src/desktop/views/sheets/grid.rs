@@ -1,5 +1,5 @@
 use super::*;
-use crate::desktop::components::Scrolling as _;
+use crate::desktop::{components::Scrolling as _, design::TextStyle};
 use gpui::{ClipboardItem, MouseButton, MouseDownEvent, MouseMoveEvent};
 
 pub(super) fn is_heading_row(open: &Open, row: &Row) -> bool {
@@ -29,10 +29,59 @@ pub(super) fn paging_label(open: &Open) -> String {
     }
 }
 
-/// The average advance of a character of a cell's text, and of a column's
-/// name, for sizing a column from what it holds.
-const CHAR: f32 = 7.3;
-const HEAD_CHAR: f32 = 7.0;
+/// How wide text is in the font that draws it, for sizing a column from what
+/// it holds. Each character is looked up once, so a full page costs no more
+/// than its alphabet.
+struct Measure<'a> {
+    text: &'a gpui::TextSystem,
+    font: gpui::FontId,
+    size: gpui::Pixels,
+    seen: std::collections::HashMap<char, f32>,
+}
+
+impl<'a> Measure<'a> {
+    fn new(
+        text: &'a gpui::TextSystem,
+        family: &str,
+        style: &TextStyle,
+        weight: &TextStyle,
+    ) -> Self {
+        let font = gpui::Font {
+            weight: weight.weight(),
+            ..gpui::font(family.to_owned())
+        };
+        Self {
+            text,
+            font: text.resolve_font(&font),
+            size: style.size(),
+            seen: Default::default(),
+        }
+    }
+
+    fn width(&mut self, value: &str) -> f32 {
+        let (text, font, size) = (self.text, self.font, self.size);
+        value
+            .chars()
+            .map(|ch| {
+                *self.seen.entry(ch).or_insert_with(|| {
+                    // Another font draws a character this one lacks.
+                    f32::from(match text.advance(font, size, ch) {
+                        Ok(advance) => advance.width,
+                        Err(_) => text.layout_width(font, size, ch),
+                    })
+                })
+            })
+            .sum()
+    }
+
+    fn widest(&mut self, values: &[&str]) -> f32 {
+        values
+            .iter()
+            .map(|value| self.width(value))
+            .fold(0.0, f32::max)
+    }
+}
+
 /// A value longer than this is a sentence: its column shares the room left.
 const SHORT: usize = 22;
 
@@ -49,14 +98,14 @@ pub(super) struct Look {
     pub pill: bool,
 }
 
-/// The width a column of short values needs, from its longest value and
-/// its name's length in characters; `None` for a column of sentences.
-pub(super) fn short_width(longest: usize, head: usize) -> Option<f32> {
+/// The width a column of short values needs, from how wide its widest value
+/// and its name are drawn.
+fn short_width(widest: f32, head: f32) -> f32 {
     let t = tokens();
-    (longest <= SHORT).then(|| {
-        let need = (longest as f32 * CHAR).max(head as f32 * HEAD_CHAR + t.space.s18);
-        (need + t.space.s28).clamp(t.size.sheet_column, t.size.sheet_short)
-    })
+    let need = widest.max(head + t.space.s18);
+    (need + t.space.s28)
+        .ceil()
+        .clamp(t.size.sheet_column, t.size.sheet_short)
 }
 
 /// The row that names the columns, where the tab has one in the page.
@@ -115,7 +164,16 @@ fn names(open: &Open) -> Vec<Option<String>> {
 
 /// How each column of the loaded page is drawn, from the values it holds
 /// below its name.
-pub(super) fn looks(open: &Open) -> Vec<Look> {
+pub(super) fn looks(open: &Open, cx: &gpui::App) -> Vec<Look> {
+    let t = tokens();
+    let text = cx.text_system();
+    // The fonts `row` and the header draw in.
+    let ui = |style, weight| Measure::new(text, &t.font.ui, style, weight);
+    let mut row_name = ui(&t.text.row_selected, &t.text.row_selected);
+    let mut value = ui(&t.text.row, &t.text.row);
+    let mut pill_value = ui(&t.text.status, &t.text.status);
+    let mut head_name = ui(&t.text.status, &t.text.row_selected);
+    let mut number_value = Measure::new(text, &t.font.mono, &t.text.status, &t.text.status);
     let heading = heading(open);
     let names = names(open);
     open.grid
@@ -153,12 +211,25 @@ pub(super) fn looks(open: &Open) -> Vec<Look> {
                 && filled.iter().all(|s| s.chars().count() <= 12)
                 && kinds.len() <= 5
                 && kinds.len() < filled.len();
-            let head = names[index]
-                .as_ref()
-                .map_or(column_name(column.index).len(), |name| name.chars().count());
+            // A column of sentences is not sized from what it holds.
+            let width = (longest <= SHORT).then(|| {
+                let widest = if first {
+                    row_name.widest(&filled)
+                } else if number {
+                    number_value.widest(&filled)
+                } else if pill {
+                    pill_value.widest(&filled) + 2.0 * t.space.s8
+                } else {
+                    value.widest(&filled)
+                };
+                let head = names[index]
+                    .as_ref()
+                    .map_or(0.0, |name| head_name.width(name));
+                short_width(widest, head)
+            });
             let total: usize = lengths.iter().sum();
             Look {
-                width: short_width(longest, head),
+                width,
                 mass: (total as f32 / lengths.len().max(1) as f32).sqrt().max(1.0),
                 number,
                 pill,
@@ -221,7 +292,7 @@ impl Sheets {
             return div().into_any_element();
         };
         let (t, c) = (tokens(), colors());
-        let looks = looks(open);
+        let looks = looks(open, cx);
         let heading = heading(open);
         let names = names(open);
         let selected_columns = self.selection.map(|selection| selection.bounds().1);
@@ -904,17 +975,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_column_of_short_values_is_as_wide_as_they_need_and_one_of_sentences_shares_the_rest() {
+    fn a_column_of_short_values_is_as_wide_as_its_widest_value_or_name_within_bounds() {
         let t = tokens();
-        assert_eq!(
-            short_width(1, 1),
-            Some(t.size.sheet_column),
-            "never narrower"
+        assert_eq!(short_width(8.0, 0.0), t.size.sheet_column, "never narrower");
+        assert_eq!(short_width(400.0, 0.0), t.size.sheet_short, "never wider");
+        assert!(
+            short_width(100.0, 0.0) >= 100.0 + 2.0 * t.space.s12,
+            "room for its padding"
         );
-        assert_eq!(short_width(22, 40), Some(t.size.sheet_short), "never wider");
-        let name = short_width(2, 12).unwrap();
-        assert!(name > t.size.sheet_column, "a long name widens it: {name}");
-        assert_eq!(short_width(23, 4), None, "a sentence shares the room left");
+        assert!(
+            short_width(10.0, 100.0) > short_width(10.0, 0.0),
+            "a long name widens it"
+        );
+    }
+
+    /// In a wide font as in a narrow one, a word has the room it is drawn in.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_value_is_measured_in_the_font_that_draws_it() {
+        use std::sync::Arc;
+        let text = Arc::new(gpui::TextSystem::new(Arc::new(
+            gpui_apple::AppleTextSystem::new(),
+        )));
+        let window = gpui::WindowTextSystem::new(text.clone());
+        let style = &tokens().text.row_selected;
+        let [narrow, wide] = ["Helvetica", "Verdana"].map(|family| {
+            let run = gpui::TextRun {
+                len: "Documents".len(),
+                font: gpui::Font {
+                    weight: style.weight(),
+                    ..gpui::font(family)
+                },
+                ..Default::default()
+            };
+            let line = window.shape_line("Documents".into(), style.size(), &[run], None);
+            let width = Measure::new(&text, family, style, style).width("Documents");
+            let drawn = f32::from(line.width);
+            assert!((width - drawn).abs() < 1.0, "{family}: {width} for {drawn}");
+            width
+        });
+        assert!(wide > narrow + 5.0, "{wide} beside {narrow}");
     }
 
     #[test]

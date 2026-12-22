@@ -466,7 +466,7 @@ impl Sheets {
                 let span = self
                     .open
                     .as_ref()
-                    .map_or((0.0, 0.0), |open| grid::span(&grid::looks(open), col));
+                    .map_or((0.0, 0.0), |open| grid::span(&grid::looks(open, cx), col));
                 offset.x = reveal_column(offset.x, width, span);
                 self.columns_scroll.set_offset(offset);
             }
