@@ -1859,23 +1859,9 @@ impl Conversation {
         }
     }
 
-    /// The text of message `index`.
-    pub fn text(&self, index: usize) -> &str {
-        &self.messages[index].text
-    }
-
-    /// The UUIDv7 request ID of message `index`.
-    pub fn request_id(&self, index: usize) -> &str {
-        &self.messages[index].request_id
-    }
-
-    /// The draft `edit_gen` captured when message `index` was submitted.
-    pub fn captured_draft_gen(&self, index: usize) -> Option<u64> {
-        self.messages[index].captured_draft_gen
-    }
-
     /// The preserved original revision ID and label captured when message
     /// `index` was submitted, if any.
+    #[cfg(test)]
     pub fn preserved_revision(&self, index: usize) -> Option<(&str, Option<&str>)> {
         let anchor = self.messages[index].stored_anchor.as_ref()?;
         Some((anchor.revision_id.as_deref()?, anchor.label.as_deref()))

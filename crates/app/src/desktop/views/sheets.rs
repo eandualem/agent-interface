@@ -121,7 +121,6 @@ struct PendingMeta {
     profile_id: String,
     key: DraftKey,
     outgoing: Outgoing,
-    captured_draft_gen: Option<u64>,
 }
 
 enum SheetSubmitError {
@@ -1144,16 +1143,11 @@ impl Sheets {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let was_uncertain = self.pending_uncertain;
         let meta = self.pending_meta.clone();
         let sent_request_id = meta.as_ref().map(|m| m.outgoing.request_id.clone());
         if let Some(meta) = &meta
-            && let Err(why) = drafts::mark_outgoing(
-                &meta.profile_id,
-                &meta.key,
-                meta.outgoing.clone(),
-                meta.captured_draft_gen,
-            )
+            && let Err(why) =
+                drafts::mark_outgoing(&meta.profile_id, &meta.key, meta.outgoing.clone(), None)
         {
             conversation.update(cx, |c, cx| {
                 c.complete(index, Outcome::Refused(why.into()), cx)
@@ -1179,12 +1173,11 @@ impl Sheets {
                     &meta.key,
                     &meta.outgoing.request_id,
                     None,
-                    Some(drafts::not_saved(was_uncertain)),
+                    Some(drafts::not_saved(true)),
                 );
                 return (Err(SheetSubmitError::PersistFailed), settlement);
             }
             let result = client.submit(&request).map_err(SheetSubmitError::Api);
-            let mut settlement = drafts::RefusalSettlement::Cleared;
             if let Some(meta) = &meta {
                 match &result {
                     Ok(_) => drafts::settle_accepted_on_worker(
@@ -1193,36 +1186,26 @@ impl Sheets {
                         &meta.outgoing.request_id,
                         &[],
                     ),
-                    Err(SheetSubmitError::Api(error)) => {
-                        if unresolved_mutation(was_uncertain, error) {
-                            drafts::settle_uncertain_on_worker(
-                                &meta.profile_id,
-                                &meta.key,
-                                &meta.outgoing.request_id,
-                            );
-                        } else if *error == api::Error::RequestConflict && was_uncertain {
-                            // After prior uncertainty, RequestConflict keeps text
-                            // and "may have been sent" across restart while
-                            // stopping retries of this ID.
-                            drafts::settle_conflict_after_uncertain_on_worker(
-                                &meta.profile_id,
-                                &meta.key,
-                                &meta.outgoing.request_id,
-                            );
-                        } else {
-                            settlement = drafts::settle_refused_on_worker(
-                                &meta.profile_id,
-                                &meta.key,
-                                &meta.outgoing.request_id,
-                                None,
-                                Some(error.message()),
-                            );
-                        }
+                    // Only feedback whose earlier attempt's outcome is
+                    // unknown is sent. A conflict keeps its text and "may
+                    // have been sent" across a restart while stopping
+                    // retries of its ID; anything else stays unknown.
+                    Err(SheetSubmitError::Api(api::Error::RequestConflict)) => {
+                        drafts::settle_conflict_after_uncertain_on_worker(
+                            &meta.profile_id,
+                            &meta.key,
+                            &meta.outgoing.request_id,
+                        )
                     }
+                    Err(SheetSubmitError::Api(_)) => drafts::settle_uncertain_on_worker(
+                        &meta.profile_id,
+                        &meta.key,
+                        &meta.outgoing.request_id,
+                    ),
                     Err(SheetSubmitError::PersistFailed) => {}
                 }
             }
-            (result, settlement)
+            (result, drafts::RefusalSettlement::Cleared)
         });
         cx.spawn(async move |this, cx| {
             let (result, settlement) = work.await;
@@ -1247,28 +1230,17 @@ impl Sheets {
                         });
                     }
                     Err(SheetSubmitError::PersistFailed) => {
-                        if !s.pending_uncertain {
-                            s.pending = None;
-                            s.pending_meta = None;
-                        }
                         conversation.update(cx, |c, cx| {
-                            c.complete(
-                                index,
-                                Outcome::Refused(drafts::not_saved(was_uncertain).into()),
-                                cx,
-                            )
+                            c.complete(index, Outcome::Refused(drafts::not_saved(true).into()), cx)
                         });
                     }
                     Err(SheetSubmitError::Api(error)) => {
-                        let prior_uncertain = s.pending_uncertain;
                         let outcome =
                             feedback_error(&mut s.pending, &mut s.pending_uncertain, &error);
                         if s.pending.is_none() {
                             s.pending_meta = None;
-                        } else if let Some(meta) = &mut s.pending_meta {
-                            meta.outgoing.was_uncertain = s.pending_uncertain;
                         }
-                        if error == api::Error::RequestConflict && prior_uncertain {
+                        if error == api::Error::RequestConflict {
                             let reason = match outcome {
                                 Outcome::Unknown(msg) | Outcome::Refused(msg) => msg,
                                 _ => error.message().into(),
@@ -1385,29 +1357,24 @@ fn seen_keys(record: &Record, origin: &Identity) -> [String; 2] {
     ]
 }
 
+/// What became of feedback sent again after its earlier attempt's outcome
+/// was unknown. A request conflict means that attempt may have arrived, so
+/// it is sent no more; anything else leaves it unknown, to retry.
 fn feedback_error(
     pending: &mut Option<Prepared>,
     uncertain: &mut bool,
     error: &api::Error,
 ) -> Outcome {
-    let was_uncertain = *uncertain;
-    *uncertain = unresolved_mutation(was_uncertain, error);
-    if *uncertain {
-        Outcome::Unknown(error.message().into())
-    } else if was_uncertain && *error == api::Error::RequestConflict {
+    if *error == api::Error::RequestConflict {
         *pending = None;
+        *uncertain = false;
         Outcome::Unknown(
             "May have been sent; Agent Interface Core reported a conflict on this request ID. Check the sheet, then Edit as new or Discard."
                 .into(),
         )
     } else {
-        *pending = None;
-        Outcome::Refused(error.message().into())
+        Outcome::Unknown(error.message().into())
     }
-}
-
-fn unresolved_mutation(previously_uncertain: bool, error: &api::Error) -> bool {
-    *error != api::Error::RequestConflict && (previously_uncertain || *error == api::Error::Unknown)
 }
 
 fn select_cell(
@@ -1600,7 +1567,6 @@ impl Sheets {
                         profile_id: identity.profile_id,
                         key: draft_key,
                         outgoing,
-                        captured_draft_gen: None,
                     });
                 }
             }
@@ -1849,12 +1815,14 @@ mod tests {
                 .prepare_feedback(&record.sheet_id, &feedback)
                 .unwrap(),
         );
-        let mut uncertain = false;
+        // Restored feedback is sent only while its earlier outcome is unknown.
+        let mut uncertain = true;
         let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
         assert!(matches!(
             feedback_error(&mut pending, &mut uncertain, &err),
             Outcome::Unknown(_)
         ));
+        assert!(uncertain);
         assert!(select_cell(&grid, pending.as_ref(), None, (0, 0), false).is_none());
         let original = requests.try_recv().unwrap();
 
@@ -1876,10 +1844,14 @@ mod tests {
 
     #[test]
     fn uncertain_feedback_retains_its_original_request() {
-        assert!(unresolved_mutation(false, &api::Error::Unknown));
-        assert!(unresolved_mutation(true, &api::Error::Refused(401)));
-        assert!(unresolved_mutation(true, &api::Error::Unavailable));
-        assert!(!unresolved_mutation(false, &api::Error::Refused(422)));
+        for error in [api::Error::Refused(401), api::Error::Unavailable] {
+            let (mut pending, mut uncertain): (Option<Prepared>, bool) = (None, true);
+            assert_eq!(
+                feedback_error(&mut pending, &mut uncertain, &error),
+                Outcome::Unknown(error.message().into())
+            );
+            assert!(uncertain, "{error:?} stopped the retry");
+        }
     }
 
     #[test]
