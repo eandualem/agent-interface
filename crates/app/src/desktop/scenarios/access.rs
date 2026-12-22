@@ -1432,7 +1432,13 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
         })
         .expect("open a hold that is not listed");
     unchanged(&mut vcx);
-    assert_eq!(core.request_cursor(), cursor);
+    // Other reads may run meanwhile; none of them is for a browser.
+    let asked: Vec<_> = core.requests()[cursor..]
+        .iter()
+        .filter(|req| req.path.starts_with("/api/browsers/"))
+        .map(|req| req.path.clone())
+        .collect();
+    assert!(asked.is_empty(), "asked for {asked:?}");
     core.route("GET", &detail, FakeReply::ok(&paged));
     press(&mut vcx, "P1");
     wait_until(&mut vcx, window, |browser, _| {
