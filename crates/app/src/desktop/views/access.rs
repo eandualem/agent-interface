@@ -1516,37 +1516,51 @@ impl Pane {
         }
     }
 
-    /// Keep the chosen agent while it is listed; otherwise choose the first
-    /// one the list shows.
+    /// After a read: keep the chosen agent while it still exists, so a read
+    /// never takes the detail away mid-edit; otherwise choose as a filter
+    /// does.
     fn keep_selection(&mut self, cx: &mut Context<Self>) {
-        self.keep_listed(model::Filter::All, "", cx);
+        self.keep_chosen(true, cx);
     }
 
-    /// Keep the chosen agent while the list `filter` and `query` leave
-    /// shows it; otherwise choose the first one it shows, or none.
-    fn keep_listed(&mut self, filter: model::Filter, query: &str, cx: &mut Context<Self>) {
+    /// Keep the chosen agent while the list keeps it, its row unfolded;
+    /// otherwise choose the first agent the list draws, or none.
+    fn keep_listed(&mut self, cx: &mut Context<Self>) {
+        self.keep_chosen(false, cx);
+    }
+
+    fn keep_chosen(&mut self, existing: bool, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
-        let groups = model::matching(model, filter, query);
-        // Main agents in the list's own order, those running first.
-        let (main, _) = model::by_attention(&groups.main, |name| self.agents.get(name).online);
-        let listed: Vec<&str> = groups
-            .orchestrators
-            .iter()
-            .chain(&groups.coordinators)
-            .chain(&main)
-            .chain(&groups.reviewers)
-            .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
-            .map(|agent| agent.name.as_str())
-            .collect();
-        if self
+        let listing = self.listing(model, cx);
+        let rows = listing.rows();
+        let kept = self.selected.as_deref().and_then(|name| {
+            rows.iter()
+                .find(|(agent, _)| agent.name == name)
+                .map(|(_, folded)| *folded)
+        });
+        let exists = self
             .selected
             .as_deref()
-            .is_some_and(|name| listed.contains(&name))
-        {
-            return;
+            .is_some_and(|name| model.agent(name).is_some());
+        match kept {
+            Some(None) => return,
+            Some(Some(agents::Folded::Swarm(swarm))) => {
+                self.open_swarms.insert(swarm.to_owned());
+                return;
+            }
+            Some(Some(agents::Folded::Main)) => {
+                self.all_main = true;
+                return;
+            }
+            None if existing && exists => return,
+            None => {}
         }
+        let first = rows
+            .iter()
+            .find(|(_, folded)| folded.is_none())
+            .map(|(agent, _)| agent.name.clone());
         self.newest_due = true;
-        self.selected = listed.first().map(|name| (*name).to_owned());
+        self.selected = first;
         self.restart.clear_draft();
         self.revoking = None;
         self.menu = None;

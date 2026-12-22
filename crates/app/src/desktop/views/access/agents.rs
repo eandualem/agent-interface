@@ -21,6 +21,49 @@ use gpui::{AnyElement, Context, Div, SharedString, Stateful, Window, div, prelud
 /// How many main agents the list shows before "N more".
 const MAIN_SHOWN: usize = 8;
 
+/// The agent list as it is drawn: what the list shows and what the detail
+/// may open both come from it.
+pub(super) struct Listing<'a> {
+    pub groups: model::Groups<'a>,
+    /// Whether each of `groups.swarms` shows its members.
+    pub open: Vec<bool>,
+    /// The main agents in the list's order, those running first.
+    pub main: Vec<&'a Agent>,
+    /// How many of `main` are drawn before "N more".
+    pub main_shown: usize,
+    pub finding: bool,
+}
+
+/// Where a listed agent's row is folded away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Folded<'s> {
+    /// Under its swarm of this name, closed.
+    Swarm(&'s str),
+    /// Under the main agents' "N more".
+    Main,
+}
+
+impl<'a> Listing<'a> {
+    /// Every listed agent in the list's order, with where its row is
+    /// folded away; none for a drawn one.
+    pub(super) fn rows(&self) -> Vec<(&'a Agent, Option<Folded<'_>>)> {
+        let groups = &self.groups;
+        let mut rows = Vec::new();
+        for agent in groups.orchestrators.iter().chain(&groups.coordinators) {
+            rows.push((*agent, None));
+        }
+        for (swarm, open) in groups.swarms.iter().zip(&self.open) {
+            let folded = (!open).then_some(Folded::Swarm(swarm.name.as_str()));
+            rows.extend(swarm.members.iter().map(|agent| (*agent, folded)));
+        }
+        for (at, agent) in self.main.iter().enumerate() {
+            rows.push((*agent, (at >= self.main_shown).then_some(Folded::Main)));
+        }
+        rows.extend(groups.reviewers.iter().map(|agent| (*agent, None)));
+        rows
+    }
+}
+
 impl Pane {
     pub(super) fn agents_view(&self, cx: &mut Context<Self>) -> Div {
         let Some(model) = &self.model else {
@@ -115,15 +158,7 @@ impl Pane {
                     .text_color(if on { c.text_2 } else { c.muted })
                     .child(filter.count(model).to_string()),
             )
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.filter = filter;
-                // The detail shows an agent the list does.
-                if pane.bulk.is_none() {
-                    let query = pane.query.read(cx).value().to_owned();
-                    pane.keep_listed(filter, &query, cx);
-                }
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |pane, _, _, cx| pane.set_filter(filter, cx)))
         });
         let editing = self.bulk.is_some();
         ui::wrapping_view_toolbar()
@@ -137,14 +172,64 @@ impl Pane {
                     if editing { "Done" } else { "Bulk edit" },
                     Button::Quiet,
                 )
-                .on_click(cx.listener(|pane, _, window, cx| {
-                    if pane.bulk.take().is_none() {
-                        pane.restart.clear_draft();
-                        pane.open_bulk(window, cx);
-                    }
-                    cx.notify();
-                })),
+                .on_click(cx.listener(|pane, _, window, cx| pane.switch_bulk(window, cx))),
             )
+    }
+
+    /// Narrow the list to `filter`. The detail shows an agent the list
+    /// draws, once a bulk edit is done.
+    pub(super) fn set_filter(&mut self, filter: model::Filter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        if self.bulk.is_none() {
+            self.keep_listed(cx);
+        }
+        cx.notify();
+    }
+
+    /// Open a bulk edit, or leave the one open.
+    pub(super) fn switch_bulk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bulk.take().is_none() {
+            self.restart.clear_draft();
+            self.open_bulk(window, cx);
+        } else {
+            // A filter chosen during it applies to the detail now.
+            self.keep_listed(cx);
+        }
+        cx.notify();
+    }
+
+    /// The list as it is drawn for the pane's filter and query.
+    pub(super) fn listing<'a>(&self, model: &'a model::Model, cx: &gpui::App) -> Listing<'a> {
+        let query = self.query.read(cx).value().to_owned();
+        let finding = !query.trim().is_empty();
+        let groups = model::matching(model, self.filter, &query);
+        // Found by name, a swarm shows the members that matched.
+        let open = groups
+            .swarms
+            .iter()
+            .map(|swarm| finding || self.open_swarms.contains(&swarm.name))
+            .collect();
+        let (main, running) =
+            model::by_attention(&groups.main, |name| self.agents.get(name).online);
+        // Only agents that don't run are folded away, and never while
+        // finding or the chosen one.
+        let chosen = self
+            .selected
+            .as_deref()
+            .and_then(|name| main.iter().position(|a| a.name == name))
+            .map_or(0, |at| at + 1);
+        let main_shown = if self.all_main || finding {
+            main.len()
+        } else {
+            MAIN_SHOWN.max(running).max(chosen)
+        };
+        Listing {
+            groups,
+            open,
+            main,
+            main_shown,
+            finding,
+        }
     }
 
     /// The agents by role, under the field that finds one.
@@ -170,9 +255,8 @@ impl Pane {
 
     fn agent_groups(&self, model: &model::Model, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        let query = self.query.read(cx).value().to_owned();
-        let finding = !query.trim().is_empty();
-        let groups = model::matching(model, self.filter, &query);
+        let listing = self.listing(model, cx);
+        let (groups, finding) = (&listing.groups, listing.finding);
         let heading = |label: &'static str| {
             reader::list_heading(
                 SharedString::from(format!("access-group-{label}")),
@@ -217,9 +301,7 @@ impl Pane {
         if !groups.swarms.is_empty() {
             list = list.child(heading("Swarms"));
             first = false;
-            for swarm in &groups.swarms {
-                // Found by name, a swarm shows the members that matched.
-                let open = finding || self.open_swarms.contains(&swarm.name);
+            for (swarm, &open) in groups.swarms.iter().zip(&listing.open) {
                 let name = swarm.name.clone();
                 let members = swarm.members.len();
                 let count = format!("{members} agent{}", if members == 1 { "" } else { "s" });
@@ -247,6 +329,10 @@ impl Pane {
                     ))
                     .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(note.clone())).into())
                     .on_click(cx.listener(move |pane, _, _, cx| {
+                        // While finding, every swarm is open to its matches.
+                        if finding {
+                            return;
+                        }
                         if !pane.open_swarms.remove(&name) {
                             pane.open_swarms.insert(name.clone());
                         }
@@ -258,29 +344,17 @@ impl Pane {
                 }
             }
         }
-        if !groups.main.is_empty() {
+        if !listing.main.is_empty() {
             list = list.child(heading("Main agents"));
             first = false;
-            let (main, running) =
-                model::by_attention(&groups.main, |name| self.agents.get(name).online);
-            // Only agents that don't run are folded away, and never while
-            // filtering or the chosen one.
-            let chosen = self
-                .selected
-                .as_deref()
-                .and_then(|name| main.iter().position(|a| a.name == name))
-                .map_or(0, |at| at + 1);
-            let shown = if self.all_main || finding {
-                main.len()
-            } else {
-                MAIN_SHOWN.max(running).max(chosen)
-            };
             list = list.children(
-                main.iter()
-                    .take(shown)
+                listing
+                    .main
+                    .iter()
+                    .take(listing.main_shown)
                     .map(|a| self.agent_row(a, false, cx)),
             );
-            let more = main.len().saturating_sub(shown);
+            let more = listing.main.len().saturating_sub(listing.main_shown);
             if more > 0 {
                 list = list.child(
                     ui::text(ui::row("access-more-main", false), &t.text.row)
@@ -307,13 +381,14 @@ impl Pane {
         }
         if first {
             // An empty column would read as still loading.
-            list = list.child(ui::group_note(if finding {
+            let note = if finding {
                 "Nothing by that name."
             } else if self.filter == model::Filter::All {
                 "No agents in this profile yet."
             } else {
                 "None found."
-            }));
+            };
+            list = list.child(ui::group_note(selection::text(self, note, cx)));
         }
         list
     }

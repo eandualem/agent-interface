@@ -1479,7 +1479,9 @@ hover it to see which. Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **N
 more**. Finding by name opens the swarms with members that match; when nothing
 matches, the list says **Nothing by that name.** A filter that leaves out the
-open agent opens the first one it keeps. Choose an agent to see its access
+open agent opens the first agent the list shows, or none; a filter chosen
+during a bulk edit does so when you click **Done**. An open agent folded away
+in a closed swarm or under **N more** is shown again. Choose an agent to see its access
 on two cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
 **Sandbox**; **CAN REACH** holds **GitHub**, **Folders**, **Browsers**,
 **Docker and SSH**, **Approved commands**, **Development tools** and **CLI

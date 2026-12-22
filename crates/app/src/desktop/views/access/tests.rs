@@ -322,6 +322,60 @@ fn selecting_an_agent_resets_open_menus_draft_state_and_notice(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) {
+    // The reviewer alone is unsandboxed, and no agent uses a browser.
+    let mut h = AccessHarness::open_with(cx, "listed-detail", r#"{"items":[]}"#, |agents| {
+        for agent in agents["items"].as_array_mut().unwrap() {
+            if agent["name"] == "reviewer" {
+                agent["mode"] = json!("unsandboxed");
+            }
+        }
+    });
+    let selected = |h: &mut AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.selected.clone())
+            .unwrap()
+    };
+    let filter = |h: &mut AccessHarness, chosen: model::Filter| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.set_filter(chosen, cx))
+            .unwrap();
+    };
+    let bulk = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| pane.switch_bulk(window, cx))
+            .unwrap();
+    };
+    assert_eq!(selected(&mut h).as_deref(), Some("worker"));
+
+    // A filter that leaves out the open agent opens the first it draws.
+    filter(&mut h, model::Filter::Unsandboxed);
+    assert_eq!(selected(&mut h).as_deref(), Some("reviewer"));
+
+    // One that keeps none opens none, nor does a read after it.
+    filter(&mut h, model::Filter::Browser);
+    assert_eq!(selected(&mut h), None);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.reading
+    });
+    assert_eq!(selected(&mut h), None);
+
+    // A filter chosen during a bulk edit applies once it is done.
+    filter(&mut h, model::Filter::All);
+    assert_eq!(selected(&mut h).as_deref(), Some("worker"));
+    bulk(&mut h);
+    filter(&mut h, model::Filter::Unsandboxed);
+    assert_eq!(selected(&mut h).as_deref(), Some("worker"));
+    bulk(&mut h);
+    assert_eq!(selected(&mut h).as_deref(), Some("reviewer"));
+
+    h.finish();
+}
+
+#[gpui::test]
 fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "cap-refused", r#"{"items":[]}"#);
     h.select("reviewer");
