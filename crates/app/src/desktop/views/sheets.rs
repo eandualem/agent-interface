@@ -441,16 +441,14 @@ impl Sheets {
         }
     }
 
-    /// Whether the pane may close this view: no feedback draft and no
-    /// feedback request still waiting for its answer. Says why when not.
+    /// Whether the pane may close this view: no draft and no feedback an
+    /// earlier version left with an unknown outcome. Says why when not.
     pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
         self.release_expired_pending(cx);
         let message = if !self.conversation.read(cx).draft(cx).is_empty() {
             "Send or clear the feedback draft before leaving Sheets."
-        } else if self.pending_uncertain {
-            "Retry the feedback whose delivery is unknown before leaving Sheets."
         } else if self.pending.is_some() {
-            "Wait for the feedback to be sent before leaving Sheets."
+            "Retry the feedback whose delivery is unknown before leaving Sheets."
         } else {
             return true;
         };

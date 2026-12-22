@@ -2576,15 +2576,17 @@ displayed revision and selected cells, up to 100: with more selected, the
 message box says so and sends nothing until you select fewer. Without a
 selection it refers to the whole workbook revision. The thread is the one
 Agent Interface Core keeps for the workbook, with the author's replies, as
-beside a Document; a message waits to be sent until Core has answered for it.
+beside a document. Until Core's first read of it returns, Enter sends
+nothing and keeps the draft; press it again once the thread shows.
 A draft written on an earlier revision still names that revision. Click the cells named on a message you sent, such as
 `Runs!C4`, to select them again. Under a reply that published a revision,
 **Changed** lists the cells it changed, when Agent Interface Core could work
 them out; click one to select those cells. Either opens their tab when another is shown,
-at its first page, and finds only cells on the shown page. Closing the conversation keeps
+at its first page, and finds only cells on the shown page; cells a sort has moved
+apart select only the first one named. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
-or page. Leaving the view waits the same way, until a message being sent has
-its answer, and until a message whose delivery is unknown has been retried.
+or page, or leaving the view. Feedback an earlier version of the app sent
+without learning its outcome holds them too, until it is retried.
 In a workbook, Escape closes an open **Share** or **Export** menu first, then
 returns from revision history to the cells, then goes back to the list.
 Feedback an earlier version of the app sent without learning its outcome
