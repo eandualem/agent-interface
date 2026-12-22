@@ -430,6 +430,40 @@ impl Conversation {
             || self.has_local()
     }
 
+    /// The New line where the unread begin. The first drawn after the panel
+    /// opens scrolls the thread, from its foot, until no more than
+    /// `thread_new_at` of the thread's height is above the line, so the
+    /// unread start in sight with what they answer above them.
+    fn new_line(&self) -> gpui::Div {
+        let (pending, scroll) = (Rc::clone(&self.reveal_new), self.scroll.clone());
+        ui::thread_divider("New", true).relative().child(
+            gpui::canvas(
+                move |line, window, _| {
+                    if !pending.replace(false) {
+                        return;
+                    }
+                    let thread = scroll.bounds();
+                    let below = line.top()
+                        - thread.top()
+                        - thread.size.height * tokens().size.thread_new_at;
+                    let offset = scroll.offset();
+                    let y = (offset.y - below).min(px(0.));
+                    if y > offset.y {
+                        scroll.set_offset(gpui::point(offset.x, y));
+                        // The thread placed its children for this frame
+                        // already; the next one draws them moved.
+                        window.request_animation_frame();
+                    }
+                },
+                |_, (), _, _| (),
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+    }
+
     /// Core's entries in order, with the "new" divider and day dividers.
     pub(super) fn entries(
         &self,
@@ -451,6 +485,10 @@ impl Conversation {
                 && !matches!(entry.author, Author::Owner)
         };
         let mut first_new = entries.iter().position(|entry| unseen(entry));
+        if first_new.is_none() {
+            // Opened with nothing unread: the thread rests at its foot.
+            self.reveal_new.set(false);
+        }
         let reply = |entry: &stored::Entry| {
             !matches!(entry.author, Author::Owner) && matches!(entry.body, Body::Message { .. })
         };
@@ -507,7 +545,7 @@ impl Conversation {
             }
             if first_new == Some(at) {
                 first_new = None;
-                out.push(ui::thread_divider("New", true).into_any_element());
+                out.push(self.new_line().into_any_element());
             }
             let time = local.map(|local| local.time()).unwrap_or_default();
             let label = entry

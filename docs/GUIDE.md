@@ -2174,8 +2174,8 @@ and **Edit** to move the text back into an empty message field. It is kept until
 you retry, edit or discard it, and the next message waits for that.
 When Agent Interface Core knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
-revisions, in order, with an **N new** divider before what arrived since you last
-looked. It is read every five seconds while open, and every 25 seconds while
+revisions, in order, with a **New** line before what arrived since you last
+looked; it opens scrolled to that line, with what came before it above. It is read every five seconds while open, and every 25 seconds while
 closed, when **Chat** counts what is new. **Earlier messages** loads older
 ones. In a stored conversation, retrying an unconfirmed message with **Retry
 the same request** is safe (it is stored once, waiting while any earlier

@@ -395,6 +395,7 @@ conversation_slim_pane = 900.0
 conversation_header = 42.0  # Chat and the agent, atop it
 thread_day = 34.0           # a day's line in a thread
 thread_new = 38.0           # the New line in a thread
+thread_new_at = 0.4         # the most of a thread's height above its New line when a chat opens on unread replies
 thread_least = 80.0         # the least of a thread its message box leaves as it grows
 latest_away = 60.0          # scrolled this far from a thread's end, a button goes back to the latest
 latest_button = 28.0        # that button

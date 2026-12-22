@@ -590,6 +590,54 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn opening_on_unread_replies_shows_where_they_begin(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let reply: String = (1..=120)
+            .map(|line| format!("Line {line} of a long reply.\n\n"))
+            .collect();
+        let initial = conversation_page(
+            vec![
+                entry_json(10, true, "What changed?", Some("delivered")),
+                entry_json(11, false, &reply, None),
+            ],
+            Some(10),
+            None,
+        );
+        let mut harness = ConvHarness::open(
+            "conv-reveal-new",
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.route(
+                    "POST",
+                    &read_path,
+                    FakeReply::ok(json!({ "read_through": 11, "unread": 0, "total": 2 })),
+                );
+            },
+            cx,
+        );
+        draw_window(&mut harness.visual);
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                let (height, offset, most) = (
+                    c.scroll.bounds().size.height,
+                    c.scroll.offset().y,
+                    c.scroll.max_offset().y,
+                );
+                assert!(most > gpui::px(0.), "the reply fits the thread");
+                assert!(
+                    !at_latest(height, offset, most),
+                    "the thread opened at its foot, past where the unread begin"
+                );
+                assert!(!c.reveal_new.get());
+            })
+            .unwrap();
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn closing_from_inside_with_nowhere_to_return_gives_the_keys_back(
         cx: &mut gpui::TestAppContext,
     ) {

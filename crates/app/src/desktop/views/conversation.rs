@@ -348,8 +348,8 @@ pub(super) struct Conversation {
     /// The width of the pane beside which the panel opens, which sets its
     /// width until it is dragged.
     pane: super::listing::Width,
-    /// The panel just opened: the next thread drawn with a New line scrolls
-    /// it into sight.
+    /// The panel was just made or opened: the first thread drawn scrolls its
+    /// New line into sight, if it has one.
     reveal_new: Rc<Cell<bool>>,
     /// The message whose text was just copied, until its button rests.
     copied: Option<SharedString>,
@@ -1243,7 +1243,7 @@ impl Conversation {
             bounds: Rc::new(Cell::new(None)),
             resizing: None,
             pane: super::listing::Width::default(),
-            reveal_new: Rc::new(Cell::new(false)),
+            reveal_new: Rc::new(Cell::new(true)),
             copied: None,
             expanded: std::collections::HashSet::new(),
             parsed_bodies: RefCell::default(),
