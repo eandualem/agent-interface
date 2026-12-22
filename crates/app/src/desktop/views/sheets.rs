@@ -857,7 +857,6 @@ impl Sheets {
         if self.open.as_ref().map(|open| &open.record.sheet_id) != Some(&record.sheet_id) {
             self.unversioned = None;
         }
-        super::seen::mark_keys(&seen_keys(&record, self.source.identity()), cx);
         self.read_grid(record, tab, row, column, cx);
     }
     fn read_grid(
@@ -921,6 +920,7 @@ impl Sheets {
             let _ = window.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |s, cx| {
                     s.busy = false;
+                    let jump = s.compared.take_jump();
                     if s.follow_link(cx) {
                         return;
                     }
@@ -935,6 +935,14 @@ impl Sheets {
                                 );
                                 return;
                             }
+                            // Opened once it shows, by any way here, so a
+                            // read that failed or never came counts for nothing.
+                            super::seen::mark_keys(
+                                &seen_keys(&open.record, s.source.identity()),
+                                cx,
+                            );
+                            s.compared.visit(&open.record.revision_id);
+                            let tab = open.grid.tab_id.clone();
                             s.open = Some(open);
                             s.selection = None;
                             s.rows_scroll = ScrollHandle::new();
@@ -942,7 +950,10 @@ impl Sheets {
                             s.versions = None;
                             s.more = false;
                             s.attach_conversation(window, cx);
-                            s.compare_tab(cx);
+                            if jump == Some(tab) {
+                                s.select_first_change(cx);
+                            }
+                            s.compare_when_drawn(window, cx);
                         }
                         Err(e) => {
                             s.error = Some(e.message().into());
@@ -2278,6 +2289,75 @@ mod tests {
                     Some("Opportunity")
                 );
             });
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn reading_a_workbook_again_marks_its_newer_revision_opened(cx: &mut gpui::TestAppContext) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let older = "c861dbc9e9d246db8da8c36058eee229";
+            let newer = "5f1c3a0e9b8d4c2fa6e7d1b0c9a8f7e6";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let path = |revision: &str| {
+                format!(
+                    "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={revision}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+                )
+            };
+            let (older_path, newer_path) = (path(older), path(newer));
+            let expected = newer_path.clone();
+            let older_range = view_range_from_fixture(&fixture);
+            let mut newer_range = older_range.clone();
+            newer_range["revision_id"] = json!(newer);
+            let mut metadata = fixture["metadata"].clone();
+            metadata["revision_id"] = json!(newer);
+            metadata["current_revision_id"] = json!(newer);
+            metadata["parent_revision_id"] = json!(older);
+
+            let mut harness = open_sheets_shelf(
+                "sheets-read-again-seen",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &older_path, FakeReply::ok(older_range));
+                    core.route(
+                        "GET",
+                        &format!("/api/sheets/{sheet_id}"),
+                        FakeReply::ok(metadata),
+                    );
+                    core.route("GET", &newer_path, FakeReply::ok(newer_range));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            // Read it again, as the bar's menu does, and the newer revision shows.
+            let since = harness.core.requests().len();
+            harness.update(|pane, _, cx| {
+                pane.sheets
+                    .clone()
+                    .unwrap()
+                    .update(cx, |s, cx| s.latest(cx));
+            });
+            harness.drive_until_request(since, "GET", &expected);
+            harness.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy
+                    && s.open
+                        .as_ref()
+                        .is_some_and(|o| o.record.revision_id.to_string() == newer)
+            });
+            let seen = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                let open = s.open.as_ref().unwrap();
+                let origin = seen::origin_key(s.source.identity());
+                seen::lookup(&origin, |seen| {
+                    seen.sheet(&open.record.revision_id, &open.record.sheet_id)
+                        .0
+                })
+            });
+            assert!(seen, "a revision read again counts as opened");
 
             harness.finish();
         }

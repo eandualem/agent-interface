@@ -698,10 +698,9 @@ impl Sheets {
                 .hover(move |el| el.bg(ui::wash(on)))
                 .child(tab.name.clone())
                 // Another tab of this revision found changed when it was read.
-                .when(
-                    !on && self.compared.changed(&open.record.revision_id, &id),
-                    |el| el.gap(px(t.space.s6)).child(ui::dot(c.accent)),
-                )
+                .when(!on && self.compared.changed(open, &id), |el| {
+                    el.gap(px(t.space.s6)).child(ui::dot(c.accent))
+                })
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(open) = &s.open {
                         s.open_record(open.record.clone(), Some(id.clone()), 0, 0, cx);

@@ -2,9 +2,10 @@
 //! opened, by the rows' and columns' stable identities.
 //!
 //! Only the newest revision is compared, only a tab read whole on one page,
-//! and only once per revision and tab: the earlier revision is read on a
-//! worker after the grid shows, and a failed or too large read shows no
-//! marks and says nothing.
+//! and only once per visit to a revision and tab: the earlier revision is
+//! read on a worker after the grid is drawn, and a failed or too large read
+//! shows no marks and says nothing. Marks show only while the revision read
+//! is the newest known.
 
 use super::*;
 use std::collections::{HashMap, HashSet};
@@ -144,26 +145,54 @@ pub(super) fn earlier<'a>(
         .find(|revision| seen(revision))
 }
 
-/// What changed in each tab of the revision being read: `None` while the
-/// earlier revision is read, or when there is nothing to compare with.
+/// What changed in each tab of the revision being read on this visit to
+/// it: `None` while the earlier revision is read, or when there is nothing
+/// to compare with.
 #[derive(Default)]
 pub(super) struct Compared {
     revision: Option<Id>,
+    /// Counts visits to a revision, so a compare started on an earlier
+    /// visit, perhaps with another earlier revision, is dropped.
+    visit: u64,
     tabs: HashMap<Id, Option<Changes>>,
+    /// The tab the changed pill opened, to select its first change once read.
+    jump: Option<Id>,
 }
 
 impl Compared {
+    /// A grid of `revision` is shown: another revision than the last starts
+    /// a new visit, which compares again.
+    pub(super) fn visit(&mut self, revision: &Id) {
+        if self.revision.as_ref() != Some(revision) {
+            self.revision = Some(revision.clone());
+            self.visit += 1;
+            self.tabs.clear();
+        }
+    }
+
+    /// The tab the changed pill opened, once: any read clears it.
+    pub(super) fn take_jump(&mut self) -> Option<Id> {
+        self.jump.take()
+    }
+
+    /// Whether marks show for `open`: its revision is the one compared and
+    /// the newest known, as older versions show none.
+    fn shows(&self, open: &Open) -> bool {
+        self.revision.as_ref() == Some(&open.record.revision_id)
+            && open.record.revision_id == open.record.current_revision_id
+    }
+
     /// The changes of the tab shown.
     pub(super) fn of(&self, open: &Open) -> Option<&Changes> {
-        if self.revision.as_ref() != Some(&open.record.revision_id) {
+        if !self.shows(open) {
             return None;
         }
         self.tabs.get(&open.grid.tab_id)?.as_ref()
     }
 
-    /// Whether `tab` of `revision` is compared and changed.
-    pub(super) fn changed(&self, revision: &Id, tab: &Id) -> bool {
-        self.revision.as_ref() == Some(revision)
+    /// Whether `tab` of `open`'s revision is compared and changed.
+    pub(super) fn changed(&self, open: &Open, tab: &Id) -> bool {
+        self.shows(open)
             && self
                 .tabs
                 .get(tab)
@@ -172,7 +201,7 @@ impl Compared {
 
     /// How many rows changed in the tabs of `open`'s revision compared so far.
     pub(super) fn count(&self, open: &Open) -> usize {
-        if self.revision.as_ref() != Some(&open.record.revision_id) {
+        if !self.shows(open) {
             return 0;
         }
         self.tabs
@@ -186,12 +215,8 @@ impl Compared {
             .sum()
     }
 
-    /// Start comparing `tab` of `revision`, unless it already was.
-    fn begin(&mut self, revision: &Id, tab: &Id) -> bool {
-        if self.revision.as_ref() != Some(revision) {
-            self.revision = Some(revision.clone());
-            self.tabs.clear();
-        }
+    /// Start comparing `tab` on this visit, unless it already was.
+    fn begin(&mut self, tab: &Id) -> bool {
         if self.tabs.contains_key(tab) {
             return false;
         }
@@ -201,9 +226,27 @@ impl Compared {
 }
 
 impl Sheets {
+    /// Compare the tab shown, once it is drawn, if it is still the one
+    /// shown on this visit; the grid never waits for it.
+    pub(super) fn compare_when_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let (visit, tab) = (self.compared.visit, open.grid.tab_id.clone());
+        let this = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = this.update(cx, |s, cx| {
+                let same = s.open.as_ref().is_some_and(|open| open.grid.tab_id == tab);
+                if same && s.compared.visit == visit {
+                    s.compare_tab(cx);
+                }
+            });
+        });
+    }
+
     /// Compare the tab shown with the newest earlier revision this person
-    /// opened, once, on a worker; the grid is drawn without waiting.
-    pub(super) fn compare_tab(&mut self, cx: &mut Context<Self>) {
+    /// opened, once per visit, on a worker.
+    fn compare_tab(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Some(client)) = (&self.open, self.client.clone()) else {
             return;
         };
@@ -211,10 +254,11 @@ impl Sheets {
         if open.record.revision_id != open.record.current_revision_id || !self.whole_tab() {
             return;
         }
-        let (revision, tab) = (open.record.revision_id.clone(), open.grid.tab_id.clone());
-        if !self.compared.begin(&revision, &tab) {
+        let (current, tab) = (open.record.revision_id.clone(), open.grid.tab_id.clone());
+        if !self.compared.begin(&tab) {
             return;
         }
+        let visit = self.compared.visit;
         let origin = super::super::seen::origin_key(self.source.identity());
         let (sheet, query, now) = (
             open.record.sheet_id.clone(),
@@ -222,7 +266,6 @@ impl Sheets {
             open.grid.clone(),
         );
         let heading = grid::heading(open).map(|at| open.grid.rows[at].row_id.clone());
-        let current = revision.clone();
         let work = cx.background_executor().spawn(async move {
             let history = client.history(&sheet, None).ok()?;
             let before = super::super::seen::lookup(&origin, |seen| {
@@ -245,7 +288,7 @@ impl Sheets {
         cx.spawn(async move |this, cx| {
             let changes = work.await;
             let _ = this.update(cx, |s, cx| {
-                if s.compared.revision.as_ref() == Some(&revision) {
+                if s.compared.visit == visit {
                     s.compared.tabs.insert(tab, changes);
                     cx.notify();
                 }
@@ -255,7 +298,8 @@ impl Sheets {
     }
 
     /// Select the next changed row of the tab shown after the selection;
-    /// past its last, open the first other tab that changed, or start again.
+    /// past its last, open the next tab after it that changed, round to the
+    /// first, and select its first change, or else start the tab again.
     pub(super) fn next_change(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else {
             return;
@@ -274,20 +318,37 @@ impl Sheets {
             self.select_row(row, cx);
             return;
         }
-        let revision = &open.record.revision_id;
-        let other = open
-            .record
-            .tabs
+        let tabs = &open.record.tabs;
+        let at = tabs
             .iter()
-            .find(|tab| {
-                tab.tab_id != open.grid.tab_id && self.compared.changed(revision, &tab.tab_id)
-            })
+            .position(|tab| tab.tab_id == open.grid.tab_id)
+            .map_or(0, |at| at + 1);
+        let other = tabs[at..]
+            .iter()
+            .chain(&tabs[..at])
+            .find(|tab| tab.tab_id != open.grid.tab_id && self.compared.changed(open, &tab.tab_id))
             .map(|tab| tab.tab_id.clone());
         if let Some(tab) = other {
             let record = open.record.clone();
-            self.open_record(record, Some(tab), 0, 0, cx);
+            let idle = !self.busy;
+            self.open_record(record, Some(tab.clone()), 0, 0, cx);
+            // Only a read this started selects the tab's first change.
+            if idle && self.busy {
+                self.compared.jump = Some(tab);
+            }
         } else if let Some(row) = rows.first().copied() {
             // Past the last, back to the first.
+            self.select_row(row, cx);
+        }
+    }
+
+    /// Select the first change of the tab shown, as the pill's jump to it.
+    pub(super) fn select_first_change(&mut self, cx: &mut Context<Self>) {
+        let first = self.open.as_ref().and_then(|open| {
+            let changes = self.compared.of(open)?;
+            changes.rows(&open.grid).first().copied()
+        });
+        if let Some(row) = first {
             self.select_row(row, cx);
         }
     }
