@@ -51,8 +51,8 @@ mark_eye = "#e8a85f"        # the mark's open eyes
 mark_glow = "#e8a85f8c"     # the glow around the mark's cursor eye (55 %)
 pane_dim = 0.72             # opacity of unfocused panes' content
 chrome_fade = 0.07          # how far `chrome` fades toward `accent` at the window's foot
-wash = 0.05                 # text laid over the window at this opacity: hover in the navigation panel
-wash_strong = 0.09          # the same for selected rows, keycaps and hover inside the workspace block
+wash = 0.05                 # text laid over the window at this opacity: hover in the navigation panel, the closed Chat toggle
+wash_strong = 0.09          # the same for selected rows, keycaps, hover inside the workspace block, and the Chat toggle open or hovered
 
 [color.light]
 outgoing_surface = "#efede8"

@@ -4,7 +4,7 @@
 use gpui::{BoxShadow, Div, Rgba, SharedString, Stateful, div, point, prelude::*, px, relative};
 
 use super::super::design::{colors, tokens};
-use super::{AgentState, agent_symbol, icon, link, rule, rule_strong, spinner, text};
+use super::{AgentState, agent_symbol, icon, link, rule, rule_strong, spinner, text, wash};
 
 // One conversation beside every authored thing a person can talk about. The
 // pieces stay the same whatever the conversation is about; only the reference
@@ -44,9 +44,10 @@ pub fn conversation_avatar(name: &str, size: f32, round: bool) -> Div {
     }
 }
 
-/// The word in its reader's toolbar or header that opens and closes a
-/// conversation: "Chat", then how many replies are new, or the agent's state
-/// while it works or needs the person. Pressed while the conversation is open.
+/// The pill in its reader's toolbar or header that opens and closes a
+/// conversation: a message icon and "Chat", then how many replies are new,
+/// or the agent's state while it works or needs the person. Filled faintly
+/// while closed, more strongly while open or under the pointer.
 pub fn conversation_toggle(
     button: Stateful<Div>,
     open: bool,
@@ -59,15 +60,10 @@ pub fn conversation_toggle(
         None
     } else if unread > 0 {
         Some(
-            text(
-                div()
-                    .font_family(t.font.mono.clone())
-                    .text_color(c.accent_text),
-                &t.text.label,
-            )
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(unread.to_string())
-            .into_any_element(),
+            div()
+                .text_color(c.accent_text)
+                .child(unread.to_string())
+                .into_any_element(),
         )
     } else if state.working() || state.needs_you() {
         Some(agent_symbol(state).into_any_element())
@@ -81,19 +77,21 @@ pub fn conversation_toggle(
             .items_center()
             .gap(px(t.space.s6))
             .h(px(t.size.icon_button + t.space.s2))
-            .px(px(t.space.s8))
+            .px(px(t.space.s10))
             .rounded(px(t.radius.icon_button))
             .cursor_pointer()
+            .text_color(c.text)
             .map(|el| {
                 if open {
-                    el.bg(c.selected).text_color(c.text)
+                    el.bg(wash(true))
                 } else {
-                    el.text_color(c.text_2)
-                        .hover(|el| el.bg(colors().hover).text_color(colors().text))
+                    el.bg(wash(false)).hover(|el| el.bg(wash(true)))
                 }
             }),
-        &t.text.status,
+        &t.text.body,
     )
+    .font_weight(t.text.label.weight())
+    .child(icon("message-square", t.size.icon, c.muted))
     .child("Chat")
     .children(tail)
 }
