@@ -2161,7 +2161,7 @@ A pinned card shows a picture of the top of its page, taken a moment after
 you open the document. Until then it says **Not opened yet** (or **No picture
 of this page yet** if it was opened without one being saved). When the
 document has been corrected since, the card keeps the picture and marks it
-**Picture of the version you last opened**; opening the document takes a new
+**Earlier version**; opening the document takes a new
 one. Pictures are kept on this computer only, in the `pictures` folder beside
 the app's settings, at most 64 of them; past that the oldest goes, a pinned
 document's last. They show the page in the theme it was opened in.

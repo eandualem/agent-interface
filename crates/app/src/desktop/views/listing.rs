@@ -295,12 +295,12 @@ impl Shown {
     /// nothing at all.
     pub fn nothing(&self, filter: &Filter, none_yet: &'static str) -> &'static str {
         if !filter.query.trim().is_empty() || filter.agent.is_some() {
-            return "Nothing matches.";
+            return "Nothing matches";
         }
         match filter.shelf {
-            Shelf::Archived => "Nothing is archived.",
-            Shelf::Changed => "You have read everything.",
-            Shelf::All if self.archived > 0 => "Everything is archived.",
+            Shelf::Archived => "Nothing archived",
+            Shelf::Changed => "All read",
+            Shelf::All if self.archived > 0 => "All archived",
             Shelf::All => none_yet,
         }
     }
@@ -1145,13 +1145,13 @@ pub(super) fn pin_action(kind: &str, place: &str, id: &str, pinned: bool) -> Sta
         action(
             SharedString::from(format!("{kind}-{place}-unpin-{id}")),
             "pin-off",
-            "Unpin · P",
+            "Unpin",
         )
     } else {
         action(
             SharedString::from(format!("{kind}-{place}-pin-{id}")),
             "pin",
-            "Pin · P",
+            "Pin",
         )
     }
 }
@@ -1452,7 +1452,7 @@ mod tests {
         let shown = show(&entries, &filter, today);
         assert!(shown.is_empty());
         assert_eq!(shown.writers.last(), Some(&(ghost.clone(), 0.0)));
-        assert_eq!(shown.nothing(&filter, "No documents yet."), "Nothing matches.");
+        assert_eq!(shown.nothing(&filter, "No documents yet"), "Nothing matches");
         filter.pick(Pick::Writer(ghost));
         assert_eq!(filter.agent, None);
     }

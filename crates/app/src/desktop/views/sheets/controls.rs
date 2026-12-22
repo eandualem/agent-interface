@@ -251,7 +251,7 @@ impl Sheets {
                 .child(listing::rows(rows));
         }
         if shown.is_empty() {
-            scroll = scroll.child(listing::nothing(shown.nothing(&self.list, "No sheets yet.")));
+            scroll = scroll.child(listing::nothing(shown.nothing(&self.list, "No sheets yet")));
         }
         let find = listing::find(
             &self.search,
@@ -599,7 +599,7 @@ impl Sheets {
             Some(super::PreviewRead::Failed) => {
                 // The read is never tried again on its own: this line is the way.
                 frame = frame.child(
-                    note("The first rows could not be read. Try again")
+                    note("Could not read. Try again")
                         .id(SharedString::from(format!("sheet-preview-retry-{}", key.0)))
                         .cursor_pointer()
                         .text_color(c.muted)
@@ -611,7 +611,7 @@ impl Sheets {
                         })),
                 );
             }
-            _ => frame = frame.child(note("Reading the first rows…")),
+            _ => frame = frame.child(note("Reading…")),
         }
         frame
     }
@@ -743,7 +743,7 @@ impl Sheets {
         use super::super::listing;
         listing::question(
             format!("Archive “{title}”?"),
-            "It leaves this list and keeps every row and its history. Agents can still write to it. You can restore it from Archived whenever you like.",
+            "It keeps every row and its history, and agents can still write to it. Restore it from Archived.",
             ui::button("sheet-archive-cancel", "Cancel", ui::Button::Secondary).on_click(
                 cx.listener(|s, _, _, cx| {
                     s.asking = None;

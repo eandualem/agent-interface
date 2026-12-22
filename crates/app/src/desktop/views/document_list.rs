@@ -214,7 +214,7 @@ pub(super) fn body(
             .child(listing::rows(rows));
     }
     if shown.is_empty() {
-        scroll = scroll.child(listing::nothing(shown.nothing(filter, "No documents yet.")));
+        scroll = scroll.child(listing::nothing(shown.nothing(filter, "No documents yet")));
     }
     scroll = scroll.child(paging(pane, page, cx));
     // The note goes once the document is restored, here or elsewhere.
@@ -478,7 +478,7 @@ fn actions(
         listing::action(
             SharedString::from(format!("document-{place}-archive-{id}")),
             "archive",
-            "Archive · E",
+            "Archive",
         )
         .on_click(cx.listener(move |pane, _, _, cx| {
             cx.stop_propagation();
@@ -591,7 +591,7 @@ fn card(
                             .text_ellipsis(),
                         &t.text.meta,
                     )
-                    .child("Picture of the version you last opened")
+                    .child("Earlier version")
                 }))
         }
         None => cover.child(about(entry, slim)),
