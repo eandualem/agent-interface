@@ -384,9 +384,10 @@ impl Sheets {
             .is_some_and(|selection| selection.anchor == selection.end);
         // A row's first line sits where its number does.
         let inset = (t.size.sheet_row - t.space.s20) / 2.0;
+        // Cells stretch to the tallest one, so a range's tint, the one-cell
+        // ring and a click cover the whole row.
         let mut line = div()
             .flex()
-            .items_start()
             .border_b(px(t.size.hairline))
             .border_color(c.line_strong)
             .hover(|el| el.bg(colors().raised_hover))
@@ -395,10 +396,9 @@ impl Sheets {
                 ui::text(
                     div()
                         .w(px(t.size.sheet_number))
-                        .h(px(t.size.sheet_row))
                         .flex_shrink_0()
                         .flex()
-                        .items_center()
+                        .items_start()
                         .justify_end()
                         .pr(px(t.space.s10))
                         .font_family(t.font.mono.clone())
@@ -407,7 +407,13 @@ impl Sheets {
                 )
                 .font_weight(gpui::FontWeight::NORMAL)
                 .cursor_pointer()
-                .child(r.index.to_string())
+                .child(
+                    div()
+                        .h(px(t.size.sheet_row))
+                        .flex()
+                        .items_center()
+                        .child(r.index.to_string()),
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, event: &MouseDownEvent, window, cx| {
@@ -493,10 +499,18 @@ impl Sheets {
                     .cursor_pointer()
                     .when(number && column > 0, |el| el.justify_end())
                     .when(selected && !one, |el| el.bg(c.accent_soft))
-                    .when(selected && one, |el| {
-                        el.border(px(t.size.focus_ring)).border_color(c.accent)
-                    })
+                    .relative()
                     .child(value)
+                    // Drawn over the cell, so the ring moves nothing.
+                    .when(selected && one, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border(px(t.size.focus_ring))
+                                .border_color(c.accent),
+                        )
+                    })
                     // Press to select, Shift to extend, drag over cells for a
                     // range; a double-click copies the cell's value.
                     .on_mouse_down(
