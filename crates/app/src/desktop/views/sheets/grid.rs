@@ -404,7 +404,10 @@ impl Sheets {
             .aria_label("Clear the selection")
             .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Clear the selection")).into())
             .child(ui::icon("x", t.size.icon, c.muted))
-            .on_click(cx.listener(|s, _, _, cx| s.clear_selection(cx)));
+            .on_click(cx.listener(|s, _, window, cx| {
+                window.focus(&s.focus, cx);
+                s.clear_selection(cx);
+            }));
         let pill = ui::menu()
             .debug_selector(|| "sheet-range".into())
             .flex_row()
@@ -428,8 +431,12 @@ impl Sheets {
                 .child(cells),
             )
             .child(
-                button("sheet-range-copy", "copy", "Copy")
-                    .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
+                button("sheet-range-copy", "copy", "Copy").on_click(cx.listener(
+                    |s, _, window, cx| {
+                        window.focus(&s.focus, cx);
+                        s.copy(cx);
+                    },
+                )),
             )
             .child(
                 button("sheet-range-ask", "message-square", "Ask").on_click(cx.listener(
