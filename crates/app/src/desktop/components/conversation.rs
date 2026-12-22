@@ -545,7 +545,8 @@ pub fn composer_choice(
 /// (`tall`) the field spans the box with the buttons under it. A note goes
 /// last. `focused` rings it in the accent; `held` dims it while nothing can be sent.
 /// `docked`, before the first message, it floats on its own over the reader,
-/// raised on the card's surface.
+/// raised on the card's surface. Short of room, the field gives up height
+/// down to a line, and the rest of the box none.
 #[allow(
     clippy::too_many_arguments,
     reason = "each part of the box is the caller's"
@@ -564,6 +565,9 @@ pub fn composer(
     let (t, c) = (tokens(), colors());
     let field = div()
         .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
         .map(|el| {
             if tall {
                 el.px(px(t.space.s6)).pt(px(t.space.s4))
@@ -585,11 +589,14 @@ pub fn composer(
     };
     div()
         .w_full()
-        .flex_shrink_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
         .when(!docked, |el| el.px(px(t.space.s10)).pb(px(t.space.s10)))
         .child(
             div()
                 .w_full()
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))

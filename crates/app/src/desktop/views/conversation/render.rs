@@ -896,7 +896,8 @@ impl Conversation {
             .relative()
             .w_full()
             .flex_1()
-            .min_h_0()
+            // A message box grown past the room keeps some of the thread.
+            .min_h(px(t.size.thread_least))
             .flex()
             .flex_col()
             .child(thread)
@@ -1092,6 +1093,9 @@ impl Conversation {
             above,
             div()
                 .relative()
+                .min_h_0()
+                .flex()
+                .flex_col()
                 .text_size(t.text.doc_body.size())
                 .child(self.field.clone())
                 // The board's placeholder, until something is typed.
@@ -1142,14 +1146,19 @@ impl Conversation {
                 .absolute()
                 .left_0()
                 .right_0()
+                .top(px(t.space.s20))
                 .bottom(px(low))
+                // Grown past the reader's height, its field gives way.
                 .flex()
-                .justify_center()
+                .flex_col()
+                .justify_end()
+                .items_center()
                 .px(px(t.space.s24))
                 .child(
                     Self::takes_drops(div(), cx)
                         .relative()
                         .w_full()
+                        .min_h_0()
                         .max_w(px(t.size.composer_dock))
                         .flex()
                         .flex_col()

@@ -1,6 +1,7 @@
 //! Native name, filter and multiline feedback input, including composition.
 //! A multiline field is one line while empty and grows with what is written,
-//! up to a share of the window, past which its lines scroll.
+//! up to a share of the window or the room what holds it gives, past which
+//! its lines scroll.
 
 use std::ops::Range;
 
@@ -520,14 +521,19 @@ impl NameField {
         self.text.feedback && self.height.is_none() && !self.fills
     }
 
-    /// The height a growing field takes: its lines at the width it was last
-    /// drawn, from one line to `writing_most` of the window's height.
-    fn grown(&mut self, window: &mut Window) -> Pixels {
+    /// The height a growing field asks for: its lines at the width it was
+    /// last drawn, from one line to `writing_most` of the window's height,
+    /// and that one line, the least it gives up to what holds it.
+    fn grown(&mut self, window: &mut Window) -> (Pixels, Pixels) {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = font_size * LINE;
         self.measured = self.bounds.map(|bounds| bounds.size.width);
+        // The lines painted last, where neither the text nor its size
+        // changed since: a caret moved or a wheel turned shapes nothing.
+        let painted = self.feedback_text == self.text.value && self.line_height == line;
         let tall = match self.measured.filter(|_| !self.text.value.is_empty()) {
+            Some(_) if painted => self.feedback_height(),
             Some(width) => window
                 .text_system()
                 .shape_text(
@@ -554,7 +560,7 @@ impl NameField {
         };
         self.wraps = tall > line;
         let most = window.viewport_size().height * super::design::tokens().size.writing_most;
-        tall.min(most).max(line)
+        (tall.min(most).max(line), line)
     }
 
     fn hit(&self, position: Point<Pixels>) -> usize {
@@ -1038,16 +1044,17 @@ impl Render for NameField {
             .w_full()
             .min_w_0()
             .when(self.fills, |field| field.flex_1().min_h_0())
-            .when(!self.fills, |field| {
-                field.h(grown.unwrap_or_else(|| {
-                    px(if let Some(height) = self.height.filter(|_| feedback) {
-                        height
-                    } else if search || self.bare {
-                        super::design::tokens().size.jump_field
-                    } else {
-                        super::design::tokens().size.row - super::design::tokens().space.s8
-                    })
-                }))
+            .when(!self.fills, |field| match grown {
+                // Given less room than its lines, down to one, it scrolls
+                // them to the caret there.
+                Some((height, line)) => field.h(height).min_h(line),
+                None => field.h(px(if let Some(height) = self.height.filter(|_| feedback) {
+                    height
+                } else if search || self.bare {
+                    super::design::tokens().size.jump_field
+                } else {
+                    super::design::tokens().size.row - super::design::tokens().space.s8
+                })),
             })
             .text_color(super::design::colors().text)
             // A message field sits bare inside the conversation's composer frame.
@@ -1191,11 +1198,33 @@ mod tests {
         assert_eq!(cursor, "line\n".len() * 40, "the wheel moved the caret");
     }
 
+    /// What holds a note in a test: `width` wide, and `room` high when set.
+    struct Holder {
+        field: gpui::Entity<NameField>,
+        width: Pixels,
+        room: Option<Pixels>,
+    }
+
+    impl Render for Holder {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(self.width)
+                .flex()
+                .flex_col()
+                .when_some(self.room, |holder, room| holder.h(room))
+                .child(self.field.clone())
+        }
+    }
+
     #[gpui::test]
     fn a_note_grows_with_its_lines_to_its_limit_then_scrolls(cx: &mut gpui::TestAppContext) {
-        let (field, vcx) = cx.add_window_view(|window, cx| NameField::feedback(window, cx));
-        let drawn = |text: &str, vcx: &mut gpui::VisualTestContext| {
-            field.update(vcx, |field, cx| field.set_value(text, cx));
+        let (holder, vcx) = cx.add_window_view(|window, cx| Holder {
+            field: cx.new(|cx| NameField::feedback(window, cx)),
+            width: px(600.),
+            room: None,
+        });
+        let field = holder.read_with(vcx, |holder, _| holder.field.clone());
+        let shown = |vcx: &mut gpui::VisualTestContext| {
             vcx.run_until_parked();
             vcx.refresh().unwrap();
             field.read_with(vcx, |field, _| {
@@ -1206,6 +1235,10 @@ mod tests {
                     field.scroll,
                 )
             })
+        };
+        let drawn = |text: &str, vcx: &mut gpui::VisualTestContext| {
+            field.update(vcx, |field, cx| field.set_value(text, cx));
+            shown(vcx)
         };
         let close = |a: f32, b: f32| (a - b).abs() < 1.0;
         drawn("", vcx);
@@ -1220,6 +1253,21 @@ mod tests {
             "three lines are not {height} tall"
         );
         assert_eq!(scroll, px(0.), "lines that fit scrolled");
+        // One long line with no break wraps to the width it is drawn at.
+        let (wide, line, _) = drawn(&"word ".repeat(60), vcx);
+        assert!(wide > line * 1.5, "a long line did not wrap: {wide}");
+        assert!(field.read_with(vcx, |field, _| field.wraps()));
+        // Narrower with nothing typed, it settles on the frame after.
+        holder.update(vcx, |holder, cx| {
+            holder.width = px(300.);
+            cx.notify();
+        });
+        shown(vcx);
+        let (narrow, line, _) = shown(vcx);
+        assert!(
+            narrow > wide + line / 2.0,
+            "narrower, the line still takes {narrow}, as at {wide}"
+        );
         let window = vcx.update(|window, _| f32::from(window.viewport_size().height));
         let most = window * super::super::design::tokens().size.writing_most;
         let (height, _, scroll) = drawn(&"line\n".repeat(200), vcx);
@@ -1228,6 +1276,18 @@ mod tests {
             "a long note is {height} tall, not {most}"
         );
         assert!(scroll > px(0.), "the caret at its end is not scrolled to");
+        // Given less room than that, it takes the room and still scrolls.
+        holder.update(vcx, |holder, cx| {
+            holder.room = Some(px(100.));
+            cx.notify();
+        });
+        let (height, _, scroll) = shown(vcx);
+        assert!(close(height, 100.), "in 100 of room the note is {height}");
+        assert!(scroll > px(0.), "in less room the caret is not scrolled to");
+        holder.update(vcx, |holder, cx| {
+            holder.room = None;
+            cx.notify();
+        });
         let (height, line, _) = drawn("", vcx);
         assert!(close(height, line), "an emptied note did not shrink back");
     }
