@@ -1043,38 +1043,52 @@ impl Browser {
     }
 
     /// The reveal [`Self::reveal_selected_tab`] asked for, once this frame
-    /// is drawn.
+    /// is drawn. A column too short for its sections scrolls: the selected
+    /// tab's list is brought into the column's sight first, and the list
+    /// scrolls to the row only once a frame has drawn it there, as GPUI
+    /// measures a list's scroll against where it was last drawn.
     fn reveal_after_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.tab_reveal) {
             return;
         }
-        cx.on_next_frame(window, |browser, _, cx| {
-            let Some(space) = browser
-                .layout
-                .as_ref()
-                .and_then(|layout| layout.model().workspace())
-            else {
+        cx.on_next_frame(window, |browser, window, cx| {
+            let Some((list, _)) = browser.selected_tab_row() else {
                 return;
             };
-            if let Some(index) = space.tabs.iter().position(|tab| tab.id == space.selected) {
-                let (list, row) = browser.tab_row(&space.tabs, index);
-                list.scroll_to_item(row);
-                // A column too short for its sections scrolls: its list is
-                // brought into the column's sight too.
-                let (column, section) = (&browser.tabs_column_scroll, list.bounds());
-                let sight = column.bounds();
-                let by = if section.top() < sight.top() {
-                    sight.top() - section.top()
-                } else if section.bottom() > sight.bottom() {
-                    (sight.bottom() - section.bottom()).max(sight.top() - section.top())
-                } else {
-                    px(0.)
-                };
-                let offset = column.offset();
-                column.set_offset(gpui::point(offset.x, offset.y + by));
-                cx.notify();
+            let (column, section) = (&browser.tabs_column_scroll, list.bounds());
+            let sight = column.bounds();
+            let by = if section.top() < sight.top() {
+                sight.top() - section.top()
+            } else if section.bottom() > sight.bottom() {
+                (sight.bottom() - section.bottom()).max(sight.top() - section.top())
+            } else {
+                px(0.)
+            };
+            if by == px(0.) {
+                browser.scroll_to_selected_tab(cx);
+                return;
             }
+            let offset = column.offset();
+            column.set_offset(gpui::point(offset.x, offset.y + by));
+            cx.notify();
+            cx.on_next_frame(window, |browser, _, cx| browser.scroll_to_selected_tab(cx));
         });
+    }
+
+    /// The list showing the current workspace's selected tab, with its row.
+    fn selected_tab_row(&self) -> Option<(gpui::ScrollHandle, usize)> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        let index = space.tabs.iter().position(|tab| tab.id == space.selected)?;
+        let (list, row) = self.tab_row(&space.tabs, index);
+        Some((list.clone(), row))
+    }
+
+    /// Scroll the selected tab's list, as little as that takes, to its row.
+    fn scroll_to_selected_tab(&self, cx: &mut Context<Self>) {
+        if let Some((list, row)) = self.selected_tab_row() {
+            list.scroll_to_item(row);
+            cx.notify();
+        }
     }
 
     /// Whether a tab of this window is being dragged.

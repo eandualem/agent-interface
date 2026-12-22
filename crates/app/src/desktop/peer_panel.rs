@@ -483,6 +483,19 @@ mod tests {
     };
     use serde_json::{Value, json};
 
+    /// The service's Connections overview, with no review waiting: one
+    /// waiting is read from a route these tests do not serve, and the
+    /// summary would never come.
+    fn overview() -> Value {
+        let mut overview: Value = serde_json::from_str(include_str!(
+            "../../../roster/src/profiles/peers/fixtures/peer-overview.json"
+        ))
+        .unwrap();
+        overview["pending_reviews"] = json!(0);
+        overview["pending_share_reviews"] = json!(0);
+        overview
+    }
+
     #[gpui::test]
     fn in_a_short_window_the_connections_share_the_panel_above_the_switcher(
         cx: &mut gpui::TestAppContext,
@@ -490,10 +503,7 @@ mod tests {
         let service = FakeCore::start("sidebar-short");
         route_default_core(&service);
         service.enable_peer_stream();
-        let overview: Value = serde_json::from_str(include_str!(
-            "../../../roster/src/profiles/peers/fixtures/peer-overview.json"
-        ))
-        .unwrap();
+        let overview = overview();
         service.route("GET", "/api/peer-connections", FakeReply::ok(&overview));
         let (_dir, window, mut vcx) = open_bound_browser(&service, true, cx);
         wait_until(&mut vcx, window, |b, cx| {
@@ -529,10 +539,7 @@ mod tests {
         let service = FakeCore::start("sidebar-cramped");
         route_default_core(&service);
         service.enable_peer_stream();
-        let overview: Value = serde_json::from_str(include_str!(
-            "../../../roster/src/profiles/peers/fixtures/peer-overview.json"
-        ))
-        .unwrap();
+        let overview = overview();
         service.route("GET", "/api/peer-connections", FakeReply::ok(&overview));
         let (_dir, window, mut vcx) = open_bound_browser(&service, true, cx);
         wait_until(&mut vcx, window, |b, cx| {
@@ -540,15 +547,17 @@ mod tests {
                 .values()
                 .any(|(_, i, _)| i.read(cx).summary.is_some())
         });
-        // One pinned tab and two more.
+        // Two pinned tabs, so their well can scroll too, and two more.
         window
             .update(&mut vcx, |b, _, cx| {
                 let model = b.layout.as_mut().unwrap().model_mut();
-                for index in 1..3 {
+                for index in 1..4 {
                     assert!(model.add_tab(Some(format!("Tab {index}")), "/work".into(), true));
                 }
-                let first = model.workspace().unwrap().tabs[0].id.clone();
-                assert!(model.set_tab_pinned(&first, true));
+                for index in 0..2 {
+                    let tab = model.workspace().unwrap().tabs[index].id.clone();
+                    assert!(model.set_tab_pinned(&tab, true));
+                }
                 cx.notify();
             })
             .unwrap();
@@ -566,8 +575,9 @@ mod tests {
             let switcher = vcx.debug_bounds("workspace-switcher").unwrap();
             (vcx.debug_bounds("connection-rows").unwrap(), switcher)
         };
-        let (rows, switcher) = bounds(&mut vcx);
-        assert!(rows.bottom() > switcher.top(), "too short for it all at once");
+        // Too short for it all at once: the column scrolls.
+        let max = window.read_with(&vcx, |b, _| b.tabs_column_scroll.max_offset());
+        assert!(max.unwrap().y > px(0.));
         // The wheel over the row that makes a new tab scrolls the column.
         let new_tab = window
             .read_with(&vcx, |b, _| {
@@ -616,12 +626,7 @@ mod tests {
         let service = FakeCore::start("sidebar-alias");
         route_default_core(&service);
         service.enable_peer_stream();
-        let mut overview: Value = serde_json::from_str(include_str!(
-            "../../../roster/src/profiles/peers/fixtures/peer-overview.json"
-        ))
-        .unwrap();
-        overview["pending_reviews"] = json!(0);
-        overview["pending_share_reviews"] = json!(0);
+        let mut overview = overview();
         let peer = overview["connections"][0]["connection"]["peer_id"]
             .as_str()
             .unwrap()
