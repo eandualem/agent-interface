@@ -429,7 +429,6 @@ interaction_who = 120.0
 interaction_status = 92.0
 interaction_quiet_row = 34.0
 interaction_burst_row = 40.0
-interaction_lifecycle_row = 26.0
 interaction_lifecycle_mark = 9.0
 interaction_strip = 20.0
 interaction_band = 6.0

@@ -48,10 +48,7 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
             .items_center()
             .gap(px(t.space.s12))
             .child(party(&item.sender, peer, cx))
-            .child(
-                ui::icon("arrow-right", t.size.icon, c.muted)
-                    .flex_shrink_0(),
-            )
+            .child(ui::icon("arrow-right", t.size.icon, c.muted).flex_shrink_0())
             .child(party(&item.recipient, peer, cx))
             .when(item.kind != "message", |el| {
                 el.child(ui::tag(item.kind.replace('_', " "), ui::Tone::Quiet))
@@ -262,10 +259,9 @@ fn party(who: &Actor, peer: &Actor, cx: &mut Context<Interactions>) -> AnyElemen
             .when(who.kind == "agent", |el| {
                 el.font_family(t.font.mono.clone())
             })
-            .when(
-                matches!(who.kind.as_str(), "unknown" | "external"),
-                |el| el.text_color(c.muted).italic(),
-            )
+            .when(matches!(who.kind.as_str(), "unknown" | "external"), |el| {
+                el.text_color(c.muted).italic()
+            })
             .child(actor_name(who).to_owned()),
         &t.text.group_title,
     );
@@ -414,12 +410,21 @@ fn details(view: &Interactions, item: &Interaction, cx: &mut Context<Interaction
         .as_ref()
         .map(|s| format!(" · {s}"))
         .unwrap_or_default();
+    // The message's own status; attempt outcomes are per attempt.
+    let observed = item
+        .status
+        .observed_at
+        .as_deref()
+        .and_then(|at| Local::at(epoch(at)))
+        .map(|date| format!(" · observed {}, {}", date.date(), date.seconds()))
+        .unwrap_or_default();
     let facts = [
         ("Message", item.id.to_string()),
         ("Operation", item.operation_id.to_string()),
         ("Original target", item.original_target.to_string()),
         ("Sender attribution", item.sender.attribution.to_string()),
         ("Retention", format!("{}{reason}", item.body.level)),
+        ("Status", format!("{}{observed}", item.status.value)),
         ("Status evidence", item.status.evidence.to_string()),
         ("Attempts", item.attempt_count.to_string()),
     ];

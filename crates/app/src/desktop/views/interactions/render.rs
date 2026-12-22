@@ -828,6 +828,29 @@ fn shows_preview(width: f32, member: bool, peer: bool, compact: bool) -> bool {
     room >= t.size.interaction_preview
 }
 
+/// Whether `text` is drawn, in the row's type, wider than the least room
+/// a preview keeps.
+fn wider_than_preview(text: &str, window: &Window) -> bool {
+    let t = tokens();
+    let line = text.lines().next().unwrap_or_default();
+    let run = gpui::TextRun {
+        len: line.len(),
+        font: gpui::Font {
+            family: t.font.ui.clone().into(),
+            weight: t.text.row.weight(),
+            ..window.text_style().font()
+        },
+        color: colors().text.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window
+        .text_system()
+        .shape_line(line.to_owned().into(), t.text.row.size(), &[run], None);
+    f32::from(shaped.width) > t.size.interaction_preview
+}
+
 /// What the rows of one ledger draw share.
 struct RowSpace<'a> {
     compact: bool,
@@ -843,6 +866,7 @@ fn message_row(
     member: bool,
     same: bool,
     space: &RowSpace<'_>,
+    window: &Window,
     cx: &mut Context<Interactions>,
 ) -> AnyElement {
     let compact = space.compact;
@@ -1018,10 +1042,13 @@ fn message_row(
                 .flex()
                 .items_center()
                 .gap(px(t.space.s6))
-                // The text keeps the room it is shown for; tags are what clips.
+                // A longer text keeps the room it is shown for; tags are
+                // what clips. A shorter one leaves no gap before its tags.
                 .child(
                     div()
-                        .min_w(px(t.size.interaction_preview))
+                        .when(wider_than_preview(&item.preview, window), |el| {
+                            el.min_w(px(t.size.interaction_preview))
+                        })
                         .text_ellipsis()
                         .child(item.preview.clone()),
                 )
@@ -1078,7 +1105,7 @@ fn message_row(
     row.into_any_element()
 }
 
-fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement {
+fn ledger(view: &mut Interactions, window: &Window, cx: &mut Context<Interactions>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     if view.snapshot.is_none() {
         return div()
@@ -1216,8 +1243,8 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                     > 1
             };
             let body = match &line.value {
-                Row::Message(i) => message_row(view, *i, false, same(*i), &space, cx),
-                Row::Member(i) => message_row(view, *i, true, same(*i), &space, cx),
+                Row::Message(i) => message_row(view, *i, false, same(*i), &space, window, cx),
+                Row::Member(i) => message_row(view, *i, true, same(*i), &space, window, cx),
                 Row::Group {
                     label,
                     count,
@@ -1773,7 +1800,7 @@ impl Interactions {
         } else {
             let mut content = div().flex_1().min_h_0().min_w_0().flex();
             if self.selected.is_none() {
-                let list = ledger(self, cx);
+                let list = ledger(self, window, cx);
                 content = content.child(list_frame(list));
             } else if let Some(conversation) = self
                 .conversation
@@ -1843,7 +1870,7 @@ fn quick_split(
         .border_color(ui::rule())
         .child(agents);
     let bar = messages_bar(view, cx);
-    let list = ledger(view, cx);
+    let list = ledger(view, window, cx);
     let messages = div()
         .h_full()
         .min_w_0()

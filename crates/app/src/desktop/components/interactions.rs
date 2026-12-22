@@ -294,24 +294,6 @@ pub fn message_frame(body: impl IntoElement) -> Div {
     )
 }
 
-/// Direction is written as well as coloured.
-pub fn direction_tag(sent: bool) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s4))
-            .px(px(t.space.s6))
-            .border(px(t.size.hairline))
-            .rounded(px(t.radius.pill))
-            .border_color(if sent { c.line_strong } else { c.info })
-            .text_color(if sent { c.text_2 } else { c.info })
-            .child(if sent { "Sent" } else { "Received" }),
-        &t.text.meta,
-    )
-}
-
 /// A delivery mark; failed handoff is dotted rather than relying on colour.
 pub fn message_tick(color: Rgba, dotted: bool) -> AnyElement {
     let t = tokens();
@@ -397,16 +379,6 @@ pub fn interaction_back_button(
 ) -> Stateful<Div> {
     let label = label.into();
     interaction_button(super::back_button(id, label.clone()), label)
-}
-
-/// Named keyboard-focusable reader action.
-pub fn interaction_action(
-    id: impl Into<SharedString>,
-    icon: &str,
-    label: impl Into<SharedString>,
-) -> Stateful<Div> {
-    let label = label.into();
-    interaction_button(super::action(id, icon, label.clone()), label)
 }
 
 /// A pictorial control still has a spoken name and visible focus ring.

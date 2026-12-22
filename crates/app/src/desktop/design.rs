@@ -323,7 +323,6 @@ group!(
         interaction_status: f32 = number,
         interaction_quiet_row: f32 = number,
         interaction_burst_row: f32 = number,
-        interaction_lifecycle_row: f32 = number,
         interaction_lifecycle_mark: f32 = number,
         interaction_strip: f32 = number,
         interaction_band: f32 = number,
