@@ -629,7 +629,6 @@ fn reader(
                     ));
         }
     }
-    let note = "authored answer · read-only";
     let mut hints = vec![("esc", "back")];
     if !pane.from_interactions {
         hints.push(("[ ]", "newer · older"));
@@ -653,7 +652,7 @@ fn reader(
                 .pb(px(t.space.s24))
                 .child(column),
         )
-        .child(ui::view_footer(&hints, note));
+        .child(ui::view_footer(&hints, ""));
     reader_frame(pane, reader_toolbar(pane, page, item, cx), content, cx)
 }
 
