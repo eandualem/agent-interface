@@ -402,8 +402,6 @@ impl Render for ShareMenu {
         let inbox = self.inbox(cx);
         let summary = inbox.read(cx).summary.clone();
         let gated = pro::without(cx).is_some();
-        // With nothing to share with or save yet, the menu would be empty.
-        let empty = !self.saveable && !gated && summary.is_none();
         let mut row = div()
             .flex()
             .flex_shrink_0()
@@ -501,7 +499,7 @@ impl Render for ShareMenu {
                 .relative()
                 .child(gpui::deferred(popover).with_priority(1));
         }
-        row.when(!empty, |row| row.child(button))
+        row.child(button)
     }
 }
 
