@@ -290,7 +290,7 @@ impl Sheets {
             .flex()
             .flex_col()
             .relative()
-            .child(listing::body(&self.width, &cx.entity(), side, scroll))
+            .child(listing::body(&self.width, &cx.entity(), list, side, scroll))
             .children(self.asking.clone().map(|(id, title)| self.question(id, title, cx)))
             .into_any_element()
     }
@@ -526,6 +526,10 @@ impl Sheets {
         let (t, c) = (tokens(), colors());
         let id = SharedString::from(format!("sheet-card-{}", entry.key));
         let open = record.clone();
+        // Its words are selected in the order they are read: on its side
+        // the rows come before the title, otherwise between it and the
+        // footer.
+        let preview = slim.then(|| self.preview(record, listing::SLIM_SCALE, cx));
         let title = div()
             .flex()
             .gap(px(t.space.s8))
@@ -539,6 +543,7 @@ impl Sheets {
                     .child(super::super::selection::row_text(self, &entry.title, cx)),
             )
             .children(entry.tag.map(listing::tag));
+        let preview = preview.unwrap_or_else(|| self.preview(record, 1.0, cx));
         let footer = listing::footer(self, entry, today, false, cx);
         let card = listing::card(id.clone(), focused).children(focused.then(|| self.reveal.mark()));
         let card = if slim {
@@ -552,7 +557,7 @@ impl Sheets {
                         .overflow_hidden()
                         .border_r(px(t.size.hairline))
                         .border_color(ui::rule())
-                        .child(self.preview(record, listing::SLIM_SCALE, cx)),
+                        .child(preview),
                 )
                 .child(
                     div()
@@ -576,7 +581,7 @@ impl Sheets {
                     .px(px(t.space.s14))
                     .pb(px(t.space.s10)),
             )
-            .child(self.preview(record, 1.0, cx))
+            .child(preview)
             .child(footer.h(px(t.size.list_group)).px(px(t.space.s14)))
         };
         card.child(listing::overlay(

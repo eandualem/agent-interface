@@ -185,6 +185,14 @@ impl Filter {
         };
     }
 
+    /// A wide list draws no choices button: a choices menu opened while
+    /// it was slim goes with it, or it would take the keys unseen.
+    fn widen(&mut self) {
+        if self.menu == Some(Menu::Choices) {
+            self.menu = None;
+        }
+    }
+
     /// Give an open menu the keys first: Escape closes it, and no other key
     /// reaches the list under it. Whether it took `key`.
     pub fn menu_key(&mut self, key: &gpui::Keystroke) -> bool {
@@ -464,9 +472,13 @@ impl Width {
     }
 }
 
-/// Records the width it is drawn at into `width`, and redraws `owner` on
-/// the next frame when it changed.
-pub(super) fn measure<V: 'static>(width: &Width, owner: &Entity<V>) -> impl IntoElement {
+/// Records the width it is drawn at into `width`, and on the next frame
+/// when it changed, calls `resized` on `owner` and redraws it.
+pub(super) fn measure<V: 'static>(
+    width: &Width,
+    owner: &Entity<V>,
+    resized: impl FnOnce(&mut V) + 'static,
+) -> impl IntoElement {
     let measured = width.0.clone();
     let owner = owner.downgrade();
     canvas(
@@ -479,7 +491,10 @@ pub(super) fn measure<V: 'static>(width: &Width, owner: &Entity<V>) -> impl Into
                 let owner = owner.clone();
                 window.on_next_frame(move |_, cx| {
                     if let Some(owner) = owner.upgrade() {
-                        owner.update(cx, |_, cx| cx.notify());
+                        owner.update(cx, |view, cx| {
+                            resized(view);
+                            cx.notify();
+                        });
                     }
                 });
             }
@@ -580,19 +595,27 @@ impl Reveal {
 // ---------------------------------------------------------------- the frame
 
 /// The list under its bar: `side`, its column, when the pane is wide enough,
-/// beside `main`; measured into `width`.
+/// beside `main`; measured into `width`. Widened, `list` loses a choices
+/// menu.
 pub(super) fn body<V: 'static>(
     width: &Width,
     owner: &Entity<V>,
+    list: fn(&mut V) -> &mut Filter,
     side: Option<Div>,
     main: impl IntoElement,
 ) -> Div {
+    let measured = width.clone();
+    let resized = move |view: &mut V| {
+        if !measured.slim() {
+            list(view).widen();
+        }
+    };
     div()
         .relative()
         .flex_1()
         .min_h_0()
         .flex()
-        .child(measure(width, owner))
+        .child(measure(width, owner, resized))
         .children(side)
         .child(
             div()
@@ -1562,9 +1585,14 @@ mod tests {
         assert!(!filter.menu_key(&key("e")));
         filter.toggle(Menu::Sort);
         assert!(filter.menu_key(&key("e")));
+        filter.widen();
         assert_eq!(filter.menu, Some(Menu::Sort));
         assert!(filter.menu_key(&key("escape")));
         assert_eq!(filter.menu, None);
+        // Widened, the list draws no choices button: its menu takes no keys.
+        filter.toggle(Menu::Choices);
+        filter.widen();
+        assert!(!filter.menu_key(&key("e")));
 
         filter.reset();
         let order = Filter {

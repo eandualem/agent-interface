@@ -3117,7 +3117,7 @@ impl ViewPane {
             .flex_col()
             .bg(c.surface)
             .when(self.quick, |el| {
-                el.child(listing::measure(&self.split, &cx.entity()))
+                el.child(listing::measure(&self.split, &cx.entity(), |_| {}))
             })
             .child(
                 div()

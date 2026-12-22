@@ -2144,8 +2144,8 @@ the title is the first 240 characters of the filename without its extension.
 The list holds the newest 500 documents; **Older documents** and **Newer
 documents** step through pages of up to 500. Open a document and choose **More
 from** its author to follow that stable author even after an agent is renamed
-or removed; the list then shows that author chosen. Adding a document shows
-every author's documents again, the new one among them. A document an agent
+or removed; the list then shows that author chosen. Adding a document clears
+the search and shows every author's documents again, the new one among them. A document an agent
 publishes appears within a few seconds, without leaving the list.
 
 Hover a card or line, or move to it with the arrow keys, to show its pin and

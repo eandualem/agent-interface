@@ -280,6 +280,7 @@ pub(super) fn body(
         .child(listing::body(
             &pane.reports.width,
             &cx.entity(),
+            list,
             side,
             listing::over_bottom(scroll, note),
         ));
@@ -359,13 +360,11 @@ fn pick(pane: &mut ViewPane, pick: Pick, cx: &mut Context<ViewPane>) {
 }
 
 /// After a document is added, the first page of every writer's documents,
-/// where it is: More from goes, and with it the writer it chose.
-pub(super) fn show_added(pane: &mut ViewPane) {
-    if matches!(
-        pane.reports.query,
-        views::ReportQuery::Documents(_, Some(_))
-    ) {
-        pane.reports.list.pick(Pick::Shelf(Shelf::All));
+/// where it is: the search, shelf, writer and More from go.
+pub(super) fn show_added(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    pane.reports.list.reset();
+    if let Some(field) = &pane.find {
+        field.update(cx, |field, cx| field.clear(cx));
     }
     pane.reports.query = views::ReportQuery::Documents(None, None);
     pane.reports.agent = None;

@@ -171,7 +171,7 @@ fn add(pane: &mut ViewPane, kind: Kind, path: std::path::PathBuf, cx: &mut Conte
                 && matches!(pane.reports.query, ReportQuery::Documents(..))
                 && pane.additions.outcome.as_ref().is_some_and(Result::is_ok)
             {
-                super::document_list::show_added(pane);
+                super::document_list::show_added(pane, cx);
             }
             pane.refetch(false, cx);
         });
