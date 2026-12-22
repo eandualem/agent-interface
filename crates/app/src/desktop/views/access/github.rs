@@ -380,6 +380,7 @@ impl GitHub {
                     {
                         view.replacing = None;
                     }
+                    view.open_on_ending(read.setup.as_ref());
                     view.read = Some(read);
                     view.settle();
                 }
@@ -1063,7 +1064,20 @@ impl GitHub {
     }
 
     fn show_setup(&mut self, setup: Setup) {
+        self.open_on_ending(Some(&setup));
         self.read.get_or_insert_with(Read::default).setup = Some(setup);
+    }
+
+    /// A setup under way that `next` ends opens the App's row, whichever
+    /// row was chosen: how it ended is said only there, and the row it held
+    /// open would otherwise shut on it.
+    fn open_on_ending(&mut self, next: Option<&Setup>) {
+        let was = self.read.as_ref().and_then(|read| read.setup.as_ref());
+        if was.is_some_and(|setup| under_way(setup.state))
+            && !next.is_some_and(|setup| under_way(setup.state))
+        {
+            self.fold = Some(Hub::App);
+        }
     }
 
     fn block(&mut self, refusal: Refusal) {
@@ -1445,7 +1459,14 @@ fn app_said(view: &GitHub, read: &Read, cx: &Context<GitHub>) -> Div {
         None if identity.app_ready => ("Ready", Tone::Done),
         None | Some(AppState::None) => {
             let note = "agents acting as the bot are refused".to_owned();
-            return said(quiet("None"), None, Some(note));
+            // How the last setup ended stays said with the row closed; a
+            // cancelled one was the person's own choice.
+            let ended = match read.setup.as_ref().map(|setup| setup.state) {
+                Some(SetupState::Failed) => Some(("Setup failed", Tone::Attention)),
+                Some(SetupState::Expired) => Some(("Setup expired", Tone::Attention)),
+                _ => None,
+            };
+            return said(quiet("None"), ended, Some(note));
         }
         Some(AppState::Connected) => ("Connected", Tone::Done),
         Some(AppState::Refused) => ("Refused", Tone::Attention),
@@ -1990,7 +2011,8 @@ impl GitHub {
                     column = column.children(installations(setup, None, cx));
                 }
                 if let Some(ended) = setup_note {
-                    column = column.child(meta(ended));
+                    let ended = meta(ended).debug_selector(|| "access-github-ended".into());
+                    column = column.child(ended);
                 }
                 column = column.child(self.offer(app_configured(identity), cx));
             }

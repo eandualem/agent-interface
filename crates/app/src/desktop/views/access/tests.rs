@@ -2883,6 +2883,35 @@ fn choosing_who_agents_act_as_sets_the_profiles_default(cx: &mut gpui::TestAppCo
     h.finish();
 }
 
+/// A setup that ends while another row is chosen opens the App's row, so
+/// how it ended is read.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn github_opens_the_app_row_when_a_setup_ends(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::profiles::github_setup::SetupState::Failed;
+    let under_way = github_fixture!("github-bot-setup-awaiting-installation.json");
+    let mut h = AccessHarness::open_github(cx, "github-ends", FakeReply::raw(200, under_way));
+    // The account is chosen while the setup goes on in the browser.
+    let account = h.visual.debug_bounds("access-github-row-account").unwrap();
+    h.visual
+        .simulate_click(account.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
+    let failed = github_fixture!("github-bot-setup-failed.json");
+    h.core
+        .route("GET", "/api/github/bot-setup", FakeReply::raw(200, failed));
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| {
+        github
+            .read
+            .as_ref()
+            .and_then(|read| read.setup.as_ref())
+            .is_some_and(|setup| setup.state == Failed)
+    });
+    assert!(h.visual.debug_bounds("access-github-ended").is_some());
+    h.finish();
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui::TestAppContext) {
