@@ -977,17 +977,20 @@ fn list(
     }
     // Only where the rest went, or that there is none.
     let note = match state.tab {
+        _ if count == 0 && !pane.reports.list.query.is_empty() => Some("No matches.".to_owned()),
         Tab::Unread => {
             let read = entries
                 .iter()
                 .filter(|entry| !entry.unread && !entry.archived && !entry.pinned)
                 .count();
             match read {
+                0 if count == 0 => Some("Nothing unread.".to_owned()),
                 0 => None,
                 1 => Some("1 read response is under All.".to_owned()),
                 read => Some(format!("{read} read responses are under All.")),
             }
         }
+        Tab::All if count == 0 => Some("No responses.".to_owned()),
         Tab::Archived if count == 0 => Some("Nothing is archived.".to_owned()),
         Tab::All | Tab::Archived => None,
     };
