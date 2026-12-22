@@ -233,6 +233,7 @@ pub(crate) struct Disconnected(pub Option<String>);
 /// incoming screen still validates selection bounds and recycles its displaced
 /// buffer.
 fn apply_screen_update(grid: &mut Grid, update: Update) -> Vec<Screen> {
+    grid.text_rows = None;
     if grid.layout != update.layout {
         grid.selection = None;
         grid.layout = update.layout;
@@ -403,6 +404,12 @@ struct Grid {
     /// Room kept clear at the foot: the screen is drawn whole rows higher
     /// while its last line of text would end within it.
     clear_foot: Pixels,
+    /// How many rows down the panes' text reaches, 0 with none, counted only
+    /// while room is kept clear, once after the screens change.
+    text_rows: Option<f32>,
+    /// How far the screen was drawn up when last painted: a selection does
+    /// not reach the rows clipped above the view.
+    lifted: Pixels,
     paint_cache: GridPaintCache,
     a11y_cache: accessibility::A11yCache,
 }
@@ -556,6 +563,8 @@ impl TerminalView {
                 contributes_size: false,
                 hold_size: false,
                 clear_foot: px(0.),
+                text_rows: None,
+                lifted: px(0.),
                 paint_cache: GridPaintCache::default(),
                 a11y_cache: accessibility::A11yCache::default(),
             })),
@@ -1591,8 +1600,9 @@ impl Render for TerminalView {
                             }
                             grid.fit(bounds);
                         }
+                        grid.lifted = grid.lift(bounds.size.height);
                         let bounds = Bounds::new(
-                            bounds.origin - point(px(0.), grid.lift(bounds.size.height)),
+                            bounds.origin - point(px(0.), grid.lifted),
                             bounds.size,
                         );
                         grid.bounds = Some(bounds);
@@ -1884,9 +1894,16 @@ fn selection_point(
         .iter()
         .find(|pane| pane.id == id && pane.cols > 0 && pane.rows > 0)?;
     let position = position - grid.bounds?.origin;
-    let x = f32::from(position.x) / f32::from(grid.cell.width) - f32::from(pane.left);
-    let y = f32::from(position.y) / f32::from(grid.cell.height) - f32::from(pane.top);
-    let row = y.floor().clamp(0.0, f32::from(pane.rows - 1)) as u16;
+    let (width, height) = (f32::from(grid.cell.width), f32::from(grid.cell.height));
+    let x = f32::from(position.x) / width - f32::from(pane.left);
+    let y = f32::from(position.y) / height - f32::from(pane.top);
+    // Not above the view's top, where the rows drawn up are clipped.
+    let top = if grid.lifted > px(0.) {
+        (f32::from(grid.lifted) / height).round() - f32::from(pane.top)
+    } else {
+        0.0
+    };
+    let row = y.floor().max(top).clamp(0.0, f32::from(pane.rows - 1)) as u16;
     let col = selection_column(x, pane.cols, boundary);
     Some((row, col))
 }
@@ -1988,7 +2005,7 @@ impl Grid {
     /// How far up to draw the screen so that its last line of text ends
     /// [`Grid::clear_foot`] above the foot of a view `height` tall: by whole
     /// rows, none while it ends above that, and never past that line.
-    fn lift(&self, height: Pixels) -> Pixels {
+    fn lift(&mut self, height: Pixels) -> Pixels {
         if self.clear_foot <= px(0.) {
             return px(0.);
         }
@@ -1999,18 +2016,19 @@ impl Grid {
                     .is_some_and(|(text, _)| !text.trim().is_empty())
             })
         };
-        let Some(rows) = self
-            .layout
-            .iter()
-            .filter_map(|pane| {
-                let screen = self.screens.get(&pane.id)?;
-                let last = (0..screen.rows()).rev().find(|&row| texted(screen, row))?;
-                Some(f32::from(pane.top) + f32::from(last) + 1.0)
-            })
-            .reduce(f32::max)
-        else {
+        let rows = *self.text_rows.get_or_insert_with(|| {
+            self.layout
+                .iter()
+                .filter_map(|pane| {
+                    let screen = self.screens.get(&pane.id)?;
+                    let last = (0..screen.rows()).rev().find(|&row| texted(screen, row))?;
+                    Some(f32::from(pane.top) + f32::from(last) + 1.0)
+                })
+                .fold(0.0, f32::max)
+        });
+        if rows <= 0.0 {
             return px(0.);
-        };
+        }
         let cell = f32::from(self.cell.height);
         let over = cell * rows - f32::from(height - self.clear_foot);
         if over <= 0.0 || cell <= 0.0 {
@@ -3179,8 +3197,9 @@ mod tests {
 
         /// How far a ten-row screen holding `text`, in a view 20px taller,
         /// is drawn up with 62px kept clear at its foot; its rows' height;
-        /// and how far the view is clear of their foot.
-        fn lifted(text: &'static [u8], cx: &mut TestAppContext) -> (f32, f32, f32) {
+        /// how far the view is clear of their foot; and the row a selection
+        /// dragged above the view reaches.
+        fn lifted(text: &'static [u8], cx: &mut TestAppContext) -> (f32, f32, f32, u16) {
             crate::desktop::tests::allow_external_wakes(cx);
             let pane = PaneId(1);
             let backend = TestBackend::with_text(pane, text);
@@ -3212,10 +3231,16 @@ mod tests {
             vcx.refresh().unwrap();
             let (moved, cell) = drawn(vcx);
             let clear = flush.size.height - cell.height * 10.0;
+            let above = view.read_with(vcx, |view, _| {
+                let grid = view.grid.borrow();
+                let at = point(moved.left(), moved.top() - px(100.));
+                selection_point(&grid, pane, at, false).unwrap().0
+            });
             (
                 f32::from(flush.top() - moved.top()),
                 f32::from(cell.height),
                 f32::from(clear),
+                above,
             )
         }
 
@@ -3224,16 +3249,18 @@ mod tests {
             cx: &mut TestAppContext,
         ) {
             // Its text ends at the top: it stays where it is.
-            let (lift, _, _) = lifted(b"ready", cx);
-            assert_eq!(lift, 0.0);
+            let (lift, _, _, above) = lifted(b"ready", cx);
+            assert_eq!((lift, above), (0.0, 0));
             // Its text ends on the last row: up by the fewest whole rows that
             // end it 62px clear of the foot.
-            let (lift, row, clear) = lifted(b"ready\x1b[10;1Hend", cx);
+            let (lift, row, clear, above) = lifted(b"ready\x1b[10;1Hend", cx);
             let rows = lift / row;
             assert!(
                 lift > 0.0 && (rows - rows.round()).abs() < 1e-3,
                 "{lift} by {row}"
             );
+            // A selection dragged above it stops at the first row in sight.
+            assert_eq!(f32::from(above), rows.round());
             assert!(clear + lift >= 62.0 - 1e-3, "{lift} {clear}");
             assert!(clear + lift - row < 62.0, "{lift} {clear}");
         }
