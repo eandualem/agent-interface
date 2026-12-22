@@ -432,9 +432,10 @@ give the message `quick_reader`; narrower than the messages and
 its column or the whole view, and closing it brings the message back. A
 message row holds the arrow, the time, the other party (with its running
 swarm muted, a member named without the swarm's name, whole on hover), the
-preview with its tags (preview only, the wait and the kind Core recorded,
-when not a plain message; they give way to the state and stay on hover)
-wherever at least `interaction_preview` is left for it, and the state, also
+preview, which keeps that room, with its tags (preview only, the wait and the
+kind Core recorded, when not a plain message; they are what the width cuts,
+and stay on hover) wherever at least `interaction_preview` is left for it,
+and the state, also
 its accessible name: a check once
 delivered, two once acknowledged, both only from recorded steps, a warning
 with not delivered (only the icon when compact, the words on hover), and any

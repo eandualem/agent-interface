@@ -1765,9 +1765,9 @@ impl Interactions {
         // The run it belongs to opens with it.
         if self.expanded.insert(id.clone()) {
             self.expanded_rev = self.expanded_rev.wrapping_add(1);
-            // Its row may now be out of sight.
-            self.reveal = true;
         }
+        // Its row may be out of sight, opened now or long ago.
+        self.reveal = true;
         self.link_generation += 1;
         self.selected = self.items().iter().find(|i| i.id == id).cloned();
         self.ask_after_read = None;
@@ -2437,13 +2437,10 @@ mod tests {
             !v.items().is_empty()
         });
         harness.update(|pane, _, cx| {
-            pane.interactions
-                .clone()
-                .unwrap()
-                .update(cx, |v, _| {
-                    v.peer = Some("owner".into());
-                    v.peer_name = "You".into();
-                });
+            pane.interactions.clone().unwrap().update(cx, |v, _| {
+                v.peer = Some("owner".into());
+                v.peer_name = "You".into();
+            });
         });
         let mut other = history_fixture();
         other["items"]

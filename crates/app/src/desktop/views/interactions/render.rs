@@ -493,14 +493,14 @@ fn menus(
             .p(px(t.space.s8))
             .child(
                 ui::interaction_chip("interaction-peer-all", "Anyone", view.peer.is_none())
-                .role(gpui::accesskit::Role::MenuItemRadio)
-                .aria_selected(view.peer.is_none())
-                .debug_selector(|| "interaction-peer-all".into())
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.peer = None;
-                    v.peer_menu = false;
-                    cx.notify();
-                })),
+                    .role(gpui::accesskit::Role::MenuItemRadio)
+                    .aria_selected(view.peer.is_none())
+                    .debug_selector(|| "interaction-peer-all".into())
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.peer = None;
+                        v.peer_menu = false;
+                        cx.notify();
+                    })),
             );
         for peer in peers {
             let key = actor_key(peer);
@@ -1004,16 +1004,20 @@ fn message_row(
     .when(preview, |el| {
         el.child(
             div()
-                .id(SharedString::from(format!("interaction-preview-{}", item.id)))
+                .id(SharedString::from(format!(
+                    "interaction-preview-{}",
+                    item.id
+                )))
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(px(t.space.s6))
+                // The text keeps the room it is shown for; tags are what clips.
                 .child(
                     div()
-                        .min_w_0()
+                        .min_w(px(t.size.interaction_preview))
                         .text_ellipsis()
                         .child(item.preview.clone()),
                 )
@@ -1030,7 +1034,10 @@ fn message_row(
     })
     .child(ui::text(
         div()
-            .id(SharedString::from(format!("interaction-status-{}", item.id)))
+            .id(SharedString::from(format!(
+                "interaction-status-{}",
+                item.id
+            )))
             .w(px(t.size.interaction_status))
             .flex_shrink_0()
             .flex()
@@ -2002,7 +2009,9 @@ fn swarm_row(
         let tip = SharedString::from(format!("{failed} not delivered"));
         row.child(
             div()
-                .id(SharedString::from(format!("interaction-swarm-failed-{name}")))
+                .id(SharedString::from(format!(
+                    "interaction-swarm-failed-{name}"
+                )))
                 .flex_shrink_0()
                 .flex()
                 .child(ui::icon(

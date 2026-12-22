@@ -2497,7 +2497,9 @@ again. A group can contain messages from different hours. A message, or
 several in a row, from one recorded conversation about a message shows as a
 conversation row, **Your conversation about …**; choosing it opens that
 conversation in the panel when the message it is about is still available and
-Agent Interface Core supports discussing it. Choose a message to read it, and choose it again to close it; for a message with
+Agent Interface Core supports discussing it. Choose a message to read it. When the list stays visible, choose the row
+again to close it; when the message fills the view, choose **Messages** to
+return. For a message with
 another agent, **Center …’s messages** shows that agent's messages in the same
 time window. A message's links open what they name; a link to a progress
 report, or to a conversation about a report or a plan, which Agent Interface Core
@@ -2514,8 +2516,9 @@ agent** searches the agents, those that need you first, then those
 working, then the rest by when they last spoke. Each shows its state, a
 warning when a message of its was not delivered (hover it for how many) and
 when it last spoke, and the first opens by itself.
-The messages keep their groups, **Expand** and the timeline, and a row
-keeps the start of its text wherever the column leaves room for it.
+The messages keep their groups and the timeline, with a chevron in place of
+**Expand** and **Collapse** in a narrow column, and a row keeps the start of
+its text wherever the column leaves room for it.
 A chosen message opens in the third column, and a recorded conversation
 opens in its place. In a narrow frame the agents step aside while a
 message is open. Escape closes the open message, then the view. Narrower
