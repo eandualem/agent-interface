@@ -115,33 +115,35 @@ impl Sheets {
                         ),
                     )
                 })
-                .child(if self.unversioned.as_ref() == Some(&open.record.sheet_id) {
-                    let parent = open.record.parent_revision_id.clone();
-                    ui::revision_stepper(
-                        ui::revision_step("sheet-older", "chevron-left", parent.is_some())
-                            .on_click(cx.listener(move |s, _, window, cx| {
-                                window.focus(&s.focus, cx);
-                                if let Some(parent) = parent.clone() {
-                                    s.read_revision(Some(parent), cx);
-                                }
-                            })),
-                        label,
-                        latest,
-                        ui::revision_step("sheet-newer", "chevron-right", !latest).on_click(
-                            cx.listener(move |s, _, window, cx| {
-                                window.focus(&s.focus, cx);
-                                if !latest {
-                                    s.latest(cx);
-                                }
-                            }),
-                        ),
-                    )
-                } else if narrow {
-                    // In More instead.
-                    div()
-                } else {
-                    self.versions_control(&open.record, menu_height, cx)
-                })
+                .child(
+                    if self.unversioned.as_ref() == Some(&open.record.sheet_id) {
+                        let parent = open.record.parent_revision_id.clone();
+                        ui::revision_stepper(
+                            ui::revision_step("sheet-older", "chevron-left", parent.is_some())
+                                .on_click(cx.listener(move |s, _, window, cx| {
+                                    window.focus(&s.focus, cx);
+                                    if let Some(parent) = parent.clone() {
+                                        s.read_revision(Some(parent), cx);
+                                    }
+                                })),
+                            label,
+                            latest,
+                            ui::revision_step("sheet-newer", "chevron-right", !latest).on_click(
+                                cx.listener(move |s, _, window, cx| {
+                                    window.focus(&s.focus, cx);
+                                    if !latest {
+                                        s.latest(cx);
+                                    }
+                                }),
+                            ),
+                        )
+                    } else if narrow {
+                        // In More instead.
+                        div()
+                    } else {
+                        self.versions_control(&open.record, menu_height, cx)
+                    },
+                )
                 .children(super::super::share_menu::origin_line(
                     open.record.origin.as_ref(),
                 ))

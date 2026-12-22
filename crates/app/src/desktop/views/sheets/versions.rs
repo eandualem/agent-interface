@@ -2,8 +2,8 @@
 //! read a page at a time once the menu opens. A sheet whose history cannot
 //! be read keeps the older and newer arrows for that visit instead.
 
-use super::*;
 use super::super::{listing, reader_bar};
+use super::*;
 
 /// The menu while it is open: the revisions read so far and where the
 /// next, older page starts.

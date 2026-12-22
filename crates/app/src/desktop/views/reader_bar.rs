@@ -35,8 +35,7 @@ impl Room {
         if room <= 0.0 {
             return t.size.bar_menu_max;
         }
-        (room - 2.0 * t.space.s8)
-            .clamp(t.size.row, t.size.bar_menu_max)
+        (room - 2.0 * t.space.s8).clamp(t.size.row, t.size.bar_menu_max)
     }
 
     /// Records the height it is drawn at, laid over the room under the bar,
