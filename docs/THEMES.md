@@ -177,8 +177,8 @@ on every system). Each `text` style is a `size` and a `weight`:
 - `space`: named by value in pixels: `s2`, `s4`, `s6`, `s8`, `s10`, `s12`,
   `s14`, `s16`, `s18`, `s20`, `s24` and `s28`.
 - `radius`: by use — `key`, `icon_button`, `menu_item`, `row`, `slot`,
-  `pane`, `popover`, `pill`, and for conversations `bubble`, `card` and
-  `composer`.
+  `pane`, `popover`, `pill`, for conversations `bubble`, `card` and
+  `composer`, and `over` for the card over a stopped agent's last output.
 - `size`: every component dimension, from `titlebar` and `panel_width` to
   `row`, `pane_header`, `status_row`, `slot`, `keycap`, `hairline` and the
   Settings panel.

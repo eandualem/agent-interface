@@ -1,0 +1,467 @@
+//! The card over a stopped agent's last output: how long it has been
+//! stopped, **Resume**, **Start new** with its menu of CLIs, and **Detach**;
+//! then what it is starting, or why Agent Interface Core refused.
+
+use super::{Detach, LiveTerminal, retry::Ended};
+use crate::desktop::{
+    components as ui,
+    design::{self, colors, tokens},
+    pane_cards::{cli_mark, runtime_name},
+    views,
+};
+use agent_interface_roster::{lifecycle::Outcome, profiles::setup::start::Tools};
+use gpui::{AnyElement, Context, FocusHandle, SharedString, Task, Window, div, prelude::*, px};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// How much of the last output shows behind the card.
+pub(super) const BEHIND: f32 = 0.7;
+
+/// What a stopped agent's pane asked Agent Interface Core for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Launch {
+    Resume,
+    /// A new conversation in the CLI named `cli`; `runtime` when that is
+    /// not the agent's own, which Core then saves on the agent.
+    Fresh { cli: String, runtime: Option<String> },
+}
+
+/// What the card says.
+#[derive(Debug, PartialEq)]
+enum Over {
+    /// Stopped, with why its restart failed when it did.
+    Stopped(Option<String>),
+    Starting(Launch),
+    /// Core refused the launch or could not confirm it, saying why.
+    Refused { resume: bool, reason: String },
+}
+
+/// The stopped card's own state.
+#[derive(Default)]
+pub(super) struct Card {
+    /// Whether this is the browser's focused pane: only then is the card's
+    /// main button filled with the accent.
+    focused: bool,
+    /// Since when, in epoch seconds, Core lists the agent as stopped.
+    since: Option<f64>,
+    /// The CLI the agent runs in, as Core names it.
+    runtime: Option<String>,
+    /// What the last launch asked for.
+    pub(super) launch: Option<Launch>,
+    /// When the age next reads otherwise, and the redraw then.
+    turn: Option<(u64, Task<()>)>,
+    menu: Option<Menu>,
+    /// When a press outside closed the menu, so that press, reaching
+    /// Start new, does not open it again.
+    dismissed: Option<((), Instant)>,
+}
+
+/// The Start new menu: the agent's own CLI, then the others its machine
+/// can start it in once they are read.
+struct Menu {
+    own: Option<String>,
+    /// `(runtime, name)`.
+    others: Vec<(String, String)>,
+    focus: FocusHandle,
+    _read: Option<Task<()>>,
+}
+
+fn epoch_now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |now| now.as_secs_f64())
+}
+
+impl LiveTerminal {
+    /// Whether this is the browser's focused pane.
+    pub fn set_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if self.card.focused != focused {
+            self.card.focused = focused;
+            cx.notify();
+        }
+    }
+
+    /// What the roster says of this pane's agent that the card draws.
+    pub(super) fn set_stopped_detail(
+        &mut self,
+        since: Option<f64>,
+        runtime: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.card.since != since || self.card.runtime != runtime {
+            self.card.since = since;
+            self.card.runtime = runtime;
+            cx.notify();
+        }
+    }
+
+    fn over(&self, ended: &Ended) -> Option<Over> {
+        let launch = self.card.launch.clone();
+        if self.launching {
+            return launch.map(Over::Starting);
+        }
+        match (&self.launch_result, launch) {
+            // Once the roster lists it running, the pane's own end says what
+            // is wrong, with Open again for a remote one.
+            (Some(Outcome::Accepted(_) | Outcome::AlreadyRunning), Some(launch))
+                if self.agent.is_some() =>
+            {
+                Some(Over::Starting(launch))
+            }
+            (Some(result @ (Outcome::Refused(_) | Outcome::Unknown)), launch) => {
+                Some(Over::Refused {
+                    resume: launch == Some(Launch::Resume),
+                    reason: result.message(),
+                })
+            }
+            _ => ended.launch.then(|| Over::Stopped(ended.reason.clone())),
+        }
+    }
+
+    /// "Stopped 5h ago", drawn again when it next reads otherwise: each
+    /// second for its first minute, then each minute, hour or day.
+    fn stopped_for(&mut self, cx: &mut Context<Self>) -> String {
+        let Some(since) = self.card.since else {
+            self.card.turn = None;
+            return "Not running".into();
+        };
+        let now = epoch_now();
+        let age = (now - since).max(0.0);
+        let unit = match age as u64 {
+            0..60 => 1,
+            60..3_600 => 60,
+            3_600..86_400 => 3_600,
+            _ => 86_400,
+        };
+        let turn = (since + ((age as u64 / unit + 1) * unit) as f64).ceil() as u64;
+        if self.card.turn.as_ref().map(|(at, _)| *at) != Some(turn) {
+            let wait = Duration::from_secs_f64((turn as f64 - now).max(0.0) + 0.02);
+            let redraw = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            });
+            self.card.turn = Some((turn, redraw));
+        }
+        format!("Stopped {} ago", views::ago(age))
+    }
+
+    fn toggle_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if ui::just_dismissed(&mut self.card.dismissed, ()) {
+            return;
+        }
+        if self.card.menu.take().is_none() {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            self.card.menu = Some(Menu {
+                own: self
+                    .card
+                    .runtime
+                    .as_deref()
+                    .map(|runtime| runtime_name(runtime).to_owned()),
+                others: Vec::new(),
+                focus,
+                _read: self.read_clis(cx),
+            });
+        }
+        cx.notify();
+    }
+
+    /// Read the CLIs the agent's machine can start it in. Until they are
+    /// read, or when they cannot be, the menu offers its own CLI alone.
+    fn read_clis(&self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let connection = self.target.connection.clone()?;
+        let machine = self.roster.as_ref()?.machine(self.agent.as_deref()?)?.id;
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.machine_tools(&machine) });
+        Some(cx.spawn(async move |this, cx| {
+            let Ok(Tools::Listed { catalog, .. }) = work.await else {
+                return;
+            };
+            let _ = this.update(cx, |terminal, cx| {
+                let own = terminal.card.runtime.clone();
+                let Some(menu) = &mut terminal.card.menu else {
+                    return;
+                };
+                for runtime in catalog.items() {
+                    if !runtime.available || !runtime.launch_supported || runtime.id == "shell" {
+                        continue;
+                    }
+                    if own.as_deref() == Some(runtime.id.as_str()) {
+                        menu.own = Some(runtime.display_name.clone());
+                    } else {
+                        menu.others.push((runtime.id.clone(), runtime.display_name.clone()));
+                    }
+                }
+                cx.notify();
+            });
+        }))
+    }
+
+    /// Start a new conversation in `cli`: the agent's own when `runtime`
+    /// is none.
+    pub(super) fn pick(&mut self, runtime: Option<String>, cli: String, cx: &mut Context<Self>) {
+        self.card.menu = None;
+        self.launch(Launch::Fresh { cli, runtime }, cx);
+    }
+
+    /// The card over a stopped agent's last output, when the pane shows one.
+    pub(super) fn stopped_card(
+        &mut self,
+        ended: Option<&Ended>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let over = ended.and_then(|ended| self.over(ended));
+        if !matches!(over, Some(Over::Stopped(_))) {
+            self.card.turn = None;
+        }
+        if matches!(over, None | Some(Over::Starting(_))) {
+            self.card.menu = None;
+        }
+        let over = over?;
+        let (t, c) = (tokens(), colors());
+        let (label, color) = match &over {
+            Over::Stopped(_) => (self.stopped_for(cx), c.text_2),
+            Over::Starting(Launch::Resume) => ("Resuming".into(), c.text_2),
+            Over::Starting(Launch::Fresh { cli, .. }) => (format!("Starting in {cli}"), c.text_2),
+            Over::Refused { resume: true, .. } => ("Could not resume".into(), c.attention_text),
+            Over::Refused { .. } => ("Could not start".into(), c.attention_text),
+        };
+        // While it starts, the card only says so.
+        let (reason, buttons) = match over {
+            Over::Stopped(reason) => (reason, Some(false)),
+            Over::Refused { reason, .. } => (Some(reason), Some(true)),
+            Over::Starting(_) => (None, None),
+        };
+        let buttons = buttons.map(|refused| self.card_buttons(refused, window, cx));
+        // As tall with its buttons as without.
+        let least = t.size.button - t.space.s4 + 2.0 * (t.space.s8 + t.size.hairline);
+        let card = ui::text(
+            div()
+                .id("stopped-card")
+                .occlude()
+                .w_full()
+                .max_w(px(t.size.over_width))
+                .min_h(px(least))
+                .pt(px(t.space.s8))
+                .pr(px(t.space.s8))
+                .pb(px(t.space.s8))
+                .pl(px(t.space.s14))
+                .rounded(px(t.radius.over))
+                .bg(c.field)
+                .border(px(t.size.hairline))
+                .border_color(c.line_strong)
+                .shadow(ui::popover_shadow())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(t.space.s8))
+                .font_family(t.font.ui.clone()),
+            &t.text.body,
+        )
+        .child(
+            div()
+                .flex_grow()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_color(color)
+                .child(label),
+        )
+        // Whole, wrapping, as the service wrote it, on a line of its own.
+        .children(reason.map(|reason| {
+            div()
+                .debug_selector(|| "terminal-launch-result".into())
+                .w_full()
+                .mt(px(-t.space.s4))
+                .mb(px(t.space.s2))
+                .line_height(gpui::relative(1.5))
+                .text_color(c.text_2)
+                .child(reason)
+        }))
+        .children(buttons);
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(t.space.s10))
+                .px(px(t.space.s10))
+                .flex()
+                .justify_center()
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    /// Resume, Start new and Detach. The focused pane fills Resume with the
+    /// accent, or Start new once a launch was refused. A remote agent the
+    /// roster lists running, whose start was refused, offers Open again.
+    fn card_buttons(
+        &self,
+        refused: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let name = self.agent.clone();
+        let button = |id: &'static str, say: String, main: bool| {
+            ui::button_frame(id, ui::Button::Quiet)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .role(gpui::accesskit::Role::Button)
+                .aria_label(say)
+                .when(main, |el| {
+                    el.bg(c.accent)
+                        .text_color(c.on_accent)
+                        .hover(|el| el.bg(colors().accent))
+                })
+        };
+        let focused = self.card.focused;
+        let reopen = name.is_none() && self.target.remote_bound();
+        let menu = self.start_menu(window, cx);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(t.space.s6))
+            .when_some(name, |el, name| {
+                el.child(
+                    button("resume-agent", format!("Resume {name}"), focused && !refused)
+                        .child("Resume")
+                        .on_click(cx.listener(|terminal, _, _, cx| {
+                            terminal.launch(Launch::Resume, cx)
+                        })),
+                )
+                .child(
+                    div().relative().children(menu).child(
+                        button("start-agent", format!("Start {name} new"), focused && refused)
+                            .pr(px(t.space.s8))
+                            .gap(px(t.space.s4))
+                            .child("Start new")
+                            .child(div().flex().opacity(BEHIND).child(ui::icon(
+                                "chevron-down",
+                                t.space.s12,
+                                if focused && refused {
+                                    c.on_accent
+                                } else {
+                                    c.text
+                                },
+                            )))
+                            .on_click(cx.listener(|terminal, _, window, cx| {
+                                terminal.toggle_menu(window, cx)
+                            })),
+                    ),
+                )
+            })
+            .when(reopen, |el| {
+                el.child(
+                    button("reopen-remote", "Open again".into(), focused)
+                        .child("Open again")
+                        .on_click(cx.listener(|terminal, _, _, cx| terminal.reopen_remote(cx))),
+                )
+            })
+            .child(
+                button(
+                    "detach-agent",
+                    format!("Detach {}", self.agent.as_deref().unwrap_or("this pane")),
+                    false,
+                )
+                .bg(gpui::transparent_black())
+                .px(px(t.space.s8))
+                .text_color(c.muted)
+                .child("Detach")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Detach))),
+            )
+    }
+
+    /// The menu over Start new: its CLIs, the agent's own first and ticked.
+    fn start_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.card.menu.as_ref()?;
+        let (t, c) = (tokens(), colors());
+        let scale = window.scale_factor();
+        let row = |id: SharedString, runtime: Option<String>, mark: &str, cli: String| {
+            let own = runtime.is_none();
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(t.space.s10))
+                .h(px(t.size.row))
+                .px(px(t.space.s10))
+                .rounded(px(t.radius.menu_item))
+                .cursor_pointer()
+                .hover(|el| el.bg(colors().selected))
+                .child(
+                    div()
+                        .w(px(t.size.icon))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_center()
+                        .children(cli_mark(mark, scale)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(cli.clone()),
+                )
+                .when(own, |el| el.child(ui::icon("check", t.size.icon, c.accent)))
+                .on_click(cx.listener(move |terminal, _, _, cx| {
+                    terminal.pick(runtime.clone(), cli.clone(), cx)
+                }))
+        };
+        let own = menu.own.clone().map(|cli| {
+            let mark = self.card.runtime.clone().unwrap_or_default();
+            row("start-in-own".into(), None, &mark, cli)
+        });
+        let others = menu.others.iter().map(|(runtime, cli)| {
+            row(
+                SharedString::from(format!("start-in-{runtime}")),
+                Some(runtime.clone()),
+                runtime.as_str(),
+                cli.clone(),
+            )
+        });
+        let body = ui::menu()
+            .id("start-menu")
+            .w(px(t.size.start_menu))
+            .min_w(px(t.size.start_menu))
+            .occlude()
+            .track_focus(&menu.focus)
+            .on_key_down(cx.listener(|terminal, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    terminal.card.menu = None;
+                    terminal.focus_terminal(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down_out(cx.listener(|terminal, _, _, cx| {
+                terminal.card.menu = None;
+                terminal.card.dismissed = Some(((), Instant::now()));
+                cx.notify();
+            }))
+            .child(ui::menu_heading("NEW CONVERSATION IN"))
+            .children(own)
+            .children(others);
+        Some(
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .mt(px(-t.space.s6))
+                    .child(
+                        gpui::anchored()
+                            .anchor(gpui::Anchor::BottomLeft)
+                            .snap_to_window_with_margin(px(t.space.s8))
+                            .child(design::Lifted(body.into_any_element())),
+                    ),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+}

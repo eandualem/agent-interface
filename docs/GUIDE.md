@@ -944,9 +944,15 @@ waits 30 seconds between tries while shown or two minutes while hidden; a try
 never starts an agent or creates a session on its own. A pane showing an agent on
 another machine retries in the same way after a dropped connection, and while
 its agent restarts. When the pane shows a stopped
-Agent Interface Core agent, **Resume** asks Agent Interface Core to continue its saved conversation
-and **Start new** starts a new one, both with the agent's saved runtime and model;
-the pane connects once the agent's session appears. While Agent Interface Core restarts an
+Agent Interface Core agent, a card over its last output says how long ago it stopped.
+**Resume** asks Agent Interface Core to continue its saved conversation with the
+agent's saved runtime and model. **Start new** opens a menu of the CLIs the
+agent's machine can start it in, its own first: choosing its own starts a new
+conversation there, and choosing another starts the new conversation in that
+CLI, which Agent Interface Core then keeps as the agent's runtime. The card says
+**Resuming** or **Starting in** the CLI until the agent's session appears and
+the pane connects. When Agent Interface Core refuses, the card says so with its
+reason, and **Start new** becomes the main button. While Agent Interface Core restarts an
 agent that asked for a fresh session, its live terminal is marked **Restart
 pending**; once the old session ends, the pane says the agent is restarting,
 offers neither Resume nor Start new, and attaches the new session by itself. A

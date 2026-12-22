@@ -163,7 +163,7 @@ pub(super) fn cli_mark(runtime: &str, display_scale: f32) -> Option<gpui::Canvas
 }
 
 /// A CLI by the name people know it by; one this list lacks, as reported.
-fn runtime_name(runtime: &str) -> &str {
+pub(super) fn runtime_name(runtime: &str) -> &str {
     match runtime {
         "claude" => "Claude Code",
         "codex" => "Codex",
@@ -262,6 +262,10 @@ impl Browser {
         let id = leaf.id.clone();
         let draft = cards.draft.is_some_and(|(pane, _)| pane == leaf.id);
         let focused = leaf.id == cards.focus && !draft;
+        // A stopped agent's card fills its main button only in this pane.
+        if let Some(terminal) = cards.terminals.get(&leaf.id) {
+            terminal.update(cx, |terminal, cx| terminal.set_focused(focused, cx));
+        }
         let is_view = leaf.view.is_some() || cards.browser_views.contains_key(&leaf.id);
         let state = cards.leaf_states.get(&leaf.id).copied();
         let group: SharedString = format!("pane-group-{id}").into();

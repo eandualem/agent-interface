@@ -214,7 +214,7 @@ group!(
         key: f32 = number, icon_button: f32 = number, menu_item: f32 = number,
         row: f32 = number,
         slot: f32 = number, pane: f32 = number, popover: f32 = number, pill: f32 = number,
-        bubble: f32 = number, card: f32 = number, composer: f32 = number,
+        bubble: f32 = number, card: f32 = number, composer: f32 = number, over: f32 = number,
     }
 );
 
@@ -300,6 +300,7 @@ group!(
         inbox_list: f32 = number,
         inbox_lead: f32 = number,
         inbox_reader: f32 = number,
+        over_room: f32 = number, over_width: f32 = number, start_menu: f32 = number,
         table_column: f32 = number,
         interaction_rail: f32 = number,
         interaction_rail_compact: f32 = number,

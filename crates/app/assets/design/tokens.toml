@@ -228,6 +228,7 @@ pill = 11.0                 # filter chips
 bubble = 16.0               # the person's message; its tail corner uses `icon_button`
 card = 12.0                 # an open conversation
 composer = 14.0             # the message box in a conversation
+over = 14.0                 # the card over a stopped agent's last output
 
 # ---------------------------------------------------------------- sizes
 
@@ -444,6 +445,9 @@ inbox_list = 320.0          # the Responses list beside its reader
 inbox_lead = 14.5           # an answer's opening, a step larger than its body
 table_column = 96.0         # the narrowest a column of a drawn table gets
 inbox_reader = 360.0        # the narrowest the open response gets beside the list
+over_room = 62.0            # a stopped agent's last output ends this far above the pane's foot, clear of its card
+over_width = 460.0          # the widest that card grows
+start_menu = 210.0          # its Start new menu of CLIs
 
 [motion]
 spinner_ms = 1100           # one turn of the working-agent arc

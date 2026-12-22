@@ -133,6 +133,21 @@ extending an existing component to drawing a similar one in a view.
   pixel mark its CLI draws in its own terminal (`cli_mark`) and a shield for
   whether it starts sandboxed. Settings offers **Always**, **On hover**
   (overlaid) and **Off**.
+- **Stopped agent** (`terminal/stopped.rs`): its last output stays, at 70 %,
+  ending `over_room` above the pane's foot, under a card at most `over_width`
+  wide (`field`, a `line_strong` edge, the popover shadow, `over` corners):
+  **Stopped 5h ago** in `text_2` (**Not running** when Core gives no time),
+  then **Resume**, **Start new** with a chevron and a borderless muted
+  **Detach**, which drop to a second line when the card is narrow. Only the
+  focused pane fills a button with the accent: Resume, or Start new once a
+  launch was refused. While it starts the card says only **Resuming** or
+  **Starting in** the CLI; a refusal says **Could not resume** in
+  `attention_text` with Core's reason whole on its own line (with **Open
+  again** in place of Resume and Start new once the roster lists a remote
+  agent running). Start new opens
+  a `start_menu`-wide menu, **NEW CONVERSATION IN**, of the CLIs the agent's
+  machine can start it in: its own first, ticked, then the others, each by
+  its `cli_mark`. The age is redrawn only when it reads otherwise.
 - **Status row** (`status.rs`): under the panes only, with no fill or line.
   On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
   `muted` moon for Quiet) that opens a picker of the three with a line on
