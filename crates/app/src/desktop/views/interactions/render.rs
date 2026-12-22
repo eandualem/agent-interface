@@ -1642,7 +1642,11 @@ fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
                         .id(SharedString::from(format!("interaction-agent-failed-{id}")))
                         .flex_shrink_0()
                         .flex()
-                        .child(ui::icon("triangle-alert", t.size.icon - 1., c.attention_text))
+                        .child(ui::icon(
+                            "triangle-alert",
+                            t.size.icon - 1.,
+                            c.attention_text,
+                        ))
                         .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
                 )
             })
