@@ -10,7 +10,10 @@ use super::super::{
 use super::{Reorder, WorkspaceDrag, landing_line, section_toggle, start_drag};
 
 impl Browser {
-    pub(super) fn connections_block(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The connections of the current workspace's profile, at the foot of
+    /// the tabs' column, with their whole height and the least they keep in
+    /// a short panel: the heading and a row, the rest scrolling.
+    pub(super) fn connections_block(&self, cx: &mut Context<Self>) -> Option<super::Part> {
         use super::super::views::peer_rows;
         let space = self
             .connections_workspace()
@@ -73,9 +76,35 @@ impl Browser {
                 b.connections_collapsed = !b.connections_collapsed;
                 cx.notify();
             }));
-        let mut section = div().flex_shrink_0().pb(px(t.space.s8)).child(heading);
+        let edges = t.space.s28 + t.space.s8;
+        let section = |rows: Vec<AnyElement>| {
+            let count = rows.len() as f32;
+            (
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .pb(px(t.space.s8))
+                    .child(heading)
+                    .child(
+                        div()
+                            .id("connection-rows")
+                            .debug_selector(|| "connection-rows".into())
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+                    .into_any_element(),
+                edges + count * t.size.row,
+                edges + count.min(1.0) * t.size.row,
+            )
+        };
         if self.connections_collapsed {
-            return Some(section.into_any_element());
+            return Some(section(Vec::new()));
         }
         let key = self
             .peer_inboxes
@@ -108,20 +137,21 @@ impl Browser {
             .unwrap_or_default();
         if entries.is_empty() {
             if !super::super::connections::offers_connect(summary.is_some(), unavailable) {
-                return Some(section.into_any_element());
+                return Some(section(Vec::new()));
             }
-            section = section.child(
+            return Some(section(vec![
                 open(
                     "connect-a-profile".into(),
                     Some(super::super::peer_inbox::Opening::Connect),
                 )
                 .text_color(c.text_2)
                 .child(ui::icon_slot("plus"))
-                .child("Connect a profile"),
-            );
-            return Some(section.into_any_element());
+                .child("Connect a profile")
+                .into_any_element(),
+            ]));
         }
         let (shown, more) = super::super::connections::panel_rows(entries, |entry| entry.needs);
+        let mut rows = Vec::new();
         for entry in shown {
             let id = match &entry.selection {
                 super::super::peer_inbox::Selection::Peer(g) => {
@@ -132,19 +162,19 @@ impl Browser {
                 }
             };
             if let (Some(origin), Some(key)) = (&target, &key) {
-                section =
-                    section.child(self.peer_row(id.into(), origin.clone(), key.clone(), entry, cx));
+                rows.push(self.peer_row(id.into(), origin.clone(), key.clone(), entry, cx));
             }
         }
         if more > 0 {
-            section = section.child(
+            rows.push(
                 open("connections-more".into(), None)
                     .text_color(c.muted)
                     .child(ui::symbol_slot(div()))
-                    .child(format!("{more} more")),
+                    .child(format!("{more} more"))
+                    .into_any_element(),
             );
         }
-        Some(section.into_any_element())
+        Some(section(rows))
     }
 
     /// One-click workspace switching, then Settings.
@@ -174,7 +204,9 @@ impl Browser {
                         .overflow_hidden()
                         .py(px(t.space.s4))
                 } else {
-                    row.h(px(t.size.slot_row)).px(px(t.space.s2))
+                    row.h(px(t.size.slot_row))
+                        .px(px(t.space.s2))
+                        .debug_selector(|| "workspace-switcher".into())
                 }
             });
         let slot = |id: SharedString| {

@@ -460,6 +460,45 @@ mod tests {
     use serde_json::{Value, json};
 
     #[gpui::test]
+    fn in_a_short_window_the_connections_share_the_panel_above_the_switcher(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let service = FakeCore::start("sidebar-short");
+        route_default_core(&service);
+        service.enable_peer_stream();
+        let overview: Value = serde_json::from_str(include_str!(
+            "../../../roster/src/profiles/peers/fixtures/peer-overview.json"
+        ))
+        .unwrap();
+        service.route("GET", "/api/peer-connections", FakeReply::ok(&overview));
+        let (_dir, window, mut vcx) = open_bound_browser(&service, true, cx);
+        wait_until(&mut vcx, window, |b, cx| {
+            b.peer_inboxes
+                .values()
+                .any(|(_, i, _)| i.read(cx).summary.is_some())
+        });
+        for height in [900.0, 360.0] {
+            vcx.simulate_resize(gpui::size(px(1200.), px(height)));
+            // Drawn, then again once the panel has measured its column.
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            let switcher = vcx
+                .debug_bounds("workspace-switcher")
+                .expect("the switcher is drawn");
+            let rows = vcx
+                .debug_bounds("connection-rows")
+                .expect("the connections are drawn");
+            assert!(switcher.bottom() <= px(height), "{height}");
+            assert!(rows.bottom() <= switcher.top(), "{height}");
+            assert!(rows.size.height >= px(tokens().size.row), "{height}");
+        }
+        close_browser(window, &mut vcx);
+    }
+
+    #[gpui::test]
     fn sidebar_refusal_keeps_the_draft_and_retry_renames_without_opening_a_pane(
         cx: &mut gpui::TestAppContext,
     ) {

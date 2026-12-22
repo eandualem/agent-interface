@@ -140,8 +140,11 @@ extending an existing component to drawing a similar one in a view.
   lines joining the levels. A swarm's row is one line, its name, its count
   and its fold; what stage it is at is its tooltip. In a panel too short for
   all of it, the unpinned tabs give way first, down to two rows, then the
-  agents list, down to one, then the pinned well; New tab, the agents and
-  the connections never overlap. While a tab is drafted in a narrow panel,
+  agents list, down to one, then the connections, down to their heading and
+  a row, then the pinned well, each to its least before the next gives any;
+  the panel shares out its column's measured height itself, so New tab, the
+  agents and the connections never overlap and the switcher stays in the
+  window. While a tab is drafted in a narrow panel,
   "choosing" gives way before the chevron that shows the tab that needs you.
 - **Rail** (`sidebar/rail.rs`): the panel collapsed to `rail` (where the window
   controls end), kept as `sidebar_collapsed` in the settings file: the

@@ -448,19 +448,8 @@ fn a_tab_layout_picture_keeps_its_split_ratios_and_no_cell_too_thin_to_see() {
 
 /// A bound workspace's window, tall enough for all of the panel, with
 /// `count` tabs, the first selected and the one at `needing`, if any,
-/// showing an agent that waits on the person; saved, so drops apply.
-fn many_tabs(
-    count: usize,
-    needing: Option<usize>,
-    cx: &mut gpui::TestAppContext,
-) -> (
-    crate::desktop::tests::BrowserHarness,
-    gpui::VisualTestContext,
-) {
-    tabs_and_agents(count, needing, 0, cx)
-}
-
-/// [`many_tabs`], with `agents` more idle agents listed beside "helper".
+/// showing an agent that waits on the person, and `agents` more idle agents
+/// listed beside it; saved, so drops apply.
 fn tabs_and_agents(
     count: usize,
     needing: Option<usize>,
@@ -625,7 +614,7 @@ fn settle(vcx: &mut gpui::VisualTestContext) {
 fn twelve_tabs_are_in_sight_and_one_that_needs_you_is_brought_back_from_below_or_above(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (harness, mut vcx) = many_tabs(30, Some(16), cx);
+    let (harness, mut vcx) = tabs_and_agents(30, Some(16), 0, cx);
     assert_eq!(in_sight(&harness, &mut vcx), (0..12).collect::<Vec<_>>());
     // Below the twelve: shown at their foot, without choosing it.
     show_needing(&mut vcx);
@@ -673,7 +662,7 @@ fn twelve_tabs_are_in_sight_and_one_that_needs_you_is_brought_back_from_below_or
 fn in_a_short_window_the_tab_that_needs_you_is_still_brought_back_and_pins_scroll(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (harness, mut vcx) = many_tabs(30, Some(16), cx);
+    let (harness, mut vcx) = tabs_and_agents(30, Some(16), 0, cx);
     vcx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(480.0)));
     settle(&mut vcx);
     let shown = in_sight(&harness, &mut vcx);
@@ -767,16 +756,18 @@ fn a_tab_that_needs_you_is_pointed_to_as_soon_as_its_workspace_is_shown(
 fn agents_in_sight(browser: &super::Browser) -> Vec<usize> {
     let row = gpui::px(crate::desktop::design::tokens().size.row);
     let sight = browser.agents_viewport_bounds();
-    let item = |ix: usize| match (&browser.agents_list, browser.agents_list_virtual) {
-        (Some(list), true) => list.bounds_for_item(ix),
-        _ => browser
-            .agents_scroll
-            .bounds_for_item(ix)
-            .map(|bounds| bounds + browser.agents_scroll.offset()),
+    let rows: Vec<_> = match (&browser.agents_list, browser.agents_list_virtual) {
+        // A row scrolled out of sight above has no bounds.
+        (Some(list), true) => (0..list.item_count())
+            .filter_map(|ix| list.bounds_for_item(ix).map(|bounds| (ix, bounds)))
+            .collect(),
+        _ => (0..)
+            .map_while(|ix| browser.agents_scroll.bounds_for_item(ix))
+            .map(|bounds| bounds + browser.agents_scroll.offset())
+            .enumerate()
+            .collect(),
     };
-    (0..)
-        .map_while(item)
-        .enumerate()
+    rows.into_iter()
         // A row's hairline below it is no part of it.
         .filter(|(_, bounds)| {
             let row = gpui::Bounds::new(bounds.origin, gpui::size(bounds.size.width, row));
@@ -790,12 +781,22 @@ fn agents_in_sight(browser: &super::Browser) -> Vec<usize> {
 fn seven_agents_are_in_sight_then_the_list_scrolls(cx: &mut gpui::TestAppContext) {
     let (harness, mut vcx) = tabs_and_agents(1, None, 11, cx);
     settle(&mut vcx);
+    let in_sight = |vcx: &mut gpui::VisualTestContext| {
+        harness
+            .window
+            .read_with(vcx, |browser, _| agents_in_sight(browser))
+            .unwrap()
+    };
+    assert_eq!(in_sight(&mut vcx), (0..7).collect::<Vec<_>>());
     harness
         .window
-        .read_with(&vcx, |browser, _| {
-            assert_eq!(agents_in_sight(browser), (0..7).collect::<Vec<_>>());
+        .update(&mut vcx, |browser, _, cx| {
+            browser.agents_list.as_ref().unwrap().scroll_to_reveal_item(11);
+            cx.notify();
         })
         .unwrap();
+    settle(&mut vcx);
+    assert_eq!(in_sight(&mut vcx), (5..12).collect::<Vec<_>>());
     harness.close(&mut vcx);
 }
 
@@ -806,7 +807,9 @@ fn in_a_short_panel_the_unpinned_tabs_give_way_first_and_nothing_overlaps(
     let (harness, mut vcx) = tabs_and_agents(21, None, 11, cx);
     // Three pinned.
     pin_tabs(&harness, &mut vcx, 1..4);
-    for (height, pins_whole) in [(700.0, true), (480.0, false), (420.0, false)] {
+    // How far each height has given way: the rest of the tabs, then the
+    // agents too, then the pinned tabs too.
+    for (height, given) in [(700.0, 1), (480.0, 2), (400.0, 3)] {
         vcx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(height)));
         settle(&mut vcx);
         harness
@@ -818,14 +821,19 @@ fn in_a_short_panel_the_unpinned_tabs_give_way_first_and_nothing_overlaps(
                 assert!(pins.bounds().bottom() <= loose.bounds().top(), "{height}");
                 assert!(loose.bounds().bottom() <= agents.top(), "{height}");
                 assert!(agents.bottom() <= gpui::px(height), "{height}");
-                assert!(!agents_in_sight(browser).is_empty(), "{height}");
-                assert!(!loose_in_sight(browser).is_empty(), "{height}");
-                // Where there is room for them, the pinned stay whole while
-                // the rest give way.
-                if pins_whole {
-                    assert_eq!(pins.max_offset().y, gpui::px(0.0), "{height}");
-                    assert!(loose_in_sight(browser).len() < 12, "{height}");
+                let (agents, loose) = (agents_in_sight(browser), loose_in_sight(browser));
+                assert!(!agents.is_empty(), "{height}");
+                // First the rest of the tabs give way while all seven agents
+                // stay in sight, then the agents, with the rest at their
+                // least, two rows; last, the pinned ones.
+                if given == 1 {
+                    assert_eq!(agents.len(), 7, "{height}");
+                    assert!((3..9).contains(&loose.len()), "{height}: {loose:?}");
+                } else {
+                    assert!(agents.len() < 7, "{height}: {agents:?}");
+                    assert_eq!(loose.len(), 2, "{height}");
                 }
+                assert_eq!(pins.max_offset().y > gpui::px(0.0), given == 3, "{height}");
             })
             .unwrap();
     }

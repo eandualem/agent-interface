@@ -104,12 +104,30 @@ fn loose_room(pinned: usize) -> usize {
     TABS_IN_SIGHT.saturating_sub(pinned).max(LEAST_LOOSE)
 }
 
-/// In a panel too short for all of it, the unpinned tabs give way first,
-/// down to their least, then the agents list, then the pinned tabs: each
-/// gives way so many times faster than the next that it is at its least
-/// before the next has given a pixel's part.
-const LOOSE_GIVE: f32 = 1_000_000.0;
-const AGENTS_GIVE: f32 = 1_000.0;
+/// A section at the foot of the tabs' column: its element, which fills the
+/// height it is given, and its whole and least height.
+type Part = (AnyElement, f32, f32);
+
+/// The tabs' column's height, and the element that measures it as drawn.
+struct TabsRoom {
+    height: f32,
+    measure: AnyElement,
+}
+
+/// The heights `room` gives parts that want a whole and a least height,
+/// listed in the order they give way: all whole while they fit, else each
+/// gives way to its least before the next gives any.
+fn share(room: f32, parts: &[(f32, f32)]) -> Vec<f32> {
+    let mut over = parts.iter().map(|(full, _)| full).sum::<f32>() - room;
+    parts
+        .iter()
+        .map(|&(full, least)| {
+            let give = over.clamp(0.0, (full - least).max(0.0));
+            over -= give;
+            full - give
+        })
+        .collect()
+}
 
 /// A length as GPUI lays it out at `scale`: on whole device pixels, a half
 /// rounded down.
@@ -638,10 +656,10 @@ impl Browser {
         let t = tokens();
         let width = self.sidebar_width(window);
         let agents = self.agents_block(window, cx);
+        let connections = self.connections_block(cx);
         self.panel_card(width, window)
             .child(self.workspace_block(cx))
-            .child(self.tab_list(agents, window, cx))
-            .children(self.connections_block(cx))
+            .child(self.tab_list(agents, connections, window, cx))
             .child(self.switcher(width, false, cx))
             .when(!settings::sidebar_collapsed(), |el| {
                 el.child(
@@ -1103,36 +1121,105 @@ impl Browser {
         }
     }
 
-    /// The current workspace's tabs: the pinned ones in a well that stays
-    /// unless the panel is too short for it, the rest under it scrolling
-    /// once twelve tabs are in sight, then the row that makes a new one;
-    /// and, at the foot, the `agents` section with its least height, which
-    /// shares the room left with the tabs.
+    /// The current workspace's tabs, then the `agents` and `connections`
+    /// sections at the foot, each given with its whole and least height,
+    /// sharing the room under the workspace block: the pinned tabs in a
+    /// well, the rest under it scrolling once twelve tabs are in sight, and
+    /// the row that makes a new one. In a short panel the unpinned tabs give
+    /// way first, to two rows, then the agents, then the connections, then
+    /// the pinned tabs, each to its least before the next gives any.
     fn tab_list(
         &self,
-        agents: Option<(AnyElement, f32)>,
+        agents: Option<Part>,
+        connections: Option<Part>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens();
         let scale = window.scale_factor();
-        let (agents, agents_least) = agents.unzip();
-        let mut least = agents_least.unwrap_or_default();
-        let block = div().id("tabs").flex_1().flex().flex_col();
-        // What the room the tabs leave pushes to the foot.
-        let foot = |block: gpui::Stateful<gpui::Div>, least: f32| {
-            block
-                .min_h(px(least))
-                .child(div().flex_1())
-                .children(agents)
-                .into_any_element()
-        };
-        let Some(space) = self
+        let room = self.tabs_room(window, cx);
+        let column = div()
+            .id("tabs")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(room.measure);
+        let space = self
             .layout
             .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
-            return foot(block, least);
+            .and_then(|layout| layout.model().workspace());
+        let (pinned, loose) = space.map_or((0, 0), |space| {
+            let pinned = space.tabs.iter().take_while(|tab| tab.pinned).count();
+            (pinned, space.tabs.len() - pinned)
+        });
+        // While a tab is dragged, an empty well or list still takes it.
+        let dragging = space.is_some() && self.dragging_tab(cx) && !self.save_failed;
+        let (pin_zone, unpin_zone) = (
+            dragging && pinned == 0 && loose > 0,
+            dragging && loose == 0 && pinned > 0,
+        );
+        let pitch = t.size.row + t.size.hairline;
+        let well_edges = t.space.s2 + t.space.s8;
+        let well_padding = 2.0 * t.space.s4;
+        let mut fixed = 0.0;
+        if pin_zone {
+            fixed += well_edges + pitch;
+        }
+        if unpin_zone {
+            fixed += pitch;
+        }
+        if space.is_some() {
+            fixed += t.size.hairline + t.size.row;
+        }
+        let want = |part: &Option<Part>| {
+            part.as_ref()
+                .map_or((0.0, 0.0), |(_, full, least)| (*full, *least))
+        };
+        let heights = share(
+            room.height - fixed,
+            &[
+                if loose > 0 {
+                    (
+                        rows_height(loose_room(pinned).min(loose), scale),
+                        rows_height(loose.min(2), scale),
+                    )
+                } else {
+                    (0.0, 0.0)
+                },
+                want(&agents),
+                want(&connections),
+                if pinned > 0 {
+                    (
+                        rows_height(pinned, scale) + well_padding + well_edges,
+                        rows_height(1, scale) + well_padding + well_edges,
+                    )
+                } else {
+                    (0.0, 0.0)
+                },
+            ],
+        );
+        let (loose_height, agents_height, connections_height, well_height) =
+            (heights[0], heights[1], heights[2], heights[3]);
+        // A section at the foot, at its share.
+        let foot = |part: Option<Part>, height: f32| {
+            part.map(|(element, _, _)| {
+                div()
+                    .flex_shrink_0()
+                    .h(px(height))
+                    .flex()
+                    .flex_col()
+                    .child(element)
+            })
+        };
+        let Some(space) = space else {
+            return column
+                .child(div().flex_1())
+                .children(foot(agents, agents_height))
+                .children(foot(connections, connections_height))
+                .into_any_element();
         };
         // A new tab's draft is chosen in the row that makes one, in place of
         // the tab it was begun from.
@@ -1155,9 +1242,6 @@ impl Browser {
             },
             numbers: numbers_held(&window.modifiers()),
         };
-        let pinned = space.tabs.iter().take_while(|tab| tab.pinned).count();
-        let loose = space.tabs.len() - pinned;
-        let pitch = t.size.row + t.size.hairline;
         let well = |id: &'static str| {
             div()
                 .id(id)
@@ -1172,17 +1256,12 @@ impl Browser {
                 .flex_col()
                 .gap(px(t.size.hairline))
         };
-        // While a tab is dragged, an empty well or list still takes it.
-        let dragging = self.dragging_tab(cx) && !self.save_failed;
-        let well_edges = t.space.s2 + t.space.s8;
-        let block = if pinned > 0 {
-            least += well_edges + t.size.row + 2.0 * t.space.s4;
-            block.child(
-                // It stays whole unless the panel is too short for it: then
-                // it shrinks, to a row at least, and scrolls.
+        let column = if pinned > 0 {
+            column.child(
+                // Whole unless the panel is too short for it: then it
+                // scrolls.
                 well("pinned-tabs")
-                    .flex_shrink(1.)
-                    .min_h(px(t.size.row + 2.0 * t.space.s4))
+                    .h(px(well_height - well_edges))
                     .overflow_y_scroll()
                     .track_scroll(&self.pins_scroll)
                     .children(
@@ -1192,27 +1271,22 @@ impl Browser {
                             .map(|(index, tab)| self.tab_row_element(&rows, index, tab, cx)),
                     ),
             )
-        } else if dragging && loose > 0 {
-            least += well_edges + pitch;
+        } else if pin_zone {
             let zone = well("pin-well")
                 .h(px(pitch))
                 .debug_selector(|| "pin-well".into());
-            block.child(self.pin_zone(zone, true, &space.id, cx))
+            column.child(self.pin_zone(zone, true, &space.id, cx))
         } else {
-            block
+            column
         };
-        let room = loose_room(pinned);
         let hidden = self.loose_need_hidden(&space.tabs[pinned..], &rows, window, cx);
-        let block = if loose > 0 {
-            let fewest = rows_height(loose.min(2), scale);
-            least += fewest;
-            block.child(
+        let column = if loose > 0 {
+            column.child(
                 div()
                     .id("loose-tabs")
                     .mx(px(t.space.s8))
-                    .flex_shrink(LOOSE_GIVE)
-                    .flex_basis(px(rows_height(room.min(loose), scale)))
-                    .min_h(px(fewest))
+                    .flex_shrink_0()
+                    .h(px(loose_height))
                     .flex()
                     .flex_col()
                     .gap(px(t.size.hairline))
@@ -1228,9 +1302,8 @@ impl Browser {
                             .map(|(index, tab)| self.tab_row_element(&rows, index, tab, cx)),
                     ),
             )
-        } else if dragging && pinned > 0 {
-            least += pitch;
-            block.child(
+        } else if unpin_zone {
+            column.child(
                 self.pin_zone(
                     div()
                         .id("unpin-zone")
@@ -1243,10 +1316,55 @@ impl Browser {
                 ),
             )
         } else {
-            block
+            column
         };
-        least += t.size.hairline + t.size.row;
-        foot(block.child(self.new_tab_row(drafting, hidden, cx)), least)
+        column
+            .child(self.new_tab_row(drafting, hidden, cx))
+            .child(div().flex_1())
+            .children(foot(agents, agents_height))
+            .children(foot(connections, connections_height))
+            .into_any_element()
+    }
+
+    /// The height the tabs' column has, from the window's height and what
+    /// the panel's other parts took as last drawn, and the element that
+    /// measures it as drawn. Until a frame is drawn, those parts' heights
+    /// are taken from their tokens. The panel is drawn again only when what
+    /// they take has changed, as when the window goes full screen; never
+    /// for a change of the column's own content, which takes no part in its
+    /// height.
+    fn tabs_room(&self, window: &Window, cx: &Context<Self>) -> TabsRoom {
+        let t = tokens();
+        let rest = self.beside_tabs.get().unwrap_or_else(|| {
+            2.0 * t.size.window_inset
+                + self.sidebar_top(window)
+                + t.size.workspace_tile
+                + 2.0 * t.size.workspace_block_padding
+                + t.size.slot_row
+                + t.space.s6
+        });
+        let beside = Rc::clone(&self.beside_tabs);
+        let browser = cx.entity().downgrade();
+        let measure = gpui::canvas(
+            |_, _, _| (),
+            move |drawn, (), window, _| {
+                let now = f32::from(window.viewport_size().height - drawn.size.height);
+                let changed = (now - rest).abs() > 0.5;
+                beside.set(Some(now));
+                if changed {
+                    window.on_next_frame(move |_, cx| {
+                        let _ = browser.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element();
+        TabsRoom {
+            height: (f32::from(window.viewport_size().height) - rest).max(0.0),
+            measure,
+        }
     }
 
     /// The row that makes a new tab, dashed while its first pane is chosen.

@@ -647,6 +647,10 @@ struct Browser {
     /// Where the navigation panel's workspace block was last drawn: its
     /// menu drops below it rather than over it.
     workspace_block_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    /// How much of the window's height the navigation panel's parts other
+    /// than its tabs' column took as last drawn: the column shares the rest
+    /// among the tabs, agents and connections.
+    beside_tabs: Rc<std::cell::Cell<Option<f32>>>,
     /// Why a presence choice failed, with the workspace and connection it
     /// was made for.
     presence_notice: Option<status::PresenceNotice>,

@@ -28,13 +28,14 @@ fn row_agent_name(row: &agent_groups::Row) -> Option<&str> {
 }
 
 impl Browser {
-    /// Agents from Agent Interface Core, pinned above the switcher, and the
-    /// least height they keep in a short panel.
+    /// Agents from Agent Interface Core, at the foot of the tabs' column,
+    /// with their whole height, seven rows before the list scrolls, and the
+    /// least they keep in a short panel, a row.
     pub(super) fn agents_block(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, f32)> {
+    ) -> Option<super::Part> {
         let show = self
             .layout
             .as_ref()
@@ -128,7 +129,7 @@ impl Browser {
             cx.notify();
         }));
         if self.agents_collapsed {
-            return Some((heading.into_any_element(), t.space.s28));
+            return Some((heading.into_any_element(), t.space.s28, t.space.s28));
         }
         let quiet = |label: SharedString, icon: Option<&'static str>| {
             ui::text(
@@ -144,23 +145,20 @@ impl Browser {
             .children(icon.map(|name| ui::icon(name, tokens().size.icon, colors().muted)))
             .child(label)
         };
-        // Seven rows in sight, then the list scrolls; in a short panel it
-        // gives way to the tabs' least, down to a row.
-        let scale = window.scale_factor();
-        let max_h = px(super::rows_height(TEAM_MOST, scale));
         let mut rows = div()
             .id("agents")
             .flex()
             .flex_col()
-            .flex_shrink(1.)
+            .flex_1()
             .min_h_0()
             .gap(px(t.size.hairline))
             .px(px(t.space.s8))
-            .max_h(max_h)
             .overflow_y_scroll()
             .track_scroll(&self.agents_scroll)
             .on_scroll_wheel(cx.listener(|browser, _, _, cx| browser.close_peek(cx)));
         let mut virtual_rows: Option<AnyElement> = None;
+        // How many rows the list holds, a quiet line counting as one.
+        let mut count = 1;
         self.agents_list_virtual = false;
         match &entries {
             None if observed && not_answering => {
@@ -247,6 +245,7 @@ impl Browser {
                     &self.collapsed_swarms,
                 );
                 self.listed_browsers(&tree, &records, cx);
+                count = tree.len().max(1);
                 if tree.is_empty() {
                     rows = rows.child(quiet("No active agents".into(), None));
                 } else {
@@ -310,8 +309,7 @@ impl Browser {
                         virtual_rows = Some(
                             div()
                                 .id("agents")
-                                .h(max_h)
-                                .flex_shrink(1.)
+                                .flex_1()
                                 .min_h_0()
                                 .px(px(t.space.s8))
                                 .on_drag_move(cx.listener(
@@ -350,22 +348,21 @@ impl Browser {
             }
         }
         let body = virtual_rows.unwrap_or_else(|| rows.into_any_element());
-        // In a short panel the list gives way after the unpinned tabs and
-        // before the pinned ones, keeping a row in sight.
-        let (top, foot) = (t.space.s4, t.space.s8);
-        let least = top + foot + t.space.s28 + super::rows_height(1, scale);
+        let scale = window.scale_factor();
+        let edges = t.space.s4 + t.space.s28 + t.space.s8;
         Some((
             div()
                 .flex()
                 .flex_col()
-                .flex_shrink(super::AGENTS_GIVE)
-                .min_h(px(least))
-                .pt(px(top))
-                .pb(px(foot))
+                .flex_1()
+                .min_h_0()
+                .pt(px(t.space.s4))
+                .pb(px(t.space.s8))
                 .child(heading)
                 .child(body)
                 .into_any_element(),
-            least,
+            edges + super::rows_height(count.min(TEAM_MOST), scale),
+            edges + super::rows_height(1, scale),
         ))
     }
 
