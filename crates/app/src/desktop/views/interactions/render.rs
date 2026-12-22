@@ -1682,7 +1682,8 @@ fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
 }
 
 /// A running swarm under the agent that started it: the users icon, in the
-/// accent while a member works, its name and its members' latest time.
+/// accent while a member works, its name, while closed a warning when a
+/// member's message was not delivered, and its members' latest time.
 /// Pressing it shows or hides its members.
 fn swarm_row(
     view: &Interactions,
@@ -1702,7 +1703,17 @@ fn swarm_row(
         .filter_map(|m| m.latest.as_ref().map(|l| epoch(&l.time)))
         .max_by(f64::total_cmp)
         .map(time);
+    // Closed, it carries its members' warning, as their own lines would.
+    let failed: u64 = if open {
+        0
+    } else {
+        members.iter().map(|m| m.counts.not_delivered).sum()
+    };
     let name = swarm.name.clone();
+    let mut label = format!("Swarm {name}, {} members", members.len());
+    if failed > 0 {
+        label += &format!(", {failed} not delivered");
+    }
     ui::text(
         div()
             .id(SharedString::from(format!("interaction-swarm-{name}")))
@@ -1718,7 +1729,7 @@ fn swarm_row(
             .cursor_pointer()
             .hover(|row| row.bg(c.hover))
             .aria_expanded(open)
-            .aria_label(format!("Swarm {name}, {} members", members.len())),
+            .aria_label(label),
         &t.text.row,
     )
     .child(ui::icon(
@@ -1735,6 +1746,21 @@ fn swarm_row(
             .text_color(c.text_2)
             .child(name.clone()),
     )
+    .when(failed > 0, |row| {
+        let tip = SharedString::from(format!("{failed} not delivered"));
+        row.child(
+            div()
+                .id(SharedString::from(format!("interaction-swarm-failed-{name}")))
+                .flex_shrink_0()
+                .flex()
+                .child(ui::icon(
+                    "triangle-alert",
+                    t.size.icon - 1.,
+                    c.attention_text,
+                ))
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
+        )
+    })
     .when_some(latest, |row, latest| {
         row.child(ui::text(
             div()

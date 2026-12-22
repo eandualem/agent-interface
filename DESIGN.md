@@ -404,9 +404,10 @@ of its was not delivered (how many on hover) and its latest time in mono;
 its state, stale or retired too, is on hover.
 A running swarm that spoke in the window sits under the agent that started it,
 an `interaction_swarm` line: the users icon, in the accent while a member works,
-its name and its members' latest time. Pressing it shows its members under it,
-and it stays open while one of them is chosen. Finding a swarm or a member by
-name keeps the agent above it.
+its name, while closed the warning icon when a member's message was not
+delivered (how many in all on hover), and its members' latest time. Pressing it
+shows its members under it, and it stays open while one of them is chosen.
+Finding a swarm or a member by name keeps the agent above it.
 Those needing you come first, then those working, then the rest by latest
 message; the first opens by itself. The messages narrow to `quick_messages`
 while a message is open, and the agents step aside when the frame cannot also
