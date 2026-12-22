@@ -2655,7 +2655,7 @@ pub(super) fn fold_summary(
             said
         }
         Fold::Folders => {
-            let folders: Vec<(&str, Option<&str>, Option<&str>)> = grants
+            let mut folders: Vec<(&str, Option<&str>, Option<&str>)> = grants
                 .iter()
                 .filter_map(|entry| match &entry.grant {
                     Grant::Folder { path, access, .. } => {
@@ -2684,6 +2684,8 @@ pub(super) fn fold_summary(
                     _ => None,
                 })
                 .collect();
+            // One that doesn't hold comes first, so that its note says why.
+            folders.sort_by_key(|(_, _, unenforced)| unenforced.is_none());
             // The first folder by its path, its level and whether it holds
             // in the note, with how many more there are.
             if let Some(((path, access, unenforced), more)) = folders.split_first() {
@@ -2778,15 +2780,11 @@ pub(super) fn fold_summary(
                 Said::new(parts.join(", "), Summary::Plain)
             }
         }
-        Fold::Commands => {
-            let mut said = match grants.iter().filter(|g| g.grant.is_command()).count() {
-                0 => Said::new("None", Summary::Quiet),
-                1 => Said::new("1 grant", Summary::Plain),
-                count => Said::new(format!("{count} grants"), Summary::Plain),
-            };
-            said.note = Some(("recent runs".into(), Summary::Quiet));
-            said
-        }
+        Fold::Commands => match grants.iter().filter(|g| g.grant.is_command()).count() {
+            0 => Said::new("None", Summary::Quiet),
+            1 => Said::new("1 grant", Summary::Plain),
+            count => Said::new(format!("{count} grants"), Summary::Plain),
+        },
         Fold::Extras => super::extras::summary(access, refreshing),
         Fold::Development => super::development::summary(access, refreshing),
         Fold::Other => {

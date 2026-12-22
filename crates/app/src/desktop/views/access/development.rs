@@ -29,15 +29,25 @@ pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> Said {
     } else {
         Summary::Quiet
     };
-    let mut said = Said::new(format!("Saved {}", choice(state.enabled)), tone);
+    let pending = context.is_some_and(|ctx| {
+        ctx.pending_changes
+            .contains(&PendingChange::DevelopmentAccess)
+    });
+    let stopped = context.map(|ctx| ctx.launch_state) == Some(LaunchState::Stopped);
+    // On or Off alone says the running session has it so too: where that
+    // isn't known and no note says it waits, it is said as saved.
+    let holds = pending || stopped || (!refreshing && state.live == Some(state.enabled));
+    let value = match (holds, state.enabled) {
+        (true, true) => "On".to_owned(),
+        (true, false) => "Off".to_owned(),
+        (false, enabled) => format!("Saved {}", choice(enabled)),
+    };
+    let mut said = Said::new(value, tone);
     let mut notes = Vec::new();
     if !state.available {
         notes.push("unavailable");
     }
-    if context.is_some_and(|ctx| {
-        ctx.pending_changes
-            .contains(&PendingChange::DevelopmentAccess)
-    }) {
+    if pending {
         notes.push("restart pending");
     }
     if !notes.is_empty() {

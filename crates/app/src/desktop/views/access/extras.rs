@@ -123,7 +123,7 @@ pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> Said {
     } else if partly {
         (Said::new("Partly not known", Summary::Warm), None)
     } else {
-        (Said::new("None allowed", Summary::Quiet), None)
+        (Said::new("None", Summary::Quiet), None)
     };
     // Each of these carries something to keep an eye on.
     let notes: Vec<&str> = [limited, partly, waits].into_iter().flatten().collect();
@@ -287,7 +287,7 @@ mod tests {
     fn the_closed_row_names_what_is_allowed_and_what_limits_it() {
         let said = |change: &dyn Fn(&mut Value)| summary(&record(change), false);
         let warm = |value: &str, tone, note: &str| Said::noted(value, tone, note, Summary::Warm);
-        assert_eq!(said(&|_| {}), Said::new("None allowed", Summary::Quiet));
+        assert_eq!(said(&|_| {}), Said::new("None", Summary::Quiet));
         assert_eq!(
             said(&|record| {
                 record["extras"]["hosted_connectors"]["enabled"] = json!(true);
@@ -297,7 +297,7 @@ mod tests {
         );
         assert_eq!(
             said(&|record| record["extras"]["plugin_tools"]["control"] = json!("unverified")),
-            warm("None allowed", Summary::Quiet, "not verified")
+            warm("None", Summary::Quiet, "not verified")
         );
         assert_eq!(
             said(&|record| record["extras"]["plugin_tools"] = json!("later")),

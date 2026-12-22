@@ -1488,7 +1488,8 @@ on two cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
 extras** (each shown when Agent Interface Core offers it), and **Other** (only
 when it holds grants this version can't change). Each row says what it holds,
 with a note beside it: **Folders** names the first folder with its level and how
-many more there are, **Browsers** the first browser with its sites. A note is
+many more there are, a folder whose grant doesn't hold yet first, **Browsers**
+the first browser with its sites. A note is
 muted unless it needs attention, such as a grant not yet enforced, a change
 waiting for a restart or a state that isn't known. Click a row to open its
 controls in place, closing the one open before. The agent's name heads the detail with its machine on the right
@@ -1726,7 +1727,7 @@ them:
 Limits change with CLI versions. The badge and note in the app are what holds
 for the agent you are looking at.
 
-The closed row names what is allowed, or **None allowed** when all four are
+The closed row names what is allowed, or **None** when all four are
 known to be off. It adds a short warning when a limit applies, some of them are
 not known or a change waits for the next start. When Core can't be read or
 doesn't say, it shows **Not known**, and what is not known has no switch. If

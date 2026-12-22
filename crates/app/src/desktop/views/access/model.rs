@@ -1912,12 +1912,18 @@ mod tests {
         first.mono = true;
         first.note = Some(("read, recorded only, 4 more".into(), Summary::Warm));
         assert_eq!(said(&loose), Some(first));
+        // One that doesn't hold is named before one that does.
         loose.access.execution_access.grants.remove(0);
+        let mut first = Said::new("/srv/c", Summary::Plain);
+        first.mono = true;
+        first.note = Some(("revocation pending, 3 more".into(), Summary::Warm));
+        assert_eq!(said(&loose), Some(first));
+        loose.access.execution_access.grants.drain(1..3);
         assert_eq!(
             said(&loose).unwrap().note,
-            Some(("write, 3 more".into(), Summary::Quiet))
+            Some(("write, 1 more".into(), Summary::Quiet))
         );
-        loose.access.execution_access.grants.drain(..3);
+        loose.access.execution_access.grants.remove(0);
         assert_eq!(said(&loose).unwrap().note, None);
     }
 
