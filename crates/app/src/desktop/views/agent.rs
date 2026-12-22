@@ -1288,10 +1288,12 @@ pub(super) fn connections<V: Selectable>(view: &V, agent: &Agent, cx: &Context<V
                 ui::text(div().text_color(c.text), &t.text.body)
                     .child(selection::text(view, &main, cx)),
             )
-            .child(
-                ui::text(div().text_color(c.muted), &t.text.meta)
-                    .child(selection::text(view, &sub, cx)),
-            )
+            .when(!sub.is_empty(), |card| {
+                card.child(
+                    ui::text(div().text_color(c.muted), &t.text.meta)
+                        .child(selection::text(view, &sub, cx)),
+                )
+            })
     };
     let github = card(
         "GITHUB",
