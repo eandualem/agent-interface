@@ -527,8 +527,9 @@ impl Sheets {
         let open = record.clone();
         // Its words are selected in the order they are read: on its side
         // the rows come before the title, otherwise between it and the
-        // footer.
-        let preview = slim.then(|| self.preview(record, listing::SLIM_SCALE, cx));
+        // footer. A bare card builds none: what is built is selected.
+        let preview =
+            (slim && !self.width.bare()).then(|| self.preview(record, listing::SLIM_SCALE, cx));
         let title = div()
             .flex()
             .gap(px(t.space.s8))
@@ -540,24 +541,22 @@ impl Sheets {
                     .child(super::super::selection::row_text(self, &entry.title, cx)),
             )
             .children(entry.tag.map(listing::tag));
-        let preview = preview.unwrap_or_else(|| self.preview(record, 1.0, cx));
+        let preview = preview.or_else(|| (!slim).then(|| self.preview(record, 1.0, cx)));
         let footer = listing::footer(self, entry, today, false, cx);
         let card = listing::card(id.clone(), focused).children(focused.then(|| self.reveal.mark()));
         let card = if slim {
             card.h(px(t.size.list_slim_card))
                 .flex_row()
-                .when(!self.width.bare(), |el| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(t.size.list_slim_cover))
-                            .h_full()
-                            .overflow_hidden()
-                            .border_r(px(t.size.hairline))
-                            .border_color(ui::rule())
-                            .child(preview),
-                    )
-                })
+                .children(preview.map(|preview| {
+                    div()
+                        .flex_shrink_0()
+                        .w(px(t.size.list_slim_cover))
+                        .h_full()
+                        .overflow_hidden()
+                        .border_r(px(t.size.hairline))
+                        .border_color(ui::rule())
+                        .child(preview)
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -580,7 +579,7 @@ impl Sheets {
                     .px(px(t.space.s14))
                     .pb(px(t.space.s10)),
             )
-            .child(preview)
+            .children(preview)
             .child(footer.h(px(t.size.list_group)).px(px(t.space.s14)))
         };
         card.child(listing::overlay(

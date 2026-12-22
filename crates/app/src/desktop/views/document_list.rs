@@ -638,7 +638,8 @@ fn card(
                 el.rounded_t(corner)
             }
         });
-    let cover = match &document.picture {
+    // None when bare, not even built: what is built is selected.
+    let cover = (!bare).then(|| match &document.picture {
         // The picture keeps its shape at the card's width, from the top of
         // the page; a wider card shows less of its height.
         Some(shot) => {
@@ -696,7 +697,7 @@ fn card(
             super::selection::row_text(pane, cover_words(entry), cx),
             scale,
         )),
-    };
+    });
     listing::card(id.clone(), focused)
         .h(px(if slim {
             t.size.list_slim_card
@@ -705,7 +706,7 @@ fn card(
         }))
         .when(slim, |el| el.flex_row())
         .children(focused.then(|| reveal.mark()))
-        .when(!bare, |el| el.child(cover))
+        .children(cover)
         .child(
             div()
                 .flex_1()
