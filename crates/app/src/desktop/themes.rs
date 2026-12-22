@@ -273,10 +273,12 @@ type Made = (&'static str, &'static [&'static str], Make);
 
 type Make = fn(bool, Rgba, Rgba, Rgba) -> Rgba;
 
-const MADE: [Made; 3] = [
+const MADE: [Made; 5] = [
     ("chrome", &["ground", "surface", "text"], vscode::chrome),
     ("menu", &["surface", "text"], vscode::menu),
     ("menu_line", &["surface", "text"], vscode::menu_line),
+    ("raised", &["surface", "text"], vscode::raised),
+    ("raised_hover", &["surface", "text"], vscode::raised_hover),
 ];
 
 fn colour(table: &Table, key: &str) -> Option<Rgba> {
@@ -714,6 +716,17 @@ mod tests {
         .unwrap();
         assert_eq!(design::to_hex(set.colors.menu), "#123456");
         assert_eq!(set.colors.menu_line, own.colors.menu_line);
+    }
+
+    #[test]
+    fn a_theme_without_raised_colours_takes_them_from_its_own() {
+        let own = resolve_text(
+            "mine",
+            r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
+        )
+        .unwrap();
+        assert_eq!(design::to_hex(own.colors.raised), "#0d0d0d");
+        assert_eq!(design::to_hex(own.colors.raised_hover), "#141414");
     }
 
     #[test]

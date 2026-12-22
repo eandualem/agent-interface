@@ -260,6 +260,21 @@ pub(super) fn menu_line(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -
     mix(surface, text, if light { 0.17 } else { 0.22 })
 }
 
+/// A list's cards and rows for a theme that does not set them: a step off
+/// the pane, toward the text in a dark theme and toward white in a light one.
+pub(super) fn raised(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
+    if light {
+        mix(surface, gpui::rgb(0xffffff), 0.8)
+    } else {
+        mix(surface, text, 0.05)
+    }
+}
+
+/// One of them under the pointer, for a theme that does not set it.
+pub(super) fn raised_hover(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
+    mix(surface, text, if light { 0.03 } else { 0.08 })
+}
+
 fn luminance(colour: Rgba) -> f32 {
     let channel = |c: f32| {
         if c <= 0.039_28 {
@@ -366,6 +381,8 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
     }
     c.menu = made(c.menu, menu(light, c.ground, surface, text));
     c.menu_line = made(c.menu_line, menu_line(light, c.ground, surface, text));
+    c.raised = made(c.raised, raised(light, c.ground, surface, text));
+    c.raised_hover = made(c.raised_hover, raised_hover(light, c.ground, surface, text));
     // The accent is the first of the theme's highlights that stands out.
     let accent = [
         "activityBarBadge.background",

@@ -121,7 +121,7 @@ built-in settings that a theme file cannot override.
 | `outgoing_surface`, `outgoing_border` | Outgoing message bubble fill and border in conversations |
 | `field` | Inputs, keycaps, popovers, and lifted cards such as an open conversation |
 | `hover` | Row and button hover |
-| `raised`, `raised_hover` | Cards and row groups raised off the pane in the Documents and Sheets lists; one of them, or its row, under the pointer |
+| `raised`, `raised_hover` | Cards and row groups raised off the pane in the Documents and Sheets lists; one of them, or its row, under the pointer. A theme that changes `surface` or `text` without setting them gets them made from its own colours: `raised` is `surface` mixed 5% toward `text` (80% toward white in a light theme), `raised_hover` 8% toward `text` (3% in a light theme). Colours a parent theme sets itself are kept |
 | `selected` | Selected row |
 | `line`, `line_strong` | Hairlines and rules; field and keycap borders |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
