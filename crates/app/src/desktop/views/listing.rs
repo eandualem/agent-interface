@@ -483,10 +483,23 @@ impl Width {
         width > 0.0 && width < tokens().size.list_slim
     }
 
-    /// How many cards a row of the list's page holds: `wide`, or two, on
-    /// their side, in a slim list.
+    /// Whether a slim list is too narrow for a card's picture beside its
+    /// words, so its cards leave the picture out.
+    pub(super) fn bare(&self) -> bool {
+        self.slim() && self.get() < tokens().size.list_slim_bare
+    }
+
+    /// How many cards a row of the list's page holds: `wide`, or, on their
+    /// side in a slim list, two where two fit their title, writer and date,
+    /// else one.
     fn columns(&self, wide: usize) -> usize {
-        if self.slim() { 2 } else { wide }
+        if !self.slim() {
+            wide
+        } else if self.get() >= tokens().size.list_slim_pair {
+            2
+        } else {
+            1
+        }
     }
 }
 
@@ -946,7 +959,7 @@ pub(super) fn head(label: impl Into<SharedString>) -> Div {
 /// its rows, as the boards do.
 pub(super) const SLIM_SCALE: f32 = 0.43;
 
-/// The pinned cards on a grid of `wide` columns, or two in a slim list,
+/// The pinned cards on a grid of `wide` columns, or two or one in a slim list,
 /// each card the same width, so a lone card never stretches across the row.
 pub(super) fn grid(width: &Width, wide: usize, cards: Vec<AnyElement>) -> Div {
     let t = tokens();
@@ -1152,8 +1165,7 @@ pub(super) fn footer<V: Selectable>(
             .child(row_text(view, &entry.who, cx)),
     )
     .children(entry.tag.filter(|_| tagged).map(tag))
-    .child(div().flex_1())
-    .child(time(entry, today))
+    .child(time(entry, today).ml_auto())
 }
 
 /// A card's frame.
@@ -1458,6 +1470,17 @@ pub(super) fn question(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slim_list_stands_its_cards_one_to_a_row_when_two_would_not_fit() {
+        let columns = |at: f32| Width(Rc::new(Cell::new(at))).columns(4);
+        assert_eq!(columns(437.0), 1);
+        assert_eq!(columns(800.0), 2);
+        assert_eq!(columns(1000.0), 4);
+        assert_eq!(columns(0.0), 4, "not yet measured");
+        let bare = |at: f32| Width(Rc::new(Cell::new(at))).bare();
+        assert!(bare(300.0) && !bare(437.0) && !bare(0.0));
+    }
 
     fn entry(key: &str, title: &str, author: &str, at: f64, pinned: bool, archived: bool) -> Entry {
         Entry {

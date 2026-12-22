@@ -309,7 +309,7 @@ group!(
         card_row: f32 = number, version_when: f32 = number,
         list_width: f32 = number, list_side: f32 = number, list_slim: f32 = number, list_slim_search: f32 = number,
         list_menu: f32 = number, list_card_height: f32 = number,
-        list_cover: f32 = number, list_slim_card: f32 = number, list_slim_cover: f32 = number, list_preview_row: f32 = number,
+        list_cover: f32 = number, list_slim_card: f32 = number, list_slim_pair: f32 = number, list_slim_bare: f32 = number, list_slim_cover: f32 = number, list_preview_row: f32 = number,
         list_group: f32 = number, list_row: f32 = number, list_who: f32 = number, list_when: f32 = number, list_empty: f32 = number,
         list_head: f32 = number, list_search: f32 = number,
         list_note: f32 = number, list_dialog: f32 = number, list_tip: f32 = number, share_note: f32 = number,

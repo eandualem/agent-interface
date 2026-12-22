@@ -613,6 +613,7 @@ fn card(
     let open = document.item.clone();
     // A card on its side shows the page as the boards do: smaller.
     let scale = if slim { listing::SLIM_SCALE } else { 1.0 };
+    let bare = pane.reports.width.bare();
     // The cover's outer corners are rounded as the card's inside its
     // border: the top two, or on its side the left two.
     let corner = px(t.radius.card - t.size.hairline);
@@ -704,7 +705,7 @@ fn card(
         }))
         .when(slim, |el| el.flex_row())
         .children(focused.then(|| reveal.mark()))
-        .child(cover)
+        .when(!bare, |el| el.child(cover))
         .child(
             div()
                 .flex_1()

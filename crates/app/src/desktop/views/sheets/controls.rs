@@ -546,16 +546,18 @@ impl Sheets {
         let card = if slim {
             card.h(px(t.size.list_slim_card))
                 .flex_row()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(px(t.size.list_slim_cover))
-                        .h_full()
-                        .overflow_hidden()
-                        .border_r(px(t.size.hairline))
-                        .border_color(ui::rule())
-                        .child(preview),
-                )
+                .when(!self.width.bare(), |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(t.size.list_slim_cover))
+                            .h_full()
+                            .overflow_hidden()
+                            .border_r(px(t.size.hairline))
+                            .border_color(ui::rule())
+                            .child(preview),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
