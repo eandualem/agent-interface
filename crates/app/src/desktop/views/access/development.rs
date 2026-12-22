@@ -122,25 +122,22 @@ impl Pane {
             card = card.child(note("Unavailable at the next start. Core gave no reason."));
         }
         card = card.child(note(
-            "When on, the agent can read and run installed tools inside its sandbox. \
-             This grants no access to personal files, credentials or other agents’ folders \
-             outside the listed paths.",
+            "When on, it reads and runs installed tools inside its sandbox, with no access to \
+             personal files, credentials or other agents’ folders outside the listed paths.",
         ));
         if !state.read_only.is_empty() {
-            card = card.child(note("Read-only folders at the next start if enabled"));
+            card = card.child(note("Read-only from its next start, if on"));
             for path in &state.read_only {
                 card = card.child(note(&core_text(path)));
             }
         }
         if state.writable.is_empty() {
             card = card.child(note(
-                "No extra writable folders. The agent keeps its existing access, \
-                 including its workspace, private home and temporary folder.",
+                "No extra writable folders: it keeps its workspace, private home and temporary \
+                 folder.",
             ));
         } else {
-            card = card.child(note(
-                "Only these extra folders become writable at the next start if enabled",
-            ));
+            card = card.child(note("Writable too from its next start, if on"));
             for path in &state.writable {
                 card = card.child(note(&core_text(path)));
             }
@@ -148,9 +145,6 @@ impl Pane {
         card.child(note(
             "Tools that need credentials from your home folder or write to their installation \
              folder may fail.",
-        ))
-        .child(note(
-            "Approved commands run outside the sandbox. Neither setting turns the other on.",
         ))
     }
 }

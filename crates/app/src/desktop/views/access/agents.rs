@@ -1258,15 +1258,13 @@ impl Pane {
             && access.mode_pending_until_restart.is_none()
         {
             card = card.child(attention(
-                "Whether the running launch matches this execution mode is not known.",
+                "Whether the running launch has this mode is not known.",
             ));
         }
         if let Some(warning) = &access.warning {
             card = card.child(attention(selection::text(self, warning, cx)));
         }
-        card.child(fold_note(
-            "A switch takes effect when the agent next starts, in a fresh CLI session: a session that runs keeps its mode until then.",
-        ))
+        card.child(fold_note("A switch applies from the agent's next start."))
     }
 
     /// Weigh switching the agent `name` to `mode`: ask Core what the
@@ -1986,8 +1984,7 @@ impl Pane {
             );
         }
         card.child(fold_note(
-            "Lets this agent use these signed-in Chrome profiles. An agent holding a browser \
-             can act in its signed-in sessions.",
+            "An agent holding a browser can act in its signed-in sessions.",
         ))
     }
 
@@ -3093,32 +3090,27 @@ pub(super) fn skip_prompts_state_note(
         if ctx.launch_state == LaunchState::Unknown
             || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
         {
-            return Some(
-                "Whether the running launch matches this Skip prompts setting is not known.",
-            );
+            return Some("Whether the running launch has this setting is not known.");
         }
     } else if !has_live_skip {
-        return refreshing.then_some(
-            "Whether the running launch matches this Skip prompts setting is not known.",
-        );
+        return refreshing.then_some("Whether the running launch has this setting is not known.");
     }
     match (
         access.live_unsandboxed_skip_prompts,
         access.unsandboxed_skip_prompts,
         access.skip_prompts_pending_until_restart,
     ) {
-        (Some(false), true, Some(true)) => Some(
-            "Running launch still asks before running commands. Skip prompts will turn on at next restart.",
-        ),
-        (Some(true), false, Some(true)) => Some(
-            "Running launch still runs commands without asking. Skip prompts will turn off at next restart.",
-        ),
-        (None, _, Some(true)) => {
-            Some("This Skip prompts change waits for a restart; current launch state is not known.")
+        (Some(false), true, Some(true)) => {
+            Some("Still asks until the next restart, when Skip prompts will turn on.")
         }
-        (_, _, Some(true)) => Some("This Skip prompts change waits for the agent to restart."),
+        (Some(true), false, Some(true)) => Some(
+            "Still runs commands without asking until the next restart, when Skip prompts will \
+             turn off.",
+        ),
+        (None, _, Some(true)) => Some("Waits for a restart; the running launch is not known."),
+        (_, _, Some(true)) => Some("Waits for the agent to restart."),
         (None, _, _) | (_, _, None) => {
-            Some("Whether the running launch matches this Skip prompts setting is not known.")
+            Some("Whether the running launch has this setting is not known.")
         }
         _ => None,
     }

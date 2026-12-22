@@ -206,9 +206,7 @@ impl Pane {
                     })),
             );
         }
-        card.child(fold_note(
-            "What the agent's CLI brings along by itself. Each switch holds the saved choice, and the line under it says what is known of the running session.",
-        ))
+        card.child(fold_note("What the agent's CLI brings along by itself."))
     }
 }
 
