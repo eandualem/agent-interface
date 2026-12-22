@@ -281,7 +281,7 @@ group!(
         filter: f32 = number,
         choice_row: f32 = number,
         grouped_width: f32 = number,
-        group_row: f32 = number, reader_width: f32 = number,
+        group_row: f32 = number, reader_width: f32 = number, quick_prose: f32 = number,
         card_row: f32 = number, version_when: f32 = number,
         list_width: f32 = number, list_compact: f32 = number, list_card: f32 = number, list_cover: f32 = number, list_row: f32 = number,
         list_head: f32 = number, list_search: f32 = number, list_who: f32 = number,
@@ -637,44 +637,45 @@ impl Element for Lifted {
     }
 }
 
-/// A dark theme's colours for a lifted view: its page a step lighter than
-/// the window, with darker wells, lighter rows and white rules laid over it.
-/// A light theme's lifted views keep its colours.
+/// A theme's colours for a lifted view. A dark theme's page is a step
+/// lighter than the window, with darker wells, lighter rows and rules a step
+/// toward its muted text; a light theme keeps its page, with wells a step
+/// toward the window and rules a step toward its strong lines.
 fn lift(design: &Design) -> Colors {
     let c = &design.colors;
-    if design.light {
-        return c.clone();
-    }
     let over = |under: Rgba, top: Rgba, amount: f32| Rgba {
         r: under.r + (top.r - under.r) * amount,
         g: under.g + (top.g - under.g) * amount,
         b: under.b + (top.b - under.b) * amount,
         a: 1.0,
     };
-    let (black, white) = (
-        Rgba {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        },
-        Rgba {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 1.0,
-        },
-    );
-    let page = over(c.chrome, c.text, 0.03);
-    let well = over(page, black, 0.2);
+    if design.light {
+        let rule = over(c.surface, c.line_strong, 0.72);
+        return Colors {
+            panel: over(c.surface, c.chrome, 0.42),
+            line: rule,
+            line_strong: rule,
+            ..c.clone()
+        };
+    }
+    let black = Rgba {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    let page = over(c.chrome, c.text, 0.01);
+    let well = over(page, black, 0.13);
+    // Wells are edged as rules are.
+    let rule = over(page, c.muted, 0.17);
     Colors {
         surface: page,
         panel: well,
         field: well,
         hover: over(page, c.text, 0.045),
         selected: over(page, c.text, 0.1),
-        line: over(page, white, 0.08),
-        line_strong: over(page, white, 0.12),
+        line: rule,
+        line_strong: rule,
         // A step lighter, so muted text keeps 4.5:1 on the lifted ground.
         muted: over(c.muted, c.text, 0.1),
         ..c.clone()
@@ -792,11 +793,11 @@ mod tests {
     fn a_lifted_view_in_the_dark_theme_takes_the_designed_lifted_page() {
         let dark = builtin(false);
         let lifted = lift(dark);
-        // The design's #2f3035, to within a step of one channel.
+        // The design's #2b2c30, to within a step of one channel.
         let designed = Rgba {
-            r: 47.0 / 255.0,
-            g: 48.0 / 255.0,
-            b: 53.0 / 255.0,
+            r: 43.0 / 255.0,
+            g: 44.0 / 255.0,
+            b: 48.0 / 255.0,
             a: 1.0,
         };
         let near = |one: f32, two: f32| (one - two).abs() <= 1.5 / 255.0;
@@ -808,6 +809,9 @@ mod tests {
         );
         // Its wells sit below its page, as fields and cards in it.
         assert!(lifted.field.r < lifted.surface.r);
-        assert_eq!(lift(builtin(true)), builtin(true).colors);
+        // A light theme keeps its page, with its wells below it.
+        let light = lift(builtin(true));
+        assert_eq!(light.surface, builtin(true).colors.surface);
+        assert!(light.panel.r < light.surface.r);
     }
 }

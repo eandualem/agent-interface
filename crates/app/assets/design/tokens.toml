@@ -394,6 +394,7 @@ list_note = 420.0           # the most the archived note with Undo takes
 list_dialog = 360.0         # the question before a sheet is archived
 share_note = 360.0          # the most a share's word takes in a reader's bar, and its menu note
 reader_width = 680.0        # the widest a record reader's column grows
+quick_prose = 640.0         # the widest a document's text runs beside a quick view's list
 conversation_avatar = 24.0  # an agent's mark this size or larger takes the meta type
 conversation_chip = 26.0    # a published revision in a thread
 conversation_width = 320.0  # an open conversation beside a reader

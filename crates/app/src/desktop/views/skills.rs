@@ -437,7 +437,7 @@ fn lead_column() -> Div {
         .flex()
         .flex_col()
         .gap(px(t.space.s10))
-        .max_w(px(t.size.reader_width))
+        .max_w(px(t.size.quick_prose))
 }
 
 /// What a skill is for over its text, as a paragraph whatever lines its

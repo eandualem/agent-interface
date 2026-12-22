@@ -37,6 +37,8 @@ enum Save {
 #[derive(Default)]
 pub(in crate::desktop::views) struct History {
     page: Option<Versions>,
+    /// Whether that page is an older one, so the newest can be read again.
+    older: bool,
     selected: Option<Box<Snapshot>>,
     error: Option<&'static str>,
     reading: Option<gpui::Task<()>>,
@@ -368,6 +370,7 @@ impl ViewPane {
             return;
         }
         history.error = None;
+        let older = before.is_some();
         let ticket = bound.ticket();
         let read = cx.background_executor().spawn(async move {
             let live = || ticket.load(Ordering::Acquire);
@@ -395,7 +398,10 @@ impl ViewPane {
                 };
                 history.reading = None;
                 match result {
-                    Ok((Some(page), _)) => history.page = Some(page),
+                    Ok((Some(page), _)) => {
+                        history.page = Some(page);
+                        history.older = older;
+                    }
                     Ok((_, selected)) => history.selected = selected,
                     Err(error) => history.error = Some(error),
                 }
@@ -661,7 +667,7 @@ fn versions(pane: &ViewPane, history: &History, cx: &mut Context<ViewPane>) -> D
         .flex()
         .flex_col()
         .gap(px(t.space.s12))
-        .max_w(px(t.size.reader_width));
+        .max_w(px(t.size.quick_prose));
     if let Some(snapshot) = &history.selected {
         return body.child(match &snapshot.content {
             Some(text) => markdown::render(&markdown::document(text), pane, cx).into_any_element(),
@@ -752,7 +758,8 @@ fn versions(pane: &ViewPane, history: &History, cx: &mut Context<ViewPane>) -> D
                 ))
         }));
     }
-    if history.error.is_some() || history.page.is_some() {
+    // Read again after an error, or back from an older page.
+    if history.error.is_some() || history.older {
         body = body.child(
             div().flex().child(
                 quiet("policy-newest", "Read newest")

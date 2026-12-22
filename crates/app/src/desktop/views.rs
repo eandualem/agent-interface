@@ -378,6 +378,9 @@ pub(super) struct ViewPane {
     audience: Option<views::Scope>,
     audience_menu: bool,
     audience_menu_dismissed: Option<((), std::time::Instant)>,
+    /// The policy a quick Policies view opened by itself as the first
+    /// listed, followed until another is chosen.
+    first_policy: Option<Target>,
     /// The width a quick view's body was last drawn at: wide enough, it
     /// shows its list and what it opens side by side.
     split: listing::Width,
@@ -1164,6 +1167,7 @@ impl ViewPane {
             audience: None,
             audience_menu: false,
             audience_menu_dismissed: None,
+            first_policy: None,
             split: listing::Width::default(),
             selection: RefCell::default(),
             reports,

@@ -455,6 +455,17 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
                 .into_any_element(),
         },
     };
+    // Prose stops where it reads well; what fills the side, such as an
+    // editor, takes all of it.
+    let content = if fills {
+        content
+    } else {
+        div()
+            .w_full()
+            .max_w(px(t.size.quick_prose))
+            .child(content)
+            .into_any_element()
+    };
     // The name and whom it reaches stay put while the text scrolls.
     let head = div()
         .flex_shrink_0()
