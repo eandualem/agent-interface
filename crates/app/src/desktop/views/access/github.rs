@@ -1579,7 +1579,10 @@ impl GitHub {
         if member(read) {
             let account = self.head(Hub::Account, token_said(identity), false, cx);
             let mut rows: Vec<Fold> = self.acts_as(read, cx).into_iter().collect();
-            rows.push((self.head(Hub::App, app_said(self, read, cx), false, cx), None));
+            rows.push((
+                self.head(Hub::App, app_said(self, read, cx), false, cx),
+                None,
+            ));
             rows.push((account, None));
             let name = author_said(self, identity, false, cx);
             let name = self.head(Hub::Name, name, false, cx);

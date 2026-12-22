@@ -322,7 +322,11 @@ pub(super) fn column_bar_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(bar_frame(header, Reach::Column, pane.quick.then(|| quick_title(pane))))
+        .child(bar_frame(
+            header,
+            Reach::Column,
+            pane.quick.then(|| quick_title(pane)),
+        ))
         .child(
             div()
                 .w_full()

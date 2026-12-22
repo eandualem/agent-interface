@@ -3160,6 +3160,11 @@ fn narrowing_access_keeps_the_field_with_the_keys_drawn(cx: &mut gpui::TestAppCo
     h.window
         .update(&mut h.visual, |pane, window, cx| {
             pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
             let find = pane.query.read(cx).focus.clone();
             window.focus(&find, cx);
         })
