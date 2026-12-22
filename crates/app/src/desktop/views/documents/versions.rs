@@ -162,7 +162,7 @@ fn read(pane: &mut ViewPane, before: Option<u64>, cx: &mut Context<ViewPane>) {
                     menu.items.extend(page.items);
                     menu.older = page.older;
                     if let Some(head) = head.filter(|_| before.is_none()) {
-                        pane.documents.head = Some((document_id, head));
+                        pane.documents.know_head(&document_id, head);
                     }
                     cx.notify();
                 }

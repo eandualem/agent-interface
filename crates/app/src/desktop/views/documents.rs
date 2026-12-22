@@ -400,28 +400,33 @@ impl State {
         }
     }
 
+    /// Know `version` of `document` as its newest, unless a newer one is
+    /// known already: a check answered late never lowers it.
+    fn know_head(&mut self, document: &str, version: DocumentVersion) {
+        let newer = match &self.head {
+            Some((known, head)) => known != document || head.id < version.id,
+            None => true,
+        };
+        if newer {
+            self.head = Some((document.to_owned(), version));
+        }
+    }
+
     /// Load `metadata`, and say whether its page has yet to be made. A
     /// changed revision drops the last one's page and its work at once; the
     /// same revision read again keeps them.
     fn load(&mut self, metadata: &DocumentMetadata) -> bool {
         let key = revision(metadata);
         self.loaded = Some(metadata.clone());
-        // A revision read is at least as new as the newest known.
-        let newer = match &self.head {
-            Some((document, head)) => *document != metadata.document_id || head.id < metadata.id,
-            None => true,
-        };
-        if newer {
-            self.head = Some((
-                metadata.document_id.clone(),
-                DocumentVersion {
-                    id: metadata.id,
-                    created_at: metadata.created_at.clone(),
-                    author_name: metadata.author_name.clone(),
-                    agent_name: metadata.agent_name.clone(),
-                },
-            ));
-        }
+        self.know_head(
+            &metadata.document_id,
+            DocumentVersion {
+                id: metadata.id,
+                created_at: metadata.created_at.clone(),
+                author_name: metadata.author_name.clone(),
+                agent_name: metadata.agent_name.clone(),
+            },
+        );
         let known = |entry: Option<&Revision>| entry == Some(&key);
         if known(self.served.as_ref().map(|(served, _)| served))
             || known(self.serving.as_ref().map(|serving| &serving.revision))
@@ -1155,7 +1160,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                         author_name: head.author_name.clone(),
                         agent_name: head.agent_name.clone(),
                     };
-                    pane.documents.head = Some((watched.clone(), version));
+                    pane.documents.know_head(&watched, version);
                 }
                 let validating_reveal = pane.documents.pending_reveal_validation;
                 let outcome = reconcile_history(&shown, read, validating_reveal, streamed(pane));
@@ -1687,11 +1692,12 @@ fn revision_step(
     step.on_click(cx.listener(move |pane, _, _, cx| open(pane, revision.clone(), cx)))
 }
 
-/// Revision `to` of `metadata`'s Document, to open. Its size and
+/// Revision `to` of `metadata`'s Document, to open. Its date, size and
 /// neighbours are its own: unknown until read, which checks them.
 fn revision_of(metadata: &DocumentMetadata, to: u64) -> DocumentMetadata {
     let mut revision = metadata.clone();
     revision.id = to;
+    revision.created_at = String::new();
     revision.content_bytes = 0;
     revision.supersedes_id = None;
     revision.superseded_by = None;
