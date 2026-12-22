@@ -575,6 +575,7 @@ impl Conversation {
             }
         }
         let last = self.messages.iter().rposition(Message::is_shown);
+        let (retryable, editable) = (!self.sending_images(cx), self.takes_edit(cx));
         for (index, message) in self.messages.iter().enumerate() {
             if !message.is_shown() {
                 continue;
@@ -594,6 +595,15 @@ impl Conversation {
                     why,
                     message.images.len(),
                     message.anchor.is_some(),
+                    // What a message not delivered offers, which may wrap.
+                    why.map(|_| {
+                        (
+                            retryable,
+                            editable,
+                            self.not_sent_origin_mismatch(message),
+                            self.replay_block(message),
+                        )
+                    }),
                 )),
                 ..Row::new(Key::Local(index))
             });
@@ -885,6 +895,14 @@ impl Conversation {
             .filter(|_| self.has_thread())
     }
 
+    /// Whether the message box is free to take back a message to edit.
+    fn takes_edit(&self, cx: &App) -> bool {
+        !self.blocked
+            && self.draft(cx).is_empty()
+            && self.draft_images.is_empty()
+            && self.loading_images == 0
+    }
+
     /// A message sent from here.
     fn local_row(&self, row: &Row, index: usize, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (t, c) = (tokens(), colors());
@@ -939,21 +957,15 @@ impl Conversation {
                             )
                         },
                     )
-                    .when(
-                        !self.blocked
-                            && self.draft(cx).is_empty()
-                            && self.draft_images.is_empty()
-                            && self.loading_images == 0,
-                        |meta| {
-                            meta.child(
-                                action("edit", "Edit")
-                                    .text_color(c.attention_text)
-                                    .on_click(cx.listener(move |conversation, _, window, cx| {
-                                        conversation.edit(index, window, cx)
-                                    })),
-                            )
-                        },
-                    )
+                    .when(self.takes_edit(cx), |meta| {
+                        meta.child(
+                            action("edit", "Edit")
+                                .text_color(c.attention_text)
+                                .on_click(cx.listener(move |conversation, _, window, cx| {
+                                    conversation.edit(index, window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         action("discard-not-sent", "Discard")
                             .text_color(c.attention_text)
@@ -977,19 +989,15 @@ impl Conversation {
                             }),
                         ))
                     })
-                    .when(
-                        !self.blocked
-                            && self.draft(cx).is_empty()
-                            && self.draft_images.is_empty()
-                            && self.loading_images == 0,
-                        |meta| {
-                            meta.child(action("edit-uncertain", "Edit as new").on_click(
-                                cx.listener(move |conversation, _, window, cx| {
+                    .when(self.takes_edit(cx), |meta| {
+                        meta.child(
+                            action("edit-uncertain", "Edit as new").on_click(cx.listener(
+                                move |conversation, _, window, cx| {
                                     conversation.edit_uncertain(index, window, cx)
-                                }),
-                            ))
-                        },
-                    )
+                                },
+                            )),
+                        )
+                    })
                     .child(action("discard-uncertain", "Discard").on_click(cx.listener(
                         move |conversation, _, _, cx| conversation.discard_uncertain(index, cx),
                     )))

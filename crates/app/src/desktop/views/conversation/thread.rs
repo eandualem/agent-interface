@@ -146,17 +146,23 @@ impl Thread {
             .count();
         let (old_tail, new_tail) = (old.len() - tail, new.len() - tail);
         if head < old_tail || head < new_tail {
-            // Only marks are left in place above the first message in sight,
-            // as when earlier messages arrive: hold the message, not them.
+            // The list keeps its place by the row at its top. When that row
+            // is among those replaced, or a mark that stays above rows put
+            // under it, as when earlier messages arrive, hold the first
+            // message in sight that is still there.
             let top = self.list.logical_scroll_top().item_ix;
-            if !at_foot
-                && top < old_tail
-                && let Some(first) = (top..old.len()).find(|&row| old[row].key.said())
-                && first >= old_tail
-                && let Some(bounds) = self.list.bounds_for_item(first)
-            {
-                let down = bounds.top() - self.list.viewport_bounds().top();
-                self.place = Some((old[first].key.clone(), Down::By(down)));
+            if !at_foot && self.place.is_none() && top < old_tail {
+                let first =
+                    old.iter().enumerate().skip(top).find(|(_, row)| {
+                        row.key.said() && new.iter().any(|new| new.key == row.key)
+                    });
+                if let Some((first, row)) = first
+                    && first >= head
+                    && let Some(bounds) = self.list.bounds_for_item(first)
+                {
+                    let down = bounds.top() - self.list.viewport_bounds().top();
+                    self.place = Some((row.key.clone(), Down::By(down)));
+                }
             }
             self.list.splice(head..old_tail, new_tail - head);
             self.guess();
@@ -168,7 +174,10 @@ impl Thread {
             } else {
                 row - new_tail + old_tail
             };
-            if !new[row].as_tall_as(&old[before]) {
+            // The thread's own margins are its first and last rows'.
+            let edges = (row == 0, row + 1 == new.len());
+            let edges_before = (before == 0, before + 1 == old.len());
+            if edges != edges_before || !new[row].as_tall_as(&old[before]) {
                 self.list.remeasure_items(row..row + 1);
             }
         }

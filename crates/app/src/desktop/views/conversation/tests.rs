@@ -2009,6 +2009,54 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn messages_added_at_both_ends_leave_the_one_in_sight_in_place(cx: &mut gpui::TestAppContext) {
+        // An interaction has a note under its first reply, which moves when
+        // earlier messages hold a reply.
+        for (label, kind) in [
+            ("conv-long-ends", Kind::Document),
+            ("conv-long-note", Kind::Interaction),
+        ] {
+            let mut harness = open_long(label, 50, 1_050, cx);
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| {
+                    c.stored.as_mut().unwrap().kind = kind;
+                    cx.notify();
+                })
+                .unwrap();
+            for _ in 0..60 {
+                harness.wheel(400.);
+            }
+            let (key, down) = harness.first_in_sight();
+            assert_eq!(key, thread::Key::Stored(1_001, 0));
+            let read = |entries| -> Vec<stored::Entry> {
+                let page: stored::Conversation =
+                    serde_json::from_value(conversation_page(entries, None, None)).unwrap();
+                page.entries
+            };
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| {
+                    let stored = c.stored.as_mut().unwrap();
+                    stored.earlier = read(turns(901, 50));
+                    if kind == Kind::Document {
+                        let page = stored.page.as_mut().unwrap();
+                        page.entries.extend(read(turns(1_051, 1)));
+                    }
+                    cx.notify();
+                })
+                .unwrap();
+            draw_window(&mut harness.visual);
+            let now = harness.down(&key);
+            assert!(
+                now.is_some_and(|now| (now - down).abs() < 1.),
+                "{label}: it moved from {down} to {now:?}"
+            );
+            harness.finish();
+        }
+    }
+
+    #[gpui::test]
     fn a_chat_opens_with_its_new_line_part_way_down(cx: &mut gpui::TestAppContext) {
         let harness = open_long("conv-long-new", 50, 1_020, cx);
         let height = harness.read(|c| c.thread.list.viewport_bounds().size.height);
