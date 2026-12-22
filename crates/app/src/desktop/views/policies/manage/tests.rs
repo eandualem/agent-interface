@@ -111,8 +111,8 @@ fn reopen(h: &mut BoundViewHarness, id: &str, text: &str) {
 fn reviewer_policy_edits_reads_an_earlier_version_and_restores(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
     edit(&mut h);
-    // Width is measured during layout: the first frame after the resize
-    // measures it and asks for the next, which lays out the narrow editor.
+    // The frame drawn for the resize measures the 550 width; the next draw
+    // lays out the narrow editor, so Save is pressed where it now is.
     h.visual.simulate_resize(gpui::size(px(550.), px(760.)));
     h.draw();
     h.draw();
