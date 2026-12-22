@@ -363,23 +363,7 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
     // Narrow, the agent and refresh keep the first line to themselves.
     let mut first: Vec<AnyElement> = Vec::new();
     if let Some(agent) = &view.agent {
-        let name = view
-            .back
-            .last()
-            .and_then(|(id, _)| {
-                summary(view)?
-                    .items
-                    .iter()
-                    .find(|a| a.agent.id.as_ref() == Some(id))
-            })
-            .map(|a| a.agent.name.as_str())
-            // Opened from Decisions, back with nothing to pivot back to
-            // returns there.
-            .unwrap_or(if view.return_on_back && view.back.is_empty() {
-                "Decisions"
-            } else {
-                "All agents"
-            });
+        let name = back_name(view);
         first.push(
             ui::interaction_back_button("interactions-back", SharedString::from(name.to_owned()))
                 .flex_shrink_0()
@@ -417,6 +401,26 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
         bar = bar.child(new_activity(view, cx));
     }
     bar
+}
+
+/// Where back leads: the agent a pivot left.
+fn back_name(view: &Interactions) -> &str {
+    view.back
+        .last()
+        .and_then(|(id, _)| {
+            summary(view)?
+                .items
+                .iter()
+                .find(|a| a.agent.id.as_ref() == Some(id))
+        })
+        .map(|a| a.agent.name.as_str())
+        // Opened from Decisions, back with nothing to pivot back to
+        // returns there.
+        .unwrap_or(if view.return_on_back && view.back.is_empty() {
+            "Decisions"
+        } else {
+            "All agents"
+        })
 }
 
 fn agent_name(view: &Interactions, agent: &str) -> String {
@@ -2187,6 +2191,17 @@ fn messages_bar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
             .border_color(ui::rule()),
         &t.text.status,
     )
+    // Side by side there is no toolbar: after a pivot, the way back leads.
+    .when(!view.back.is_empty(), |bar| {
+        bar.child(
+            ui::interaction_back_button(
+                "interactions-pivot-back",
+                SharedString::from(back_name(view).to_owned()),
+            )
+            .flex_shrink_0()
+            .on_click(cx.listener(|view, _, _, cx| view.back_agent(cx))),
+        )
+    })
     .child(ui::text(
         div()
             .min_w_0()

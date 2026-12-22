@@ -2503,7 +2503,9 @@ return. An open message shows its time to the second (hover it for the date),
 who wrote to whom, its recorded links, its whole retained text and its
 delivery steps (hover one for its exact time); **Details** adds the record's
 exact facts. For a message with another agent, choose that agent's name to
-show its messages in the same time window. A message's links open what they name; a link to a progress
+show its messages in the same time window; the way back, named for the agent
+you came from, then leads the bar over the messages, or the toolbar when
+narrower. A message's links open what they name; a link to a progress
 report, or to a conversation about a report or a plan, which Agent Interface Core
 no longer keeps, shows as a plain label. New messages wait behind **↑ N new** (hover it for since when) until you choose it,
 so the list does not move while you read. Delivery and state updates for the

@@ -407,7 +407,8 @@ the name, the way back to Decisions when opened from there, the time windows
 (the exact span on hover) and refresh. At
 `quick_split` wide, the agents (`quick_list`, searchable), the chosen agent's
 messages and the open message are three columns. Over the messages, a bar
-holds the agent's name, how many of the messages shown it sent and received
+holds, after a pivot, the way back named for the agent it returns to, then the
+agent's name, how many of the messages shown it sent and received
 (once the first page of history has arrived, with a trailing + while the
 window's history is not read in full; not while a message is open), newer
 messages waiting (↑ and how many, since when on hover), the counterparty
