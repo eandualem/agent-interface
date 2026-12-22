@@ -85,7 +85,6 @@ impl Pane {
     }
 
     fn content(&self, cx: &mut Context<Self>) -> Div {
-        let c = colors();
         // What a change came to stays in view when the read after it fails,
         // and a refusal stays beside restarts that failed.
         let top_notice = self
@@ -142,7 +141,6 @@ impl Pane {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(c.surface)
             .children(self.machines.error.map(|message| {
                 let retry = div()
                     .id("accounts-retry-machines")

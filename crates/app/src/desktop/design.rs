@@ -680,6 +680,23 @@ impl Element for Scoped {
     }
 }
 
+/// `top` laid over `under` by `amount`, from none at 0 to all of it at 1.
+fn over(under: Rgba, top: Rgba, amount: f32) -> Rgba {
+    Rgba {
+        r: under.r + (top.r - under.r) * amount,
+        g: under.g + (top.g - under.g) * amount,
+        b: under.b + (top.b - under.b) * amount,
+        a: 1.0,
+    }
+}
+
+const BLACK: Rgba = Rgba {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0,
+};
+
 /// A dark theme's colours for a lifted view: its page a step lighter than
 /// the window, with darker wells, lighter rows and white rules laid over it.
 /// A light theme's lifted views keep its colours.
@@ -688,28 +705,14 @@ fn lift(design: &Design) -> Colors {
     if design.light {
         return c.clone();
     }
-    let over = |under: Rgba, top: Rgba, amount: f32| Rgba {
-        r: under.r + (top.r - under.r) * amount,
-        g: under.g + (top.g - under.g) * amount,
-        b: under.b + (top.b - under.b) * amount,
+    let white = Rgba {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
         a: 1.0,
     };
-    let (black, white) = (
-        Rgba {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        },
-        Rgba {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 1.0,
-        },
-    );
     let page = over(c.chrome, c.text, 0.03);
-    let well = over(page, black, 0.2);
+    let well = over(page, BLACK, 0.2);
     Colors {
         surface: page,
         panel: well,
@@ -731,12 +734,6 @@ fn lift(design: &Design) -> Colors {
 /// strong lines.
 fn quick_colors(design: &Design) -> Colors {
     let c = &design.colors;
-    let over = |under: Rgba, top: Rgba, amount: f32| Rgba {
-        r: under.r + (top.r - under.r) * amount,
-        g: under.g + (top.g - under.g) * amount,
-        b: under.b + (top.b - under.b) * amount,
-        a: 1.0,
-    };
     if design.light {
         let rule = over(c.surface, c.line_strong, 0.72);
         return Colors {
@@ -746,14 +743,8 @@ fn quick_colors(design: &Design) -> Colors {
             ..c.clone()
         };
     }
-    let black = Rgba {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 1.0,
-    };
     let page = over(c.chrome, c.text, 0.01);
-    let well = over(page, black, 0.13);
+    let well = over(page, BLACK, 0.13);
     // Wells are edged as rules are.
     let rule = over(page, c.muted, 0.17);
     Colors {
