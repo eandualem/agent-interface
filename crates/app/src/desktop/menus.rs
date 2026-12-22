@@ -14,8 +14,9 @@ use super::{
 impl Browser {
     /// A tab's options, opened from a right-click.
     pub(super) fn tab_options(&self, cx: &mut Context<Self>) -> Div {
+        // As wide as its longest row, never narrower than the board's.
         let width = px(tokens().size.tab_menu);
-        let mut menu = ui::menu().min_w(width).w(width);
+        let mut menu = ui::menu().min_w(width);
         let Some(ticket) = self.tab_menu.as_ref().map(|menu| menu.ticket.clone()) else {
             return menu;
         };
@@ -105,11 +106,10 @@ impl Browser {
             for (name, id) in destinations {
                 let ticket = ticket.clone();
                 menu = menu.child(
-                    ui::menu_item(
+                    named_item(
                         SharedString::from(format!("tab-move-{id}")),
                         mark("arrow-right"),
                         name,
-                        None,
                     )
                     .on_click(cx.listener(move |browser, _, window, cx| {
                         browser.tab_action(&ticket, TabAction::Transfer(id.clone()), window, cx)
@@ -142,7 +142,7 @@ impl Browser {
     pub(super) fn agent_options(&self, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let width = px(t.size.agent_menu);
-        let mut menu = ui::menu().min_w(width).w(width);
+        let mut menu = ui::menu().min_w(width);
         let Some(agent) = &self.agent_menu else {
             return menu;
         };
@@ -300,7 +300,6 @@ impl Browser {
         let width = px(t.size.workspace_menu);
         let mut menu = ui::menu()
             .min_w(width)
-            .w(width)
             .child(ui::menu_heading("WORKSPACES"));
         let Some(model) = self.layout.as_ref().map(|layout| layout.model()) else {
             return menu;
@@ -323,11 +322,10 @@ impl Browser {
             let glyph = icons::workspace(space.symbol.as_deref(), space.icon.as_deref());
             let check = ui::icon("check", t.size.menu_icon, c.accent);
             menu = menu.child(
-                ui::menu_item(
+                named_item(
                     SharedString::from(format!("workspace-{id}")),
                     glyph.map(|glyph| ui::icon(glyph, t.size.icon, c.muted)),
                     space.name.clone(),
-                    None,
                 )
                 .text_color(if current { c.text } else { c.text_2 })
                 .when(needs_you, |el| el.child(ui::dot(c.attention)))
@@ -541,4 +539,42 @@ impl Browser {
                 })),
             )
     }
+}
+
+/// A menu item named by the owner, as a workspace: a [`ui::menu_item`]
+/// whose name is cut at `popover_min_width` rather than widening the menu.
+fn named_item(
+    id: SharedString,
+    mark: Option<gpui::Svg>,
+    name: impl Into<SharedString>,
+) -> gpui::Stateful<Div> {
+    let t = tokens();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(t.space.s10))
+        .h(px(t.size.menu_row))
+        .px(px(t.space.s8))
+        .rounded(px(t.radius.menu_item))
+        .cursor_pointer()
+        .hover(|el| el.bg(ui::wash(true)))
+        .child(
+            div()
+                .w(px(t.size.icon_large))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .children(mark.map(|mark| mark.size(px(t.size.menu_icon)))),
+        )
+        .child(
+            div().flex_1().min_w_0().overflow_hidden().child(
+                div()
+                    .max_w(px(t.size.popover_min_width))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(name.into()),
+            ),
+        )
 }

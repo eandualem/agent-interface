@@ -2486,4 +2486,25 @@ mod tests {
         assert!(vcx.debug_bounds("terminal-launch-result").is_some());
         assert_eq!(height(vcx, "start-agent"), detach, "Start new");
     }
+
+    /// In a narrow pane the stopped card's buttons wrap inside it.
+    #[gpui::test]
+    fn a_narrow_panes_card_keeps_its_buttons(cx: &mut gpui::TestAppContext) {
+        let (_core, terminal, vcx) = stopped_worker("narrow-card", cx);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_stopped_detail(Some(100.0), None, cx);
+            terminal.set_focused(true, cx);
+        });
+        vcx.simulate_resize(gpui::size(gpui::px(240.0), gpui::px(400.0)));
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let card = vcx.debug_bounds("stopped-card").expect("the card");
+        for button in ["resume-agent", "start-agent", "detach-agent"] {
+            let drawn = vcx.debug_bounds(button).expect(button);
+            assert!(
+                card.left() <= drawn.left() && drawn.right() <= card.right(),
+                "{button} at {drawn:?} outside {card:?}"
+            );
+        }
+    }
 }

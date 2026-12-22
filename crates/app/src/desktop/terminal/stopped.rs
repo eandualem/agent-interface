@@ -329,6 +329,7 @@ impl LiveTerminal {
         let card = ui::text(
             div()
                 .id("stopped-card")
+                .debug_selector(|| "stopped-card".into())
                 .occlude()
                 .w_full()
                 .max_w(px(t.size.over_width))
@@ -422,9 +423,11 @@ impl LiveTerminal {
         };
         let focused = self.card.focused;
         let menu = self.start_menu(window, cx);
+        // In a narrow pane they wrap, inside the card.
         div()
             .flex()
-            .flex_none()
+            .flex_wrap()
+            .min_w_0()
             .items_center()
             .gap(px(t.space.s6))
             .when_some(name, |el, name| {
