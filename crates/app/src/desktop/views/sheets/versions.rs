@@ -45,11 +45,12 @@ pub(super) fn stamp(at: &str) -> String {
 
 impl Sheets {
     /// The bar's control: when the revision shown was made, opening the
-    /// menu, with the menu, at most `height` tall, under it while it is open.
+    /// menu, with the menu, in the `room` under the bar, under it while it
+    /// is open.
     pub(super) fn versions_control(
         &self,
         shown: &Record,
-        height: f32,
+        room: &reader_bar::Room,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let button = reader_bar::version_button("sheet-versions", stamp(&shown.updated_at))
@@ -61,19 +62,19 @@ impl Sheets {
             .relative()
             .flex_shrink_0()
             .child(button)
-            .children(self.versions_menu(shown, height, cx))
+            .children(self.versions_menu(shown, room, cx))
     }
 
     /// The menu while it is open, under the right edge of what holds it.
     pub(super) fn versions_menu(
         &self,
         shown: &Record,
-        height: f32,
+        room: &reader_bar::Room,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         self.versions.as_ref().map(|menu| {
             let mut list =
-                reader_bar::bar_menu("sheet-versions-menu", tokens().size.versions_menu, height)
+                reader_bar::bar_menu("sheet-versions-menu", tokens().size.versions_menu, room)
                     .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                         s.close_versions(cx);
                         s.versions_dismissed = Some(((), std::time::Instant::now()));

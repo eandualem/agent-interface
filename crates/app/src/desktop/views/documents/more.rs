@@ -34,7 +34,7 @@ pub(super) fn control(
         let mut list = reader_bar::bar_menu(
             "document-more-menu",
             tokens().size.more_menu,
-            pane.documents.room.menu_height(),
+            &pane.documents.room,
         )
         .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
             close(pane, cx);

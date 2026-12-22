@@ -4,12 +4,13 @@ use gpui::ClipboardItem;
 impl Sheets {
     /// An open workbook's controls elevated into the shared top bar:
     /// Versions, origin, Share, More and Chat, their menus at most
-    /// `menu_height` tall; when `narrow`, Versions is in More. On the shelf,
+    /// as tall and wide as the `room` under the bar allows; when `narrow`,
+    /// Versions is in More. On the shelf,
     /// the list's sort, with the Share menu cleared.
-    pub fn header_controls(
+    pub(in crate::desktop::views) fn header_controls(
         &self,
         window: &Window,
-        menu_height: f32,
+        room: &super::super::reader_bar::Room,
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
@@ -59,7 +60,7 @@ impl Sheets {
         self.share.update(cx, |share, cx| {
             share.show(Some(shown), cx);
             share.set_narrow(narrow);
-            share.set_menu_height(menu_height);
+            share.set_room(room);
         });
         Some(
             super::super::reader_bar::controls()
@@ -111,14 +112,14 @@ impl Sheets {
                         // In More instead.
                         None
                     } else {
-                        Some(self.versions_control(&open.record, menu_height, cx))
+                        Some(self.versions_control(&open.record, room, cx))
                     },
                 )
                 .children(super::super::share_menu::origin_line(
                     open.record.origin.as_ref(),
                 ))
                 .child(self.share.clone())
-                .child(self.more_control(&open.record, menu_height, narrow, cx))
+                .child(self.more_control(&open.record, room, narrow, cx))
                 .child(
                     self.conversation
                         .update(cx, |conversation, cx| conversation.toggle_button(cx)),

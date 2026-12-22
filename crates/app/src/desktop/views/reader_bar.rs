@@ -21,33 +21,90 @@ pub(super) struct Reader {
     pub controls: gpui::Div,
 }
 
-/// The height under the bar, as last drawn, so that a menu from the bar
-/// ends above the pane's foot.
+/// The room under the bar, as last drawn, so that a menu from the bar ends
+/// above the pane's foot and stays between its sides.
+#[derive(Clone, Default)]
+pub(super) struct Room(Rc<Measured>);
+
 #[derive(Default)]
-pub(super) struct Room(Rc<Cell<f32>>);
+struct Measured {
+    height: Cell<f32>,
+    /// The pane's left and right edges in the window.
+    across: Cell<(f32, f32)>,
+    /// The menu open from the bar, by its ID, and where its button ends in
+    /// the window.
+    button: Cell<Option<(&'static str, f32)>>,
+}
 
 impl Room {
+    /// How wide the menu `id`, `width` wide when there is room, is, and how
+    /// far right of its button's end it moves, so that it stays in the pane:
+    /// at most the pane less a margin each side, and never past its left.
+    pub(super) fn fit(&self, id: &'static str, width: f32) -> (f32, f32) {
+        let margin = tokens().space.s8;
+        let (left, right) = self.0.across.get();
+        if right <= left {
+            return (width, 0.0);
+        }
+        let width = width.min(right - left - 2.0 * margin).max(0.0);
+        let Some((_, end)) = self.0.button.get().filter(|(open, _)| *open == id) else {
+            return (width, 0.0);
+        };
+        let shift = (left + margin - (end - width))
+            .max(0.0)
+            .min((right - margin - end).max(0.0));
+        (width, shift)
+    }
+
+    /// Laid over the menu `id`, moved `shift` right of its button's end:
+    /// records where that button ends, and draws again when it moved.
+    pub(super) fn watch(&self, id: &'static str, shift: f32) -> impl IntoElement + use<> {
+        let measured = self.0.clone();
+        canvas(
+            move |bounds, window, _| {
+                let end = f32::from(bounds.right()) - shift;
+                let moved = measured
+                    .button
+                    .get()
+                    .is_none_or(|(open, was)| open != id || (was - end).abs() >= 1.0);
+                if moved {
+                    measured.button.set(Some((id, end)));
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
     /// The tallest a menu from the bar may be: the room under the bar less a
     /// margin, at most `bar_menu_max`; a taller one scrolls.
     pub(super) fn menu_height(&self) -> f32 {
         let t = tokens();
-        let room = self.0.get();
+        let room = self.0.height.get();
         if room <= 0.0 {
             return t.size.bar_menu_max;
         }
         (room - 2.0 * t.space.s8).clamp(t.size.row, t.size.bar_menu_max)
     }
 
-    /// Records the height it is drawn at, laid over the room under the bar,
-    /// and redraws `owner` on the next frame when it changed.
+    /// Records the height and sides it is drawn at, laid over the room
+    /// under the bar, and redraws `owner` on the next frame when they changed.
     fn measure(&self, owner: &Entity<ViewPane>) -> impl IntoElement {
         let measured = self.0.clone();
         let owner = owner.downgrade();
         canvas(
             move |bounds, window, _| {
                 let height = f32::from(bounds.size.height);
-                if (measured.get() - height).abs() >= 1.0 {
-                    measured.set(height);
+                let across = (f32::from(bounds.left()), f32::from(bounds.right()));
+                let (was, sides) = (measured.height.get(), measured.across.get());
+                if (was - height).abs() >= 1.0
+                    || (sides.0 - across.0).abs() >= 1.0
+                    || (sides.1 - across.1).abs() >= 1.0
+                {
+                    measured.height.set(height);
+                    measured.across.set(across);
                     let owner = owner.clone();
                     window.on_next_frame(move |_, cx| {
                         let _ = owner.update(cx, |_, cx| cx.notify());
@@ -362,15 +419,18 @@ pub(super) fn menu_row(
 }
 
 /// The frame of a menu opened from the bar, under its button and at its
-/// right edge, at most `height` tall and scrolling beyond it.
-pub(super) fn bar_menu(id: &'static str, width: f32, height: f32) -> gpui::Stateful<gpui::Div> {
+/// right edge, `width` wide and at most as tall as the `room` allows,
+/// scrolling beyond; in a narrow pane narrower and moved right to stay in it.
+pub(super) fn bar_menu(id: &'static str, width: f32, room: &Room) -> gpui::Stateful<gpui::Div> {
     let t = tokens();
+    let (width, shift) = room.fit(id, width);
     ui::menu()
         .absolute()
         .top(px(t.size.reader_control + t.space.s8))
-        .right_0()
+        .right(px(-shift))
         .w(px(width))
-        .max_h(px(height))
+        .max_h(px(room.menu_height()))
+        .child(room.watch(id, shift))
         .id(id)
         .overflow_y_scroll()
         .occlude()

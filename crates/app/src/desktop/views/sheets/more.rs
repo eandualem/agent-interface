@@ -7,13 +7,13 @@ use super::controls::who;
 use super::*;
 
 impl Sheets {
-    /// The bar's More button, with its menu, at most `height` tall, under
+    /// The bar's More button, with its menu, in the `room` under the bar, under
     /// it while it is open. In a narrow pane, where the bar has no room for
     /// when the revision was made, the Versions menu opens under it too.
     pub(super) fn more_control(
         &self,
         shown: &Record,
-        height: f32,
+        room: &reader_bar::Room,
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -28,7 +28,7 @@ impl Sheets {
             let archived = archive::lookup(&origin, |archived| {
                 archived.has(archive::Kind::Sheet, &shown.sheet_id)
             });
-            let mut list = reader_bar::bar_menu("sheet-more-menu", tokens().size.more_menu, height)
+            let mut list = reader_bar::bar_menu("sheet-more-menu", tokens().size.more_menu, room)
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                     s.close_more(cx);
                     s.more_dismissed = Some(((), std::time::Instant::now()));
@@ -131,7 +131,7 @@ impl Sheets {
             gpui::deferred(list).with_priority(1)
         });
         let versions = narrow
-            .then(|| self.versions_menu(shown, height, cx))
+            .then(|| self.versions_menu(shown, room, cx))
             .flatten();
         div()
             .relative()

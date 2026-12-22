@@ -413,6 +413,14 @@ impl Design {
                 "must not be larger than size.sheet_short",
             ));
         }
+        // A menu from a reader's bar is clamped between these.
+        if self.size.bar_menu_max < self.size.row {
+            return Err(wrong(
+                "size",
+                "bar_menu_max",
+                "must not be smaller than size.row",
+            ));
+        }
         if self.size.conversation_width as u32 > CONVERSATION_WIDTH_MAX {
             return Err(wrong("size", "conversation_width", "must be 4000 or less"));
         }
@@ -826,5 +834,14 @@ mod tests {
         // Its wells sit below its page, as fields and cards in it.
         assert!(lifted.field.r < lifted.surface.r);
         assert_eq!(lift(builtin(true)), builtin(true).colors);
+    }
+
+    #[test]
+    fn a_theme_whose_bar_menus_are_shorter_than_a_row_is_refused() {
+        let mut design = builtin(false).clone();
+        assert!(design.clone().check().is_ok());
+        design.size.bar_menu_max = design.size.row - 6.0;
+        let refused = design.check().unwrap_err();
+        assert_eq!(refused.path, "size.bar_menu_max");
     }
 }

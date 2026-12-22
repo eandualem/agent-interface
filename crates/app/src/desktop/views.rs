@@ -2955,9 +2955,9 @@ impl ViewPane {
             // A hidden reader must not handle Copy on the Sheets tab.
             self.selection.take();
             let opened = sheets.read(cx).opened();
-            let (height, narrow) = (self.documents.room.menu_height(), reader_bar::narrow(self));
+            let (room, narrow) = (self.documents.room.clone(), reader_bar::narrow(self));
             let frame = if let Some(controls) =
-                sheets.update(cx, |s, cx| s.header_controls(window, height, narrow, cx))
+                sheets.update(cx, |s, cx| s.header_controls(window, &room, narrow, cx))
             {
                 match opened {
                     Some((title, writer)) => {

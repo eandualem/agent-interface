@@ -216,8 +216,9 @@ pub(in crate::desktop) struct ShareMenu {
     narrow: bool,
     /// The reader has the file to save; a Document still reading does not.
     saveable: bool,
-    /// The tallest the menu may be, as for the reader's other bar menus.
-    menu_height: f32,
+    /// The room under the reader's bar, which the menu stays in, as the
+    /// reader's other bar menus do.
+    room: super::reader_bar::Room,
     /// Sharing without Pro: the card beside the menu.
     gate: gate::ShareGate,
     /// Optional focus handle restored on Share button and menu clicks so an
@@ -240,7 +241,7 @@ impl ShareMenu {
             unsaved: None,
             narrow: false,
             saveable: true,
-            menu_height: tokens().size.bar_menu_max,
+            room: Default::default(),
             gate: gate::ShareGate::default(),
             return_focus: None,
         }
@@ -277,9 +278,9 @@ impl ShareMenu {
         self.narrow = narrow;
     }
 
-    /// The tallest the menu may be under the bar; a longer one scrolls.
-    pub fn set_menu_height(&mut self, height: f32) {
-        self.menu_height = height;
+    /// The room under the bar, which the menu stays in; a longer one scrolls.
+    pub(super) fn set_room(&mut self, room: &super::reader_bar::Room) {
+        self.room = room.clone();
     }
 
     /// Whether the reader has what it shows as a file to save.
@@ -473,11 +474,14 @@ impl Render for ShareMenu {
                     }
                 }
             };
-            // Kept inside the window, as a card is tall.
+            // Kept inside the window, as a card is tall, and the menu in
+            // the pane.
+            let shift = self.room.fit("share-menu", t.size.share_menu).1;
             let popover = div()
                 .absolute()
                 .top(px(t.size.reader_control + t.space.s8))
-                .right_0()
+                .right(px(-shift))
+                .child(self.room.watch("share-menu", shift))
                 .child(
                     gpui::anchored()
                         .anchor(gpui::Anchor::TopRight)
@@ -590,8 +594,8 @@ impl ShareMenu {
         let mut menu = ui::menu()
             .id("share-menu")
             .debug_selector(|| "share-menu".into())
-            .w(px(t.size.share_menu))
-            .max_h(px(self.menu_height))
+            .w(px(self.room.fit("share-menu", t.size.share_menu).0))
+            .max_h(px(self.room.menu_height()))
             .overflow_y_scroll();
         if gated {
             menu = menu

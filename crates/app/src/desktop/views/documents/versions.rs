@@ -53,7 +53,7 @@ pub(super) fn menu(
         let mut list = reader_bar::bar_menu(
             "document-versions-menu",
             tokens().size.versions_menu,
-            pane.documents.room.menu_height(),
+            &pane.documents.room,
         )
         .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
             close(pane, cx);

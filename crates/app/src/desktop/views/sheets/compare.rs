@@ -19,8 +19,6 @@ pub(super) struct Changes {
     cells: HashMap<Id, HashMap<Id, String>>,
     /// Rows that were not there before.
     added: HashSet<Id>,
-    /// How many rows were there before and are gone.
-    removed: usize,
     /// Rows in both that changed place among the rows in both.
     moved: HashSet<Id>,
 }
@@ -64,15 +62,7 @@ pub(super) fn compare(before: &Grid, now: &Grid, heading: Option<&Id>) -> Change
         .enumerate()
         .map(|(at, row)| (&row.row_id, at))
         .collect();
-    let present: HashSet<&Id> = now.rows.iter().map(|row| &row.row_id).collect();
-    let mut changes = Changes {
-        removed: before
-            .rows
-            .iter()
-            .filter(|row| !present.contains(&row.row_id))
-            .count(),
-        ..Changes::default()
-    };
+    let mut changes = Changes::default();
     // The rows in both, in their order now, with their place before.
     let mut kept = Vec::new();
     for row in now.rows.iter().filter(|row| Some(&row.row_id) != heading) {
@@ -559,8 +549,9 @@ mod tests {
         let now = grid(&[(10, "Ada", ""), (12, "Cy", ""), (13, "Di", "new")]);
         let changes = compare(&before, &now, None);
         assert_eq!(changes.added, HashSet::from([row(13)]));
-        assert_eq!(changes.removed, 1);
         assert!(changes.moved.is_empty(), "a removed row moves nothing");
+        // A removed row is not counted as new nor marked anywhere.
+        assert!(!changes.added.contains(&row(11)) && !changes.shows(&row(11)));
         // Each value of a new row was empty before.
         assert_eq!(changes.was(&row(13), &now.columns[0].column_id), Some(""));
         assert_eq!(changes.rows(&now), vec![2]);

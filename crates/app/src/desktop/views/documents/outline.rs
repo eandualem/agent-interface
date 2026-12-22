@@ -175,6 +175,13 @@ impl TokenSink for Sink {
                             scan.raw = true;
                             return raw;
                         }
+                        // A line break in a heading parts its words.
+                        if name == "br"
+                            && scan.template == 0
+                            && let Some((_, words)) = &mut scan.open
+                        {
+                            words.push(' ');
+                        }
                         // A heading opened in another ends it, as in the page.
                         if let Some(level) = level.filter(|_| scan.template == 0) {
                             scan.close();
@@ -228,7 +235,7 @@ pub(super) fn control(pane: &ViewPane, cx: &mut Context<ViewPane>) -> Option<gpu
         let mut list = reader_bar::bar_menu(
             "document-outline-menu",
             t.size.outline_menu,
-            pane.documents.room.menu_height(),
+            &pane.documents.room,
         )
         .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
             close(pane, cx);
@@ -321,14 +328,14 @@ mod tests {
         let html = "<h1>Plan</h1><p>x</p>\
             <h2 id=a>  Why <em>now</em>\n  &amp; how </h2>\
             <h3><img alt=chart></h3>\
-            <h3>Costs<h4>Detail</h4>";
+            <h3>Costs<h4>Deployment<br>Checklist</h4>";
         assert_eq!(
             read(html),
             vec![
                 (1, 2, "Why now & how".into()),
                 // An empty heading is counted, so the next keeps its place.
                 (3, 3, "Costs".into()),
-                (4, 4, "Detail".into()),
+                (4, 4, "Deployment Checklist".into()),
             ]
         );
     }
