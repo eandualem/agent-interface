@@ -1113,6 +1113,8 @@ impl Conversation {
                 Some("Waiting to send".into())
             } else if let Some(busy) = self.images_busy(cx) {
                 Some(busy.into())
+            } else if let Some(note) = self.place_note() {
+                Some(SharedString::from(note))
             } else if let Some(note) = self.image_note.clone() {
                 Some(SharedString::from(note))
             } else {

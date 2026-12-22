@@ -13,7 +13,10 @@ use crate::desktop::{
     },
 };
 use agent_interface_roster::{
-    conversations::Kind as ConversationKind,
+    conversations::{
+        Anchor as ConversationAnchor, Kind as ConversationKind,
+        SheetAnchor as ConversationSheetAnchor,
+    },
     feedback::Outcome,
     profiles::{Connection, Identity},
     sheets::{self as api, *},
@@ -331,11 +334,14 @@ impl Sheets {
         state
     }
 
-    /// Its pane shows again: read the shelf if it never was, then draw.
+    /// Its pane shows again: read the shelf if it never was, and the open
+    /// workbook's conversation, then draw.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if self.shelf_reads == 0 {
             self.catalog(cx);
         }
+        self.conversation
+            .update(cx, |conversation, cx| conversation.read_now(cx));
         cx.notify();
     }
     /// Whether its section is selected; another section's drop its clock,
@@ -352,9 +358,8 @@ impl Sheets {
             self.linked = None;
             self.asking = None;
             self.clock = super::Clock::default();
-            self.conversation
-                .update(cx, |conversation, _| conversation.rest());
         }
+        self.sync_conversation(cx);
     }
     /// The outer pane may have taken focus on mouse-down before the notice did.
     pub(super) fn notice_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
@@ -1219,6 +1224,39 @@ impl Sheets {
     }
 }
 impl Sheets {
+    /// What a message written now points at: the shown revision, the
+    /// selected cells by their stable identities, and their label.
+    fn place(&self, open: &Open) -> Option<ConversationAnchor> {
+        let sheet = match self.selection {
+            Some(selection) => {
+                let (rows, columns) = selection.bounds();
+                Some(ConversationSheetAnchor {
+                    tab_id: open.grid.tab_id.to_string(),
+                    row_ids: open
+                        .grid
+                        .rows
+                        .get(rows)?
+                        .iter()
+                        .map(|row| row.row_id.to_string())
+                        .collect(),
+                    column_ids: open
+                        .grid
+                        .columns
+                        .get(columns)?
+                        .iter()
+                        .map(|column| column.column_id.to_string())
+                        .collect(),
+                })
+            }
+            None => None,
+        };
+        Some(ConversationAnchor {
+            revision_id: Some(open.record.revision_id.to_string()),
+            sheet,
+            label: self.anchor(open),
+        })
+    }
+
     /// What a message refers to: the selected cells on their tab, such as
     /// `Runs!C4` or `Runs!B2:F9`, or the whole workbook without a selection.
     fn anchor(&self, open: &Open) -> Option<String> {
@@ -1387,8 +1425,9 @@ impl Sheets {
             } else {
                 let focus = self.focus.clone();
                 let conversation = cx.new(|cx| {
-                    Conversation::delivered_by_owner(
-                        "about this sheet",
+                    Conversation::about_sheet(
+                        self.source.0.clone(),
+                        open.record.sheet_id.to_string(),
                         self.visible.clone(),
                         window,
                         cx,
@@ -1410,9 +1449,9 @@ impl Sheets {
                 conversation
             };
             if shown != self.conversation {
-                // The workbook left keeps its thread, but not its clock.
+                // The workbook left keeps its thread, but reads Core no more.
                 std::mem::replace(&mut self.conversation, shown)
-                    .update(cx, |conversation, _| conversation.rest());
+                    .update(cx, |conversation, cx| conversation.set_active(false, cx));
             }
             let identity = self.source.identity().clone();
             let sheet_id = open.record.sheet_id.to_string();
@@ -1497,21 +1536,20 @@ impl Sheets {
         self.sync_conversation(cx);
     }
 
-    /// Keep the active conversation's clock, recipient, anchor, and read-only
+    /// Keep the active conversation's reads, recipient, place, and read-only
     /// hold in sync with sheet state transitions (never called from `render()`).
     pub(super) fn sync_conversation(&mut self, cx: &mut Context<Self>) {
-        if self.open.is_none() || self.history.is_some() {
-            self.conversation
-                .update(cx, |conversation, _| conversation.rest());
-        }
+        // Only a workbook's cells, shown, read Core.
+        let active = self.shown && self.open.is_some() && self.history.is_none();
         let frozen = self.busy || self.pending.is_some();
-        let (agent, anchor) = self
+        let (agent, place) = self
             .open
             .as_ref()
-            .map(|open| (open.record.author_name.clone(), self.anchor(open)))
+            .map(|open| (open.record.author_name.clone(), self.place(open)))
             .unwrap_or_default();
         self.conversation.update(cx, |conversation, cx| {
-            conversation.set_context(agent, anchor, frozen, cx)
+            conversation.set_active(active, cx);
+            conversation.set_context(agent, place, frozen, cx)
         });
     }
 
@@ -1914,6 +1952,15 @@ mod tests {
             setup: impl FnOnce(&crate::desktop::views::test_core::FakeCore),
             cx: &mut gpui::TestAppContext,
         ) -> BoundViewHarness {
+            // A Core that keeps no sheet conversation unless a test says so.
+            let setup = |core: &crate::desktop::views::test_core::FakeCore| {
+                core.route_prefix(
+                    "GET",
+                    "/api/conversations/sheet/",
+                    FakeReply::json(404, json!({ "detail": { "code": "not_found" } })),
+                );
+                setup(core);
+            };
             let mut harness = BoundViewHarness::open_section(label, Section::Sheets, setup, cx);
             harness.wait_until(|pane, cx| {
                 pane.sheets
@@ -1942,10 +1989,14 @@ mod tests {
                     assert!(s.list_key(&enter, window, cx));
                 });
             });
+            // Open, and Core has said whether it keeps the conversation.
             harness.wait_until(|pane, cx| {
-                pane.sheets
-                    .as_ref()
-                    .is_some_and(|s| !s.read(cx).busy && s.read(cx).open.is_some())
+                pane.sheets.as_ref().is_some_and(|s| {
+                    let s = s.read(cx);
+                    !s.busy
+                        && s.open.is_some()
+                        && s.conversation.read(cx).stored_for_test().0.is_some()
+                })
             });
             harness.draw();
         }
@@ -2248,6 +2299,12 @@ mod tests {
                 });
             });
             let req = harness.drive_until_request(since, "POST", &expected_feedback_path);
+            // A Core that keeps no sheet conversation gets feedback instead.
+            assert!(
+                !harness.core.requests()[since..]
+                    .iter()
+                    .any(|r| r.method == "POST" && r.path.starts_with("/api/conversations/"))
+            );
             let body: Value = serde_json::from_slice(&req.body).expect("feedback json");
             assert_eq!(body["observed_revision_id"], json!(rev_id));
             assert_eq!(body["text"], json!("Please verify this stage"));
@@ -2267,6 +2324,136 @@ mod tests {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
                 s.pending.is_none() && !s.pending_uncertain
             }));
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_message_about_cells_goes_once_to_the_stored_conversation_and_its_answer_shows(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let range = view_range_from_fixture(&fixture);
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+            let base = format!("/api/conversations/sheet/{sheet_id}");
+            let read_path = format!("{base}?limit=50");
+            let messages_path = format!("{base}/messages");
+            let page = |entries: Vec<Value>| {
+                json!({
+                    "kind": "sheet",
+                    "artifact_id": sheet_id,
+                    "responsible": {
+                        "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                        "name": "builder",
+                        "status": "active",
+                        "responsible": true
+                    },
+                    "total": entries.len(),
+                    "unread": 0,
+                    "read_through": null,
+                    "entries": entries,
+                    "older": null
+                })
+            };
+            let entry = |id: u64, owner: bool, text: &str| {
+                let author = if owner {
+                    json!({ "type": "owner" })
+                } else {
+                    json!({
+                        "type": "agent",
+                        "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                        "name": "builder"
+                    })
+                };
+                json!({
+                    "id": id,
+                    "kind": "message",
+                    "created_at": "2026-12-22T10:00:00Z",
+                    "author": author,
+                    "text": text
+                })
+            };
+            let sent = entry(1, true, "Why this stage?");
+            let answered = page(vec![sent.clone(), entry(2, false, "It closed last week.")]);
+            let (setup_read, setup_messages) = (read_path.clone(), messages_path.clone());
+
+            let mut harness = open_sheets_shelf(
+                "sheets-stored-conversation",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                    core.route("GET", &setup_read, FakeReply::ok(page(Vec::new())));
+                    core.route(
+                        "POST",
+                        &setup_messages,
+                        FakeReply::ok(json!({ "result": "accepted", "entry": sent })),
+                    );
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            let since = harness.core.requests().len();
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    assert!(s.select(1, 0, false, cx));
+                    let conv = s.conversation.clone();
+                    conv.update(cx, |c, cx| c.submit_draft("Why this stage?", cx));
+                });
+            });
+            let req = harness.drive_until_request(since, "POST", &messages_path);
+            let body: Value = serde_json::from_slice(&req.body).expect("message json");
+            assert_eq!(body["text"], json!("Why this stage?"));
+            assert_eq!(body["anchor"]["revision_id"], json!(rev_id));
+            assert_eq!(body["anchor"]["sheet"]["tab_id"], json!(tab_id));
+            assert_eq!(
+                body["anchor"]["sheet"]["row_ids"],
+                json!(["754a529cad9b5ddcbf68287f2fc35f14"])
+            );
+            assert_eq!(
+                body["anchor"]["sheet"]["column_ids"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(1)
+            );
+            assert!(
+                body["anchor"]["label"]
+                    .as_str()
+                    .is_some_and(|label| label.starts_with("Opportunities!"))
+            );
+
+            // The author answers; the next read shows it.
+            harness
+                .core
+                .route("GET", &read_path, FakeReply::ok(answered));
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    s.conversation.update(cx, |c, cx| c.read_now(cx));
+                });
+            });
+            harness.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                let (supported, texts) = s.conversation.read(cx).stored_for_test();
+                supported == Some(true) && texts.iter().any(|text| text == "It closed last week.")
+            });
+            harness.draw();
+            let requests = harness.core.requests();
+            let posts = |path: &str| {
+                requests[since..]
+                    .iter()
+                    .filter(|r| r.method == "POST" && r.path.ends_with(path))
+                    .count()
+            };
+            assert_eq!(posts("/messages"), 1);
+            assert_eq!(posts("/feedback"), 0);
 
             harness.finish();
         }

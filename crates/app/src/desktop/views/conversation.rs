@@ -10,8 +10,9 @@
 //! A record Core keeps no conversation for gets one-way messages: the
 //! thread holds the messages sent from this pane, and a record's conversation
 //! sends each once through `roster::feedback` with a reference to the record. A view
-//! with its own delivery, such as Sheets, receives [`ConversationEvent`]s and
-//! reports each outcome back with [`Conversation::complete`].
+//! with its own delivery, such as Sheets where Core keeps no sheet conversation,
+//! receives [`ConversationEvent`]s and reports each outcome back with
+//! [`Conversation::complete`].
 
 use std::{
     cell::{Cell, RefCell},
@@ -302,6 +303,12 @@ pub(super) struct Conversation {
     /// The anchor every message carries in a conversation not about a
     /// record, such as a snapshot's or a message's.
     fixed_anchor: Option<stored::Anchor>,
+    /// What the owning view shows now, such as a workbook's selected cells,
+    /// which a message written now points at.
+    place: Option<stored::Anchor>,
+    /// Where Core keeps no conversation, the owning view delivers each
+    /// message, as a workbook's does.
+    owner_delivers: bool,
     /// Input is held while the owning view cannot accept a message.
     blocked: bool,
     field: Entity<NameField>,
@@ -1151,6 +1158,24 @@ impl Conversation {
         conversation
     }
 
+    /// A workbook's conversation: the one Core keeps, or, where Core keeps
+    /// none, one its owning view delivers as [`Self::delivered_by_owner`].
+    pub fn about_sheet(
+        connection: Connection,
+        sheet: String,
+        visible: Rc<Cell<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut conversation = Self::delivered_by_owner("about this sheet", visible, window, cx);
+        conversation.owner_delivers = true;
+        let origin = connection.identity().clone();
+        if let Ok(bound) = stored::Client::new(connection, &origin, Kind::Sheet, sheet) {
+            conversation.stored = Some(Stored::new(bound, Kind::Sheet));
+        }
+        conversation
+    }
+
     fn create(about: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| NameField::chat(window, cx));
         let input = cx.subscribe_in(
@@ -1210,6 +1235,8 @@ impl Conversation {
             about,
             anchor: None,
             fixed_anchor: None,
+            place: None,
+            owner_delivers: false,
             blocked: false,
             field,
             surface: None,
@@ -1272,19 +1299,29 @@ impl Conversation {
         }
     }
 
-    /// Who receives messages, what they refer to, and whether input is held.
+    /// Who receives messages, what they point at, and whether input is held.
     pub fn set_context(
         &mut self,
         agent: String,
-        anchor: Option<String>,
+        place: Option<stored::Anchor>,
         blocked: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.agent != agent || self.anchor != anchor || self.blocked != blocked {
+        if self.agent != agent || self.place != place || self.blocked != blocked {
             self.agent = agent;
-            self.anchor = anchor;
+            self.anchor = place.as_ref().and_then(|place| place.label.clone());
+            self.place = place;
             self.hold(blocked, true, cx);
         }
+    }
+
+    /// Why a message can't point at what is selected: more cells than Core
+    /// keeps with one.
+    pub(super) fn place_note(&self) -> Option<String> {
+        let sheet = self.place.as_ref()?.sheet.as_ref()?;
+        let most = stored::CELLS_PER_MESSAGE;
+        (sheet.row_ids.len().saturating_mul(sheet.column_ids.len()) > most)
+            .then(|| format!("A message can point at {most} cells."))
     }
 
     /// Hold or release input at once, before the owning view next renders,
@@ -1316,6 +1353,25 @@ impl Conversation {
             field.set_value(text, cx);
             cx.emit(NameEvent::Save);
         });
+    }
+
+    /// Whether Core keeps this conversation, once it answered, and the text
+    /// of each stored message in its newest page.
+    #[cfg(test)]
+    pub(super) fn stored_for_test(&self) -> (Option<bool>, Vec<String>) {
+        let Some(stored) = &self.stored else {
+            return (None, Vec::new());
+        };
+        let texts = stored
+            .page
+            .iter()
+            .flat_map(|page| &page.entries)
+            .filter_map(|entry| match &entry.body {
+                stored::Body::Message { text, .. } => Some(text.clone()),
+                stored::Body::Revision { .. } => None,
+            })
+            .collect();
+        (stored.supported, texts)
     }
 
     #[cfg(test)]
@@ -1915,7 +1971,7 @@ impl Conversation {
 
     /// Drop the wake its day labels asked for, for a thread no longer shown;
     /// it asks again when it is drawn.
-    pub fn rest(&mut self) {
+    fn rest(&mut self) {
         self.clock = super::Clock::default();
     }
 
@@ -2866,10 +2922,13 @@ impl Conversation {
         let field = self.field.read(cx);
         // A skill or policy sends only once Core has its conversation.
         let ready = self.stored.as_ref().is_none_or(|stored| {
-            (self.record.is_some() && stored.kind != Kind::Interaction) || stored.live()
+            (self.record.is_some() && stored.kind != Kind::Interaction)
+                || stored.live()
+                || self.owner_delivers
         });
         ready
             && !self.blocked
+            && self.place_note().is_none()
             && !self.has_unresolved_refused()
             && !field.composing()
             && !field.value().trim().is_empty()
@@ -2905,26 +2964,33 @@ impl Conversation {
             Some((id, _)) if *id != current => kept,
             _ => self.anchor.clone().or(kept),
         };
-        let stored_anchor = if let Some((orig_id, orig_label)) = preserved_rev {
-            Some(stored::Anchor {
-                revision_id: orig_id
-                    .or_else(|| {
-                        self.fixed_anchor
-                            .as_ref()
-                            .and_then(|a| a.revision_id.clone())
-                    })
-                    .or_else(|| self.record.as_ref().map(|(item, _)| item.id.to_string())),
-                sheet: self.fixed_anchor.as_ref().and_then(|a| a.sheet.clone()),
-                label: Some(orig_label),
-            })
-        } else {
-            self.fixed_anchor.clone().or_else(|| {
-                self.record.as_ref().map(|(item, _)| stored::Anchor {
-                    revision_id: Some(item.id.to_string()),
-                    label: self.anchor.clone(),
-                    ..stored::Anchor::default()
+        let stored_anchor = match preserved_rev {
+            // A kept draft points at the revision it was written on; one
+            // written on the workbook revision shown, at the cells shown.
+            Some((orig_id, orig_label)) if self.place.is_none() || orig_id != current => {
+                Some(stored::Anchor {
+                    revision_id: orig_id
+                        .or_else(|| {
+                            self.fixed_anchor
+                                .as_ref()
+                                .and_then(|a| a.revision_id.clone())
+                        })
+                        .or_else(|| self.record.as_ref().map(|(item, _)| item.id.to_string())),
+                    sheet: self.fixed_anchor.as_ref().and_then(|a| a.sheet.clone()),
+                    label: Some(orig_label),
                 })
-            })
+            }
+            _ => self
+                .fixed_anchor
+                .clone()
+                .or_else(|| self.place.clone())
+                .or_else(|| {
+                    self.record.as_ref().map(|(item, _)| stored::Anchor {
+                        revision_id: Some(item.id.to_string()),
+                        label: self.anchor.clone(),
+                        ..stored::Anchor::default()
+                    })
+                }),
         };
         let origin = self
             .draft_binding

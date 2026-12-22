@@ -2289,6 +2289,38 @@ fn per_message_markdown_cache_reuses_ast_and_invalidates_on_update(cx: &mut gpui
 }
 
 #[gpui::test]
+fn more_cells_than_a_message_points_at_hold_send_and_say_so(cx: &mut gpui::TestAppContext) {
+    let visible = Rc::new(Cell::new(true));
+    let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
+        Conversation::delivered_by_owner("about this sheet", visible.clone(), window, cx)
+    });
+    let place = |rows: usize| stored::Anchor {
+        revision_id: Some("rev".into()),
+        sheet: Some(stored::SheetAnchor {
+            tab_id: "tab".into(),
+            row_ids: (0..rows).map(|row| row.to_string()).collect(),
+            column_ids: (0..10).map(|column| column.to_string()).collect(),
+        }),
+        label: Some("Runs!A1:J11".into()),
+    };
+    window
+        .update(cx, |c, _, cx| {
+            c.field.update(cx, |f, cx| f.set_value("Why these?", cx));
+            c.set_context("builder".into(), Some(place(11)), false, cx);
+            assert_eq!(
+                c.place_note().as_deref(),
+                Some("A message can point at 100 cells.")
+            );
+            assert!(!c.can_send(cx));
+            c.set_context("builder".into(), Some(place(10)), false, cx);
+            assert!(c.place_note().is_none());
+            assert!(c.can_send(cx));
+        })
+        .unwrap();
+    crate::desktop::views::test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
 fn retained_conversations_lru_evicts_oldest_disposable_and_protects_drafts(
     cx: &mut gpui::TestAppContext,
 ) {

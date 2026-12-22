@@ -2910,12 +2910,20 @@ record readers, beside the grid, with its native text field, draft preservation,
 focus restoration, delivery states and thread. A record's conversation sends
 through `roster::conversations` (falling back to `roster::feedback` when
 Agent Interface Core keeps no conversation for the record) and restores focus to its web
-surface on close. Sheets creates the conversation in owner-delivered mode:
-it supplies the workbook's author and the selected cells as the anchor,
-receives each send and retry as an event, handles the provider's feedback
-transaction and reports the outcome back. Feedback carries the immutable
-observed revision and stable selected cell identities. Navigation cannot
-move a draft to another revision.
+surface on close. A workbook's conversation is Core's stored one
+(`/api/conversations/sheet/{sheet_id}`): Sheets supplies the workbook's author
+and, as each message's anchor, the displayed revision with the selected cells
+by stable tab, row and column identity and their label. More than 100 cells
+hold Send with a note instead of cutting the selection. Only the open
+workbook's conversation, shown, reads Core. Where Core keeps no sheet
+conversation (its read answers that the artifact is unknown), the conversation
+falls back to owner delivery: Sheets receives each send and retry as an event,
+handles the provider's feedback transaction and reports the outcome back.
+Feedback carries the immutable observed revision and stable selected cell
+identities. A message from an earlier feedback attempt whose outcome is unknown
+stays on that path, retried with its saved request, and holds the composer until
+it is resolved, so it is neither lost nor sent both ways. Navigation cannot move
+a draft to another revision.
 
 A prepared feedback request retains exact bytes and its retry key after an uncertain
 response. The composer freezes while that request is unresolved and offers a retry of

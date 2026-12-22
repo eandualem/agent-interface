@@ -2571,8 +2571,12 @@ workbooks bounded; labels retain canonical A1 coordinates under saved views.
 The workbook's conversation with its author sits on the right, as it does
 beside Documents and Responses. Open it, write your message and press Enter.
 The composer shows the cells it refers to, such as `Runs!C4`. Each message includes the
-displayed revision and selected cells (up to 100); without a selection it
-refers to the tab and whole workbook revision. Closing the conversation keeps
+displayed revision and selected cells, up to 100: with more selected, the
+message box says so and sends nothing until you select fewer. Without a
+selection it refers to the whole workbook revision. When Agent Interface Core
+keeps the workbook's conversation, the thread is that stored conversation, with
+the author's replies, as beside a Document; otherwise each message goes once as
+feedback to the author. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
 its answer, and until a message whose delivery is unknown has been retried.
