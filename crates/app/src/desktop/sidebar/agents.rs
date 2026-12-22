@@ -337,11 +337,8 @@ impl Browser {
                     } else {
                         let creation = self.creation_target();
                         for row in &tree {
-                            rows = rows.child(self.render_agent_tree_row(
-                                row,
-                                creation.as_ref(),
-                                cx,
-                            ));
+                            rows =
+                                rows.child(self.render_agent_tree_row(row, creation.as_ref(), cx));
                         }
                     }
                 }

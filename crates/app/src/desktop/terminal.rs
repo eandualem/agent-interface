@@ -2363,8 +2363,9 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             vcx.run_until_parked();
-            let opened =
-                terminal.read_with(vcx, |terminal, _| !terminal.connecting && !terminal.launched);
+            let opened = terminal.read_with(vcx, |terminal, _| {
+                !terminal.connecting && !terminal.launched
+            });
             if opened {
                 break;
             }
@@ -2427,7 +2428,10 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         vcx.run_until_parked();
         while terminal.read_with(vcx, |terminal, _| terminal.launching || terminal.connecting) {
-            assert!(Instant::now() < deadline, "the start or the open did not end");
+            assert!(
+                Instant::now() < deadline,
+                "the start or the open did not end"
+            );
             std::thread::sleep(Duration::from_millis(5));
             vcx.run_until_parked();
         }

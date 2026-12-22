@@ -515,8 +515,7 @@ impl Browser {
         let current = target.remote_profile.is_none() || self.agent_target_is_current(target);
         let found = current && self.select_agent_target(target);
         let went = found || (current && self.open_session_tab(target, &target.name, window, cx));
-        self.save_notice =
-            (!went).then(|| "The original agent destination is unavailable.".into());
+        self.save_notice = (!went).then(|| "The original agent destination is unavailable.".into());
         // A tab made for it is shown once it is saved.
         if found {
             self.reveal_selected_tab();

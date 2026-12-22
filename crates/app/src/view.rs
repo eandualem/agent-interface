@@ -3230,7 +3230,10 @@ mod tests {
             // end it 62px clear of the foot.
             let (lift, row, clear) = lifted(b"ready\x1b[10;1Hend", cx);
             let rows = lift / row;
-            assert!(lift > 0.0 && (rows - rows.round()).abs() < 1e-3, "{lift} by {row}");
+            assert!(
+                lift > 0.0 && (rows - rows.round()).abs() < 1e-3,
+                "{lift} by {row}"
+            );
             assert!(clear + lift >= 62.0 - 1e-3, "{lift} {clear}");
             assert!(clear + lift - row < 62.0, "{lift} {clear}");
         }

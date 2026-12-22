@@ -1146,7 +1146,11 @@ impl Browser {
             names: self
                 .workspace_agents(space)
                 .and_then(agent_status::LiveAgents::names),
-            selected: if drafting { "" } else { space.selected.as_str() },
+            selected: if drafting {
+                ""
+            } else {
+                space.selected.as_str()
+            },
             numbers: numbers_held(&window.modifiers()),
         };
         let pinned = space.tabs.iter().take_while(|tab| tab.pinned).count();
@@ -1213,22 +1217,29 @@ impl Browser {
                     .px(px(t.space.s4))
                     .overflow_y_scroll()
                     .track_scroll(&self.tabs_scroll)
-                    .children(space.tabs.iter().enumerate().skip(pinned).map(
-                        |(index, tab)| self.tab_row_element(&rows, index, tab, cx),
-                    )),
+                    .children(
+                        space
+                            .tabs
+                            .iter()
+                            .enumerate()
+                            .skip(pinned)
+                            .map(|(index, tab)| self.tab_row_element(&rows, index, tab, cx)),
+                    ),
             )
         } else if dragging && pinned > 0 {
             least += pitch;
-            block.child(self.pin_zone(
-                div()
-                    .id("unpin-zone")
-                    .flex_shrink_0()
-                    .mx(px(t.space.s8))
-                    .h(px(pitch)),
-                false,
-                &space.id,
-                cx,
-            ))
+            block.child(
+                self.pin_zone(
+                    div()
+                        .id("unpin-zone")
+                        .flex_shrink_0()
+                        .mx(px(t.space.s8))
+                        .h(px(pitch)),
+                    false,
+                    &space.id,
+                    cx,
+                ),
+            )
         } else {
             block
         };
@@ -1275,7 +1286,11 @@ impl Browser {
                         .whitespace_nowrap()
                         .child(
                             ui::text(
-                                div().h(px(t.size.row)).flex().items_center().text_color(c.text),
+                                div()
+                                    .h(px(t.size.row))
+                                    .flex()
+                                    .items_center()
+                                    .text_color(c.text),
                                 &t.text.row,
                             )
                             .child("New tab"),
@@ -1325,7 +1340,10 @@ impl Browser {
                     c.muted,
                 ))
                 .child(needs_you_mark())
-                .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Show the tab that needs you")).into())
+                .tooltip(|_, cx| {
+                    cx.new(|_| ui::Tip::new("Show the tab that needs you"))
+                        .into()
+                })
                 .on_click(cx.listener(move |browser, _, _, cx| {
                     cx.stop_propagation();
                     if let Some((_, offset)) = browser.loose_beyond(index) {
@@ -1542,9 +1560,7 @@ impl Browser {
                         .when(needs, |el| el.child(needs_you_mark()))
                         .children(key.map(|key| {
                             ui::text(
-                                div()
-                                    .font_family(t.font.mono.clone())
-                                    .text_color(c.muted),
+                                div().font_family(t.font.mono.clone()).text_color(c.muted),
                                 &t.text.key,
                             )
                             .child(key)
@@ -1695,8 +1711,8 @@ impl TabRows<'_> {
             .as_ref()
             .zip(self.attention.as_ref())
             .filter(|(attachment, (_, connection))| shows_agent_of(attachment, connection));
-        let state = agent
-            .and_then(|(attachment, (states, _))| states.get(&attachment.session).copied());
+        let state =
+            agent.and_then(|(attachment, (states, _))| states.get(&attachment.session).copied());
         match state {
             Some(state) if state.needs_you() => c.attention,
             Some(state) if state.working() => c.accent,

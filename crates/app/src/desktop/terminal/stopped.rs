@@ -454,13 +454,15 @@ impl LiveTerminal {
                                     },
                                 )))
                         })
-                        .on_click(cx.listener(move |terminal, _, window, cx| {
-                            if choose {
-                                terminal.toggle_menu(window, cx)
-                            } else {
-                                terminal.pick(None, own.clone(), cx)
-                            }
-                        })),
+                        .on_click(cx.listener(
+                            move |terminal, _, window, cx| {
+                                if choose {
+                                    terminal.toggle_menu(window, cx)
+                                } else {
+                                    terminal.pick(None, own.clone(), cx)
+                                }
+                            },
+                        )),
                     ),
                 )
             })
@@ -525,7 +527,9 @@ impl LiveTerminal {
                         .text_ellipsis()
                         .child(label),
                 )
-                .when(ticked, |el| el.child(ui::icon("check", t.size.icon, c.accent)))
+                .when(ticked, |el| {
+                    el.child(ui::icon("check", t.size.icon, c.accent))
+                })
                 .on_click(cx.listener(move |terminal, _, _, cx| {
                     terminal.pick(runtime.clone(), cli.clone(), cx)
                 }))

@@ -575,9 +575,38 @@ fn scroll_loose(
 /// Where tab `index` of the current workspace is drawn, whichever list
 /// holds it.
 fn tab_center(browser: &super::Browser, index: usize) -> gpui::Point<gpui::Pixels> {
-    let space = browser.layout.as_ref().unwrap().model().workspace().unwrap();
+    let space = browser
+        .layout
+        .as_ref()
+        .unwrap()
+        .model()
+        .workspace()
+        .unwrap();
     let (list, row) = browser.tab_row(&space.tabs, index);
     (list.bounds_for_item(row).unwrap() + list.offset()).center()
+}
+
+/// Pin the current workspace's tabs in `tabs`, and draw the panel again,
+/// as the app does.
+fn pin_tabs(
+    harness: &crate::desktop::tests::BrowserHarness,
+    vcx: &mut gpui::VisualTestContext,
+    tabs: std::ops::Range<usize>,
+) {
+    harness
+        .window
+        .update(vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let ids: Vec<String> = model.workspace().unwrap().tabs[tabs]
+                .iter()
+                .map(|tab| tab.id.clone())
+                .collect();
+            for id in ids {
+                assert!(model.set_tab_pinned(&id, true));
+            }
+            cx.notify();
+        })
+        .unwrap();
 }
 
 /// Draw, then run what the panel asked for after that frame, and draw
@@ -620,17 +649,7 @@ fn twelve_tabs_are_in_sight_and_one_that_needs_you_is_brought_back_from_below_or
     show_needing(&mut vcx);
     assert_eq!(in_sight(&harness, &mut vcx), (16..28).collect::<Vec<_>>());
     // Three pinned stay in their well, and nine more are in sight.
-    harness
-        .window
-        .update(&mut vcx, |browser, _, _| {
-            let model = browser.layout.as_mut().unwrap().model_mut();
-            let tabs = &model.workspace().unwrap().tabs;
-            let ids: Vec<String> = tabs[1..4].iter().map(|tab| tab.id.clone()).collect();
-            for id in ids {
-                assert!(model.set_tab_pinned(&id, true));
-            }
-        })
-        .unwrap();
+    pin_tabs(&harness, &mut vcx, 1..4);
     settle(&mut vcx);
     assert_eq!(in_sight(&harness, &mut vcx).len(), 9);
     // Scrolled to the end of the rest, the pinned ones are still in sight.
@@ -658,7 +677,10 @@ fn in_a_short_window_the_tab_that_needs_you_is_still_brought_back_and_pins_scrol
     vcx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(480.0)));
     settle(&mut vcx);
     let shown = in_sight(&harness, &mut vcx);
-    assert!(shown.len() < 10, "fewer rows than the panel's twelve: {shown:?}");
+    assert!(
+        shown.len() < 10,
+        "fewer rows than the panel's twelve: {shown:?}"
+    );
     show_needing(&mut vcx);
     assert_eq!(in_sight(&harness, &mut vcx).last(), Some(&16));
     // Within twelve rows of the top, yet below the short list's foot.
@@ -671,17 +693,7 @@ fn in_a_short_window_the_tab_that_needs_you_is_still_brought_back_and_pins_scrol
     show_needing(&mut vcx);
     assert_eq!(in_sight(&harness, &mut vcx).first(), Some(&16));
     // Twelve pinned: their well shrinks and scrolls, above the rest.
-    harness
-        .window
-        .update(&mut vcx, |browser, _, _| {
-            let model = browser.layout.as_mut().unwrap().model_mut();
-            let tabs = &model.workspace().unwrap().tabs;
-            let ids: Vec<String> = tabs[1..13].iter().map(|tab| tab.id.clone()).collect();
-            for id in ids {
-                assert!(model.set_tab_pinned(&id, true));
-            }
-        })
-        .unwrap();
+    pin_tabs(&harness, &mut vcx, 1..13);
     settle(&mut vcx);
     harness
         .window
@@ -738,17 +750,7 @@ fn in_a_short_panel_the_unpinned_tabs_give_way_first_and_nothing_overlaps(
 ) {
     let (harness, mut vcx) = tabs_and_agents(21, None, 11, cx);
     // Three pinned.
-    harness
-        .window
-        .update(&mut vcx, |browser, _, _| {
-            let model = browser.layout.as_mut().unwrap().model_mut();
-            let tabs = &model.workspace().unwrap().tabs;
-            let ids: Vec<String> = tabs[1..4].iter().map(|tab| tab.id.clone()).collect();
-            for id in ids {
-                assert!(model.set_tab_pinned(&id, true));
-            }
-        })
-        .unwrap();
+    pin_tabs(&harness, &mut vcx, 1..4);
     for (height, pins_whole) in [(700.0, true), (480.0, false), (420.0, false)] {
         vcx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(height)));
         settle(&mut vcx);
@@ -789,28 +791,32 @@ fn tabs_dragged_into_the_pinned_well_are_pinned_and_dragged_out_unpinned(
     };
     // Press on a tab, move far enough to drag it, then drop it where
     // `onto` finds once the drag shows.
-    let drag = |vcx: &mut gpui::VisualTestContext,
-                from: gpui::Point<gpui::Pixels>,
-                onto: &dyn Fn(&mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels>| {
-        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        vcx.simulate_mouse_move(
-            from + point(px(0.0), px(6.0)),
-            Some(MouseButton::Left),
-            Modifiers::none(),
-        );
-        settle(vcx);
-        let to = onto(vcx);
-        vcx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
-        settle(vcx);
-        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-        harness.wait_for_save(vcx);
-        settle(vcx);
-    };
+    let drag =
+        |vcx: &mut gpui::VisualTestContext,
+         from: gpui::Point<gpui::Pixels>,
+         onto: &dyn Fn(&mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels>| {
+            vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(
+                from + point(px(0.0), px(6.0)),
+                Some(MouseButton::Left),
+                Modifiers::none(),
+            );
+            settle(vcx);
+            let to = onto(vcx);
+            vcx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+            settle(vcx);
+            vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            harness.wait_for_save(vcx);
+            settle(vcx);
+        };
     // The saved tabs, in order, and which are pinned.
     let saved = |expected: [(&str, bool); 4]| {
         let model = harness.reload_model();
         let tabs = &model.workspace().unwrap().tabs;
-        let tabs: Vec<_> = tabs.iter().map(|tab| (tab.name.as_str(), tab.pinned)).collect();
+        let tabs: Vec<_> = tabs
+            .iter()
+            .map(|tab| (tab.name.as_str(), tab.pinned))
+            .collect();
         assert_eq!(tabs, expected);
     };
     // With none pinned, an empty well takes the first.
@@ -820,14 +826,29 @@ fn tabs_dragged_into_the_pinned_well_are_pinned_and_dragged_out_unpinned(
             .expect("an empty well while a tab is dragged")
             .center()
     });
-    saved([("Tab 2", true), ("First", false), ("Tab 1", false), ("Tab 3", false)]);
+    saved([
+        ("Tab 2", true),
+        ("First", false),
+        ("Tab 1", false),
+        ("Tab 3", false),
+    ]);
     // Onto a pinned tab: pinned beside it.
     let (from, to) = (center(&mut vcx, 3), center(&mut vcx, 0));
     drag(&mut vcx, from, &|_| to + point(px(0.0), px(8.0)));
-    saved([("Tab 2", true), ("Tab 3", true), ("First", false), ("Tab 1", false)]);
+    saved([
+        ("Tab 2", true),
+        ("Tab 3", true),
+        ("First", false),
+        ("Tab 1", false),
+    ]);
     // A pinned tab dropped among the rest: unpinned there.
     let (from, to) = (center(&mut vcx, 0), center(&mut vcx, 3));
     drag(&mut vcx, from, &|_| to + point(px(0.0), px(8.0)));
-    saved([("Tab 3", true), ("First", false), ("Tab 1", false), ("Tab 2", false)]);
+    saved([
+        ("Tab 3", true),
+        ("First", false),
+        ("Tab 1", false),
+        ("Tab 2", false),
+    ]);
     harness.close(&mut vcx);
 }
