@@ -15,6 +15,9 @@ use super::super::{
 use super::section_toggle;
 use ui::AgentState;
 
+/// The agents in sight before the list scrolls.
+const TEAM_MOST: usize = 7;
+
 fn row_agent_name(row: &agent_groups::Row) -> Option<&str> {
     match row {
         agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
@@ -25,12 +28,13 @@ fn row_agent_name(row: &agent_groups::Row) -> Option<&str> {
 }
 
 impl Browser {
-    /// Agents from Agent Interface Core, pinned above the switcher.
+    /// Agents from Agent Interface Core, pinned above the switcher, and the
+    /// least height they keep in a short panel.
     pub(super) fn agents_block(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, f32)> {
         let show = self
             .layout
             .as_ref()
@@ -124,7 +128,7 @@ impl Browser {
             cx.notify();
         }));
         if self.agents_collapsed {
-            return Some(heading.into_any_element());
+            return Some((heading.into_any_element(), t.space.s28));
         }
         let quiet = |label: SharedString, icon: Option<&'static str>| {
             ui::text(
@@ -140,12 +144,16 @@ impl Browser {
             .children(icon.map(|name| ui::icon(name, tokens().size.icon, colors().muted)))
             .child(label)
         };
-        let max_h =
-            (window.viewport_size().height * 0.4).min(px(t.size.row * 9.0 + t.size.hairline * 8.0));
+        // Seven rows in sight, then the list scrolls; in a short panel it
+        // gives way to the tabs' least, down to a row.
+        let scale = window.scale_factor();
+        let max_h = px(super::rows_height(TEAM_MOST, scale));
         let mut rows = div()
             .id("agents")
             .flex()
             .flex_col()
+            .flex_shrink(1.)
+            .min_h_0()
             .gap(px(t.size.hairline))
             .px(px(t.space.s8))
             .max_h(max_h)
@@ -237,21 +245,7 @@ impl Browser {
                 if tree.is_empty() {
                     rows = rows.child(quiet("No active agents".into(), None));
                 } else {
-                    let stage_mask: Vec<bool> = tree
-                        .iter()
-                        .map(|row| match row {
-                            agent_groups::Row::Swarm { name, .. } => self
-                                .active_agents()
-                                .and_then(|agents| agents.swarm_label(name))
-                                .is_some(),
-                            _ => false,
-                        })
-                        .collect();
-                    let stage_count = stage_mask.iter().filter(|&&has| has).count();
-                    let content_h = px(tree.len() as f32 * t.size.row
-                        + tree.len().saturating_sub(1) as f32 * t.size.hairline
-                        + stage_count as f32 * t.size.row);
-                    if content_h > max_h {
+                    if tree.len() > TEAM_MOST {
                         let list_state = match self.agents_list.as_ref() {
                             Some(state) => {
                                 let old_len = state.item_count();
@@ -260,9 +254,6 @@ impl Browser {
                                     state.splice(old_len..old_len, new_len - old_len);
                                 } else if old_len > new_len {
                                     state.splice(new_len..old_len, 0);
-                                }
-                                if self.agents_list_stage_mask != stage_mask {
-                                    state.remeasure();
                                 }
                                 state.clone()
                             }
@@ -277,7 +268,6 @@ impl Browser {
                                 state
                             }
                         };
-                        self.agents_list_stage_mask = stage_mask;
                         self.agents_list_virtual = true;
                         let tree = Rc::new(tree);
                         let creation = self.creation_target();
@@ -299,13 +289,8 @@ impl Browser {
                                 let Some(row) = tree.get(ix) else {
                                     return div().into_any_element();
                                 };
-                                let above = ix.checked_sub(1).map_or(0, |prev| tree[prev].depth());
-                                let rendered = browser.render_agent_tree_row(
-                                    row,
-                                    above,
-                                    creation.as_ref(),
-                                    cx,
-                                );
+                                let rendered =
+                                    browser.render_agent_tree_row(row, creation.as_ref(), cx);
                                 if ix + 1 < row_count {
                                     div()
                                         .pb(px(tokens().size.hairline))
@@ -321,6 +306,8 @@ impl Browser {
                             div()
                                 .id("agents")
                                 .h(max_h)
+                                .flex_shrink(1.)
+                                .min_h_0()
                                 .px(px(t.space.s8))
                                 .on_drag_move(cx.listener(
                                     move |browser, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
@@ -349,35 +336,35 @@ impl Browser {
                         );
                     } else {
                         let creation = self.creation_target();
-                        // The depth of the row above: a level's line goes on from it
-                        // through the gap only while that row is at that level or deeper.
-                        let mut above = 0;
                         for row in &tree {
-                            let depth = row.depth();
                             rows = rows.child(self.render_agent_tree_row(
                                 row,
-                                above,
                                 creation.as_ref(),
                                 cx,
                             ));
-                            above = depth;
                         }
                     }
                 }
             }
         }
         let body = virtual_rows.unwrap_or_else(|| rows.into_any_element());
-        Some(
+        // In a short panel the list gives way after the unpinned tabs and
+        // before the pinned ones, keeping a row in sight.
+        let (top, foot) = (t.space.s4, t.space.s8);
+        let least = top + foot + t.space.s28 + super::rows_height(1, scale);
+        Some((
             div()
                 .flex()
                 .flex_col()
-                .flex_shrink_0()
-                .pt(px(t.space.s4))
-                .pb(px(t.space.s8))
+                .flex_shrink(super::AGENTS_GIVE)
+                .min_h(px(least))
+                .pt(px(top))
+                .pb(px(foot))
                 .child(heading)
                 .child(body)
                 .into_any_element(),
-        )
+            least,
+        ))
     }
 
     pub(in crate::desktop) fn agents_viewport_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
@@ -393,7 +380,6 @@ impl Browser {
     fn render_agent_tree_row(
         &self,
         row: &agent_groups::Row,
-        above: usize,
         creation: Option<&CreationTarget>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -819,31 +805,13 @@ impl Browser {
                     false,
                 )
                 .children(symbol);
-                let row_el = match stage {
-                    Some(stage) => row_el
-                        .h_auto()
-                        .py(px(t.space.s4))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .children(label.map(|name| name.flex_none()))
-                                .child(
-                                    ui::text(
-                                        div().overflow_hidden().text_ellipsis().text_color(c.muted),
-                                        &t.text.meta,
-                                    )
-                                    .child(stage.clone()),
-                                ),
-                        )
-                        .tooltip(move |_, cx| {
-                            cx.new(|_| ui::Tip::new(stage.clone()).max_width(360.0))
-                                .into()
-                        }),
-                    None => row_el.children(label),
-                };
+                // One line, however it was started: its stage is its tip.
+                let row_el = row_el.children(label).when_some(stage, |row_el, stage| {
+                    row_el.tooltip(move |_, cx| {
+                        cx.new(|_| ui::Tip::new(stage.clone()).max_width(360.0))
+                            .into()
+                    })
+                });
                 let creation = creation.cloned();
                 let initiator = initiator.clone();
                 let name = name.clone();
@@ -883,6 +851,12 @@ impl Browser {
             )
             .into_any_element(),
         };
-        ui::nested(depth, line, 0.0, (t.size.hairline, above.min(depth))).into_any_element()
+        // Each level in by a symbol and its gap, so a row's symbol sits under
+        // the name of the row it is under; no lines join them.
+        div()
+            .flex_shrink_0()
+            .pl(px(depth as f32 * (t.size.agent_symbol + t.space.s10)))
+            .child(line)
+            .into_any_element()
     }
 }

@@ -104,6 +104,31 @@ fn loose_room(pinned: usize) -> usize {
     TABS_IN_SIGHT.saturating_sub(pinned).max(LEAST_LOOSE)
 }
 
+/// In a panel too short for all of it, the unpinned tabs give way first,
+/// down to their least, then the agents list, then the pinned tabs: each
+/// gives way so many times faster than the next that it is at its least
+/// before the next has given a pixel's part.
+const LOOSE_GIVE: f32 = 1_000_000.0;
+const AGENTS_GIVE: f32 = 1_000.0;
+
+/// A length as GPUI lays it out at `scale`: on whole device pixels, a half
+/// rounded down.
+fn snapped(length: f32, scale: f32) -> f32 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    (length * scale - 0.5).ceil().max(0.0) / scale
+}
+
+/// How tall `count` rows a hairline apart are laid out at `scale`.
+fn rows_height(count: usize, scale: f32) -> f32 {
+    let t = tokens();
+    let count = count as f32;
+    count * snapped(t.size.row, scale) + (count - 1.0).max(0.0) * snapped(t.size.hairline, scale)
+}
+
 /// Which way an unpinned tab out of sight lies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Beyond {
@@ -612,10 +637,10 @@ impl Browser {
         }
         let t = tokens();
         let width = self.sidebar_width(window);
+        let agents = self.agents_block(window, cx);
         self.panel_card(width, window)
             .child(self.workspace_block(cx))
-            .child(self.tab_list(window, cx))
-            .children(self.agents_block(window, cx))
+            .child(self.tab_list(agents, window, cx))
             .children(self.connections_block(cx))
             .child(self.switcher(width, false, cx))
             .when(!settings::sidebar_collapsed(), |el| {
@@ -1053,24 +1078,24 @@ impl Browser {
     }
 
     /// Where unpinned tab `index` lies while not wholly in sight in its list
-    /// as last drawn, and how far down to scroll the list to bring it back:
-    /// to the top from above, to the foot from below.
-    fn loose_beyond(&self, index: usize) -> Option<(Beyond, f32)> {
-        let t = tokens();
+    /// as last drawn, and the list's offset that brings it back: to the top
+    /// from above, to the foot from below. Read from the rows as laid out,
+    /// which a fractional scale draws a little apart from their tokens.
+    fn loose_beyond(&self, index: usize) -> Option<(Beyond, gpui::Pixels)> {
         let list = &self.tabs_scroll;
-        let top = -f32::from(list.offset().y);
-        let height = f32::from(list.bounds().size.height);
+        let sight = list.bounds();
         // Not drawn yet.
-        if height <= 0.0 {
+        if sight.size.height <= px(0.) {
             return None;
         }
-        let start = index as f32 * (t.size.row + t.size.hairline);
-        let end = start + t.size.row;
+        let offset = list.offset();
+        let row = list.bounds_for_item(index)? + offset;
         // Within half a pixel, as a scroll may leave it.
-        if start < top - 0.5 {
-            Some((Beyond::Above, start))
-        } else if end > top + height + 0.5 {
-            Some((Beyond::Below, end - height))
+        let slack = px(0.5);
+        if row.top() < sight.top() - slack {
+            Some((Beyond::Above, offset.y + (sight.top() - row.top())))
+        } else if row.bottom() > sight.bottom() + slack {
+            Some((Beyond::Below, offset.y - (row.bottom() - sight.bottom())))
         } else {
             None
         }
@@ -1078,22 +1103,34 @@ impl Browser {
 
     /// The current workspace's tabs: the pinned ones in a well that stays
     /// unless the panel is too short for it, the rest under it scrolling
-    /// once twelve tabs are in sight, then the row that makes a new one.
-    fn tab_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// once twelve tabs are in sight, then the row that makes a new one;
+    /// and, at the foot, the `agents` section with its least height, which
+    /// shares the room left with the tabs.
+    fn tab_list(
+        &self,
+        agents: Option<(AnyElement, f32)>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = tokens();
-        let block = div()
-            .id("tabs")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .px(px(t.space.s8));
+        let scale = window.scale_factor();
+        let (agents, agents_least) = agents.unzip();
+        let mut least = agents_least.unwrap_or_default();
+        let block = div().id("tabs").flex_1().flex().flex_col();
+        // What the room the tabs leave pushes to the foot.
+        let foot = |block: gpui::Stateful<gpui::Div>, least: f32| {
+            block
+                .min_h(px(least))
+                .child(div().flex_1())
+                .children(agents)
+                .into_any_element()
+        };
         let Some(space) = self
             .layout
             .as_ref()
             .and_then(|layout| layout.model().workspace())
         else {
-            return block.into_any_element();
+            return foot(block, least);
         };
         // A new tab's draft is chosen in the row that makes one, in place of
         // the tab it was begun from.
@@ -1119,6 +1156,7 @@ impl Browser {
             div()
                 .id(id)
                 .flex_shrink_0()
+                .mx(px(t.space.s8))
                 .mt(px(t.space.s2))
                 .mb(px(t.space.s8))
                 .p(px(t.space.s4))
@@ -1130,7 +1168,9 @@ impl Browser {
         };
         // While a tab is dragged, an empty well or list still takes it.
         let dragging = self.dragging_tab(cx) && !self.save_failed;
+        let well_edges = t.space.s2 + t.space.s8;
         let block = if pinned > 0 {
+            least += well_edges + t.size.row + 2.0 * t.space.s4;
             block.child(
                 // It stays whole unless the panel is too short for it: then
                 // it shrinks, to a row at least, and scrolls.
@@ -1147,6 +1187,7 @@ impl Browser {
                     ),
             )
         } else if dragging && loose > 0 {
+            least += well_edges + pitch;
             let zone = well("pin-well")
                 .h(px(pitch))
                 .debug_selector(|| "pin-well".into());
@@ -1157,12 +1198,15 @@ impl Browser {
         let room = loose_room(pinned);
         let hidden = self.loose_need_hidden(&space.tabs[pinned..], &rows, window, cx);
         let block = if loose > 0 {
+            let fewest = rows_height(loose.min(2), scale);
+            least += fewest;
             block.child(
                 div()
                     .id("loose-tabs")
-                    .flex_shrink(1.)
-                    .flex_basis(px(room.min(loose) as f32 * pitch - t.size.hairline))
-                    .min_h(px(t.size.row * 2.0))
+                    .mx(px(t.space.s8))
+                    .flex_shrink(LOOSE_GIVE)
+                    .flex_basis(px(rows_height(room.min(loose), scale)))
+                    .min_h(px(fewest))
                     .flex()
                     .flex_col()
                     .gap(px(t.size.hairline))
@@ -1174,8 +1218,13 @@ impl Browser {
                     )),
             )
         } else if dragging && pinned > 0 {
+            least += pitch;
             block.child(self.pin_zone(
-                div().id("unpin-zone").flex_shrink_0().h(px(pitch)),
+                div()
+                    .id("unpin-zone")
+                    .flex_shrink_0()
+                    .mx(px(t.space.s8))
+                    .h(px(pitch)),
                 false,
                 &space.id,
                 cx,
@@ -1183,9 +1232,8 @@ impl Browser {
         } else {
             block
         };
-        block
-            .child(self.new_tab_row(drafting, hidden, cx))
-            .into_any_element()
+        least += t.size.hairline + t.size.row;
+        foot(block.child(self.new_tab_row(drafting, hidden, cx)), least)
     }
 
     /// The row that makes a new tab, dashed while its first pane is chosen.
@@ -1212,13 +1260,38 @@ impl Browser {
                 .border_dashed()
                 .border_color(ui::rule_strong())
                 .child(plus)
+                // One line that sends "choosing" onto a second, hidden line
+                // when the row is too narrow for it, so the button beside it
+                // keeps its room.
                 .child(
-                    ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.row)
-                        .child("New tab"),
-                )
-                .child(
-                    ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                        .child("choosing"),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(t.size.row))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_wrap()
+                        .justify_between()
+                        .whitespace_nowrap()
+                        .child(
+                            ui::text(
+                                div().h(px(t.size.row)).flex().items_center().text_color(c.text),
+                                &t.text.row,
+                            )
+                            .child("New tab"),
+                        )
+                        .child(
+                            ui::text(
+                                div()
+                                    .h(px(t.size.row))
+                                    .pl(px(t.space.s10))
+                                    .flex()
+                                    .items_center()
+                                    .text_color(c.muted),
+                                &t.text.meta,
+                            )
+                            .child("choosing"),
+                        ),
                 )
         } else {
             ui::nav_row("new-tab", false)
@@ -1255,16 +1328,15 @@ impl Browser {
                 .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Show the tab that needs you")).into())
                 .on_click(cx.listener(move |browser, _, _, cx| {
                     cx.stop_propagation();
-                    if let Some((_, top)) = browser.loose_beyond(index) {
-                        browser
-                            .tabs_scroll
-                            .set_offset(gpui::point(px(0.), px(-top)));
+                    if let Some((_, offset)) = browser.loose_beyond(index) {
+                        browser.tabs_scroll.set_offset(gpui::point(px(0.), offset));
                         cx.notify();
                     }
                 }))
         });
         div()
             .flex_shrink_0()
+            .mx(px(t.space.s8))
             .pt(px(t.size.hairline))
             .px(px(t.space.s4))
             .child(row.children(show))

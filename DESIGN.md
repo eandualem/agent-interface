@@ -135,6 +135,14 @@ extending an existing component to drawing a similar one in a view.
   pinned ones pins it, among the rest unpins it; while none is pinned, an
   empty well takes it, and while all are, an empty place under the well;
   neither shows for any other drag.
+- **Agents** (`sidebar/agents.rs`): at most seven rows in sight, then the
+  list scrolls. Each level of the tree is in by a symbol and its gap, with no
+  lines joining the levels. A swarm's row is one line, its name, its count
+  and its fold; what stage it is at is its tooltip. In a panel too short for
+  all of it, the unpinned tabs give way first, down to two rows, then the
+  agents list, down to one, then the pinned well; New tab, the agents and
+  the connections never overlap. While a tab is drafted in a narrow panel,
+  "choosing" gives way before the chevron that shows the tab that needs you.
 - **Rail** (`sidebar/rail.rs`): the panel collapsed to `rail` (where the window
   controls end), kept as `sidebar_collapsed` in the settings file: the
   workspace tile, the expand button, tab numbers with a pin where the pinned
