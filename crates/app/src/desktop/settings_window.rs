@@ -1549,25 +1549,7 @@ impl SettingsWindow {
                 )),
             )
             .child(
-                Self::setting(
-                    false,
-                    "Pane headers",
-                    Some(
-                        match current.pane_headers {
-                            PaneHeaders::Always => {
-                                format!("Off gives each pane its {} px back.", t.size.pane_header)
-                            }
-                            PaneHeaders::Hover => {
-                                "A header shows while the pointer is over its pane.".to_owned()
-                            }
-                            PaneHeaders::Off => {
-                                format!("Each pane has its {} px back.", t.size.pane_header)
-                            }
-                        }
-                        .into(),
-                    ),
-                )
-                .child(Self::choices(
+                Self::setting(false, "Pane headers", None).child(Self::choices(
                     "pane-headers",
                     PaneHeaders::ALL
                         .into_iter()
@@ -1644,7 +1626,7 @@ impl SettingsWindow {
                 )
         };
         let mut page = div().flex().flex_col().child(Self::note(
-            "What sits in the row under your panes, by group. Drag to reorder within a group. A view you switch off leaves the row; a link or decision that needs it still opens it.",
+            "A view you switch off leaves the row; a link or decision that needs it still opens it.",
         ));
         for group in Group::ALL {
             let mut views = ui::group_card();
@@ -1782,9 +1764,10 @@ impl SettingsWindow {
         let (t, c) = (tokens(), colors());
         let bindings = shortcuts::current();
         let defaults = shortcuts::Bindings::default();
-        let mut page = div().flex().flex_col().child(Self::note(
-            "Click a shortcut, then press the new keys. Changes save by themselves; Escape cancels.",
-        ));
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .child(Self::note("Click a shortcut, then press the new keys."));
         let keycap = |label: String, recording: bool, fixed: bool| {
             ui::text(
                 div()
@@ -1974,16 +1957,9 @@ impl SettingsWindow {
                 )
                 .child(Self::note(means))
         };
-        let navigation = ui::group_card().child(
-            Self::setting(
-                true,
-                "Show agents in the panel",
-                Some(
-                    "The same as Agents in the status row's editor. Saved with the library.".into(),
-                ),
-            )
-            .child(ui::switch("show-agents", shown).on_click(cx.listener(
-                move |_, _, _, cx| {
+        let navigation =
+            ui::group_card().child(Self::setting(true, "Show agents in the panel", None).child(
+                ui::switch("show-agents", shown).on_click(cx.listener(move |_, _, _, cx| {
                     // One requested value for every window, so their
                     // libraries agree with the switch. Deferred: the
                     // window Settings is over is busy with this click
@@ -1999,9 +1975,8 @@ impl SettingsWindow {
                         }
                     });
                     cx.notify();
-                },
-            ))),
-        );
+                })),
+            ));
         let marks = ui::group_card()
             .child(mark(
                 true,
@@ -2023,15 +1998,13 @@ impl SettingsWindow {
                 ui::AgentState::Unknown,
                 "Agent Interface Core has not seen its state lately.",
             ));
-        div().flex().flex_col()
-            .child(Self::group("Navigation")).child(navigation)
-            .child(Self::group("What the marks mean")).child(marks)
-            .child(
-                Self::note(
-                    "A workspace with a profile shows its agents. States change as Agent Interface Core reports them.",
-                )
-                .pt(px(t.space.s14)),
-            )
+        div()
+            .flex()
+            .flex_col()
+            .child(Self::group("Navigation"))
+            .child(navigation)
+            .child(Self::group("What the marks mean"))
+            .child(marks)
     }
 }
 
