@@ -338,14 +338,23 @@ impl Sheets {
             .min_h_0()
             .flex()
             .flex_col()
-            .relative()
-            .child(table)
+            // The pill lies over the grid only, so the foot, however many
+            // lines it wraps to, is never under it.
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(table)
+                    .children(self.range_pill(open, cx)),
+            )
             .child(self.page_controls(cx))
-            .children(self.range_pill(open, cx))
             .into_any_element()
     }
 
-    /// Over the grid's foot while more than one cell is selected and the
+    /// Over the foot of the grid while more than one cell is selected and the
     /// chat is closed: the range, Copy, Ask, and a button that selects
     /// nothing.
     fn range_pill(&self, open: &Open, cx: &mut Context<Self>) -> Option<gpui::Div> {
@@ -436,7 +445,7 @@ impl Sheets {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(t.size.sheet_tabs + t.space.s16))
+                .bottom(px(t.space.s16))
                 .flex()
                 .justify_center()
                 .child(pill),
