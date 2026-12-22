@@ -155,7 +155,7 @@ fn quick_title(pane: &ViewPane) -> &'static str {
 /// documents and the sheets as tabs; a quick view, whose header names it,
 /// says `about`, what waits there.
 fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     if pane.quick {
         return div()
             .min_w_0()
