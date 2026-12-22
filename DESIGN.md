@@ -377,8 +377,8 @@ own selectable frame, separate from a later conversation.
 The rail scrolls with the rows and uses their geometry. A message mark sits at
 its row centre; collapsed runs contain each actual message mark and a bracket,
 marks of one moment kept a step apart in order.
-Labels hold time still. Gaps use `6 × √minutes`, capped at 160 px, with a threshold
-of 2, 5 or 10 minutes for the hour, seven-hour/custom and day windows. Busy stretches
+Labels hold time still. A silence of 15 minutes or more between rows, in any
+window, takes a gap of `6 × √minutes`, capped at 160 px. Busy stretches
 of at least two contiguous messages with one counterparty, or with members of
 one running swarm, at most 15 minutes apart, form one run row: the arrow of its
 direction (both ways when mixed), its newest time, the counterparty or the
