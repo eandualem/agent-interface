@@ -425,6 +425,13 @@ pub(super) struct Conversation {
     /// Local opt-in draft persistence binding for this discussion surface.
     draft_binding: Option<DraftBinding>,
     draft_edit_gen: u64,
+    /// Whether the shared draft store held a draft for this binding as last
+    /// written or synced here (tracks `mark_outgoing`, which clears the draft
+    /// without bumping `edit_gen`).
+    draft_present: bool,
+    /// Field text captured when a store update arrived while an IME was
+    /// composing; reconciled as soon as composition ends.
+    draft_deferred_sync: Option<String>,
     /// Exact text pushed by `set_value` during draft hydration so the deferred
     /// `NameEvent::Changed` it emits does not count as a new user edit.
     restored_text: Option<String>,
@@ -443,6 +450,7 @@ pub(super) struct Conversation {
     _viewer_blur: Subscription,
     _release: Subscription,
     _sends: Subscription,
+    _drafts: Subscription,
 }
 
 /// The windows an image covers in this frame. No thread behind one counts
@@ -1224,7 +1232,22 @@ impl Conversation {
                         conversation.restored_text = None;
                     } else {
                         conversation.restored_text = None;
-                        conversation.persist_draft(cx);
+                        if !conversation.field.read(cx).composing()
+                            && let Some(before) = conversation.draft_deferred_sync.take()
+                        {
+                            // Composition ended after a store update arrived:
+                            // if the person changed the text while composing,
+                            // their edit wins explicitly; otherwise sync.
+                            if value.as_str() == before.as_str()
+                                || (value.trim().is_empty() && conversation.draft_images.is_empty())
+                            {
+                                conversation.sync_draft(cx);
+                            } else {
+                                conversation.persist_draft_override(cx);
+                            }
+                        } else {
+                            conversation.persist_draft(cx);
+                        }
                     }
                     let state = conversation.draft_state(cx);
                     if state != conversation.presented_draft {
@@ -1262,6 +1285,12 @@ impl Conversation {
         });
         // Another view's images done going up may let this one send.
         let sends = cx.observe_global::<ImageSends>(|conversation, cx| conversation.redraw(cx));
+        // Another view on the same document changed or sent its shared draft.
+        let drafts = cx.observe_global::<drafts::Changed>(|conversation, cx| {
+            if conversation.shown() {
+                conversation.sync_draft(cx);
+            }
+        });
         Self {
             fills: false,
             agents: crate::desktop::agent_status::LiveAgents::default(),
@@ -1319,6 +1348,8 @@ impl Conversation {
             attaching: None,
             draft_binding: None,
             draft_edit_gen: 0,
+            draft_present: false,
+            draft_deferred_sync: None,
             restored_text: None,
             draft_revision: None,
             restored_dropped_images: Vec::new(),
@@ -1330,6 +1361,7 @@ impl Conversation {
             _viewer_blur: viewer_blur,
             _release: release,
             _sends: sends,
+            _drafts: drafts,
         }
     }
 
@@ -1512,33 +1544,11 @@ impl Conversation {
         let Some(binding) = self.draft_binding.clone() else {
             return;
         };
-        let Some(record) = drafts::get(&binding.profile_id, &binding.key) else {
+        let record = drafts::get(&binding.profile_id, &binding.key);
+        self.apply_store_draft(record.as_ref(), cx);
+        let Some(record) = record else {
             return;
         };
-        self.draft_edit_gen = record.edit_gen;
-        self.prior_may_have_arrived = record.prior_may_have_arrived;
-        if let Some(DraftData::Discussion {
-            text,
-            revision_id,
-            revision_label,
-            recipient,
-            dropped_images,
-        }) = record.draft
-        {
-            if self.draft(cx).is_empty() && !text.is_empty() {
-                self.restored_text = Some(text.clone());
-                self.field
-                    .update(cx, |field, cx| field.set_value(&text, cx));
-            }
-            self.restore_recipient(recipient);
-            self.draft_revision = revision_label
-                .or_else(|| revision_id.clone())
-                .map(|label| (revision_id, label));
-            self.restored_dropped_images = dropped_images;
-            self.dropped_images_notice =
-                drafts::dropped_images_notice(&self.restored_dropped_images);
-            self.presented_draft = self.draft_state(cx);
-        }
         if let Some(outgoing) = record.outgoing
             && (outgoing.was_uncertain || outgoing.refused_reason.is_some())
             && !self.messages.iter().any(|m| {
@@ -1726,6 +1736,92 @@ impl Conversation {
         }
     }
 
+    /// Apply `record`'s draft text, original revision, recipient, and notices
+    /// to this composer. Keeps local attached images and never moves focus or
+    /// opens a closed chat.
+    fn apply_store_draft(&mut self, record: Option<&drafts::Record>, cx: &mut Context<Self>) {
+        self.draft_deferred_sync = None;
+        let (edit_gen, prior_may_have_arrived, draft) = match record {
+            Some(record) => (
+                record.edit_gen,
+                record.prior_may_have_arrived,
+                record.draft.as_ref(),
+            ),
+            None => (0, false, None),
+        };
+        self.draft_edit_gen = edit_gen;
+        self.prior_may_have_arrived = prior_may_have_arrived;
+        match draft {
+            Some(DraftData::Discussion {
+                text,
+                revision_id,
+                revision_label,
+                recipient,
+                dropped_images,
+            }) => {
+                self.draft_present = true;
+                if recipient.is_some() {
+                    self.restore_recipient(recipient.clone());
+                } else {
+                    self.missing_recipient = None;
+                }
+                self.draft_revision = revision_label
+                    .clone()
+                    .or_else(|| revision_id.clone())
+                    .map(|label| (revision_id.clone(), label));
+                self.restored_dropped_images = dropped_images.clone();
+                self.dropped_images_notice =
+                    drafts::dropped_images_notice(&self.restored_dropped_images);
+                if self.draft(cx) != text.as_str() {
+                    if text.is_empty() {
+                        self.restored_text = None;
+                        self.field.update(cx, |field, cx| field.clear(cx));
+                    } else {
+                        self.restored_text = Some(text.clone());
+                        self.field
+                            .update(cx, |field, cx| field.set_value(text, cx));
+                    }
+                }
+            }
+            _ => {
+                self.draft_present = false;
+                self.draft_revision = None;
+                self.missing_recipient = None;
+                self.restored_dropped_images.clear();
+                self.dropped_images_notice = None;
+                if !self.draft(cx).is_empty() {
+                    self.restored_text = None;
+                    self.field.update(cx, |field, cx| field.clear(cx));
+                }
+            }
+        }
+        self.presented_draft = self.draft_state(cx);
+    }
+
+    /// Bring this composer in line with the shared draft store when another
+    /// pane or revision edited, cleared, or sent the draft. Keeps local
+    /// attached images and defers replacement while an IME is composing.
+    pub(super) fn sync_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(binding) = self.draft_binding.clone() else {
+            return;
+        };
+        if drafts::draft_state(&binding.profile_id, &binding.key)
+            == (self.draft_edit_gen, self.draft_present)
+        {
+            self.draft_deferred_sync = None;
+            return;
+        }
+        if self.field.read(cx).composing() {
+            if self.draft_deferred_sync.is_none() {
+                self.draft_deferred_sync = Some(self.draft(cx).to_owned());
+            }
+            return;
+        }
+        let record = drafts::get(&binding.profile_id, &binding.key);
+        self.apply_store_draft(record.as_ref(), cx);
+        self.redraw(cx);
+    }
+
     /// Clear local and persisted draft state when the composer becomes empty.
     fn clear_empty_draft(&mut self, binding: &DraftBinding, cx: &mut Context<Self>) {
         self.draft_revision = None;
@@ -1736,11 +1832,13 @@ impl Conversation {
             drafts::clear_draft_if_gen(&binding.profile_id, &binding.key, self.draft_edit_gen, cx)
         {
             self.draft_edit_gen = new_gen;
+            self.draft_present = false;
         }
     }
 
-    /// Persist a genuine text edit in the composer. Clearing is gated on
-    /// `draft_edit_gen` so a stale empty pane never erases another pane's edit.
+    /// Persist a genuine text edit in the composer against the expected store
+    /// state `(draft_edit_gen, draft_present)` so a stale view never overwrites
+    /// a newer edit or resurrects a cleared draft.
     pub(super) fn persist_draft(&mut self, cx: &mut Context<Self>) {
         let Some(binding) = self.draft_binding.clone() else {
             return;
@@ -1751,7 +1849,35 @@ impl Conversation {
             return;
         }
         let data = self.build_draft_data(&binding, text);
+        if let Some(new_gen) = drafts::save_draft_if_state(
+            &binding.profile_id,
+            &binding.key,
+            self.draft_edit_gen,
+            self.draft_present,
+            data,
+            cx,
+        ) {
+            self.draft_edit_gen = new_gen;
+            self.draft_present = true;
+        } else {
+            self.sync_draft(cx);
+        }
+    }
+
+    /// Explicit override for text the person changed while an IME composition
+    /// deferred a store sync: their committed text is the newest edit and wins.
+    fn persist_draft_override(&mut self, cx: &mut Context<Self>) {
+        let Some(binding) = self.draft_binding.clone() else {
+            return;
+        };
+        let text = self.field.read(cx).value().to_owned();
+        if text.trim().is_empty() && self.draft_images.is_empty() {
+            self.sync_draft(cx);
+            return;
+        }
+        let data = self.build_draft_data(&binding, text);
         self.draft_edit_gen = drafts::save_draft(&binding.profile_id, &binding.key, Some(data), cx);
+        self.draft_present = true;
     }
 
     /// Update draft recipient metadata only while this pane holds the active
@@ -1777,6 +1903,7 @@ impl Conversation {
             cx,
         ) {
             self.draft_edit_gen = new_gen;
+            self.draft_present = true;
         }
     }
 
@@ -1786,23 +1913,30 @@ impl Conversation {
         let Some(binding) = self.draft_binding.clone() else {
             return;
         };
+        if !drafts::draft_state_matches(
+            &binding.profile_id,
+            &binding.key,
+            self.draft_edit_gen,
+            self.draft_present,
+        ) {
+            return;
+        }
         let text = self.field.read(cx).value().to_owned();
         if text.trim().is_empty() && self.draft_images.is_empty() {
             self.clear_empty_draft(&binding, cx);
             return;
         }
         let data = self.build_draft_data(&binding, text);
-        if let Some(new_gen) = drafts::save_draft_if_gen(
+        if let Some(new_gen) = drafts::save_draft_if_state(
             &binding.profile_id,
             &binding.key,
             self.draft_edit_gen,
-            data.clone(),
+            self.draft_present,
+            data,
             cx,
         ) {
             self.draft_edit_gen = new_gen;
-        } else if drafts::get(&binding.profile_id, &binding.key).is_none_or(|r| r.draft.is_none()) {
-            self.draft_edit_gen =
-                drafts::save_draft(&binding.profile_id, &binding.key, Some(data), cx);
+            self.draft_present = true;
         }
     }
 
@@ -1990,6 +2124,7 @@ impl Conversation {
             self.release_hidden(cx);
         }
         if active && !was {
+            self.sync_draft(cx);
             self.read_now(cx);
         }
     }
@@ -2005,6 +2140,7 @@ impl Conversation {
     /// while hidden.
     pub fn read_now(&mut self, cx: &mut Context<Self>) {
         if self.shown() {
+            self.sync_draft(cx);
             self.refresh(cx);
             self.start_polling(cx);
         }
@@ -2562,8 +2698,18 @@ impl Conversation {
             self.redraw(cx);
             return;
         }
+        let has_persist = persist_ctx.is_some();
+        let cleared_ours = persist_ctx
+            .as_ref()
+            .is_some_and(|(_, _, _, clear_gen)| *clear_gen == Some(self.draft_edit_gen));
         message.delivery = Delivery::Sending;
         let sending = (!message.images.is_empty()).then(|| target.thread());
+        if cleared_ours {
+            self.draft_present = false;
+        }
+        if has_persist {
+            drafts::notify_changed(cx);
+        }
         if let Some(thread) = &sending {
             cx.default_global::<ImageSends>().begin(thread.clone());
         }
@@ -2713,6 +2859,9 @@ impl Conversation {
             // Settled in the same turn as the message, even if this view went.
             if let Some(thread) = sending {
                 cx.update(|cx| cx.default_global::<ImageSends>().end(&thread));
+            }
+            if has_persist {
+                cx.update(|cx| drafts::notify_changed(cx));
             }
             let _ = this.update(cx, |conversation, cx| {
                 conversation.apply_refusal_settlement(index, settlement, &sent_request_id);
@@ -3010,6 +3159,17 @@ impl Conversation {
         if !self.can_send(cx) {
             return;
         }
+        if let Some(binding) = &self.draft_binding
+            && !drafts::draft_state_matches(
+                &binding.profile_id,
+                &binding.key,
+                self.draft_edit_gen,
+                self.draft_present,
+            )
+        {
+            self.sync_draft(cx);
+            return;
+        }
         let text = self.field.read(cx).value().to_owned();
         let captured_draft_gen = self.draft_binding.as_ref().map(|_| self.draft_edit_gen);
         let preserved_rev = self.draft_revision.take();
@@ -3175,12 +3335,13 @@ impl Conversation {
             cx.notify();
             return;
         }
-        if let Some(binding) = &self.draft_binding
-            && let Some(refused_id) = self.messages[index].persisted_refused_id.take()
-        {
-            drafts::clear_outgoing(&binding.profile_id, &binding.key, Some(&refused_id), cx);
-        }
-        if let Some(g) = self.messages[index].captured_draft_gen {
+        if let Some(binding) = &self.draft_binding {
+            if let Some(refused_id) = self.messages[index].persisted_refused_id.take() {
+                drafts::clear_outgoing(&binding.profile_id, &binding.key, Some(&refused_id), cx);
+            }
+            (self.draft_edit_gen, self.draft_present) =
+                drafts::draft_state(&binding.profile_id, &binding.key);
+        } else if let Some(g) = self.messages[index].captured_draft_gen {
             self.draft_edit_gen = g;
         }
         self.restore_recipient(self.messages[index].recipient.clone());
@@ -3217,8 +3378,11 @@ impl Conversation {
         self.parsed_bodies
             .borrow_mut()
             .remove(&BodyKey::Local(index));
+        self.restored_text = Some(text.clone());
         self.field
             .update(cx, |field, cx| field.set_value(&text, cx));
+        self.persist_draft(cx);
+        self.presented_draft = self.draft_state(cx);
         let focus = self.field.read(cx).focus.clone();
         window.focus(&focus, cx);
         cx.notify();
@@ -3245,8 +3409,13 @@ impl Conversation {
         if let Some(binding) = &self.draft_binding {
             if let Some(refused_id) = self.messages[index].persisted_refused_id.take() {
                 drafts::clear_outgoing(&binding.profile_id, &binding.key, Some(&refused_id), cx);
-            } else if let Some(g) = self.messages[index].captured_draft_gen.take() {
-                let _ = drafts::clear_draft_if_gen(&binding.profile_id, &binding.key, g, cx);
+            } else if let Some(g) = self.messages[index].captured_draft_gen.take()
+                && let Some(new_gen) =
+                    drafts::clear_draft_if_gen(&binding.profile_id, &binding.key, g, cx)
+                && self.draft_edit_gen == g
+            {
+                self.draft_edit_gen = new_gen;
+                self.draft_present = false;
             }
         }
         self.presented_draft = self.draft_state(cx);
@@ -3310,7 +3479,10 @@ impl Conversation {
                 draft_data,
                 cx,
             ) {
-                Ok(edit_gen) => self.draft_edit_gen = edit_gen,
+                Ok(edit_gen) => {
+                    self.draft_edit_gen = edit_gen;
+                    self.draft_present = true;
+                }
                 Err(why) => {
                     (self.recipient, self.missing_recipient) = chosen;
                     self.messages[index].delivery = Delivery::Unconfirmed(why.into());
@@ -3473,7 +3645,17 @@ impl Conversation {
             self.redraw(cx);
             return;
         }
+        let has_persist = persist_ctx.is_some();
+        let cleared_ours = persist_ctx
+            .as_ref()
+            .is_some_and(|(_, _, _, clear_gen)| *clear_gen == Some(self.draft_edit_gen));
         message.delivery = Delivery::Sending;
+        if cleared_ours {
+            self.draft_present = false;
+        }
+        if has_persist {
+            drafts::notify_changed(cx);
+        }
         let fallback_settle = persist_ctx
             .as_ref()
             .map(|(p, k, _, _)| (p.clone(), k.clone(), request_id.clone()));
@@ -3604,6 +3786,9 @@ impl Conversation {
                     )
                 }),
             };
+            if has_persist {
+                cx.update(|cx| drafts::notify_changed(cx));
+            }
             let _ = this.update(cx, |conversation, cx| {
                 conversation.apply_refusal_settlement(index, settlement, &sent_request_id);
                 if !uncertain && matches!(outcome, Outcome::Refused(_)) {

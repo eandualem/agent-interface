@@ -2856,6 +2856,655 @@ mod view_tests {
         assert_ne!(upload_ids[2], upload_ids[3]);
         assert_eq!(msg_attachments, vec![json!(["att-1"]), json!(["att-2"])]);
     }
+
+    fn doc_41_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../../roster/src/views/fixtures/document-summary.json"
+        ))
+        .expect("document summary fixture")
+    }
+
+    fn doc_revision_payload(
+        id: u64,
+        document_id: &str,
+        title: &str,
+        supersedes_id: Option<u64>,
+        superseded_by: Option<u64>,
+        html: &str,
+    ) -> Value {
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(html.as_bytes()));
+        json!({
+            "id": id,
+            "document_id": document_id,
+            "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+            "author_name": "builder",
+            "agent_name": "builder",
+            "title": title,
+            "summary": "Revision summary.",
+            "created_at": "2026-11-10T12:00:00Z",
+            "content_bytes": html.len(),
+            "content_sha256": digest,
+            "supersedes_id": supersedes_id,
+            "superseded_by": superseded_by,
+            "html": html
+        })
+    }
+
+    fn revision_of_metadata(
+        metadata: &agent_interface_roster::views::DocumentMetadata,
+        to: u64,
+    ) -> agent_interface_roster::views::DocumentMetadata {
+        let mut revision = metadata.clone();
+        revision.id = to;
+        revision.created_at = String::new();
+        revision.content_bytes = 0;
+        revision.supersedes_id = None;
+        revision.superseded_by = None;
+        revision
+    }
+
+    fn open_document_revision(
+        harness: &mut BoundViewHarness,
+        metadata: agent_interface_roster::views::DocumentMetadata,
+    ) {
+        let target_id = metadata.id;
+        harness.update(|pane, _, cx| {
+            pane.occlude_web(true, cx);
+            crate::desktop::views::documents::open(pane, metadata, cx);
+        });
+        harness.wait_until(|pane, _| {
+            pane.documents
+                .loaded
+                .as_ref()
+                .is_some_and(|m| m.id == target_id)
+        });
+        harness.draw();
+    }
+
+    fn open_two_revision_document(
+        label: &str,
+        extra_routes: impl FnOnce(&FakeCore, &str),
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        BoundViewHarness,
+        agent_interface_roster::views::DocumentMetadata,
+        String,
+        DraftKey,
+        String,
+    ) {
+        let rev41 = doc_41_fixture();
+        let rev42 = doc_revision_payload(
+            42,
+            DOC_ID,
+            "How the queue works",
+            Some(41),
+            None,
+            "<h1>Queue v2</h1>\n",
+        );
+        let mut list_doc = rev42.clone();
+        list_doc.as_object_mut().unwrap().remove("html");
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let setup_base = conv_base.clone();
+
+        let mut harness = BoundViewHarness::open_section(
+            label,
+            Section::Documents,
+            move |core| {
+                core.route(
+                    "GET",
+                    "/api/documents?limit=100",
+                    FakeReply::ok(json!({
+                        "items": [list_doc],
+                        "has_more": false,
+                        "next_before_id": null
+                    })),
+                );
+                core.route("GET", "/api/documents/42", FakeReply::ok(rev42));
+                core.route("GET", "/api/documents/41", FakeReply::ok(rev41));
+                core.route(
+                    "GET",
+                    &format!("/api/documents/{DOC_ID}/revisions?limit=1"),
+                    FakeReply::ok(json!({
+                        "items": [{
+                            "revision_id": "42",
+                            "created_at": "2026-11-10T12:00:00Z",
+                            "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                            "author_name": "builder",
+                            "agent_name": "builder"
+                        }]
+                    })),
+                );
+                core.route(
+                    "GET",
+                    &conv_path,
+                    FakeReply::ok(conversation_page(vec![], None, None)),
+                );
+                extra_routes(core, &setup_base);
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+
+        let meta42 = harness.read(|pane, _| match &pane.data {
+            Some(Data::Reports(page)) => match &page.items[0].content {
+                ReportContent::Document(meta) => meta.clone(),
+                _ => panic!("expected document"),
+            },
+            _ => panic!("expected reports"),
+        });
+        let profile_id = harness.core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+
+        open_document_revision(&mut harness, meta42.clone());
+        harness.update(|pane, window, cx| {
+            let conv = pane.conversation.clone().expect("rev 42 conversation");
+            conv.update(cx, |c, cx| c.open_panel(window, cx));
+        });
+        harness.draw();
+        harness.wait_until(|pane, cx| {
+            pane.conversation
+                .as_ref()
+                .is_some_and(|conv| conv.read(cx).stored.as_ref().is_some_and(Stored::live))
+        });
+
+        (harness, meta42, profile_id, draft_key, msg_path)
+    }
+
+    #[gpui::test]
+    fn returning_to_earlier_document_revision_clears_sent_draft(cx: &mut gpui::TestAppContext) {
+        let (mut harness, meta42, profile_id, draft_key, expected_msg_path) =
+            open_two_revision_document(
+                "doc-rev-draft-stale-after-send",
+                |core, conv_base| {
+                    let msg_path = format!("{conv_base}/messages");
+                    let read_path = format!("{conv_base}/read");
+                    core.route(
+                        "POST",
+                        &read_path,
+                        FakeReply::ok(json!({ "read_through": 102, "unread": 0, "total": 2 })),
+                    );
+                    core.enqueue(
+                        "POST",
+                        &msg_path,
+                        FakeReply::ok(json!({
+                            "result": "accepted",
+                            "entry": entry_json(
+                                101,
+                                true,
+                                "Please verify the total",
+                                Some("delivered")
+                            )
+                        })),
+                    );
+                    core.enqueue(
+                        "POST",
+                        &msg_path,
+                        FakeReply::ok(json!({
+                            "result": "accepted",
+                            "entry": entry_json(
+                                102,
+                                true,
+                                "Please verify the total",
+                                Some("delivered")
+                            )
+                        })),
+                    );
+                },
+                cx,
+            );
+
+        harness.update(|pane, _, cx| {
+            let conv = pane.conversation.clone().expect("rev 42 conversation");
+            conv.update(cx, |c, cx| {
+                c.set_draft_for_test("Please verify the total", cx);
+            });
+        });
+        harness.wait_until(|_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|record| {
+                matches!(
+                    record.draft,
+                    Some(DraftData::Discussion { ref text, .. })
+                        if text == "Please verify the total"
+                )
+            })
+        });
+
+        // Step to rev 41: Chat stays open, carries the shared draft with origin "42".
+        let meta41 = revision_of_metadata(&meta42, 41);
+        open_document_revision(&mut harness, meta41);
+        harness.wait_until(|pane, cx| {
+            pane.conversation
+                .as_ref()
+                .is_some_and(|conv| conv.read(cx).stored.as_ref().is_some_and(Stored::live))
+        });
+        let (rev41_open, rev41_draft, rev41_origin) = harness.read(|pane, cx| {
+            let conv = pane.conversation.as_ref().expect("rev 41 conversation");
+            let c = conv.read(cx);
+            (
+                c.panel_is_open(),
+                c.draft(cx).to_owned(),
+                c.draft_revision
+                    .as_ref()
+                    .and_then(|(id, _)| id.clone()),
+            )
+        });
+        assert!(rev41_open, "Chat panel should stay open across revisions");
+        assert_eq!(rev41_draft, "Please verify the total");
+        assert_eq!(rev41_origin.as_deref(), Some("42"));
+
+        // Send from rev 41 using the actual send action and wait for settlement.
+        harness.update(|pane, _, cx| {
+            let conv = pane.conversation.clone().expect("rev 41 conversation");
+            conv.update(cx, |c, cx| c.send(cx));
+        });
+        harness.wait_until(|pane, cx| {
+            let settled = pane.conversation.as_ref().is_some_and(|conv| {
+                conv.read(cx)
+                    .messages
+                    .last()
+                    .is_some_and(|m| m.delivery == Delivery::Stored)
+            });
+            let store_cleared = drafts::get(&profile_id, &draft_key)
+                .is_none_or(|record| record.draft.is_none() && record.outgoing.is_none());
+            settled && store_cleared
+        });
+
+        let first_posts: Vec<_> = harness
+            .core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == expected_msg_path)
+            .collect();
+        assert_eq!(first_posts.len(), 1);
+        let first_body = first_posts[0].json();
+        assert_eq!(first_body["text"], json!("Please verify the total"));
+        assert_eq!(first_body["anchor"]["revision_id"], json!("42"));
+
+        // Return to rev 42 and inspect its composer before touching it.
+        open_document_revision(&mut harness, meta42);
+        let (returning_draft, returning_can_send) = harness.read(|pane, cx| {
+            let conv = pane.conversation.as_ref().expect("rev 42 conversation");
+            let c = conv.read(cx);
+            (c.draft(cx).to_owned(), c.can_send(cx))
+        });
+
+        // Invoke c.send(cx) on the returning field as-is (never submit_draft).
+        harness.update(|pane, _, cx| {
+            let conv = pane.conversation.clone().expect("rev 42 conversation");
+            conv.update(cx, |c, cx| c.send(cx));
+        });
+        if returning_can_send {
+            harness.wait_until(|pane, cx| {
+                pane.conversation.as_ref().is_some_and(|conv| {
+                    conv.read(cx)
+                        .messages
+                        .last()
+                        .is_some_and(|m| m.delivery == Delivery::Stored)
+                })
+            });
+        }
+
+        let msg_posts: Vec<(Option<String>, Value)> = harness
+            .core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == expected_msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        harness.finish();
+
+        assert!(
+            returning_draft.is_empty(),
+            "rev 42 retained stale sent draft {returning_draft:?} (can_send={returning_can_send}, message POSTs={msg_posts:?})"
+        );
+        assert!(
+            !returning_can_send,
+            "Send should be unavailable after returning to rev 42"
+        );
+        assert_eq!(
+            msg_posts.len(),
+            1,
+            "returning to rev 42 sent a duplicate message: {msg_posts:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn returning_to_earlier_document_revision_preserves_newer_draft_edit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (mut harness, meta42, profile_id, draft_key, msg_path) = open_two_revision_document(
+            "doc-rev-draft-newer-edit-kept",
+            |_, _| {},
+            cx,
+        );
+
+        // Type "Check total" on rev 42.
+        harness.update(|pane, _, cx| {
+            let conv = pane.conversation.clone().expect("rev 42 conversation");
+            conv.update(cx, |c, cx| c.set_draft_for_test("Check total", cx));
+        });
+        harness.wait_until(|_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|record| {
+                matches!(
+                    record.draft,
+                    Some(DraftData::Discussion { ref text, ref revision_id, .. })
+                        if text == "Check total" && revision_id.as_deref() == Some("42")
+                )
+            })
+        });
+
+        // Step to rev 41, verify restored text and origin, then edit to "Check total and VAT".
+        let meta41 = revision_of_metadata(&meta42, 41);
+        open_document_revision(&mut harness, meta41.clone());
+        harness.wait_until(|pane, cx| {
+            pane.conversation
+                .as_ref()
+                .is_some_and(|conv| conv.read(cx).stored.as_ref().is_some_and(Stored::live))
+        });
+        let (rev41_draft, rev41_origin) = harness.read(|pane, cx| {
+            let conv = pane.conversation.as_ref().expect("rev 41 conversation");
+            let c = conv.read(cx);
+            (
+                c.draft(cx).to_owned(),
+                c.draft_revision
+                    .as_ref()
+                    .and_then(|(id, _)| id.clone()),
+            )
+        });
+        assert_eq!(rev41_draft, "Check total");
+        assert_eq!(rev41_origin.as_deref(), Some("42"));
+
+        harness.update(|pane, _, cx| {
+            let conv = pane.conversation.clone().expect("rev 41 conversation");
+            conv.update(cx, |c, cx| c.set_draft_for_test("Check total and VAT", cx));
+        });
+        harness.wait_until(|_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|record| {
+                matches!(
+                    record.draft,
+                    Some(DraftData::Discussion { ref text, ref revision_id, .. })
+                        if text == "Check total and VAT" && revision_id.as_deref() == Some("42")
+                )
+            })
+        });
+
+        // Step back to rev 42 and append " before release" to whatever its composer holds.
+        open_document_revision(&mut harness, meta42);
+        let before_edit_on_42 = harness.read(|pane, cx| {
+            let conv = pane.conversation.as_ref().expect("rev 42 conversation");
+            conv.read(cx).draft(cx).to_owned()
+        });
+        let appended = format!("{before_edit_on_42} before release");
+        harness.update(|pane, _, cx| {
+            let conv = pane.conversation.clone().expect("rev 42 conversation");
+            conv.update(cx, |c, cx| c.set_draft_for_test(&appended, cx));
+        });
+        harness.wait_until(|_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|record| {
+                matches!(
+                    record.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if *text == appended
+                )
+            })
+        });
+
+        let (after_edit_text, after_edit_rev) = match drafts::get(&profile_id, &draft_key)
+            .and_then(|record| record.draft)
+        {
+            Some(DraftData::Discussion {
+                text, revision_id, ..
+            }) => (Some(text), revision_id),
+            _ => (None, None),
+        };
+
+        // Step to rev 41 once more and capture its composer text.
+        open_document_revision(&mut harness, meta41);
+        let final_on_41 = harness.read(|pane, cx| {
+            let conv = pane.conversation.as_ref().expect("rev 41 conversation");
+            conv.read(cx).draft(cx).to_owned()
+        });
+
+        let msg_post_count = harness
+            .core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .count();
+        harness.finish();
+
+        assert_eq!(msg_post_count, 0, "no message POST expected in draft edit test");
+        assert_eq!(
+            (
+                before_edit_on_42.as_str(),
+                after_edit_text.as_deref(),
+                after_edit_rev.as_deref(),
+                final_on_41.as_str(),
+            ),
+            (
+                "Check total and VAT",
+                Some("Check total and VAT before release"),
+                Some("42"),
+                "Check total and VAT before release",
+            ),
+            "returning to rev 42 showed stale text and overwrote rev 41's newer draft edit"
+        );
+    }
+
+    #[gpui::test]
+    fn two_active_windows_on_one_document_sync_draft_edits_and_sends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let read_path = format!("{conv_base}/read");
+        let core = FakeCore::start("conv-two-windows-sync");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.route(
+            "POST",
+            &read_path,
+            FakeReply::ok(json!({ "read_through": 202, "unread": 0, "total": 2 })),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(
+                    201,
+                    true,
+                    "Check total and VAT before release",
+                    Some("delivered")
+                )
+            })),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(202, true, "Check total and VAT", Some("delivered"))
+            })),
+        );
+
+        let (win1, mut vis1) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win2, mut vis2) = open_doc_conv(&core, DOC_ID, Some(("41", "rev #41")), cx);
+        draw_window(&mut vis1);
+        draw_window(&mut vis2);
+
+        // Part 1: edit in window 1 (inserting mid-string to verify our own change
+        // is a no-op that keeps the caret), then append in window 2 using whatever
+        // window 2 actually shows.
+        win1.update(&mut vis1, |c, _, cx| {
+            c.set_draft_for_test("Check VAT", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis1, win1, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|record| {
+                matches!(
+                    record.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Check VAT"
+                )
+            })
+        });
+        win1.update(&mut vis1, |c, window, cx| {
+            c.field.update(cx, |field, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(
+                    field,
+                    Some(6..6),
+                    "total and ",
+                    window,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        wait_until(&mut vis1, win1, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|record| {
+                matches!(
+                    record.draft,
+                    Some(DraftData::Discussion { ref text, ref revision_id, .. })
+                        if text == "Check total and VAT" && revision_id.as_deref() == Some("42")
+                )
+            })
+        });
+        vis1.run_until_parked();
+        let caret_after_own_edit = win1
+            .update(&mut vis1, |c, window, cx| {
+                c.field.update(cx, |field, cx| {
+                    gpui::EntityInputHandler::selected_text_range(field, false, window, cx)
+                        .map(|sel| sel.range)
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            caret_after_own_edit,
+            Some(16..16),
+            "typing window's own draft change must keep its caret in place"
+        );
+        vis2.run_until_parked();
+        draw_window(&mut vis2);
+
+        let before_append_win2 = win2
+            .read_with(&vis2, |c, cx| c.draft(cx).to_owned())
+            .unwrap();
+        let appended = format!("{before_append_win2} before release");
+        win2.update(&mut vis2, |c, _, cx| {
+            c.set_draft_for_test(&appended, cx);
+        })
+        .unwrap();
+        wait_until(&mut vis2, win2, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|record| {
+                matches!(
+                    record.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if *text == appended
+                )
+            })
+        });
+        let (after_append_text, after_append_rev) = match drafts::get(&profile_id, &draft_key)
+            .and_then(|record| record.draft)
+        {
+            Some(DraftData::Discussion {
+                text, revision_id, ..
+            }) => (Some(text), revision_id),
+            _ => (None, None),
+        };
+        vis1.run_until_parked();
+        draw_window(&mut vis1);
+        let after_append_win1 = win1
+            .read_with(&vis1, |c, cx| c.draft(cx).to_owned())
+            .unwrap();
+
+        // Part 2: send in window 2, then inspect and attempt send in window 1 as-is.
+        win2.update(&mut vis2, |c, _, cx| c.send(cx)).unwrap();
+        wait_until(&mut vis2, win2, TEST_TIMEOUT, |c, _| {
+            let settled = c
+                .messages
+                .last()
+                .is_some_and(|m| m.delivery == Delivery::Stored);
+            let store_cleared = drafts::get(&profile_id, &draft_key)
+                .is_none_or(|record| record.draft.is_none() && record.outgoing.is_none());
+            settled && store_cleared
+        });
+        vis1.run_until_parked();
+        draw_window(&mut vis1);
+
+        let (win1_after_send_draft, win1_after_send_can_send) = win1
+            .read_with(&vis1, |c, cx| (c.draft(cx).to_owned(), c.can_send(cx)))
+            .unwrap();
+        win1.update(&mut vis1, |c, _, cx| c.send(cx)).unwrap();
+        if win1_after_send_can_send {
+            wait_until(&mut vis1, win1, TEST_TIMEOUT, |c, _| {
+                c.messages
+                    .last()
+                    .is_some_and(|m| m.delivery == Delivery::Stored)
+            });
+        }
+
+        let msg_posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win2, &mut vis2);
+        close_doc_conv(win1, &mut vis1);
+        drop(core);
+
+        assert_eq!(
+            (
+                before_append_win2.as_str(),
+                after_append_text.as_deref(),
+                after_append_rev.as_deref(),
+                after_append_win1.as_str(),
+            ),
+            (
+                "Check total and VAT",
+                Some("Check total and VAT before release"),
+                Some("42"),
+                "Check total and VAT before release",
+            ),
+            "second active window did not sync edit from first window and lost text on append"
+        );
+        assert!(
+            win1_after_send_draft.is_empty(),
+            "first window retained stale draft {win1_after_send_draft:?} after send in second window (can_send={win1_after_send_can_send}, POSTs={msg_posts:?})"
+        );
+        assert!(
+            !win1_after_send_can_send,
+            "Send should be unavailable in first window after second window sent"
+        );
+        assert_eq!(
+            msg_posts.len(),
+            1,
+            "second active window allowed a duplicate send: {msg_posts:?}"
+        );
+    }
 }
 
 #[gpui::test]

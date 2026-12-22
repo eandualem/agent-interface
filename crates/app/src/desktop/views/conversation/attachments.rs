@@ -77,6 +77,7 @@ impl Conversation {
                         Err(why) => conversation.image_note = Some(why),
                     }
                 }
+                conversation.sync_draft(cx);
                 conversation.persist_draft_images(cx);
                 cx.notify();
             });
