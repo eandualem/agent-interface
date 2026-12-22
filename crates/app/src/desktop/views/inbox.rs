@@ -975,6 +975,7 @@ fn list(
             });
         }
     }
+    // Only where the rest went, or that there is none.
     let note = match state.tab {
         Tab::Unread => {
             let read = entries
@@ -982,17 +983,18 @@ fn list(
                 .filter(|entry| !entry.unread && !entry.archived && !entry.pinned)
                 .count();
             match read {
-                0 => "Unread and pinned only; nothing is ever removed.".to_owned(),
-                1 => "Unread and pinned only. 1 read response is under All.".to_owned(),
-                read => format!("Unread and pinned only. {read} read responses are under All."),
+                0 => None,
+                1 => Some("1 read response is under All.".to_owned()),
+                read => Some(format!("{read} read responses are under All.")),
             }
         }
-        Tab::All => "Every response that is not archived, newest first.".to_owned(),
-        Tab::Archived if count == 0 => "Nothing is archived.".to_owned(),
-        Tab::Archived => "Archived responses stay here until you restore them.".to_owned(),
+        Tab::Archived if count == 0 => Some("Nothing is archived.".to_owned()),
+        Tab::All | Tab::Archived => None,
     };
-    items.push(ListRow::Note(note));
-    keys.push(SharedString::from("note"));
+    if let Some(note) = note {
+        items.push(ListRow::Note(note));
+        keys.push(SharedString::from("note"));
+    }
     if let Some(next) = page.next.clone() {
         items.push(ListRow::Older(next));
         keys.push(SharedString::from("older"));
@@ -1226,13 +1228,10 @@ fn empty_reader(pane: &ViewPane, entries: &[Entry<'_>]) -> Div {
     let state = &pane.reports.inbox;
     let caught_up =
         state.tab == Tab::Unread && !entries.iter().any(|entry| entry.unread && !entry.archived);
-    let (title, body) = if caught_up {
-        (
-            "You are caught up",
-            "New answers appear here the moment an agent finishes one.",
-        )
+    let title = if caught_up {
+        "You are caught up"
     } else {
-        ("Nothing is open", "Pick a response on the left to read it.")
+        "Nothing is open"
     };
     div()
         .flex_1()
@@ -1245,16 +1244,6 @@ fn empty_reader(pane: &ViewPane, entries: &[Entry<'_>]) -> Div {
         .gap(px(t.space.s6))
         .px(px(t.space.s16))
         .child(ui::text(div().text_color(c.text), &t.text.empty_title).child(title))
-        .child(
-            ui::text(
-                div()
-                    .max_w(px(t.size.empty_width))
-                    .text_center()
-                    .text_color(c.muted),
-                &t.text.row,
-            )
-            .child(body),
-        )
 }
 
 /// How an answer's own text reads: body text a little more open than a
