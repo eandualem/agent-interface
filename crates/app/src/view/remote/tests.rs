@@ -653,10 +653,9 @@ fn a_scroll_during_a_repaint_costs_no_key_typed_after_it() {
     queue.try_send((PANE, scroll)).unwrap();
     remote.set_visible(false);
     seen.recv_timeout(WAIT).unwrap();
-    // Past the limit, and shown again.
+    // Past the limit, shown again and typed into at once.
     thread::sleep(REPAINT_TIMEOUT);
     remote.set_visible(true);
-    seen.recv_timeout(WAIT).unwrap();
     remote
         .send_reserved_input(PANE, key("a"), None)
         .expect("the key was refused");

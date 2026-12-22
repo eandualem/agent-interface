@@ -316,10 +316,11 @@ tmux, up to 32 KiB wire payloads on remote terminals), preserving UTF-8 and
 CRLF pairs with one bracket pair and aborting on close or write failure. On
 remote terminals, a single dedicated writer thread owns the socket writer over
 a single-slot channel, flushing coalesced latest pause/resize state before and
-after each acknowledged input chunk and notifying the grid worker on successful
-pause/resume or write failure, so the grid worker performs zero blocking socket
-writes, keeps draining echoed output without deadlock, and never starts the
-repaint timeout before resume is actually sent.
+after each acknowledged input chunk and notifying the grid worker only of a
+write failure, so the grid worker performs zero blocking socket writes and keeps
+draining echoed output without deadlock. The grid worker reads whether its pane
+is shown, and since when, from the shared state, and counts the repaint timeout
+from the show; showing or hiding the pane wakes it.
 A remote terminal's modes are known only once a repaint ends, so the grid
 worker holds the key or paste the view is sending until then; the rest waits in
 the view's queue. If the stream ends first, or the repaint of a hidden view
