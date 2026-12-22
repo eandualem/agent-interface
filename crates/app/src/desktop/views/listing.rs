@@ -971,7 +971,7 @@ pub(super) fn rows(rows: Vec<AnyElement>) -> Div {
         .rounded(px(t.radius.popover))
         .border(px(t.size.hairline))
         .border_color(ui::rule())
-        .bg(c.field)
+        .bg(c.raised)
         .overflow_hidden()
         .children(rows)
 }
@@ -1003,20 +1003,17 @@ pub(super) fn row(id: impl Into<SharedString>, focused: bool, first: bool) -> St
     )
 }
 
-/// The ground of a row under the pointer or the keyboard: a step off its
-/// card's, lighter in the dark theme and darker in the light one, as the
-/// card is to the pane.
+/// The ground of a row, or a card, under the pointer or the keyboard.
 fn lit() -> gpui::Rgba {
-    let c = colors();
-    if crate::desktop::design::is_light() {
-        c.hover
-    } else {
-        c.selected
-    }
+    colors().raised_hover
 }
 
+/// A card title's line height, as the boards set it: lower than text's own,
+/// so two lines leave the footer its room.
+pub(super) const TITLE_LEADING: f32 = 1.4;
+
 /// The ground of a document card's cover, where its page is pictured: the
-/// page's, a step off the card's as [`lit`] is.
+/// page's, a step off the card's.
 pub(super) fn page_ground() -> gpui::Rgba {
     let c = colors();
     if crate::desktop::design::is_light() {
@@ -1157,14 +1154,14 @@ pub(super) fn card(id: impl Into<SharedString>, focused: bool) -> Stateful<Div> 
         .flex()
         .flex_col()
         .rounded(px(t.radius.card))
-        .bg(c.field)
+        .bg(if focused { lit() } else { c.raised })
         .border(px(t.size.hairline))
         .border_color(if focused {
             ui::rule_strong()
         } else {
             ui::rule()
         })
-        .hover(|el| el.border_color(ui::rule_strong()))
+        .hover(|el| el.bg(lit()).border_color(ui::rule_strong()))
         .cursor_pointer()
         .overflow_hidden()
 }

@@ -552,7 +552,10 @@ impl Sheets {
             .child(
                 ui::text(div().min_w_0().text_color(c.text), &t.text.workspace)
                     // On its side the title has two lines, as a document's has.
-                    .when(slim, |el| el.line_clamp(2))
+                    .when(slim, |el| {
+                        el.line_height(gpui::relative(listing::TITLE_LEADING))
+                            .line_clamp(2)
+                    })
                     .when(!slim, |el| {
                         el.overflow_hidden().text_ellipsis().whitespace_nowrap()
                     })

@@ -675,7 +675,11 @@ fn card(
                 .pb(px(if slim { t.space.s10 } else { t.space.s12 }))
                 .child(
                     ui::text(
-                        div().min_w_0().text_color(c.text).line_clamp(2),
+                        div()
+                            .min_w_0()
+                            .text_color(c.text)
+                            .line_height(gpui::relative(listing::TITLE_LEADING))
+                            .line_clamp(2),
                         &t.text.row_selected,
                     )
                     .child(super::selection::row_text(pane, &entry.title, cx)),

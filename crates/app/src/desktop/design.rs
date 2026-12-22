@@ -152,6 +152,7 @@ group!(
         outgoing_surface: Rgba = color, outgoing_border: Rgba = color,
         ground: Rgba = color, chrome: Rgba = color, panel: Rgba = color, surface: Rgba = color,
         field: Rgba = color, hover: Rgba = color, selected: Rgba = color,
+        raised: Rgba = color, raised_hover: Rgba = color,
         line: Rgba = color, line_strong: Rgba = color,
         text: Rgba = color, text_2: Rgba = color, muted: Rgba = color,
         faint: Rgba = color, accent: Rgba = color, accent_text: Rgba = color,
