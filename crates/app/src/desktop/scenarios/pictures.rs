@@ -8,11 +8,11 @@
 //!
 //! Each view is a test of its own, so `scenarios::pictures::usage` draws one and
 //! the whole set is drawn in parallel. `THEME` chooses a theme, `dark` by
-//! default. Pages and terminals are not drawn: they need a web view and tmux.
+//! default. Pages and live terminals are not drawn: they need a web view and tmux.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use agent_interface_model::{Feed, View, ViewKind};
+use agent_interface_model::{Attachment, Direction, Feed, View, ViewKind};
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
 use serde_json::{Value, json};
 
@@ -30,10 +30,12 @@ const DOCUMENT: &str = include_str!("../../../../roster/src/views/fixtures/docum
 const ACCOUNTS: &str =
     include_str!("../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json");
 
-/// What a picture shows: a pane's view, or a quick view over an empty pane.
+/// What a picture shows: a pane's view, a quick view over an empty pane, or
+/// the pane of a stopped agent beside one more.
 enum Shown {
     Pane(Feed),
     Quick(Quick),
+    Stopped(&'static str),
 }
 
 fn sample_core() -> FakeCore {
@@ -128,6 +130,18 @@ fn picture(name: &str, shown: Shown) {
                             browser.open_quick(kind, window, cx);
                             browser.quick.open() == Some(kind)
                         }
+                        Shown::Stopped(agent) => {
+                            let agent = Attachment {
+                                remote_profile: Some(core.profile_id().to_owned()),
+                                session: agent.into(),
+                                source_socket: None,
+                            };
+                            browser.layout.as_mut().unwrap().navigate_mut(|model| {
+                                model.split(Direction::Right, "/work".into(), true);
+                                model.choose_pane(&pane);
+                                model.attach(Some(agent))
+                            })
+                        }
                     };
                 }
                 cx.notify();
@@ -172,4 +186,5 @@ pictures! {
     usage: Shown::Quick(Quick::Usage),
     activity: Shown::Quick(Quick::Activity),
     access: Shown::Quick(Quick::Access),
+    stopped: Shown::Stopped("reviewer"),
 }

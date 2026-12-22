@@ -499,6 +499,11 @@ impl LiveTerminal {
         }
     }
 
+    /// Whether this pane shows a registered agent that is stopped.
+    pub fn shows_stopped_agent(&self) -> bool {
+        self.agent.is_some()
+    }
+
     /// Only the browser knows whether an attachment is a registered agent.
     pub fn set_agent(
         &mut self,

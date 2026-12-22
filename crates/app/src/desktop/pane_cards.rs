@@ -581,6 +581,9 @@ impl Browser {
     ) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let terminal = cards.terminals.get(&leaf.id);
+        // A stopped agent has no state here, and is still an agent.
+        let agent = state.is_some()
+            || terminal.is_some_and(|terminal| terminal.read(cx).shows_stopped_agent());
         let mut row = ui::text(
             div()
                 .flex()
@@ -658,7 +661,7 @@ impl Browser {
                 if !show_choices {
                     row = row
                         .child(ui::icon(
-                            if state.is_some() { "bot" } else { "link-2" },
+                            if agent { "bot" } else { "link-2" },
                             t.size.icon - t.space.s2 / 2.0,
                             icon_color,
                         ))
