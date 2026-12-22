@@ -74,11 +74,13 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
                     })
                 })
                 .unwrap_or_else(|| format!("{} {}", target.kind, target.id));
-            let text = format!("{label} · {name}");
+            let text = SharedString::from(format!("{label} · {name}"));
             let Some(action) = action else {
                 // Nothing to open: a plain label, not a control.
+                // Selectable, a long label wraps rather than hiding a part.
                 links = links.child(ui::text(
                     div()
+                        .max_w_full()
                         .flex()
                         .items_center()
                         .min_h(px(t.size.chip))
@@ -89,11 +91,14 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
                 ));
                 continue;
             };
+            // Too long for the column, the chip ellipsizes; whole on hover.
             let link = ui::interaction_chip(
                 SharedString::from(format!("interaction-link-{n}")),
-                text,
+                text.clone(),
                 false,
-            );
+            )
+            .max_w_full()
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(text.clone())).into());
             links = links.child(match action {
                 LinkAction::Choose(id) => {
                     link.on_click(cx.listener(move |view, _, _, cx| view.choose(id.clone(), cx)))

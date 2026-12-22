@@ -95,7 +95,18 @@ pub fn back_button(id: impl Into<SharedString>, label: impl Into<SharedString>) 
         &t.text.status,
     )
     .child(icon("chevron-left", t.size.icon - 1.0, c.text_2))
-    .child(label.into())
+    .child(label_text(label))
+}
+
+/// A control's one-line label, ellipsized when its control is given less
+/// room than the label needs.
+fn label_text(label: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(label.into())
 }
 
 /// A rounded tag, such as a skill's or agent's tag.
@@ -606,7 +617,7 @@ pub fn chip(
             .text_color(c.muted)
             .hover(|el| el.text_color(colors().text))
     })
-    .child(label.into())
+    .child(label_text(label))
 }
 
 /// The frame of a segmented control, a well with its ring; its children

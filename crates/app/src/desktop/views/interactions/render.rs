@@ -360,24 +360,33 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
         .min_h(px(t.size.view_toolbar))
         .py(px(t.space.s6))
         .flex_wrap();
-    // Narrow, the agent and refresh keep the first line to themselves.
+    // Narrow, the agent and refresh keep the first line to themselves;
+    // long names give way, whole on hover, so refresh stays.
     let mut first: Vec<AnyElement> = Vec::new();
     if let Some(agent) = &view.agent {
-        let name = back_name(view);
+        let back = SharedString::from(back_name(view).to_owned());
+        let name = SharedString::from(agent_name(view, agent));
         first.push(
-            ui::interaction_back_button("interactions-back", SharedString::from(name.to_owned()))
-                .flex_shrink_0()
+            ui::interaction_back_button("interactions-back", back.clone())
+                .flex_shrink()
+                .min_w_0()
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(back.clone())).into())
                 .on_click(cx.listener(|view, _, _, cx| view.back_agent(cx)))
                 .into_any_element(),
         );
         first.push(
             ui::text(
                 div()
-                    .flex_shrink_0()
+                    .id("interactions-agent-name")
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .font_family(t.font.mono.clone())
-                    .child(agent_name(view, agent)),
+                    .child(name.clone()),
                 &t.text.meta,
             )
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
             .into_any_element(),
         );
     }
