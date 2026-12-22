@@ -1007,6 +1007,8 @@ impl Pane {
             let selector = format!("account-more-{}", account.id);
             let button = ui::icon_button(selector.clone(), "ellipsis")
                 .debug_selector(move || selector)
+                .role(gpui::accesskit::Role::Button)
+                .aria_label("Account actions")
                 // The row under it opens on a click; this one is the menu's.
                 .occlude()
                 .when(menu_open, |el| el.bg(c.selected))
@@ -1016,7 +1018,7 @@ impl Pane {
             div()
                 .relative()
                 .flex_shrink_0()
-                .child(button)
+                .child(tipped(button, "Account actions"))
                 .when(menu_open, |el| {
                     el.child(dropdown_at_end(
                         self.account_menu(account, pool, snapshot, cx),
