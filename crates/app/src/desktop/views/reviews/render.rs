@@ -146,7 +146,7 @@ impl Render for Reviews {
             .size_full()
             .flex()
             .flex_col()
-            .child(ui::quick_header("Reviews").child("Independent reviews and what each found"))
+            .child(ui::quick_header("Reviews"))
             .child(drawn)
             .child(selection::events(cx))
     }
