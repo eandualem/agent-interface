@@ -10,7 +10,7 @@ mod access;
 mod core_terminals;
 mod input_and_resize;
 #[cfg(target_os = "macos")]
-mod pictures;
+pub(in crate::desktop) mod pictures;
 mod roster_redraw;
 mod standalone;
 mod waiting_and_profiles;

@@ -1027,3 +1027,115 @@ fn read_accounts_checks_the_configured_default_and_refuses_a_schema_mismatch() {
     let read = super::super::read_accounts(&connection, vec!["codex".into()]);
     assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
 }
+
+/// The refusal of a machine that can't sandbox any agent, as Core words it.
+fn sandbox_refused() -> Value {
+    json!({
+        "schema_version": 4,
+        "request_id": "__REQ_ID__",
+        "seq": 1,
+        "type": "result",
+        "action": "first_agent",
+        "status": "action_required",
+        "code": "sandbox_unavailable",
+        "message": "the agent's machine cannot sandbox claude: the kernel refused a user namespace: /proc/self/setgroups: Permission denied (os error 13). This machine cannot confine an agent, so none starts in its sandbox here until that is fixed and the service restarted. The owner can record the agent as unsandboxed with 'agent-interface access mode NAME unsandboxed', which runs it with no agent sandbox, under its CLI's own permission settings",
+        "data": {
+            "agent_name": "orchestrator",
+            "ready": "not_started",
+            "launch_id": null,
+            "greeting_delivery_id": null,
+            "evidence": ""
+        },
+        "completed_steps": [],
+        "retry": "new_request"
+    })
+}
+
+/// The guide's screen to look at, as first run stages it.
+#[cfg(target_os = "macos")]
+mod pictures {
+    use super::*;
+    use crate::desktop::{onboarding::scene, scenarios::pictures::draw};
+
+    struct Staged(Entity<Form>);
+    impl Render for Staged {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let height = f32::from(window.viewport_size().height);
+            let form = self.0.clone();
+            crate::desktop::design::with_lifted(move || {
+                let (t, c) = (tokens(), colors());
+                crate::desktop::design::Lifted(
+                    div()
+                        .size_full()
+                        .bg(ui::window_fill())
+                        .text_color(c.text)
+                        .font_family(t.font.ui.clone())
+                        .child(ui::setup_stage(
+                            "picture",
+                            ui::setup_top(height),
+                            scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0),
+                            ui::setup_title("Start your orchestrator"),
+                            ui::setup_line("Your orchestrator learns what you\u{2019}re working on and proposes the agents for it. You approve each one."),
+                            form,
+                        ))
+                        .into_any_element(),
+                )
+            })
+        }
+    }
+
+    /// Draw the guide in a window `size`; `press` acts on it before each
+    /// frame, from the first one that can start.
+    fn guide(
+        name: &str,
+        size: (f32, f32),
+        mut press: impl FnMut(&mut Form, usize, &mut Context<Form>),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let refused = sandbox_refused();
+        let (_server, profile, connection, client) =
+            setup_guide_fixture(name, &root, Some((3, &refused)));
+        let mut frame = 0;
+        draw(
+            name,
+            size,
+            |window, cx| {
+                Staged(cx.new(|cx| {
+                    let mut form = Form::new(client, root, profile, "Skip for now", window, cx);
+                    form.as_guide(true, Some(connection), window, cx);
+                    form
+                }))
+            },
+            |staged: &mut Staged, _, cx| {
+                staged.0.update(cx, |form, cx| {
+                    if form.can_start(cx) || frame > 0 {
+                        press(form, frame, cx);
+                        frame += 1;
+                    }
+                })
+            },
+        );
+    }
+
+    fn start(form: &mut Form, cx: &mut Context<Form>) {
+        let ticket = form.ticket.0.clone();
+        form.submit(&ticket, cx);
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn guide_ready() {
+        guide("guide-ready", (1040., 700.), |_, _, _| {});
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn guide_refused() {
+        guide("guide-refused", (1040., 700.), |form, frame, cx| {
+            if frame == 0 {
+                start(form, cx);
+            }
+        });
+    }
+}
