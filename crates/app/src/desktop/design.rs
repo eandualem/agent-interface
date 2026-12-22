@@ -651,7 +651,10 @@ impl Element for Scoped {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (with_palette(self.1, || self.0.request_layout(window, cx)), ())
+        (
+            with_palette(self.1, || self.0.request_layout(window, cx)),
+            (),
+        )
     }
 
     fn prepaint(

@@ -482,8 +482,12 @@ fn side(
     };
     let carriers = agent_interface_roster::views::tag_carriers(&library.agents);
     let said = |words: &str| selection::text(pane, words, cx);
-    let given = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
-    let loaded = given.child("Loaded by");
+    let loaded = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(t.space.s6))
+        .child("Loaded by");
     let given = match (store, local) {
         (Some(skill), _) => {
             let direct = skill
@@ -531,7 +535,7 @@ fn side(
         (None, Some((_, place))) => loaded
             .child("every agent on")
             .child(ui::reach_pill(said(&place.label), None)),
-        (None, None) => given,
+        (None, None) => div(),
     };
     super::reader::side(
         pane,
