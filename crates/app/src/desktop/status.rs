@@ -124,12 +124,14 @@ fn quick_item(
     word_frame(format!("quick-{}", kind.id()), open)
         .debug_selector(move || format!("quick-{}", kind.id()))
         .child(kind.label())
-        .children((count > 0).then(|| match kind {
-            // What the accounts need is shown in the view, not counted here.
-            Quick::Usage => ui::dot(colors().attention_text)
-                .size(px(tokens().size.status_dot))
-                .into_any_element(),
-            _ => count_text(count, more, count_color(kind)),
+        .children((count > 0).then(|| {
+            match kind {
+                // What the accounts need is shown in the view, not counted here.
+                Quick::Usage => ui::dot(colors().attention_text)
+                    .size(px(tokens().size.status_dot))
+                    .into_any_element(),
+                _ => count_text(count, more, count_color(kind)),
+            }
         }))
         .on_click(cx.listener(move |browser, _, window, cx| browser.toggle_quick(kind, window, cx)))
         .into_any_element()

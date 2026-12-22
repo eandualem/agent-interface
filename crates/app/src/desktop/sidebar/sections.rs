@@ -375,19 +375,21 @@ impl Browser {
             .hover(|el| el.bg(ui::wash(false)))
             .child(ui::icon("plus", t.size.icon_large, c.muted))
             .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New workspace")).into())
-            .on_click(cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
-                browser.close_menus();
-                browser.begin_workspace(window, cx);
-                // From the strip at the panel's foot it opens upward, just
-                // above the strip; named in place, nothing opens.
-                if !rail && browser.profile_picker_requested {
-                    let t = tokens();
-                    let above = t.size.window_inset + t.size.slot_row + t.space.s6;
-                    let foot = window.viewport_size().height - px(above);
-                    browser.menu_at = Some(gpui::point(event.position().x, foot));
-                    browser.menu_upward = true;
-                }
-            }));
+            .on_click(
+                cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
+                    browser.close_menus();
+                    browser.begin_workspace(window, cx);
+                    // From the strip at the panel's foot it opens upward, just
+                    // above the strip; named in place, nothing opens.
+                    if !rail && browser.profile_picker_requested {
+                        let t = tokens();
+                        let above = t.size.window_inset + t.size.slot_row + t.space.s6;
+                        let foot = window.viewport_size().height - px(above);
+                        browser.menu_at = Some(gpui::point(event.position().x, foot));
+                        browser.menu_upward = true;
+                    }
+                }),
+            );
         let new = self.layout.is_some().then_some(new);
         // With no workspace the strip holds New workspace and Settings
         // alone; the rail keeps its column, which spaces them.
