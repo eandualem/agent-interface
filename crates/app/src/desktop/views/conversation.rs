@@ -348,8 +348,8 @@ pub(super) struct Conversation {
     /// The width of the pane beside which the panel opens, which sets its
     /// width until it is dragged.
     pane: super::listing::Width,
-    /// The panel was just made or opened: the first thread drawn scrolls its
-    /// New line into sight, if it has one.
+    /// The panel was just made or opened: the first thread drawn with a New
+    /// line scrolls it into sight, until a read finds nothing unread.
     reveal_new: Rc<Cell<bool>>,
     /// The message whose text was just copied, until its button rests.
     copied: Option<SharedString>,
@@ -2048,6 +2048,7 @@ impl Conversation {
                 let mut reset_earlier = false;
                 let mut text_changed = Vec::new();
                 conversation.read_error = result.as_ref().err().copied();
+                let read = result.is_ok();
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
@@ -2106,8 +2107,9 @@ impl Conversation {
                 let after_divider = stored.divider;
                 let follow_up = stored.finish_refresh(shown);
                 // Read through with no New line to show: the thread rests
-                // at its foot, and a later reply does not move it.
-                if !follow_up && !stored.has_unseen() {
+                // at its foot, and a later reply does not move it. A failed
+                // read says nothing of what is unread, so it keeps looking.
+                if read && !follow_up && !stored.has_unseen() {
                     conversation.reveal_new.set(false);
                 }
                 if reset_earlier {

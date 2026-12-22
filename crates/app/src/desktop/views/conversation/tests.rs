@@ -728,6 +728,92 @@ mod view_tests {
         harness.finish();
     }
 
+    #[gpui::test]
+    fn a_reply_read_after_a_failed_read_shows_where_it_begins(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let reply: String = (1..=120)
+            .map(|line| format!("Line {line} of a long reply.\n\n"))
+            .collect();
+        let unread = conversation_page(
+            vec![
+                entry_json(10, true, "What changed?", Some("delivered")),
+                entry_json(11, false, &reply, None),
+            ],
+            Some(10),
+            None,
+        );
+        let core = FakeCore::start("conv-reveal-after-error");
+        core.route("GET", &path, FakeReply::raw(503, "{}"));
+        core.route(
+            "POST",
+            &read_path,
+            FakeReply::ok(json!({ "read_through": 11, "unread": 0, "total": 2 })),
+        );
+        let connection = core.connection();
+        let (window, mut visual) = open_window(cx, move |window, cx| {
+            let mut conv = Conversation::about_reference(
+                ReferenceTarget {
+                    connection,
+                    kind: Kind::Document,
+                    id: DOC_ID.into(),
+                },
+                Rc::new(Cell::new(true)),
+                window,
+                cx,
+            );
+            conv.set_active(true, cx);
+            conv
+        });
+        // Opened with no page kept, and Core does not answer.
+        wait_until(&mut visual, window, TEST_TIMEOUT, |c, _| {
+            c.read_error.is_some() && c.stored.as_ref().is_some_and(|s| !s.reading)
+        });
+        draw_window(&mut visual);
+        let mut harness = ConvHarness {
+            core,
+            window,
+            visual,
+        };
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                assert!(c.reveal_new.get(), "a failed read stopped it looking");
+            })
+            .unwrap();
+        // Try again brings a long reply past what was read.
+        harness.core.route("GET", &path, FakeReply::ok(unread));
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.retry_refresh(cx))
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored
+                .as_ref()
+                .and_then(|s| s.page.as_ref())
+                .is_some_and(|p| p.entries.iter().any(|entry| entry.id == 11))
+        });
+        draw_window(&mut harness.visual);
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                let (height, offset, most) = (
+                    c.scroll.bounds().size.height,
+                    c.scroll.offset().y,
+                    c.scroll.max_offset().y,
+                );
+                assert!(most > gpui::px(0.), "the reply fits the thread");
+                assert!(
+                    !at_latest(height, offset, most),
+                    "the thread opened at its foot, past where #11 begins"
+                );
+                assert!(!c.reveal_new.get());
+            })
+            .unwrap();
+        harness.finish();
+    }
+
     // `debug_bounds` is recorded only with debug assertions.
     #[cfg(debug_assertions)]
     #[gpui::test]

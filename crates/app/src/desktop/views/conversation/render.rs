@@ -491,11 +491,6 @@ impl Conversation {
                 && !matches!(entry.author, Author::Owner)
         };
         let mut first_new = entries.iter().position(|entry| unseen(entry));
-        if first_new.is_none() && !stored.reading && !stored.pending_refresh {
-            // Opened with nothing unread, and no read on the way that may
-            // bring some: the thread rests at its foot.
-            self.reveal_new.set(false);
-        }
         let reply = |entry: &stored::Entry| {
             !matches!(entry.author, Author::Owner) && matches!(entry.body, Body::Message { .. })
         };
