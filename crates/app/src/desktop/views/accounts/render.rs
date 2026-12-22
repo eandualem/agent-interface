@@ -553,7 +553,6 @@ impl Pane {
     /// seen and how many of its accounts need the person; then the profile.
     fn machines_menu(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        let switch_tip = "Choose Open Usage under another profile in Settings \u{2192} Profiles.";
         let mut menu = self.popup_menu(Popup::Machines, cx);
         for machine in self.listed() {
             let offline = self.offline(&machine.id);
@@ -634,7 +633,7 @@ impl Pane {
                 "PROFILE \u{b7} {}",
                 self.connection.profile_name().to_uppercase()
             ))))
-            .child(tipped(switch, switch_tip))
+            .child(switch)
     }
 
     /// In the Usage header, after the machine: Refresh where Core holds
@@ -745,13 +744,7 @@ impl Pane {
                 .child(ui::empty_state(
                     ui::empty_tile("users", c.selected, c.muted),
                     "No accounts yet",
-                    format!(
-                        "Accounts signed in on {} show here.",
-                        words::on_machine(
-                            &self.machine_name(&snapshot.machine),
-                            snapshot.machine == self.local()
-                        )
-                    ),
+                    div(),
                 ))
                 .into_any_element();
         }
@@ -1023,10 +1016,7 @@ impl Pane {
             div()
                 .relative()
                 .flex_shrink_0()
-                .child(tipped(
-                    button,
-                    "Make default, rename, sign in again, remove",
-                ))
+                .child(button)
                 .when(menu_open, |el| {
                     el.child(dropdown_at_end(
                         self.account_menu(account, pool, snapshot, cx),
@@ -2021,10 +2011,6 @@ impl Pane {
                 .hover(|el| el.bg(colors().selected))
                 .on_click(cx.listener(move |pane, _, _, cx| pane.toggle_popup(popup.clone(), cx)))
         });
-        let trigger = tipped(
-            trigger,
-            format!("The account {label}\u{2019}s agents start on unless one is chosen for them"),
-        );
         div().relative().min_w_0().child(trigger).when(open, |el| {
             let on = machine.to_owned();
             let mut menu = self.popup_menu(popup, cx).child(ui::menu_heading(format!(
