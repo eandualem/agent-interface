@@ -58,7 +58,7 @@ pub(super) struct Frame<'a> {
 /// A frame as the reader draws it: its words, with the place its policies
 /// take marked between them.
 fn framed(frame: &Frame<'_>, pane: &ViewPane, cx: &mut Context<ViewPane>) -> Div {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     let words = |text: &str, cx: &mut Context<ViewPane>| {
         (!text.trim().is_empty()).then(|| markdown::render(&markdown::document(text), pane, cx))
     };

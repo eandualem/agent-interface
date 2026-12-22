@@ -854,7 +854,6 @@ impl Sheets {
         )
     }
 
-    }
     pub(super) fn export(&mut self, format: Format, cx: &mut Context<Self>) {
         if !self.clean(cx) {
             return;
