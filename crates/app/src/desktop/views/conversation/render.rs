@@ -37,6 +37,7 @@ impl Conversation {
             div().child(
                 div()
                     .id(SharedString::from(id))
+                    .group(ui::MESSAGE_REFERENCE_GROUP)
                     .cursor_pointer()
                     .role(gpui::accesskit::Role::Button)
                     .aria_label(format!("Show {label}"))

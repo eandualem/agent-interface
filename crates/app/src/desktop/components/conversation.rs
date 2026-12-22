@@ -428,7 +428,12 @@ pub fn message_sent(
         .child(meta)
 }
 
-/// What a message refers to, atop its bubble: a revision, a section or cells.
+/// The group of a button holding a [`message_reference`], which brightens
+/// it to the text while the pointer is over the button.
+pub const MESSAGE_REFERENCE_GROUP: &str = "message-reference";
+
+/// What a message refers to, atop its bubble: a revision, a section or
+/// cells, after an arrow pointing down into it.
 pub fn message_reference(label: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -437,10 +442,18 @@ pub fn message_reference(label: impl Into<SharedString>) -> Div {
             .items_center()
             .gap(px(t.space.s6))
             .min_w_0()
-            .text_color(c.muted),
+            .text_color(c.muted)
+            .group_hover(MESSAGE_REFERENCE_GROUP, |style| {
+                style.text_color(colors().text)
+            }),
         &t.text.body,
     )
-    .child(icon("corner-down-right", t.size.icon - 1.0, c.muted))
+    .child(
+        icon("corner-down-right", t.size.icon - 1.0, c.muted)
+            .group_hover(MESSAGE_REFERENCE_GROUP, |style| {
+                style.text_color(colors().text)
+            }),
+    )
     .child(
         div()
             .min_w_0()
@@ -506,29 +519,10 @@ pub fn anchor(label: impl Into<SharedString>) -> Div {
     .child(label.into())
 }
 
-/// In the message box: what the next message will refer to, after an
-/// arrow pointing down into the box.
+/// In the message box: what the next message will refer to, drawn as a
+/// [`message_reference`].
 pub fn composer_reference(label: impl Into<SharedString>) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s6))
-            .px(px(t.space.s4))
-            .text_color(c.muted),
-        &t.text.body,
-    )
-    .child(icon("corner-down-right", t.size.icon - 1.0, c.muted))
-    .child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child(label.into()),
-    )
+    message_reference(label).px(px(tokens().space.s4))
 }
 
 /// In the message box: one agent the person may ask, filled while chosen.
