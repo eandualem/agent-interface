@@ -1229,7 +1229,7 @@ impl Form {
 }
 
 /// What running the first agent without a sandbox allows, under its switch.
-const UNSANDBOXED: &str = "It can reach every file and sign-in you can. Only its tool\u{2019}s own permission prompts limit it.";
+const UNSANDBOXED: &str = "It can reach every file and sign-in you can. Only its tool\u{2019}s own permission settings limit it.";
 
 /// The Start button's words, or none: after a start stopped, `again` is
 /// the button its saved request offers, none while it is open with

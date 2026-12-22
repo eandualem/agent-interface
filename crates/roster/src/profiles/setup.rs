@@ -63,7 +63,7 @@ pub enum Mode {
     /// In the agent sandbox; a machine that can't make one refuses it.
     #[default]
     Sandboxed,
-    /// With no agent sandbox, only its tool's own permission prompts. Only
+    /// With no agent sandbox, only its tool's own permission settings. Only
     /// a person's explicit choice, sent only where
     /// [`setup_agent_mode_listed`](super::Connection::setup_agent_mode_listed).
     Unsandboxed,

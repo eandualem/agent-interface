@@ -43,7 +43,7 @@ choose **Try again**.
 
 With an Agent Interface Core that supports it, the step then also offers
 **Run without a sandbox**. Such an agent runs as you: it can reach every file
-and sign-in you can, and only its tool's own permission prompts limit it. The
+and sign-in you can, and only its tool's own permission settings limit it. The
 switch is off until you turn it on, and it counts for that one start.
 
 The first profile uses this computer’s Git name and email. Choose **Add** to
