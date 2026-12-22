@@ -659,8 +659,9 @@ struct Browser {
     feeds_saving: bool,
     pending_creation: Option<layout_edit::Creation>,
     creation_from: Option<Selection>,
-    /// Agents whose started work is listed under them in the navigation panel.
-    expanded_agents: std::collections::HashSet<String>,
+    /// Agents folded in the navigation panel; every other agent lists its
+    /// started work under it.
+    folded_agents: std::collections::HashSet<String>,
     /// Swarms, by initiator and name, folded under their open initiator.
     collapsed_swarms: std::collections::HashSet<String>,
     /// In-flight Start/Stop/Restart actions keyed by connection and agent name.

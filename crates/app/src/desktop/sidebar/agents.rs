@@ -238,7 +238,12 @@ impl Browser {
                         let machine = self.active_agents()?.machine(name);
                         machine_index.tag(local_machine.as_deref(), machines_read, machine.as_ref())
                     },
-                    &self.expanded_agents,
+                    &entries
+                        .iter()
+                        .map(|(name, _)| name)
+                        .filter(|name| !self.folded_agents.contains(*name))
+                        .cloned()
+                        .collect(),
                     &self.collapsed_swarms,
                 );
                 self.listed_browsers(&tree, &records, cx);
@@ -634,8 +639,8 @@ impl Browser {
                     chevron(format!("agent-swarms/{name}"), *expanded)
                         .on_click(cx.listener(move |browser, _, _, cx| {
                             cx.stop_propagation();
-                            if !browser.expanded_agents.remove(&toggled) {
-                                browser.expanded_agents.insert(toggled.clone());
+                            if !browser.folded_agents.remove(&toggled) {
+                                browser.folded_agents.insert(toggled.clone());
                             }
                             cx.notify();
                         }))

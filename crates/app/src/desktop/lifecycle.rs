@@ -489,7 +489,7 @@ impl Browser {
         self.agent_menu = None;
         self.presence_menu = None;
         self.presence_notice = None;
-        self.expanded_agents.clear();
+        self.folded_agents.clear();
         self.collapsed_swarms.clear();
         self.reconcile = ReconcileCache::default();
         self.agent_actions_in_flight.clear();

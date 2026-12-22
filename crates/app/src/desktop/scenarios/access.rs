@@ -1322,14 +1322,8 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
         let held = browser.held_browsers(cx).first().cloned()?;
         Some(browser.held_browser_rows(&held))
     };
-    // Its rows are listed once its agent is opened, and its pages are read
-    // while they are.
-    window
-        .update(&mut vcx, |browser, _, cx| {
-            browser.expanded_agents.insert("worker".into());
-            cx.notify();
-        })
-        .expect("open the worker's rows");
+    // Its rows are listed under its agent, open from the start, and its
+    // pages are read while they are.
     wait_until(&mut vcx, window, |browser, cx| {
         rows(browser, cx).is_some_and(|rows| rows.len() == 2)
     });
