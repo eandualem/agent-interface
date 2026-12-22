@@ -621,17 +621,13 @@ mod view_tests {
         harness
             .window
             .update(&mut harness.visual, |c, _, _| {
-                let (height, offset, most) = (
-                    c.scroll.bounds().size.height,
-                    c.scroll.offset().y,
-                    c.scroll.max_offset().y,
-                );
+                let most = c.thread.list.max_offset_for_scrollbar().y;
                 assert!(most > gpui::px(0.), "the reply fits the thread");
                 assert!(
-                    !at_latest(height, offset, most),
+                    !c.thread.at_foot(),
                     "the thread opened at its foot, past where the unread begin"
                 );
-                assert!(!c.reveal_new.get());
+                assert!(!c.reveal_new);
             })
             .unwrap();
         harness.finish();
@@ -688,7 +684,7 @@ mod view_tests {
             .window
             .read_with(&harness.visual, |c, _| {
                 assert!(
-                    c.scroll.bounds().size.height > gpui::px(0.),
+                    c.thread.list.viewport_bounds().size.height > gpui::px(0.),
                     "the reopened chat was not drawn"
                 );
                 let stored = c.stored.as_ref().unwrap();
@@ -700,10 +696,7 @@ mod view_tests {
                         .is_some_and(|p| p.entries.iter().all(|entry| entry.id != 11)),
                     "#11 landed before the reopened chat was drawn"
                 );
-                assert!(
-                    c.reveal_new.get(),
-                    "drawn from what it had, it stopped looking"
-                );
+                assert!(c.reveal_new, "drawn from what it had, it stopped looking");
             })
             .unwrap();
         let since = harness.core.request_cursor();
@@ -717,17 +710,13 @@ mod view_tests {
         harness
             .window
             .update(&mut harness.visual, |c, _, _| {
-                let (height, offset, most) = (
-                    c.scroll.bounds().size.height,
-                    c.scroll.offset().y,
-                    c.scroll.max_offset().y,
-                );
+                let most = c.thread.list.max_offset_for_scrollbar().y;
                 assert!(most > gpui::px(0.), "the reply fits the thread");
                 assert!(
-                    !at_latest(height, offset, most),
+                    !c.thread.at_foot(),
                     "the thread followed its foot past where #11 begins"
                 );
-                assert!(!c.reveal_new.get());
+                assert!(!c.reveal_new);
             })
             .unwrap();
         assert!(
@@ -790,7 +779,7 @@ mod view_tests {
         harness
             .window
             .update(&mut harness.visual, |c, _, _| {
-                assert!(c.reveal_new.get(), "a failed read stopped it looking");
+                assert!(c.reveal_new, "a failed read stopped it looking");
             })
             .unwrap();
         // Try again brings a long reply past what was read.
@@ -809,17 +798,13 @@ mod view_tests {
         harness
             .window
             .update(&mut harness.visual, |c, _, _| {
-                let (height, offset, most) = (
-                    c.scroll.bounds().size.height,
-                    c.scroll.offset().y,
-                    c.scroll.max_offset().y,
-                );
+                let most = c.thread.list.max_offset_for_scrollbar().y;
                 assert!(most > gpui::px(0.), "the reply fits the thread");
                 assert!(
-                    !at_latest(height, offset, most),
+                    !c.thread.at_foot(),
                     "the thread opened at its foot, past where #11 begins"
                 );
-                assert!(!c.reveal_new.get());
+                assert!(!c.reveal_new);
             })
             .unwrap();
         harness.finish();
@@ -1771,6 +1756,317 @@ mod view_tests {
             .unwrap();
         assert_eq!(ids, vec![8, 9]);
         assert!(!REDELIVERIES.with_borrow(|requests| requests.contains_key(&key)));
+        harness.finish();
+    }
+
+    /// `count` messages by turns the person's and the agent's, from `first` on.
+    fn turns(first: u64, count: u64) -> Vec<Value> {
+        let body = "A sentence of an ordinary message, long enough to wrap. ".repeat(9);
+        (first..first + count)
+            .map(|id| entry_json(id, id % 2 == 0, &body, (id % 2 == 0).then_some("delivered")))
+            .collect()
+    }
+
+    /// An open chat of `count` messages, #1001 on, with more before them.
+    fn open_long(
+        label: &str,
+        count: u64,
+        read_through: u64,
+        cx: &mut gpui::TestAppContext,
+    ) -> ConvHarness {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let newest = conversation_page(turns(1_001, count), Some(read_through), Some("cur"));
+        let older = conversation_page(turns(901, 50), Some(read_through), None);
+        let last = 1_000 + count;
+        let mut harness = ConvHarness::open(
+            label,
+            move |core| {
+                core.route("GET", &format!("{base}?limit=50"), FakeReply::ok(newest));
+                core.route(
+                    "GET",
+                    &format!("{base}?limit=50&before=cur"),
+                    FakeReply::ok(older),
+                );
+                core.route(
+                    "POST",
+                    &format!("{base}/read"),
+                    FakeReply::ok(json!({ "read_through": last, "unread": 0, "total": last })),
+                );
+            },
+            cx,
+        );
+        draw_window(&mut harness.visual);
+        harness
+    }
+
+    impl ConvHarness {
+        fn read<T>(&self, read: impl FnOnce(&Conversation) -> T) -> T {
+            self.window.read_with(&self.visual, |c, _| read(c)).unwrap()
+        }
+
+        /// How far the top of the row `key`, or of a message's text, is below
+        /// the thread's, if it is in sight.
+        fn down(&self, key: &thread::Key) -> Option<f32> {
+            self.read(|c| {
+                let index = c.thread.rows.iter().position(|row| row.key == *key)?;
+                let row = &c.thread.rows[index];
+                let list = &c.thread.list;
+                let bounds = if row.words.is_empty() {
+                    list.bounds_for_item(index)?
+                } else {
+                    c.selection.borrow().painted_at(row.part)?
+                };
+                Some(f32::from(bounds.top() - list.viewport_bounds().top()))
+            })
+        }
+
+        /// The first message whose top is in sight, and how far down it is.
+        fn first_in_sight(&self) -> (thread::Key, f32) {
+            self.read(|c| {
+                c.thread
+                    .rows
+                    .iter()
+                    .map(|row| row.key.clone())
+                    .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .filter(|key| matches!(key, thread::Key::Stored(..)))
+            .find_map(|key| {
+                self.down(&key)
+                    .filter(|down| *down >= 0.)
+                    .map(|down| (key, down))
+            })
+            .expect("no message in sight")
+        }
+
+        /// Turn the wheel over the thread: `by` above 0 shows what is earlier.
+        fn wheel(&mut self, by: f32) {
+            let position = self.read(|c| c.thread.list.viewport_bounds().center());
+            self.visual.simulate_event(gpui::ScrollWheelEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(by))),
+                ..Default::default()
+            });
+            draw_window(&mut self.visual);
+        }
+
+        /// Let Core's newest page hold these entries, and read it.
+        fn receive(&mut self, entries: Vec<Value>, read_through: u64) {
+            let last = entries.last().unwrap()["id"].as_u64().unwrap();
+            self.core.route(
+                "GET",
+                &format!("/api/conversations/document/{DOC_ID}?limit=50"),
+                FakeReply::ok(conversation_page(entries, Some(read_through), Some("cur"))),
+            );
+            self.window
+                .update(&mut self.visual, |c, _, cx| c.refresh(cx))
+                .unwrap();
+            wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |c, _| {
+                c.stored.as_ref().unwrap().last() == Some(last)
+            });
+            draw_window(&mut self.visual);
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_chat_draws_only_what_is_in_sight_and_copies_all(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_long("conv-long-select", 50, 1_050, cx);
+        let (texts, painted) = harness.read(|c| {
+            let selection = c.selection.borrow();
+            (selection.texts(), selection.painted())
+        });
+        // The agent's name, then each message.
+        assert_eq!(texts.len(), 51);
+        assert!((2..20).contains(&painted), "{painted} texts were painted");
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.selection.borrow_mut().select_all();
+                cx.notify();
+            })
+            .unwrap();
+        // Drawing other rows, as scrolling does, leaves what is selected.
+        for _ in 0..4 {
+            harness.wheel(300.);
+        }
+        assert_eq!(
+            harness.read(|c| c.selection.borrow().selected()),
+            texts.join("\n\n")
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn a_short_chat_rests_on_its_message_box(cx: &mut gpui::TestAppContext) {
+        let harness = open_long("conv-short", 1, 1_001, cx);
+        let (text, thread) = harness.read(|c| {
+            let part = c.thread.rows.last().unwrap().part;
+            let text = c.selection.borrow().painted_at(part).unwrap();
+            (text, c.thread.list.viewport_bounds())
+        });
+        // Under the text, only its line of time and actions.
+        assert!(text.top() > thread.center().y, "{text:?} in {thread:?}");
+        assert!(thread.bottom() - text.bottom() < px(60.));
+        assert!(harness.read(|c| c.thread.at_foot()));
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn a_new_reply_moves_only_a_chat_at_its_foot(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_long("conv-long-follow", 50, 1_050, cx);
+        assert!(harness.read(|c| c.thread.at_foot()));
+        harness.receive(turns(1_002, 50), 1_050);
+        assert!(harness.read(|c| c.thread.at_foot()), "it did not follow");
+        harness.wheel(700.);
+        assert!(!harness.read(|c| c.thread.at_foot()));
+        let before = harness.first_in_sight();
+        let painted = harness.read(|c| c.painted);
+        harness.receive(turns(1_003, 50), 1_051);
+        assert_eq!(harness.first_in_sight(), before);
+        assert_eq!(
+            harness.read(|c| c.painted),
+            painted,
+            "a reply out of sight counts as read"
+        );
+        harness.wheel(-5_000.);
+        assert!(harness.read(|c| c.thread.at_foot()));
+        assert_eq!(harness.read(|c| c.painted), Some(1_052));
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn earlier_messages_leave_the_message_in_sight_in_place(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_long("conv-long-earlier", 50, 1_050, cx);
+        for _ in 0..60 {
+            harness.wheel(400.);
+        }
+        assert_eq!(harness.down(&thread::Key::Earlier), Some(0.));
+        let (key, down) = harness.first_in_sight();
+        assert_eq!(key, thread::Key::Stored(1_001, 0));
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.load_earlier(cx))
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().unwrap().earlier.len() == 50
+        });
+        draw_window(&mut harness.visual);
+        let now = harness.down(&key).expect("it went out of sight");
+        assert!((now - down).abs() < 1., "it moved from {down} to {now}");
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn a_chat_opens_with_its_new_line_part_way_down(cx: &mut gpui::TestAppContext) {
+        let harness = open_long("conv-long-new", 50, 1_020, cx);
+        let height = harness.read(|c| c.thread.list.viewport_bounds().size.height);
+        let down = harness.down(&thread::Key::New).expect("not in sight");
+        let at = f32::from(height) * crate::desktop::design::tokens().size.thread_new_at;
+        assert!((down - at).abs() < 1., "{down} down, not {at}");
+        assert_eq!(harness.read(|c| c.painted), None, "its end counts as read");
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn a_resized_chat_still_counts_the_messages_out_of_sight(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_long("conv-long-resize", 50, 1_050, cx);
+        let measure = |harness: &ConvHarness| {
+            harness.read(|c| {
+                let list = &c.thread.list;
+                (
+                    list.viewport_bounds().size.width,
+                    f32::from(list.max_offset_for_scrollbar().y),
+                )
+            })
+        };
+        let (width, _) = measure(&harness);
+        harness
+            .visual
+            .simulate_resize(gpui::size(px(400.), px(600.)));
+        draw_window(&mut harness.visual);
+        let (narrow, most) = measure(&harness);
+        assert!(narrow < width, "the thread kept its width");
+        assert!(harness.read(|c| c.thread.at_foot()));
+        assert!(most > 4_000., "50 messages count as {most} tall");
+        harness.wheel(1_500.);
+        let below = harness.read(|c| f32::from(c.thread.below()));
+        assert!(below > 1_200., "a step of 1500 went {below}");
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn a_folded_message_keeps_the_thread_where_it_is(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_long("conv-long-fold", 50, 1_050, cx);
+        let long: String = (1..=40).map(|line| format!("Line {line}\n\n")).collect();
+        let mut entries = turns(1_002, 49);
+        entries.push(entry_json(1_051, true, &long, Some("delivered")));
+        entries.extend(turns(1_052, 1));
+        harness.receive(entries, 1_052);
+        harness.wheel(60.);
+        let key = thread::Key::Stored(1_051, 0);
+        let texts = harness.read(|c| c.selection.borrow().texts().len());
+        let before = harness.down(&key).expect("not in sight");
+        let mut toggle = || {
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| {
+                    let group = SharedString::from("conversation-entry-1051");
+                    if !c.expanded.remove(&group) {
+                        c.expanded.insert(group);
+                    }
+                    cx.notify();
+                })
+                .unwrap();
+            draw_window(&mut harness.visual);
+        };
+        toggle();
+        toggle();
+        assert_eq!(harness.down(&key), Some(before));
+        assert_eq!(harness.read(|c| c.selection.borrow().texts().len()), texts);
+        harness.finish();
+    }
+
+    /// One redraw of an open chat holding 50, 500 and 2,000 messages.
+    #[gpui::test]
+    #[ignore = "headless --release perf benchmark"]
+    fn perf_r2_chat_redraw(cx: &mut gpui::TestAppContext) {
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let newest = conversation_page(turns(10_001, 50), Some(10_050), None);
+        let mut harness = ConvHarness::open(
+            "conv-perf-redraw",
+            move |core| core.route("GET", &path, FakeReply::ok(newest)),
+            cx,
+        );
+        for earlier in [0, 450, 1_950] {
+            let page: stored::Conversation =
+                serde_json::from_value(conversation_page(turns(1, earlier), None, None)).unwrap();
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| {
+                    c.stored.as_mut().unwrap().earlier = page.entries;
+                    cx.notify();
+                })
+                .unwrap();
+            let mut samples = Vec::new();
+            for run in 0..35 {
+                let started = std::time::Instant::now();
+                harness.visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                // The first few fill the caches a chat keeps between redraws.
+                if run >= 5 {
+                    samples.push(started.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "perf_r2_chat_redraw messages={} median_ms={:.2} p95_ms={:.2}",
+                earlier + 50,
+                samples[samples.len() / 2],
+                samples[samples.len() * 95 / 100],
+            );
+        }
         harness.finish();
     }
 

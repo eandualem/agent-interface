@@ -29,8 +29,8 @@ use agent_interface_roster::{
     views::{ReportContent, ReportItem},
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Subscription,
-    Task, Window, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window,
+    prelude::*, px,
 };
 
 use super::selection::{Selectable, Selection};
@@ -53,6 +53,7 @@ pub(in crate::desktop) use images::{
 mod render;
 #[cfg(test)]
 mod tests;
+mod thread;
 
 /// What became of one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +127,12 @@ struct Message {
 }
 
 impl Message {
+    /// Whether the thread shows it: one moved back into the message box, or
+    /// stored by Core, which the thread shows instead, it does not.
+    fn is_shown(&self) -> bool {
+        !matches!(self.delivery, Delivery::Moved | Delivery::Stored)
+    }
+
     fn local(
         request_id: String,
         via: Option<Via>,
@@ -196,6 +203,16 @@ pub(super) enum BodyKey {
     Local(usize),
 }
 
+impl BodyKey {
+    /// The hover group of its message, which names its elements too.
+    fn group(self) -> SharedString {
+        match self {
+            Self::Stored(id) => format!("conversation-entry-{id}").into(),
+            Self::Local(index) => format!("conversation-local-{index}").into(),
+        }
+    }
+}
+
 /// Cached parsed Markdown blocks for one message: full text (parsed on demand)
 /// and, for an owner's own message, its folded preview if the message exceeds
 /// [`OWN_LINES`].
@@ -203,6 +220,9 @@ pub(super) enum BodyKey {
 struct CachedBody {
     full: Option<Rc<Vec<super::markdown::Block>>>,
     folded: Option<Option<Rc<Vec<super::markdown::Block>>>>,
+    /// The selectable text of each, as drawn.
+    full_words: Option<Rc<[Rc<super::selection::Words>]>>,
+    folded_words: Option<Rc<[Rc<super::selection::Words>]>>,
 }
 
 /// Default cap for retained [`Conversation`] maps per pane/view.
@@ -317,8 +337,9 @@ pub(super) struct Conversation {
     /// A key asked to open or close the panel; done when it next renders.
     toggle_requested: bool,
     messages: Vec<Message>,
-    /// Retains the reader's position; new replies follow only at the bottom.
-    scroll: ScrollHandle,
+    /// The rows between its header and its message box. Retains the reader's
+    /// position; new replies follow only at the bottom.
+    thread: thread::Thread,
     /// Explicit view focus to return to when this conversation's toggle sits
     /// outside the owning view's focus scope (e.g. elevated Sheet header).
     default_return_focus: Option<FocusHandle>,
@@ -350,7 +371,7 @@ pub(super) struct Conversation {
     pane: super::listing::Width,
     /// The panel was just made or opened: the first thread drawn with a New
     /// line scrolls it into sight, until a read finds nothing unread.
-    reveal_new: Rc<Cell<bool>>,
+    reveal_new: bool,
     /// The message whose text was just copied, until its button rests.
     copied: Option<SharedString>,
     /// The person's long messages shown in full; the others are cut short.
@@ -580,6 +601,21 @@ struct Stored {
 }
 
 impl Stored {
+    /// Every entry held, oldest first.
+    fn entries(&self) -> impl DoubleEndedIterator<Item = &stored::Entry> {
+        self.earlier
+            .iter()
+            .chain(self.page.iter().flat_map(|page| &page.entries))
+    }
+
+    /// The entry at `at` among [`Self::entries`].
+    fn entry_at(&self, at: usize) -> Option<&stored::Entry> {
+        match at.checked_sub(self.earlier.len()) {
+            Some(at) => self.page.as_ref()?.entries.get(at),
+            None => self.earlier.get(at),
+        }
+    }
+
     fn new(bound: stored::Client, kind: Kind) -> Self {
         Self {
             bound,
@@ -1241,7 +1277,7 @@ impl Conversation {
             document: None,
             toggle_requested: false,
             messages: Vec::new(),
-            scroll: ScrollHandle::new(),
+            thread: thread::Thread::new(),
             default_return_focus: None,
             return_focus: None,
             stored: None,
@@ -1256,7 +1292,7 @@ impl Conversation {
             bounds: Rc::new(Cell::new(None)),
             resizing: None,
             pane: super::listing::Width::default(),
-            reveal_new: Rc::new(Cell::new(true)),
+            reveal_new: true,
             copied: None,
             expanded: std::collections::HashSet::new(),
             parsed_bodies: RefCell::default(),
@@ -2130,7 +2166,7 @@ impl Conversation {
                 // at its foot, and a later reply does not move it. A failed
                 // read says nothing of what is unread, so it keeps looking.
                 if read && !follow_up && !stored.has_unseen() {
-                    conversation.reveal_new.set(false);
+                    conversation.reveal_new = false;
                 }
                 if reset_earlier {
                     conversation.earlier_error = None;
@@ -2184,6 +2220,42 @@ impl Conversation {
         let blocks = folded(text).map(|start| super::markdown::authored(&start));
         entry.folded = Some(blocks.clone());
         blocks
+    }
+
+    /// A message's selectable text as it is drawn now, folded or whole.
+    fn words(
+        &self,
+        key: BodyKey,
+        text: &str,
+        own: bool,
+        cx: &mut Context<Self>,
+    ) -> Rc<[Rc<super::selection::Words>]> {
+        let folded = own
+            .then(|| self.folded_blocks(key, text))
+            .flatten()
+            .filter(|_| !self.expanded.contains(&key.group()));
+        let is_folded = folded.is_some();
+        let kept = self.parsed_bodies.borrow().get(&key).and_then(|body| {
+            if is_folded {
+                body.folded_words.clone()
+            } else {
+                body.full_words.clone()
+            }
+        });
+        if let Some(words) = kept {
+            return words;
+        }
+        let blocks = folded.unwrap_or_else(|| self.blocks(key, text));
+        // Drawn once to learn it, so it is what drawing it registers.
+        let words = super::selection::words(self, || self.render_blocks(&blocks, own, cx));
+        let mut cache = self.parsed_bodies.borrow_mut();
+        let body = cache.entry(key).or_default();
+        if is_folded {
+            body.folded_words = Some(Rc::clone(&words));
+        } else {
+            body.full_words = Some(Rc::clone(&words));
+        }
+        words
     }
 
     fn invalidate_stored_bodies(&self, ids: &[u64]) {
@@ -2290,7 +2362,8 @@ impl Conversation {
     /// A painted frame reached this entry; never include a later poll.
     fn mark_read(&mut self, painted_last: u64, cx: &mut Context<Self>) {
         // Where the thread was last painted, none before it is.
-        let area = Some(self.scroll.bounds()).filter(|area| area.size.height > px(0.));
+        let area =
+            Some(self.thread.list.viewport_bounds()).filter(|area| area.size.height > px(0.));
         let covered = self.viewing.is_some()
             || ImageCover::covers(self.window_id, cx)
             || ReadCover::covers(self.window_id, &self.visible, area, cx);
@@ -2816,8 +2889,8 @@ impl Conversation {
                     .as_ref()
                     .map(|page| page.read_through.unwrap_or_default());
             }
-            self.scroll = ScrollHandle::new();
-            self.reveal_new.set(true);
+            self.thread = thread::Thread::new();
+            self.reveal_new = true;
             self.refresh(cx);
             self.start_polling(cx);
             let focus = self.field.read(cx).focus.clone();
@@ -2858,8 +2931,8 @@ impl Conversation {
         }
         let mut refreshed = false;
         if open {
-            self.scroll = ScrollHandle::new();
-            self.reveal_new.set(true);
+            self.thread = thread::Thread::new();
+            self.reveal_new = true;
             if self.shown() {
                 self.refresh(cx);
                 refreshed = true;
@@ -3654,10 +3727,6 @@ fn should_defer_mark_read(
     };
     let last = fetched_last.min(painted_last);
     !(read_through.is_some_and(|read| read >= last) || marking >= Some(last))
-}
-
-fn at_latest(height: gpui::Pixels, offset: gpui::Pixels, maximum: gpui::Pixels) -> bool {
-    height > px(0.) && offset + maximum <= px(1.)
 }
 
 /// What becomes of a message written before Core first answered.

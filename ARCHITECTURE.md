@@ -1731,6 +1731,14 @@ entry keeps its redelivery request ID while the outcome is unconfirmed.
 A refused replay shows Core's reason and retains the ID because the
 earlier attempt may have been queued. A refusal on the first attempt or a
 request conflict lets the next click start a new request.
+`conversation/thread.rs` keeps the thread as rows in a GPUI list, which lays out
+and paints only those in sight, so a redraw costs about the same however many
+messages are loaded. Each redraw lists every row again and tells the list which
+came, went or may have changed height, which keeps the reader's place and the
+heights already measured; a row not measured yet counts as a guessed height.
+Every message's selectable text is counted in order whether or not it is drawn,
+so a selection reaches, and copies, messages out of sight. Earlier messages load
+above the one being read, which stays where it is.
 Opening the panel reveals the newest messages; later arrivals follow only
 while the reader stays at the bottom. A painted frame at the bottom advances
 the owner's read marker through that frame's fetched entries. The "new" divider
