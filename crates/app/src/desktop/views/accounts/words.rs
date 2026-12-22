@@ -111,6 +111,38 @@ pub(super) fn session_left(quota: &Quota) -> Left {
     left(quota, quota.session_left())
 }
 
+/// The session and week of the group an account is read by, with what is
+/// left of each and when it resets; a window switched off is left out.
+pub(super) fn windows(quota: &Quota) -> Vec<(&'static str, Left, Option<&str>)> {
+    let Some(groups) = &quota.groups else {
+        return vec![
+            (
+                "Session",
+                session_left(quota),
+                quota.session_resets_at.as_deref(),
+            ),
+            ("Week", week_left(quota), quota.week_resets_at.as_deref()),
+        ];
+    };
+    let Some(at) = tightest(quota).at else {
+        return Vec::new();
+    };
+    [("Session", "session"), ("Week", "week")]
+        .into_iter()
+        .filter_map(|(name, id)| {
+            let window = groups[at]
+                .windows
+                .iter()
+                .find(|window| window.id == id && !window.disabled)?;
+            Some((
+                name,
+                left(quota, window.left()),
+                window.resets_at.as_deref(),
+            ))
+        })
+        .collect()
+}
+
 /// Whether the account needs the owner: signed out, used up or low.
 pub(super) fn needs_attention(quota: &Quota) -> bool {
     state_tag(quota).is_some()
@@ -120,12 +152,6 @@ pub(super) fn parse(at: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(at)
         .ok()
         .map(|at| at.with_timezone(&Utc))
-}
-
-/// When the session's window resets, from `now`: "resets in 1 h 40 min",
-/// or nothing when not known or already past.
-pub(super) fn session_reset(quota: &Quota, now: DateTime<Utc>) -> String {
-    reset_in(quota.session_resets_at.as_deref(), now)
 }
 
 fn reset_in(at: Option<&str>, now: DateTime<Utc>) -> String {
@@ -144,60 +170,6 @@ fn reset_in(at: Option<&str>, now: DateTime<Utc>) -> String {
         (h, m) if h < 24 => format!("resets in {h} h {m} min"),
         _ => format!("resets {}", at.format("%a %-d %b, %H:%M UTC")),
     }
-}
-
-/// One window of an allowance, as its tile shows it.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Tile {
-    pub label: String,
-    pub left: Left,
-    pub reset: String,
-}
-
-/// The windows a provider reports together, under its name for them.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Tiles {
-    pub label: Option<String>,
-    pub tiles: Vec<Tile>,
-}
-
-/// Every window Core reports of an account, group by group; none from a
-/// Core that sends the week and the session alone.
-pub(super) fn groups(quota: &Quota, now: DateTime<Utc>) -> Option<Vec<Tiles>> {
-    let groups = quota.groups.as_ref()?;
-    let tile = |window: &Window| {
-        let label = match &*period(window) {
-            named @ ("session" | "week" | "month") => format!("This {named}"),
-            other => other.to_owned(),
-        };
-        // Switched off by the provider for this account: nothing in it
-        // counts, whatever figure came with it.
-        let left = if window.disabled && quota.state != QuotaState::SignedOut {
-            Left {
-                text: "Switched off".into(),
-                fraction: None,
-                low: false,
-            }
-        } else {
-            left(quota, window.left())
-        };
-        let reset = match window.minutes {
-            Some(minutes) if minutes < 1440 => reset_in(window.resets_at.as_deref(), now),
-            _ => reset_at(window.resets_at.as_deref())
-                .map_or_else(String::new, |at| format!("resets {at}")),
-        };
-        Tile { label, left, reset }
-    };
-    Some(
-        groups
-            .iter()
-            .filter(|group| !group.windows.is_empty())
-            .map(|group| Tiles {
-                label: group.label.clone(),
-                tiles: group.windows.iter().map(tile).collect(),
-            })
-            .collect(),
-    )
 }
 
 /// What a window is called by its length: "week", "14 days", "90 minutes".
@@ -228,9 +200,6 @@ pub(super) struct Tight<'a> {
     /// That window as the week's fields, with one more of its group as
     /// the session's: `beside` names it.
     pub quota: Cow<'a, Quota>,
-    /// What the session's fields hold: the group's session, or its week
-    /// when the session itself is the window read.
-    pub beside: &'static str,
     /// The provider's name for the window's group, when it has one.
     pub group: Option<&'a str>,
     /// That group's place among the reported ones; none when no window
@@ -238,8 +207,6 @@ pub(super) struct Tight<'a> {
     at: Option<usize>,
     /// What the window is called: "week", "session", "14 days".
     pub period: Cow<'a, str>,
-    /// Under a day long, so its reset is said from now.
-    short: bool,
 }
 
 impl Tight<'_> {
@@ -301,6 +268,14 @@ fn least(group: &Group) -> Option<(&Window, f64)> {
 /// account still works, each said apart from what is left on the account:
 /// "Opus 0% left · week resets Sun 20 Dec".
 pub(super) fn scoped(quota: &Quota, now: DateTime<Utc>) -> Vec<String> {
+    scoped_limits(quota, now)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect()
+}
+
+/// [`scoped`], each line with its group's ID, which an alert names.
+pub(super) fn scoped_limits(quota: &Quota, now: DateTime<Utc>) -> Vec<(&str, String)> {
     let Some(groups) = &quota.groups else {
         return Vec::new();
     };
@@ -324,13 +299,28 @@ pub(super) fn scoped(quota: &Quota, now: DateTime<Utc>) -> Vec<String> {
                 })
             };
             let when = format!("{} {reset}", period(window));
-            Some(format!(
-                "{name} {}% left · {}",
-                left.round() as i64,
-                when.trim_end()
+            Some((
+                group.id.as_str(),
+                format!("{name} {}% left · {}", left.round() as i64, when.trim_end()),
             ))
         })
         .collect()
+}
+
+/// Whether one of `alerts`, those that stand, is about the limit of
+/// `group` on `account` on `machine`. Core raises it only while an agent is
+/// set to use those models, which the account's figures do not say.
+pub(super) fn limit_alerted(
+    alerts: &[Alert],
+    machine: &str,
+    account: &Account,
+    group: &str,
+) -> bool {
+    alerts.iter().any(|alert| {
+        alert.machine_id == machine
+            && alert.account_id == account.id
+            && alert.group_id.as_deref() == Some(group)
+    })
 }
 
 /// The window an account is read by, in the groups it is judged by: the
@@ -345,11 +335,9 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     fn own(quota: Cow<'_, Quota>) -> Tight<'_> {
         Tight {
             quota,
-            beside: "session",
             group: None,
             at: None,
             period: "week".into(),
-            short: false,
         }
     }
     let alone;
@@ -445,24 +433,13 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     read.session_resets_at = other.and_then(|other| other.resets_at.clone());
     Tight {
         quota: Cow::Owned(read),
-        beside,
         group: quota
             .groups
             .as_ref()
             .and_then(|groups| groups[at].label.as_deref()),
         at: Some(at),
         period: period(window).into_owned().into(),
-        short: window.minutes.is_some_and(|minutes| minutes < 1440) || window.id == "session",
     }
-}
-
-/// Every window the provider reports is switched off for the account:
-/// there is no figure to read, which is not the provider reporting none.
-fn all_off(quota: &Quota) -> bool {
-    quota.groups.as_ref().is_some_and(|groups| {
-        let mut windows = groups.iter().flat_map(|group| &group.windows).peekable();
-        windows.peek().is_some() && windows.all(|window| window.disabled)
-    })
 }
 
 /// Why the provider gave no reading, from Core's reason code; nothing
@@ -531,21 +508,53 @@ pub(super) fn under(account: &Account, reported: bool) -> Option<String> {
     }
 }
 
-/// When the week resets: "resets Wed 16 Dec, 16:00 UTC", or nothing when
-/// not known.
-pub(super) fn week_reset(quota: &Quota) -> String {
-    reset_at(quota.week_resets_at.as_deref()).map_or_else(String::new, |at| format!("resets {at}"))
-}
-
 /// The RFC 3339 time `at` as a reset says it: "Wed 16 Dec, 16:00 UTC".
 pub(super) fn reset_at(at: Option<&str>) -> Option<String> {
     at.and_then(parse)
         .map(|at| at.format("%a %-d %b, %H:%M UTC").to_string())
 }
 
-/// Whether the account is the one its CLI's agents follow.
-fn is_default(account: &Account, pool: &Pool) -> bool {
-    pool.default_account_id.as_deref() == Some(&account.id)
+/// When a window is full again, as a pane's account says it beside the
+/// window: "2h 36m" within a day, else the day in `now`'s time zone, "Sat";
+/// nothing once past or unknown.
+pub(super) fn again<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    until(at, now).map(|(said, _)| said).unwrap_or_default()
+}
+
+/// The same as a sentence, as an account in a pane's account menu says it
+/// on hover: "Full again in 2h 36m", "Full again Sat"; nothing once past or
+/// unknown.
+pub(super) fn full_again<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    match until(at, now) {
+        Some((day, true)) => format!("Full again {day}"),
+        Some((time, false)) => format!("Full again in {time}"),
+        None => String::new(),
+    }
+}
+
+/// When a window is full again, and whether that is said as a day rather
+/// than a time from now.
+fn until<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) -> Option<(String, bool)>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let at = at
+        .and_then(parse)
+        .map(|at| at.with_timezone(&now.timezone()))
+        .filter(|at| at >= now)?;
+    let minutes = at.clone().signed_duration_since(now).num_minutes();
+    Some(match (minutes / 60, minutes % 60) {
+        (hours, _) if hours >= 24 => (at.format("%a").to_string(), true),
+        (0, minutes) => (format!("{minutes}m"), false),
+        (hours, 0) => (format!("{hours}h"), false),
+        (hours, minutes) => (format!("{hours}h {minutes}m"), false),
+    })
 }
 
 /// Where an account stands, when the person should know: "Signed out",
@@ -560,19 +569,6 @@ pub(super) fn state_tag(quota: &Quota) -> Option<&'static str> {
             (week_left(&read).low || session_left(&read).low).then_some("Low")
         }
     }
-}
-
-/// Keep the default visible even when its quota needs attention.
-pub(super) fn row_tag(account: &Account, pool: &Pool) -> Option<(&'static str, bool)> {
-    let state = state_tag(&account.quota);
-    if is_default(account, pool) {
-        return Some(("Default", state.is_some()));
-    }
-    state.map(|state| (state, true))
-}
-
-pub(super) fn role_long(account: &Account, pool: &Pool) -> Option<String> {
-    is_default(account, pool).then(|| format!("Default for {}", runtime_label(&account.runtime)))
 }
 
 /// Core asked the provider and got no reading, which is not the provider
@@ -619,134 +615,6 @@ pub(super) fn nothing_reported(account: &Account) -> String {
              is still counted below.",
             runtime_label(&account.runtime)
         )
-    }
-}
-
-/// The figure at the end of an account's row: the week, never a bare
-/// "Not reported". Nothing while signed out, where the tag says it.
-pub(super) fn row_figure(quota: &Quota) -> String {
-    if quota.state == QuotaState::SignedOut {
-        return String::new();
-    }
-    let read = tightest(quota);
-    let quota = &*read.quota;
-    if !has_week(quota) && !has_session(quota) {
-        return if all_off(quota) {
-            "Switched off".into()
-        } else if failed(quota) {
-            "Not read".into()
-        } else if quota.observed_at.is_none() && !unreported(quota) {
-            "Not read yet".into()
-        } else {
-            "Not reported".into()
-        };
-    }
-    match quota.week_left() {
-        // Last known: the caption says so.
-        Some(pct) if !quota.fresh && quota.state != QuotaState::Limited => {
-            format!("{}% left", pct.round() as i64)
-        }
-        _ => week_left(quota).text,
-    }
-}
-
-/// The line under an account's bar: the week's reset, then the session
-/// only when the subscription has one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Caption {
-    pub text: String,
-    /// "session 62% left", when the session has a reading.
-    pub session: Option<String>,
-    /// The session is under `LOW_LEFT`.
-    pub session_low: bool,
-}
-
-pub(super) fn caption(account: &Account, now: DateTime<Utc>) -> Caption {
-    let read = tightest(&account.quota);
-    let (quota, group, period) = (&*read.quota, read.group, &*read.period);
-    let plain = |text: String| Caption {
-        text,
-        session: None,
-        session_low: false,
-    };
-    if quota.state == QuotaState::SignedOut {
-        return plain("login ended".into());
-    }
-    if !has_week(quota) && !has_session(quota) {
-        return plain(if account.quota.checking {
-            "checking what is left…".into()
-        } else if all_off(quota) {
-            "no limit in force".into()
-        } else if quota.unavailable_reason.as_deref() == Some("signed_out") {
-            "signed out".into()
-        } else if failed(&account.quota) {
-            "couldn’t be read".into()
-        } else if quota.observed_at.is_none() && !unreported(&account.quota) {
-            "not read yet".into()
-        } else {
-            format!(
-                "{} doesn't say what is left",
-                runtime_label(&account.runtime)
-            )
-        });
-    }
-    let week_reset = quota.week_resets_at.as_deref().and_then(parse);
-    // Any reading not fresh says when it was taken, the week's or the
-    // session's alone.
-    let last_known = || match quota.observed_at.as_deref().and_then(parse) {
-        Some(at) => format!("last known {}", ago(at, now)),
-        None => "last known".into(),
-    };
-    let text = if !quota.fresh {
-        last_known()
-    } else if let Some(at) = week_reset {
-        let soon = reset_in(quota.week_resets_at.as_deref(), now);
-        if read.short && !soon.is_empty() {
-            format!("{period} {soon}")
-        } else if quota.state == QuotaState::Limited {
-            format!("{period} resets {}", at.format("%a %-d %b, %H:%M UTC"))
-        } else {
-            format!("{period} resets {}", at.format("%a %-d %b"))
-        }
-    } else if quota.week_left().is_some() {
-        read.this().trim_start_matches("of ").to_owned()
-    } else {
-        String::new()
-    };
-    // Last known, the week's words say so once.
-    let left = session_left(quota);
-    let (session, session_low) = match (left.fraction, quota.session_left()) {
-        (Some(_), Some(pct)) if !quota.fresh && quota.state != QuotaState::Limited => (
-            Some(format!("{} {}% left", read.beside, pct.round() as i64)),
-            false,
-        ),
-        (Some(_), _) => (
-            Some(format!("{} {}", read.beside, left.text.to_lowercase())),
-            left.low,
-        ),
-        _ => (None, false),
-    };
-    // Whose windows these are, when not the account's own.
-    let text = match group {
-        Some(group) if text.is_empty() => group.to_owned(),
-        Some(group) => format!("{group} · {text}"),
-        None => text,
-    };
-    Caption {
-        text,
-        session,
-        session_low,
-    }
-}
-
-/// How long ago a reading was taken: "14 min ago", "3 h ago", or the day.
-pub(super) fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let minutes = (now - at).num_minutes().max(0);
-    match minutes {
-        0 => "just now".into(),
-        1..60 => format!("{minutes} min ago"),
-        60..1440 => format!("{} h ago", minutes / 60),
-        _ => at.format("%a %-d %b").to_string(),
     }
 }
 
@@ -815,15 +683,17 @@ pub(super) fn added_from(origin: Origin) -> Option<&'static str> {
     }
 }
 
-/// Who the account is signed in as, or an accurate fallback when Core gave no
-/// optional login hint.
-pub(super) fn login(account: &Account) -> &str {
-    account
-        .hint
-        .as_deref()
-        .map(str::trim)
-        .filter(|hint| !hint.is_empty())
-        .unwrap_or("Login not reported")
+/// Who the account is signed in as, when Core knows a name to show, else
+/// whether it is signed in. Nothing while neither is known: an account
+/// exists only once its login was verified, so no name is not no login.
+pub(super) fn login(account: &Account) -> Option<&str> {
+    let hint = account.hint.as_deref().map(str::trim);
+    hint.filter(|hint| !hint.is_empty())
+        .or(match account.quota.state {
+            QuotaState::Healthy | QuotaState::Limited => Some("Signed in"),
+            QuotaState::SignedOut => Some("Signed out"),
+            QuotaState::Unknown => None,
+        })
 }
 
 /// When a signed-out account was last read: "last known Wed 16 Dec".
@@ -901,6 +771,41 @@ pub(super) fn share_note(
         .iter()
         .any(|binding| binding.registration_id == share.registration_id);
     (twice && !here).then_some("no longer registered here")
+}
+
+/// Whether an agent's own rule is said on its row rather than left to its
+/// account's menu: one set for it alone, one that needs the person (its
+/// target can't be moved to, or an automatic action is under way, failed or
+/// skipped saving), and, from a Core that names no origin, any rule that
+/// acts, since nothing says it is only its CLI's.
+pub(super) fn own_rule_shown(own: &AgentStrategy) -> bool {
+    let acting = own.handoff.as_ref().is_some_and(|handoff| {
+        matches!(
+            handoff.state,
+            HandoffState::Saving | HandoffState::Starting | HandoffState::Failed
+        ) || handoff.save_skipped.is_some()
+    });
+    match own.origin {
+        Some(StrategyOrigin::Agent) => true,
+        Some(StrategyOrigin::Cli | StrategyOrigin::Default) => {
+            own.target_unavailable.is_some() || acting
+        }
+        Some(StrategyOrigin::Unknown) | None => {
+            own.strategy != Strategy::NotifyOnly || own.target_unavailable.is_some() || acting
+        }
+    }
+}
+
+/// Whether Core recorded no use this week by the agent on any account of
+/// its CLI. A share Core could not measure is use, of an unknown size.
+pub(super) fn unused_this_week(binding: &Binding, pool: &Pool) -> bool {
+    !pool
+        .items
+        .iter()
+        .flat_map(|account| &account.usage_by_agent)
+        .any(|share| {
+            share.registration_id == binding.registration_id && share.share_pct != Some(0.0)
+        })
 }
 
 /// The agent's share this week of the account it is verified running on,
@@ -1116,13 +1021,6 @@ fn reason_words(code: &str, pool: &Pool, on: &str) -> String {
     }
 }
 
-/// The first letter of an agent's name, for its mark.
-pub(super) fn initial(name: &str) -> String {
-    name.chars()
-        .find(|c| c.is_alphanumeric())
-        .map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
-}
-
 /// Why a read failed: Core's reason when it gave one.
 pub(super) fn failure(failure: &Failure) -> String {
     let error = match failure {
@@ -1252,13 +1150,9 @@ pub(super) fn alert(alert: &Alert, group: Option<&str>, machine: &str, local: bo
             .iter()
             .map(|dependent| dependent.agent.as_str())
             .collect();
-        // Core names who uses the account, not who uses those models.
-        let used = if scoped {
-            "The account is used"
-        } else {
-            "Used"
-        };
-        text.push_str(&format!(" {used} by {}.", named(&agents)));
+        // For some models' limit Core names only the agents set to use
+        // those models.
+        text.push_str(&format!(" Used by {}.", named(&agents)));
     }
     text
 }
@@ -1861,21 +1755,12 @@ pub(super) fn new_default(name: &str, runtime: &str, on: &str) -> String {
     )
 }
 
-/// What the Agents tab says over its table, from what each listed machine
-/// last answered, none for one that never did. That both modes share
-/// accounts is said only when every machine answered and every CLI with
-/// agents starts with a managed account in both; otherwise each agent's mode
-/// line says what holds for it.
-pub(super) fn agents_lead<'a>(
-    snapshots: impl IntoIterator<Item = Option<&'a Snapshot>>,
-    several: bool,
-) -> String {
-    let mut answered = false;
-    let shared = snapshots.into_iter().all(|snapshot| {
-        let Some(snapshot) = snapshot else {
-            return false;
-        };
-        answered = true;
+/// What the Agents tab says of its account column, from what the machine
+/// shown last answered, none when it never did. That both modes share
+/// accounts is said only when every CLI with agents starts with a managed
+/// account in both; otherwise each agent's mode line says what holds for it.
+pub(super) fn agents_lead(snapshot: Option<&Snapshot>) -> String {
+    let shared = snapshot.is_some_and(|snapshot| {
         snapshot
             .runtimes
             .iter()
@@ -1893,14 +1778,12 @@ pub(super) fn agents_lead<'a>(
                         .all(|mode| caps.managed_modes.iter().any(|m| m == mode))
             })
     });
-    let modes = match (shared && answered, several) {
-        (false, _) => "",
-        (true, false) => "Both modes use the same accounts. ",
-        (true, true) => "On each machine, both modes use the same accounts. ",
+    let modes = if shared {
+        "Both modes use the same accounts. "
+    } else {
+        ""
     };
-    format!(
-        "{modes}Choose a name to keep it fixed, or Use default to reset. Changes apply at the next start."
-    )
+    format!("{modes}Changes apply at the next start.")
 }
 
 /// The machine the app runs on, as the machine column names it.
@@ -1939,15 +1822,6 @@ pub(super) fn offline_agents(name: &str) -> String {
 /// What the Agents tab says over an offline machine's agents as last read.
 pub(super) fn offline_cached(name: &str) -> String {
     format!("{name} is offline. Its agents as last read; nothing can be changed until it is back.")
-}
-
-/// The account the CLI's agents follow unless pinned.
-pub(super) fn default_note(pool: &Pool, snapshot: &Snapshot) -> String {
-    match pool.default_account_id.as_deref() {
-        Some(id) => format!("Default · {}", label(snapshot, id)),
-        None if pool.items.is_empty() => "No managed accounts".into(),
-        None => "No default set".into(),
-    }
 }
 
 /// How an agent's account control reads.
@@ -2014,14 +1888,8 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
 
 /// The note at the foot of an agent's account menu.
 pub(super) fn pin_note(agent: &str) -> String {
-    format!(
-        "A named account stays fixed. Choose Use default to reset. Changes apply at {agent}'s next start."
-    )
+    format!("A named account stays fixed. Changes apply at {agent}'s next start.")
 }
-
-/// What the machine column says under the machines.
-pub(super) const MACHINES_FOOT: &str =
-    "A login stays on the machine you choose. Available sign-in options depend on that machine.";
 
 /// What an offline machine's page says of it.
 pub(super) const OFFLINE_BODY: &str = "Its accounts can't be read or changed until it is back. \
@@ -2090,4 +1958,319 @@ where
 /// them now. A title; a sentence adds its full stop.
 pub(super) fn unreadable(name: &str) -> String {
     format!("{name}'s accounts can't be read now")
+}
+
+/// How a "left" cell of an account's line is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Level {
+    /// Enough left: neutral.
+    Fine,
+    /// Running low: the accent.
+    Low,
+    /// Nothing left: the attention colour.
+    Out,
+    /// A reading no longer fresh, or a signed-out account's: faint.
+    Stale,
+    /// Switched off by the provider for this account.
+    Off,
+}
+
+/// What is left in one window, as a cell of an account's line.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Reading {
+    /// "95%", "Off", or nothing where the window has no figure.
+    pub figure: String,
+    /// The part of the window left, when known; a dashed track otherwise.
+    pub fraction: Option<f32>,
+    pub level: Level,
+    /// The whole of it: the window, what is left and its exact reset.
+    pub tip: String,
+}
+
+/// One line of an account on the Accounts tab: a quota group's short and
+/// long window side by side, and when it resets.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Line {
+    /// The quota group's ID, which an alert names.
+    pub id: Option<String>,
+    /// The group column: the provider's name for the group, a long window
+    /// that is not a week, or why there is no figure.
+    pub group: String,
+    /// What the group column's tooltip says, when it has more to say.
+    pub group_tip: Option<String>,
+    pub session: Option<Reading>,
+    pub week: Option<Reading>,
+    /// "Sat 26 Dec", or "in 2 h 59 min" for a window under a day.
+    pub resets: String,
+    pub resets_tip: String,
+}
+
+/// Under a day long: its reset is said from now, and it reads in the
+/// session column.
+fn short(window: &Window) -> bool {
+    window.id == "session" || window.minutes.is_some_and(|minutes| minutes < 1440)
+}
+
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// A window's name over a cell: "This week", "14 days".
+fn window_name(window: &Window) -> String {
+    match &*period(window) {
+        named @ ("session" | "week" | "month") => format!("This {named}"),
+        other => sentence(other),
+    }
+}
+
+fn reading(quota: &Quota, window: &Window, now: DateTime<Utc>) -> Reading {
+    let name = window_name(window);
+    if window.disabled {
+        return Reading {
+            figure: "Off".into(),
+            fraction: None,
+            level: Level::Off,
+            tip: format!("{name} \u{b7} switched off for this account"),
+        };
+    }
+    let left = left(quota, window.left());
+    let level = if !quota.fresh && quota.state != QuotaState::Limited {
+        Level::Stale
+    } else if window.left().is_some_and(|left| left < 0.5) {
+        Level::Out
+    } else if left.low && left.fraction.is_some() {
+        Level::Low
+    } else {
+        Level::Fine
+    };
+    let reset = if short(window) {
+        reset_in(window.resets_at.as_deref(), now)
+    } else {
+        reset_at(window.resets_at.as_deref()).map_or_else(String::new, |at| format!("resets {at}"))
+    };
+    let tip = [name, left.text, reset]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    Reading {
+        figure: window
+            .left()
+            .map_or_else(String::new, |left| format!("{}%", left.round() as i64)),
+        fraction: left.fraction,
+        level,
+        tip,
+    }
+}
+
+/// When a window resets, as the RESETS column says it; nothing once past.
+fn resets(window: &Window, now: DateTime<Utc>) -> String {
+    let Some(at) = window.resets_at.as_deref().and_then(parse) else {
+        return String::new();
+    };
+    if at < now {
+        return String::new();
+    }
+    if short(window) {
+        reset_in(window.resets_at.as_deref(), now)
+            .trim_start_matches("resets ")
+            .to_owned()
+    } else {
+        at.format("%a %-d %b").to_string()
+    }
+}
+
+/// Why an account has no window to show, in a few words.
+fn no_figure(account: &Account) -> &'static str {
+    let quota = &account.quota;
+    if quota.checking {
+        "Checking\u{2026}"
+    } else if failed(quota) {
+        "Not read"
+    } else if quota.observed_at.is_none() && !unreported(quota) {
+        "Not read yet"
+    } else {
+        "No limits reported"
+    }
+}
+
+/// An account's lines on the Accounts tab: one for each quota group Core
+/// reports, more where a group has several windows of a kind; one line
+/// saying why where there is no window. A Core that sends the week and the
+/// session alone gives one line of the two.
+pub(super) fn lines(account: &Account, now: DateTime<Utc>) -> Vec<Line> {
+    let quota = &account.quota;
+    if quota.state == QuotaState::SignedOut {
+        // Only the week as last known, faded.
+        let week = quota.week_left().map(|left| Reading {
+            figure: format!("{}%", left.round() as i64),
+            fraction: Some((left / 100.0) as f32),
+            level: Level::Stale,
+            tip: format!(
+                "This week \u{b7} {}% left \u{b7} {}",
+                left.round() as i64,
+                last_known(quota)
+            ),
+        });
+        return vec![Line {
+            group: "Signed out".into(),
+            week,
+            ..Line::default()
+        }];
+    }
+    let alone;
+    let groups = match &quota.groups {
+        Some(groups) => groups.as_slice(),
+        None => {
+            let own = |id: &str, minutes, used_pct, resets_at: &Option<String>| Window {
+                id: id.into(),
+                minutes,
+                used_pct,
+                resets_at: resets_at.clone(),
+                ..Window::default()
+            };
+            alone = [Group {
+                windows: [
+                    own(
+                        "session",
+                        None,
+                        quota.session_used_pct,
+                        &quota.session_resets_at,
+                    ),
+                    own(
+                        "week",
+                        Some(10080),
+                        quota.week_used_pct,
+                        &quota.week_resets_at,
+                    ),
+                ]
+                .into_iter()
+                .filter(|window| window.used_pct.is_some() || window.resets_at.is_some())
+                .collect(),
+                ..Group::default()
+            }];
+            alone.as_slice()
+        }
+    };
+    let mut lines = Vec::new();
+    for group in groups {
+        let shorts: Vec<&Window> = group.windows.iter().filter(|w| short(w)).collect();
+        let longs: Vec<&Window> = group.windows.iter().filter(|w| !short(w)).collect();
+        for at in 0..shorts.len().max(longs.len()) {
+            let (session, week) = (shorts.get(at).copied(), longs.get(at).copied());
+            // A long window that is not a week is named: the column over
+            // it says week.
+            let named = week
+                .map(period)
+                .filter(|period| period != "week")
+                .map(|period| period.into_owned());
+            let label = group.label.clone().filter(|_| at == 0);
+            let group_name = match (label, named) {
+                (Some(label), Some(named)) => format!("{label} \u{b7} {named}"),
+                (Some(text), None) | (None, Some(text)) => text,
+                (None, None) if at == 0 && quota.state == QuotaState::Limited => {
+                    "Waiting for reset".into()
+                }
+                (None, None) => String::new(),
+            };
+            // The line works again when the last of its spent windows
+            // resets, which isn't known while one of them has no reset;
+            // otherwise the long window's date, else the short's. Stopped
+            // by the provider with nothing spent here, no date is when
+            // the account works again.
+            let reset = |window: &&Window| window.resets_at.as_deref().and_then(parse);
+            let spent: Vec<&Window> = [session, week]
+                .into_iter()
+                .flatten()
+                .filter(|window| !window.disabled && window.left().is_some_and(|left| left < 0.5))
+                .collect();
+            let read = if !spent.is_empty() {
+                spent
+                    .iter()
+                    .all(|window| reset(window).is_some())
+                    .then(|| spent.iter().copied().max_by_key(reset))
+                    .flatten()
+            } else if quota.state == QuotaState::Limited {
+                None
+            } else {
+                week.or(session)
+            };
+            let resets_tip = [week, session]
+                .into_iter()
+                .flatten()
+                .filter(|window| !window.disabled)
+                .filter_map(|window| {
+                    let at = window.resets_at.as_deref().and_then(parse)?;
+                    (at >= now).then(|| {
+                        format!(
+                            "{} resets {}",
+                            sentence(&period(window)),
+                            at.format("%a %-d %b, %H:%M UTC")
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(" \u{b7} ");
+            lines.push(Line {
+                id: quota.groups.is_some().then(|| group.id.clone()),
+                group: group_name,
+                group_tip: None,
+                session: session.map(|window| reading(quota, window, now)),
+                week: week.map(|window| reading(quota, window, now)),
+                resets: read
+                    .filter(|window| !window.disabled)
+                    .map_or_else(String::new, |window| resets(window, now)),
+                resets_tip,
+            });
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line {
+            group: no_figure(account).into(),
+            group_tip: Some(nothing_reported(account)),
+            ..Line::default()
+        });
+    }
+    lines
+}
+
+/// [`strategy_short`] for an agent's row, after how an automatic action under
+/// way or last made stands, so a narrow row cuts the rule before the news; and
+/// whether that needs the person. [`strategy_line`] says the whole of it.
+pub(super) fn strategy_row(entry: &AgentStrategy) -> (String, bool) {
+    let rule = strategy_short(&entry.strategy, entry.target.as_ref());
+    let handoff = entry.handoff.as_ref();
+    let state = handoff.map(|handoff| handoff.state);
+    let news = match state {
+        Some(HandoffState::Saving) => "Saving its work",
+        Some(HandoffState::Starting) => "Taking action",
+        Some(HandoffState::Failed) => "Last action failed",
+        Some(HandoffState::Done)
+            if handoff.is_some_and(|handoff| handoff.save_skipped.is_some()) =>
+        {
+            "Work not saved"
+        }
+        Some(HandoffState::Done | HandoffState::Unknown) | None => "",
+    };
+    let attention = entry.target_unavailable.is_some() || state == Some(HandoffState::Failed);
+    if news.is_empty() {
+        (rule, attention)
+    } else {
+        (format!("{news} \u{b7} {rule}"), attention)
+    }
+}
+
+/// What a CLI or an agent does when its account runs out, in a few words
+/// for a select: "Tell me", "Stop and wait", "Move to Claude Code 3".
+pub(super) fn strategy_short(strategy: &Strategy, target: Option<&Target>) -> String {
+    match strategy {
+        Strategy::NotifyOnly => "Tell me".into(),
+        Strategy::StopAndWait => "Stop and wait".into(),
+        Strategy::SwitchAccount { .. } | Strategy::SwitchCli { .. } => {
+            format!("Move to {}", strategy_target(strategy, target))
+        }
+    }
 }

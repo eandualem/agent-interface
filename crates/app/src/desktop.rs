@@ -32,6 +32,7 @@ mod icons;
 mod join_requests;
 mod jump;
 mod menus;
+mod model_name;
 mod navigation_origin;
 mod onboarding;
 mod pane_cards;
@@ -461,6 +462,8 @@ struct AgentMenu {
     stale_reason: Option<String>,
     machine: Option<String>,
     in_flight: bool,
+    /// Stop was chosen and waits to be confirmed.
+    confirming_stop: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -486,6 +489,8 @@ struct Browser {
     icon_picker: bool,
     icon_ticket: Rc<()>,
     menu_at: Option<gpui::Point<gpui::Pixels>>,
+    /// The New workspace popover's foot, not its head, is at `menu_at`.
+    menu_upward: bool,
     workspace_profiles: workspace_profiles::Registry,
     workspace_rosters: HashMap<
         String,
@@ -620,6 +625,8 @@ struct Browser {
     name_click: Option<(String, bool)>,
     tab_menu: Option<TabMenu>,
     agent_menu: Option<AgentMenu>,
+    /// The account menu of an agent pane, by its leaf.
+    account_menu: Option<String>,
     /// The card of the agent under the pointer.
     peek: plan_peek::PlanPeek,
     /// The presence picker: the workspace it was opened in and the
@@ -645,6 +652,10 @@ struct Browser {
     /// Where the navigation panel's workspace block was last drawn: its
     /// menu drops below it rather than over it.
     workspace_block_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    /// How much of the window's height the navigation panel's parts other
+    /// than its tabs' column took as last drawn: the column shares the rest
+    /// among the tabs, agents and connections.
+    beside_tabs: Rc<std::cell::Cell<Option<f32>>>,
     /// Why a presence choice failed, with the workspace and connection it
     /// was made for.
     presence_notice: Option<status::PresenceNotice>,
@@ -657,8 +668,9 @@ struct Browser {
     feeds_saving: bool,
     pending_creation: Option<layout_edit::Creation>,
     creation_from: Option<Selection>,
-    /// Agents whose started work is listed under them in the navigation panel.
-    expanded_agents: std::collections::HashSet<String>,
+    /// Agents folded in the navigation panel; every other agent lists its
+    /// started work under it.
+    folded_agents: std::collections::HashSet<String>,
     /// Swarms, by initiator and name, folded under their open initiator.
     collapsed_swarms: std::collections::HashSet<String>,
     /// In-flight Start/Stop/Restart actions keyed by connection and agent name.
@@ -668,14 +680,26 @@ struct Browser {
     /// and every session seen in them; kept until no tab is left to close
     /// for a finished one.
     watched_swarms: HashMap<(String, String), (String, std::collections::HashSet<String>)>,
+    /// The panel's unpinned tabs, which scroll, or the rail's tabs.
     tabs_scroll: gpui::ScrollHandle,
+    /// The panel's pinned tabs, which stay in sight; tracked for their rows.
+    pins_scroll: gpui::ScrollHandle,
+    /// The panel's tabs' column, which scrolls only when too short for its
+    /// sections' least heights.
+    tabs_column_scroll: gpui::ScrollHandle,
+    /// Whether the keys that pick a tab by its number are held, as last seen.
+    numbers_held: bool,
+    /// Whether the selected tab is to be scrolled into sight once its
+    /// workspace's tabs are drawn.
+    tab_reveal: bool,
+    /// The preview of the last tab drag begun here, alive while it is.
+    tab_drag: Option<gpui::WeakEntity<sidebar::TabDrag>>,
     workspaces_scroll: gpui::ScrollHandle,
     agents_scroll: gpui::ScrollHandle,
     /// Virtualized list state for `#agents` when the tree exceeds the visible
     /// viewport cap (> 9 rows); preserves scroll position across status updates.
     agents_list: Option<gpui::ListState>,
     agents_list_virtual: bool,
-    agents_list_stage_mask: Vec<bool>,
     /// The tab or workspace a drag is over, and whether it lands after it.
     reorder_target: Option<(String, bool)>,
     /// A drop made while a save ran, applied when that save finishes.
@@ -718,10 +742,10 @@ struct Browser {
     /// The agent-browser sessions running on this machine, read every two seconds.
     agent_browsers: Vec<crate::agent_browser::Session>,
     _agent_browsers: Option<Task<()>>,
-    /// The agents whose clean browser's rows the agents panel lists, whose
-    /// pages are read every two seconds while it does.
-    page_rows: Vec<String>,
-    /// The pages of those clean browsers as last read, by the key a pane
+    /// The browsers whose rows the agents panel lists, whose pages are read
+    /// every two seconds while it does.
+    page_rows: Vec<browser_view::Listed>,
+    /// The pages of those browsers as last read, by the key a pane
     /// holds for each: none while the service does not list them.
     browser_pages:
         HashMap<String, Option<Vec<agent_interface_roster::profiles::agent_browser::BrowserPage>>>,

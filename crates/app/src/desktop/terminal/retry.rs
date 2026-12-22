@@ -1,6 +1,6 @@
 //! Attachment retry backoff and agent-restart state machine.
 
-use super::{PROFILE_CHANGED, PROFILE_UNAVAILABLE, RUN_VIEW_ENDED};
+use super::{PROFILE_CHANGED, PROFILE_UNAVAILABLE, RUN_VIEW_ENDED, SIGN_IN_ENDED};
 use agent_interface_roster::Restart;
 use std::time::Instant;
 
@@ -494,7 +494,7 @@ fn ended(
     error: &str,
     agent: Option<&str>,
     saved: bool,
-    sign_in: bool,
+    sign_in_ended: bool,
     restart: Option<&RestartShown>,
     quiet: bool,
 ) -> Ended {
@@ -506,7 +506,7 @@ fn ended(
         (Some(false), ..) => "Restarting into a fresh session…".into(),
         (Some(true), ..) => "Restarting and resuming its conversation…".into(),
         (None, Some(name), _) => format!("{name} is not running."),
-        (None, None, true) if sign_in => "This sign-in has ended.".into(),
+        (None, None, true) if sign_in_ended => SIGN_IN_ENDED.into(),
         (None, None, true) if error == RUN_VIEW_ENDED => {
             "A run's view lasts about 30 minutes after its output ends.".into()
         }
@@ -515,7 +515,7 @@ fn ended(
     };
     Ended {
         // A stopped agent is not an error, nor is a restart's old session ending.
-        error: (agent.is_none() && !sign_in && !quiet).then(|| error.into()),
+        error: (agent.is_none() && !sign_in_ended && !quiet).then(|| error.into()),
         message,
         reason: match restart {
             Some(RestartShown::Failed(reason)) if agent.is_some() => Some(reason.clone()),
@@ -551,14 +551,14 @@ pub(super) fn drawn(
     attached: bool,
     agent: Option<&str>,
     saved: bool,
-    sign_in: bool,
+    sign_in_ended: bool,
 ) -> Drawn {
     let restart = restarts.shown(attached);
     let quiet = restarts.quiet();
     // While a session is attached its errors print as today.
     let hide = !attached && restarts.hides(end);
     Drawn {
-        ended: error.map(|error| ended(error, agent, saved, sign_in, restart.as_ref(), hide)),
+        ended: error.map(|error| ended(error, agent, saved, sign_in_ended, restart.as_ref(), hide)),
         pending: restart == Some(RestartShown::Pending),
         quiet_end: quiet,
     }

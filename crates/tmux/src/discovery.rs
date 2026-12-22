@@ -151,18 +151,44 @@ pub struct AttachmentPolicy {
     pub server_pid: u32,
 }
 
+/// A session is gone: its server lists its sessions without it, or no server
+/// listens at the socket. No other failure says so, such as a query that timed out.
+#[derive(Debug, thiserror::Error)]
+#[error("Session unavailable")]
+struct SessionGone;
+
+/// Whether this failure to resolve or connect to a session says it is gone.
+pub fn session_gone(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<SessionGone>())
+}
+
+/// Whether no server listens at `socket`. Never waits for one that is busy.
+fn no_server(socket: &Path) -> bool {
+    use rustix::io::{Errno, FdFlags, fcntl_setfd};
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, connect};
+    let connected = || {
+        let probe = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+        fcntl_setfd(&probe, FdFlags::CLOEXEC)?;
+        rustix::fs::fcntl_setfl(&probe, rustix::fs::OFlags::NONBLOCK)?;
+        connect(&probe, &SocketAddrUnix::new(socket)?)
+    };
+    // macOS also refuses while a live server has a full queue of connections.
+    matches!(connected(), Err(Errno::CONNREFUSED | Errno::NOENT))
+}
+
 /// Resolve an exact raw session name to its identity on the server.
 /// Names are compared literally in a bounded listing: tmux's target syntax can
 /// interpret an ID-shaped name as an ID even with its exact-name prefix.
 ///
 /// This bounded read starts no server, attaches no client and changes no options.
 /// Call on a worker with an absolute socket. Missing sessions or malformed
-/// replies return a fixed diagnostic, never a guessed identity. This is a
+/// replies return a fixed diagnostic, never a guessed identity, and
+/// [`session_gone`] tells a missing session from the rest. This is a
 /// snapshot: attachment code must revalidate the identity before any lifecycle
 /// operation. A later session reusing the name is a different target.
 pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<AttachmentPolicy> {
     let _span = tracing::debug_span!("tmux_query", operation = "resolve_session").entered();
-    let unavailable = || io::Error::other("Attachment policy unavailable");
+    let unavailable = || io::Error::other("Session unavailable");
     if names(session).as_slice() != [session] {
         return Err(unavailable());
     }
@@ -179,17 +205,22 @@ pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<Attach
             exit_code = output.status.code(),
             "Session discovery command failed"
         );
-        return Err(unavailable());
+        return Err(if no_server(socket) {
+            io::Error::other(SessionGone)
+        } else {
+            unavailable()
+        });
     }
     let output = std::str::from_utf8(&output.stdout).map_err(|_| unavailable())?;
-    let policy = named_policy(output, session);
-    if let Some(policy) = policy {
+    let listed = named_policy(output, session);
+    if let Some(Some(policy)) = listed {
         tracing::debug!(
             event = "session_resolved",
             server_pid = policy.server_pid,
             session_id = policy.session_id,
             "Saved session resolved"
         );
+        Ok(policy)
     } else {
         let matching_name = output
             .lines()
@@ -199,11 +230,20 @@ pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<Attach
             matching_name,
             "Saved session missing or discovery response invalid"
         );
+        Err(if listed.is_some() {
+            io::Error::other(SessionGone)
+        } else {
+            unavailable()
+        })
     }
-    policy.ok_or_else(unavailable)
 }
 
-fn named_policy(output: &str, session: &str) -> Option<AttachmentPolicy> {
+/// The named session's identity, if the listing has it. None when the listing
+/// cannot be read; a server without sessions lists nothing at all.
+fn named_policy(output: &str, session: &str) -> Option<Option<AttachmentPolicy>> {
+    if output.is_empty() {
+        return Some(None);
+    }
     let mut found = None;
     for line in output.strip_suffix('\n')?.split('\n') {
         // The two fixed fields come first; a raw name may itself contain '|'.
@@ -215,7 +255,7 @@ fn named_policy(output: &str, session: &str) -> Option<AttachmentPolicy> {
             found = Some(policy(&line[..separator])?);
         }
     }
-    found
+    Some(found)
 }
 
 fn policy(line: &str) -> Option<AttachmentPolicy> {
@@ -483,6 +523,42 @@ mod tests {
             [" a ", "=leading", "café"]
         );
     }
+
+    #[test]
+    fn only_a_definite_answer_says_that_a_session_is_gone() {
+        let gone = |socket: &Path| {
+            let error = read_attachment_policy(socket, "ended").unwrap_err();
+            session_gone(&error)
+        };
+        let server = TmuxServer::start().unwrap();
+        let socket = server.socket().unwrap();
+        assert!(gone(&socket), "the server lists another session");
+        server
+            .run(&["set-option", "-s", "exit-empty", "off"])
+            .unwrap();
+        server
+            .run(&["kill-session", "-t", TmuxServer::SESSION])
+            .unwrap();
+        assert_eq!(server.run(&["list-sessions"]).unwrap(), "");
+        assert!(gone(&socket), "the server has no sessions");
+
+        // It takes connections and never answers, as a stalled server does.
+        let silent = server.address().0.join("silent.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&silent).unwrap();
+        assert!(!gone(&silent), "a timeout says nothing of the session");
+
+        server.run(&["kill-server"]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while UnixStream::connect(&socket).is_ok() {
+            assert!(Instant::now() < deadline, "the server did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(socket.exists());
+        assert!(gone(&socket), "the server exited and left its socket");
+        let missing = server.address().0.join("missing.sock");
+        assert!(gone(&missing), "there is no socket");
+    }
+
     #[test]
     fn queries_preserve_utf8_and_newline_paths_in_a_posix_locale() {
         let server = TmuxServer::start().unwrap();

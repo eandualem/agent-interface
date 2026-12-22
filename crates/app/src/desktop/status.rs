@@ -44,12 +44,9 @@ const GRIP_DRAG: f32 = 6.0;
 /// A presence's name, and what it tells Agent Interface Core, as the picker says it.
 fn presence_words(state: PresenceState) -> (&'static str, &'static str) {
     match state {
-        PresenceState::Active => ("Active", "At the desk, in Agent Interface"),
-        PresenceState::Reachable => (
-            "Reachable",
-            "Supervisors can contact you through configured channels when a decision needs your attention",
-        ),
-        PresenceState::Dnd => ("Quiet", "Unavailable: hold alerts and messages"),
+        PresenceState::Active => ("Active", "answer me now"),
+        PresenceState::Reachable => ("Reachable", "only what can\u{2019}t wait"),
+        PresenceState::Dnd => ("Quiet", "hold everything"),
     }
 }
 
@@ -75,12 +72,12 @@ fn word_frame(id: impl Into<SharedString>, open: bool) -> gpui::Stateful<gpui::D
     let (t, c) = (tokens(), colors());
     div()
         .id(id.into())
-        .h(px(t.size.status_row - t.space.s6))
+        .h(px(t.size.status_item))
         .flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(t.space.s6))
-        .px(px(t.space.s6))
+        .px(px(t.size.status_item_inset))
         .rounded(px(t.radius.menu_item))
         .whitespace_nowrap()
         .cursor_pointer()
@@ -95,13 +92,13 @@ fn word_frame(id: impl Into<SharedString>, open: bool) -> gpui::Stateful<gpui::D
 /// more.
 fn count_text(count: usize, more: bool, color: Rgba) -> AnyElement {
     let t = tokens();
+    // After `ui::text`, which would set the key style's heavier weight; the
+    // status row measures counts at this one.
     ui::text(
-        div()
-            .font_family(t.font.mono.clone())
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color),
+        div().font_family(t.font.mono.clone()).text_color(color),
         &t.text.key,
     )
+    .font_weight(FontWeight::NORMAL)
     .child(ui::count_label(count, more))
     .into_any_element()
 }
@@ -127,10 +124,14 @@ fn quick_item(
     word_frame(format!("quick-{}", kind.id()), open)
         .debug_selector(move || format!("quick-{}", kind.id()))
         .child(kind.label())
-        .children((count > 0).then(|| match kind {
-            // What the accounts need is shown in the view, not counted here.
-            Quick::Usage => ui::dot(colors().attention_text).into_any_element(),
-            _ => count_text(count, more, count_color(kind)),
+        .children((count > 0).then(|| {
+            match kind {
+                // What the accounts need is shown in the view, not counted here.
+                Quick::Usage => ui::dot(colors().attention_text)
+                    .size(px(tokens().size.status_dot))
+                    .into_any_element(),
+                _ => count_text(count, more, count_color(kind)),
+            }
         }))
         .on_click(cx.listener(move |browser, _, window, cx| browser.toggle_quick(kind, window, cx)))
         .into_any_element()
@@ -141,7 +142,7 @@ fn row_rule() -> AnyElement {
     let t = tokens();
     div()
         .flex_shrink_0()
-        .mx(px(t.space.s6))
+        .mx(px(t.size.status_item_inset))
         .w(px(t.size.hairline))
         .h(px(t.space.s12))
         .bg(ui::rule_strong())
@@ -160,11 +161,11 @@ fn edit_chip(
     let label_text = div().child(label).when(!shown, |el| el.line_through());
     div()
         .id(id.into())
-        .h(px(t.size.status_row - t.space.s6))
+        .h(px(t.size.status_item))
         .flex()
         .flex_shrink_0()
         .items_center()
-        .px(px(t.space.s6))
+        .px(px(t.size.status_item_inset))
         .rounded(px(t.radius.menu_item))
         .border(px(t.size.hairline))
         .whitespace_nowrap()
@@ -230,7 +231,7 @@ impl MeasureCache {
             };
             let mono_font = gpui::Font {
                 family: t.font.mono.clone().into(),
-                weight: FontWeight::SEMIBOLD,
+                weight: FontWeight::NORMAL,
                 ..base_font.clone()
             };
             self.config = Some(MeasureConfig {
@@ -329,7 +330,7 @@ impl<'a> Measure<'a> {
         let t = tokens();
         let width = self.word(label, 0, false, false);
         if dot {
-            width + t.space.s6 + t.size.dot
+            width + t.space.s6 + t.size.status_dot
         } else {
             width
         }
@@ -337,7 +338,7 @@ impl<'a> Measure<'a> {
 
     fn word(&mut self, label: &str, count: usize, more: bool, chevron: bool) -> f32 {
         let t = tokens();
-        let mut width = self.text(label, false) + t.space.s6 * 2.0;
+        let mut width = self.text(label, false) + t.size.status_item_inset * 2.0;
         if count > 0 {
             let mut buf = [0u8; 20];
             let digits = format_count(count, &mut buf);
@@ -502,7 +503,7 @@ impl Browser {
             return groups;
         };
         let t = tokens();
-        let grip = t.space.s14 + t.space.s2;
+        let grip = t.size.hairline + t.size.status_item_inset * 2.0;
         let width = |drawn: &Drawn, measure: &mut Measure| -> f32 {
             let words: f32 = if drawn.folded {
                 let inside = open.filter(|kind| drawn.views.contains(kind));
@@ -530,9 +531,8 @@ impl Browser {
                         }
                     })
                     .sum::<f32>()
-                    + t.space.s2 * drawn.views.len() as f32
             };
-            grip + words + t.space.s2
+            grip + words
         };
         // The group just unfolded stays, folded or not.
         let mut order = vec![Group::Setup, Group::Fleet, Group::ForYou];
@@ -586,8 +586,8 @@ impl Browser {
         };
         div()
             .id(SharedString::from(format!("row-grip-{}", group.id())))
-            .w(px(t.space.s14))
-            .h(px(t.size.status_row - t.space.s6))
+            .w(px(t.size.hairline + t.size.status_item_inset * 2.0))
+            .h(px(t.size.status_item))
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -735,7 +735,6 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         word_frame("presence", false)
-            .gap(px(tokens().space.s4))
             .child(presence_mark(state))
             .child(presence_words(state).0)
             // The open picker closes on any press outside it, before this
@@ -847,13 +846,13 @@ impl Browser {
             );
             right.push(
                 ui::button("retry-save", "Retry saving", ui::Button::Secondary)
-                    .h(px(t.size.status_row - t.space.s6))
+                    .h(px(t.size.status_item))
                     .on_click(cx.listener(|browser, _, _, cx| browser.save(cx)))
                     .into_any_element(),
             );
             right.push(
                 ui::button("discard-save", "Discard", ui::Button::Danger)
-                    .h(px(t.size.status_row - t.space.s6))
+                    .h(px(t.size.status_item))
                     .on_click(cx.listener(|browser, _, _, cx| browser.discard_save(cx)))
                     .into_any_element(),
             );
@@ -868,12 +867,12 @@ impl Browser {
             let mut cache = std::mem::take(&mut self.status_measure);
             let mut measure = Measure::new(window, &mut cache);
             let mut left_width = 0.0;
-            let right_width = t.size.icon + t.space.s6 * 2.0 + t.space.s12 + t.size.hairline;
+            let right_width = t.size.status_edit;
             if let Some((state, ..)) = &presence
                 && mode.is_none()
             {
                 left_width += t.size.icon
-                    + t.space.s4
+                    + t.space.s6
                     + measure.word(presence_words(*state).0, 0, false, false);
             }
             for (words, _) in mode.iter().flatten() {
@@ -882,7 +881,7 @@ impl Browser {
             let room = self
                 .row_width
                 .get()
-                .map(|width| f32::from(width) - t.space.s10 - t.space.s18 - t.space.s18 * 2.0);
+                .map(|width| f32::from(width) - t.space.s4 * 2.0 - t.space.s18 * 2.0);
             let groups = self.drawn_groups(
                 &chosen,
                 connection.as_ref(),
@@ -922,7 +921,6 @@ impl Browser {
                     .id("row-groups")
                     .flex()
                     .items_center()
-                    .gap(px(t.space.s2))
                     .min_w_0()
                     .overflow_x_scroll()
                     .children(
@@ -933,10 +931,12 @@ impl Browser {
                     )
                     .into_any_element(),
             );
-            right.push(row_rule());
             right.push(
                 word_frame("row-edit", false)
-                    .child(ui::icon("sliders-horizontal", t.size.icon, c.text_2))
+                    .w(px(t.size.status_edit))
+                    .px(px(0.0))
+                    .justify_center()
+                    .child(ui::icon("sliders-horizontal", t.size.icon, c.muted))
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Edit the row")).into())
                     .on_click(cx.listener(|browser, _, _, cx| browser.edit_status_row(cx)))
                     .into_any_element(),
@@ -1012,12 +1012,15 @@ impl Browser {
         // With nothing in the middle, each side starts from what it holds,
         // so one side has the room the other does not use.
         let centred = !centre.is_empty() || has_keys;
+        // The row's words touch; the editor's chips and a failed save's
+        // buttons keep apart.
+        let apart = self.row_editing || self.save_failed;
         let side = || {
             div()
                 .flex()
                 .map(|el| if centred { el.flex_1() } else { el.flex_auto() })
                 .items_center()
-                .gap(px(t.space.s2))
+                .when(apart, |el| el.gap(px(t.space.s2)))
         };
         let measured = self.row_width.clone();
         let measure_row = gpui::canvas(
@@ -1056,18 +1059,24 @@ impl Browser {
         )
         .absolute()
         .size_full();
+        // A well under the panes, inset from the window's right and foot.
         ui::text(
             div()
+                .debug_selector(|| "status-row".into())
                 .relative()
                 .h(row)
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(px(t.space.s18))
-                .pl(px(t.space.s10))
-                .pr(px(t.space.s10))
+                .px(px(t.space.s4))
+                .ml(px(t.size.pane_gap))
+                .mr(px(t.size.window_inset))
+                .mb(px(t.size.window_inset))
+                .rounded(px(t.radius.status_row))
+                .bg(c.well)
                 .font_family(t.font.ui.clone())
-                .text_color(c.muted),
+                .text_color(c.text_2),
             &t.text.status,
         )
         .child(measure_row)
@@ -1182,9 +1191,17 @@ impl Browser {
         self.close_menus();
         // Choosing again says anew whether it worked.
         self.presence_notice = None;
-        // Opened upward from the top of the status row, clear of the pill.
-        let top = window.viewport_size().height - px(tokens().size.status_row);
-        self.menu_at = Some(gpui::point(at.x, top));
+        // Opened upward, a little above the status row, at its left: its
+        // right is `window_inset` from the window's.
+        let t = tokens();
+        let viewport = window.viewport_size();
+        let above = t.size.window_inset + t.size.status_row + t.space.s10;
+        let top = viewport.height - px(above);
+        let left = match self.row_width.get() {
+            Some(width) => viewport.width - px(t.size.window_inset) - width,
+            None => at.x,
+        };
+        self.menu_at = Some(gpui::point(left, top));
         self.presence_menu = Some((workspace, connection));
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
@@ -1192,43 +1209,54 @@ impl Browser {
         cx.notify();
     }
 
-    /// The presence picker: the three states, each with what it means, the
-    /// current one checked.
+    /// The presence picker: the three states, each with what it means after
+    /// it, the current one checked.
     pub(super) fn presence_options(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let current = self
             .active_agents()
             .and_then(|agents| agents.presence())
             .map(|presence| presence.state);
-        let mut menu = ui::menu().child(ui::menu_heading("PRESENCE"));
+        let width = px(t.size.presence_menu);
+        // As wide as its longest row, never narrower than the board's.
+        let mut menu = ui::menu().min_w(width);
         for state in PresenceState::ALL {
             let (label, meaning) = presence_words(state);
+            let check = ui::icon("check", t.size.menu_icon, c.accent);
             menu = menu.child(
                 div()
                     .id(SharedString::from(format!("presence-{label}")))
                     .flex()
                     .items_center()
                     .gap(px(t.space.s10))
-                    .px(px(t.space.s10))
-                    .py(px(t.space.s6))
+                    .h(px(t.size.menu_row))
+                    .px(px(t.space.s8))
                     .rounded(px(t.radius.menu_item))
+                    .whitespace_nowrap()
                     .cursor_pointer()
-                    .hover(|el| el.bg(colors().selected))
-                    .child(presence_mark(state))
+                    .hover(|el| el.bg(ui::wash(true)))
                     .child(
                         div()
+                            .w(px(t.size.icon_large))
                             .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_color(c.text).child(label))
-                            .child(
-                                ui::text(div().text_color(c.muted), &t.text.meta).child(meaning),
-                            ),
+                            .flex_shrink_0()
+                            .justify_center()
+                            .child(presence_mark(state)),
                     )
-                    .children(
-                        (current == Some(state)).then(|| ui::icon("check", t.size.icon, c.accent)),
+                    .child(div().flex_shrink_0().text_color(c.text).child(label))
+                    .child(
+                        ui::text(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_color(c.muted),
+                            &t.text.status,
+                        )
+                        .child(meaning),
                     )
+                    .when(current == Some(state), |el| el.child(check))
                     .on_click(cx.listener(move |browser, _, _, cx| {
                         browser.choose_presence(state, cx);
                     })),

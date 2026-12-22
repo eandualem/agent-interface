@@ -81,11 +81,7 @@ impl Browser {
         self.editing = None;
         self.chooser = None;
         // Nothing stays over the finder to keep its keys from it.
-        self.tab_menu = None;
-        self.workspace_menu = false;
-        self.agent_menu = None;
-        self.presence_menu = None;
-        self.icon_picker = false;
+        self.close_menus();
         self.quick_keys_for_command(window, cx);
         // The finder takes the keys: a terminal still connecting must not
         // take them back when it connects.

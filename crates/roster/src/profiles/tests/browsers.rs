@@ -425,6 +425,15 @@ fn a_default_browser_change_and_a_request_change_are_read_from_the_stream() {
 }
 
 #[test]
+fn pages_that_cannot_be_read_are_unknown_and_keep_the_record() {
+    let mut held = fixture("browser-default-held");
+    held["pages"] = json!([{ "url": "https://example.com/", "title": 7 }]);
+    held["target"] = json!(7);
+    let detail = serde_json::from_value::<Detail>(held).expect("the record without its pages");
+    assert_eq!((detail.pages, detail.target), (None, None));
+}
+
+#[test]
 fn a_site_record_missing_who_may_use_it_is_refused() {
     // An edit sends both fields, so one read as empty would drop the other.
     for field in ["agents", "allow_all_agents"] {

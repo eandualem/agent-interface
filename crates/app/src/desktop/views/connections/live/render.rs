@@ -2,6 +2,7 @@
 //! controls and the thread of shares and events.
 
 use super::*;
+use crate::desktop::components::Scrolling as _;
 
 impl Pane {
     pub(in crate::desktop::views::connections) fn live_button(
@@ -129,7 +130,7 @@ impl Pane {
         actions: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> crate::desktop::components::Scrolls {
         // Only while the keys are still with this pane or what holds it:
         // something opened meanwhile, such as Settings, keeps them.
         if self.connect_keys.take()
@@ -213,7 +214,6 @@ impl Pane {
             // A press on the popover is not also a press on the row under it.
             .occlude()
             .track_focus(&self.connect_focus)
-            .track_scroll(&scroll)
             .w(px(t.size.connect_popover))
             // Definite, so a wrapping row is measured at the width it gets.
             .max_w(window.viewport_size().width - px(t.space.s16))
@@ -221,7 +221,8 @@ impl Pane {
                 px(t.size.connect_popover * 1.6)
                     .min(window.viewport_size().height - px(t.space.s16)),
             )
-            .overflow_y_scroll()
+            .scrolls_y()
+            .track_scroll(&scroll)
             .p(px(t.space.s14))
             .gap(px(t.space.s12))
             .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
@@ -956,11 +957,10 @@ impl Pane {
         view.child(self.footer(s, cx))
     }
 
-    /// The pane's bottom row: Escape back to the list from a page, the
-    /// note, and what waits on the person, which opens the next of it.
+    /// The pane's bottom row: Escape back to the list from a page, and what
+    /// waits on the person, which opens the next of it.
     fn footer(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let narrow = self.width == peers::Width::Narrow;
         let waiting = s.summary.reviews();
         let requests = s.summary.requests();
         let count = [
@@ -991,17 +991,7 @@ impl Pane {
         .when(self.live.selected.is_some(), |el| {
             el.child(ui::keycap("esc")).child("Connections")
         })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .when(!narrow, |el| {
-                    el.child("Agents write here. You decide what crosses a review gate.")
-                }),
-        );
+        .child(div().flex_1());
         // The count opens the next connection waiting on the person.
         let next = peers::next_waiting(&peers::entries(&s.summary), self.live.selected.as_ref());
         if !count.is_empty()

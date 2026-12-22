@@ -69,11 +69,15 @@ pub fn read_knowing(
         Request::Team => Some(super::bound::Request::Team),
         Request::Policies => Some(super::bound::Request::Policies),
         Request::Skills => Some(super::bound::Request::Skills),
-        Request::Activity => Some(super::bound::Request::Activity),
+        Request::Activity(span) => Some(super::bound::Request::Activity(*span)),
         _ => None,
     };
     if let Some(observation) = observation {
-        let read = super::bound::read(connection, &observation, live);
+        let known = match known {
+            Some(Data::Activity(activity)) => Some(activity),
+            _ => None,
+        };
+        let read = super::bound::read_knowing(connection, &observation, known, live);
         return Read {
             identity: read.identity,
             request: request.clone(),
@@ -92,7 +96,7 @@ pub fn read_knowing(
         | Request::Team
         | Request::Policies
         | Request::Skills
-        | Request::Activity => {
+        | Request::Activity(_) => {
             unreachable!("observation handled above")
         }
         Request::Reports(query, agent) => {
@@ -174,6 +178,19 @@ pub fn newest_document(
     let streamed = connection.document_streams_listed();
     let result = documents::newest(&api, &known.document_id)
         .map(|newest| newest.map(|newest| documents::advance(known, &newest, streamed)));
+    finish(&api, result)
+}
+
+/// A page of document `document_id`'s metadata-only history, newest first,
+/// from before revision `before` when given; `None` when Core has no such
+/// document.
+pub fn document_versions(
+    connection: &Connection,
+    document_id: &str,
+    before: Option<u64>,
+) -> Result<Option<super::DocumentVersions>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = documents::versions(&api, document_id, before);
     finish(&api, result)
 }
 

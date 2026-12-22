@@ -6,6 +6,7 @@ use super::render::{
     ThreadItem, ends_disconnected, ends_with, event, event_line, thread, with_shares,
 };
 use super::*;
+use crate::desktop::components::Scrolling as _;
 
 /// One step of a request: its mark, title, time and second line.
 struct StepLine {
@@ -144,10 +145,10 @@ impl Pane {
                 page.children(question).child(
                     div()
                         .id("request")
-                        .track_scroll(&scroll)
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .scrolls_y()
+                        .track_scroll(&scroll)
                         .px(px(self.column_margin()))
                         .py(px(t.space.s20))
                         .flex()
@@ -1145,13 +1146,12 @@ impl Pane {
         actions: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> crate::desktop::components::Scrolls {
         let (t, c) = (tokens(), colors());
         let name = rules::display_name(peer.name());
         let connected = peer.state == "connected";
         let mut body = div()
             .id("peer-history")
-            .track_scroll(&self.thread_scroll)
             .track_focus(&self.thread_focus)
             // A press in the thread lets the copy and select-all keys act
             // on its text.
@@ -1168,7 +1168,8 @@ impl Pane {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scroll()
+            .scrolls_y()
+            .track_scroll(&self.thread_scroll)
             .px(px(self.column_margin()))
             .py(px(t.space.s16))
             .flex()

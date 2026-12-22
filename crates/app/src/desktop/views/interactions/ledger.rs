@@ -9,6 +9,10 @@ use super::{
 };
 use crate::desktop::{design::tokens, views::clock::Local};
 
+/// Messages this close in time make one run; a longer silence between rows
+/// takes a gap row of its own, whatever the window.
+const RUN: f64 = 900.;
+
 pub(super) struct Event {
     pub index: usize,
     pub id: String,
@@ -109,7 +113,7 @@ pub(super) fn build(
             while end < ordered.len()
                 && ordered[end].conversation.is_none()
                 && ordered[end].peer == first.peer
-                && ordered[end - 1].at - ordered[end].at <= 900.
+                && ordered[end - 1].at - ordered[end].at <= RUN
                 && ordered[end - 1].at - ordered[end].at < window.preset.quiet_threshold()
             {
                 end += 1;
@@ -284,7 +288,7 @@ pub(super) fn build(
             Time::Point(at) => (at, at),
             Time::Span { newest, oldest } => (newest, oldest),
         };
-        if previous - top >= window.preset.gap_threshold() {
+        if previous - top >= RUN {
             let group = pending
                 .iter()
                 .position(|line| matches!(line.value, Row::Group { .. }));
@@ -465,7 +469,7 @@ mod tests {
             .collect();
         assert_eq!(quiets, vec![(base, base + 1950.0)]);
 
-        // Gap row inserted for the 1470s gap between +3470 and +2000 (>= 120s Hour gap threshold).
+        // Gap row inserted for the 1470s gap between +3470 and +2000 (>= 900s gap threshold).
         assert!(collapsed.lines.iter().any(|line| matches!(
             line.value,
             Row::Gap { start, end, .. } if (start - (base + 2000.0)).abs() < 1e-6 && (end - (base + 3470.0)).abs() < 1e-6

@@ -219,7 +219,8 @@ pub struct Account {
     /// Where it was first signed in to.
     #[serde(default)]
     pub origin: Origin,
-    /// Who it is signed in as, masked, once Core has verified it.
+    /// Who it is signed in as, as its CLI reports it, when Core knows; none
+    /// says nothing about whether it is signed in.
     #[serde(default)]
     pub hint: Option<String>,
     /// Whether its CLI's agents follow it.

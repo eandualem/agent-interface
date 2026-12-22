@@ -1,5 +1,6 @@
 //! Rendering and row-building helpers for the new-pane chooser.
 
+use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::Member;
 use gpui::{AnyElement, Context, Div, SharedString, StyledText, Window, div, prelude::*, px};
 
@@ -39,7 +40,7 @@ impl NewPane {
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
-            .overflow_y_scroll()
+            .scrolls_y()
             .track_scroll(&self.scroll);
         let connections_by_selection: std::collections::HashMap<
             (u8, &str, &str),
@@ -176,7 +177,7 @@ impl NewPane {
                 }
                 Row::Whole(shelf) => {
                     let section = &SECTIONS[section_index(shelf.shelf().2)];
-                    let (label, description) = (section.label, section.description);
+                    let label = section.label;
                     entry_row(
                         id,
                         selected,
@@ -185,7 +186,7 @@ impl NewPane {
                             StyledText::new(format!("all {}", label.to_lowercase())),
                             None,
                         ),
-                        description.into(),
+                        SharedString::default(),
                         key,
                     )
                     .into_any_element()
@@ -300,9 +301,7 @@ impl Render for NewPane {
                             .text_color(c.muted),
                         &t.text.body,
                     )
-                    .child(format!(
-                        "{name} has no tabs. Choose what the first one opens with."
-                    )),
+                    .child(format!("{name} has no tabs")),
                 )
             })
             .child(self.listing(cx))
@@ -735,7 +734,7 @@ impl NewPane {
                     marked(ALL_CONNECTIONS.to_lowercase(), &self.query_lower),
                     None,
                 ),
-                ALL_CONNECTIONS_DESCRIPTION.into(),
+                SharedString::default(),
                 key,
             );
         };

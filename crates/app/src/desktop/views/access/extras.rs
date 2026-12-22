@@ -1,7 +1,11 @@
 //! What the chosen agent's CLI brings along by itself, each with the saved
 //! choice, how far the choice holds, and what is known of the running
 //! session.
-use super::{Change, Pane, agents::Summary, fold_card, fold_note, line, model};
+use super::{
+    Change, Pane,
+    agents::{Said, Summary},
+    fold_card, fold_note, line, model,
+};
 use crate::desktop::{
     components::{self as ui, Tone},
     design::{colors, tokens},
@@ -80,7 +84,7 @@ fn session(
 
 /// The closed row: what is allowed, and in short what limits that or waits
 /// for the next start.
-pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> (String, Summary) {
+pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> Said {
     let known: Vec<(Extra, &ExtraState)> = access
         .extras
         .iter()
@@ -88,7 +92,7 @@ pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> (String, Summar
         .map(|(extra, state)| (*extra, state))
         .collect();
     if known.is_empty() {
-        return ("Not known".into(), Summary::Quiet);
+        return Said::new("Not known", Summary::Quiet);
     }
     let allowed: Vec<&str> = known
         .iter()
@@ -110,30 +114,23 @@ pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> (String, Summar
     let partly = known.len() < Extra::ALL.len();
     let waits = (!refreshing && Extra::ALL.into_iter().any(|extra| pending(access, extra)))
         .then_some("a change waits for the next start");
-    let tone = if partly || limited.or(waits).is_some() {
-        Summary::Warm
-    } else if allowed.is_empty() {
-        Summary::Quiet
-    } else {
-        Summary::Plain
-    };
     // What is not known may be allowed.
-    let (held, partly) = if !allowed.is_empty() {
-        (allowed.join(", "), partly.then_some("partly not known"))
-    } else if partly {
-        ("Partly not known".to_owned(), None)
-    } else {
-        ("None allowed".to_owned(), None)
-    };
-    let parts: Vec<String> = std::iter::once(held)
-        .chain(
-            [limited, partly, waits]
-                .into_iter()
-                .flatten()
-                .map(str::to_owned),
+    let (mut said, partly) = if !allowed.is_empty() {
+        (
+            Said::new(allowed.join(", "), Summary::Plain),
+            partly.then_some("partly not known"),
         )
-        .collect();
-    (parts.join(" · "), tone)
+    } else if partly {
+        (Said::new("Partly not known", Summary::Warm), None)
+    } else {
+        (Said::new("None", Summary::Quiet), None)
+    };
+    // Each of these carries something to keep an eye on.
+    let notes: Vec<&str> = [limited, partly, waits].into_iter().flatten().collect();
+    if !notes.is_empty() {
+        said.note = Some((notes.join(", "), Summary::Warm));
+    }
+    said
 }
 
 impl Pane {
@@ -209,9 +206,7 @@ impl Pane {
                     })),
             );
         }
-        card.child(fold_note(
-            "What the agent's CLI brings along by itself. Each switch holds the saved choice, and the line under it says what is known of the running session.",
-        ))
+        card.child(fold_note("What the agent's CLI brings along by itself."))
     }
 }
 
@@ -289,21 +284,22 @@ mod tests {
     #[test]
     fn the_closed_row_names_what_is_allowed_and_what_limits_it() {
         let said = |change: &dyn Fn(&mut Value)| summary(&record(change), false);
-        assert_eq!(said(&|_| {}), ("None allowed".into(), Summary::Quiet));
+        let warm = |value: &str, tone, note: &str| Said::noted(value, tone, note, Summary::Warm);
+        assert_eq!(said(&|_| {}), Said::new("None", Summary::Quiet));
         assert_eq!(
             said(&|record| {
                 record["extras"]["hosted_connectors"]["enabled"] = json!(true);
                 record["extras"]["plugin_tools"]["enabled"] = json!(true);
             }),
-            ("Hosted connectors, Plugin tools".into(), Summary::Plain)
+            Said::new("Hosted connectors, Plugin tools", Summary::Plain)
         );
         assert_eq!(
             said(&|record| record["extras"]["plugin_tools"]["control"] = json!("unverified")),
-            ("None allowed · not verified".into(), Summary::Warm)
+            warm("None", Summary::Quiet, "not verified")
         );
         assert_eq!(
             said(&|record| record["extras"]["plugin_tools"] = json!("later")),
-            ("Partly not known".into(), Summary::Warm)
+            Said::new("Partly not known", Summary::Warm)
         );
         let unknown_beside_partial = |record: &mut Value| {
             record["extras"]["hosted_connectors"]["enabled"] = json!(true);
@@ -312,41 +308,40 @@ mod tests {
         };
         assert_eq!(
             said(&unknown_beside_partial),
-            (
-                "Partly not known · not fully supported".into(),
-                Summary::Warm
-            )
+            warm("Partly not known", Summary::Warm, "not fully supported")
         );
         assert_eq!(
             said(&|record| {
                 unknown_beside_partial(record);
                 record["extras"]["plugin_tools"]["enabled"] = json!(true);
             }),
-            (
-                "Plugin tools · not fully supported · partly not known".into(),
-                Summary::Warm
+            warm(
+                "Plugin tools",
+                Summary::Plain,
+                "not fully supported, partly not known"
             )
         );
         assert_eq!(
             said(&|record| record["extras"] = Value::Null),
-            ("Not known".into(), Summary::Quiet)
+            Said::new("Not known", Summary::Quiet)
         );
         let limited = serde_json::from_str(include_str!(
             "../../../../../roster/src/profiles/access/fixtures/agent-access-extras-controls.json"
         ))
         .unwrap();
+        let held = "Hosted connectors, Account-synced skills";
         assert_eq!(
             summary(&limited, false),
-            (
-                "Hosted connectors, Account-synced skills · not fully supported · a change waits for the next start"
-                    .into(),
-                Summary::Warm
+            warm(
+                held,
+                Summary::Plain,
+                "not fully supported, a change waits for the next start"
             )
         );
         // The launch a change waited on may be gone.
         assert_eq!(
-            summary(&limited, true).0,
-            "Hosted connectors, Account-synced skills · not fully supported"
+            summary(&limited, true),
+            warm(held, Summary::Plain, "not fully supported")
         );
     }
 }

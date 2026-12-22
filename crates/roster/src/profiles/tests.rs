@@ -330,6 +330,27 @@ fn connection_start_agent_posts_resume_flag_and_maps_binding_mismatch() {
 }
 
 #[test]
+fn connection_start_agent_in_posts_a_fresh_start_in_that_runtime() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let accepted =
+        json!({"ok": true, "session": "coder", "already_existed": false, "ready": "ready"});
+    let server = serve(listener, vec![(200, identity), (200, accepted)]);
+
+    let connection = profile.connect().unwrap();
+    assert!(matches!(
+        connection.start_agent_in("coder", "codex"),
+        crate::lifecycle::Outcome::Accepted(_)
+    ));
+
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("post /api/agents/coder/start "));
+    assert!(requests[1].contains("\"runtime\":\"codex\""));
+    assert!(requests[1].contains("\"resume\":false"));
+    assert!(!requests[1].contains("\"model\""));
+}
+
+#[test]
 fn connection_stop_agent_includes_registration_query() {
     let (directory, listener, socket) = crate::transport::tests::local_listener();
     let (profile, identity) = profile_at(directory.path(), &socket);

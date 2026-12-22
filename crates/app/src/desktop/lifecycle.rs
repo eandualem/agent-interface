@@ -10,8 +10,8 @@ use gpui::{Context, Window, prelude::*};
 use super::{
     Browser, Create, EditingName, NameEvent, NameField, ReconcileCache, Selection, Target,
     agent_status, creation_origin, edit_key, layout_edit, leave_view_proposal, navigation_origin,
-    open_browser_with_status, profile_shells, recent_agents, sidebar, tab_name, watch_swarm,
-    workspace, workspace_profiles,
+    open_browser_with_status, profile_shells, recent_agents, tab_name, watch_swarm, workspace,
+    workspace_profiles,
 };
 use crate::library::{Library, Update, WindowLayout};
 
@@ -450,9 +450,7 @@ impl Browser {
         self.workspace_profiles = workspace_profiles::Registry::default();
         self.workspace_rosters.clear();
         self.pane_owners.clear();
-        self.profile_picker = None;
-        self.profile_picker_requested = false;
-        self.profile_change = None;
+        self.close_menus();
         self.binding_report = None;
         self.profile_flow = None;
         // First run belongs to the default library: another library ends it,
@@ -485,11 +483,8 @@ impl Browser {
         self.pane_drag = None;
         self.pane_motion = None;
         self.name_click = None;
-        self.tab_menu = None;
-        self.agent_menu = None;
-        self.presence_menu = None;
         self.presence_notice = None;
-        self.expanded_agents.clear();
+        self.folded_agents.clear();
         self.collapsed_swarms.clear();
         self.reconcile = ReconcileCache::default();
         self.agent_actions_in_flight.clear();
@@ -513,16 +508,13 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let current = target.remote_profile.is_none() || self.agent_target_is_current(target);
-        let went = if current
-            && (self.select_agent_target(target)
-                || self.open_session_tab(target, &target.name, window, cx))
-        {
-            self.save_notice = None;
-            true
-        } else {
-            self.save_notice = Some("The original agent destination is unavailable.".into());
-            false
-        };
+        let found = current && self.select_agent_target(target);
+        let went = found || (current && self.open_session_tab(target, &target.name, window, cx));
+        self.save_notice = (!went).then(|| "The original agent destination is unavailable.".into());
+        // A tab made for it is shown once it is saved.
+        if found {
+            self.reveal_selected_tab();
+        }
         // An empty pane lists the quiet agents gone to last: only those
         // actually gone to.
         if went && let Some(profile) = target.origin.profile() {
@@ -643,11 +635,16 @@ impl Browser {
                 match layout.refresh(document, "layouts.db".as_ref()) {
                     Ok(result) if result.conflict => {
                         self.reset_focus = true;
+                        self.account_menu = None;
                         self.error =
                             Some("The library changed. Showing the latest saved layout.".into());
                     }
                     Ok(result) => {
                         self.reset_focus |= result.active_tree_changed;
+                        // Its pane may have moved from under it.
+                        if result.active_tree_changed {
+                            self.account_menu = None;
+                        }
                     }
                     Err(error) => self.error = Some(error.to_string()),
                 }
@@ -940,8 +937,10 @@ impl Browser {
     }
 
     /// Show a swarm in a tab of its own, named after it: the initiator in the
-    /// left half and the members tiled in the right half. A tab already
-    /// carrying the swarm's name is shown instead. Nothing is started.
+    /// left half and the members tiled in the right half, each opened through
+    /// its own machine. A tab already carrying the swarm's name is shown
+    /// instead, its panes that hold a remote agent as a local session
+    /// repaired. Nothing is started.
     pub(super) fn open_swarm_tab(
         &mut self,
         (initiator, name, members): (&str, &str, &[String]),
@@ -967,6 +966,21 @@ impl Browser {
         else {
             return;
         };
+        let source = self.swarm_source(space);
+        let wanted: Vec<Attachment> = match self.workspace_profiles.route(space) {
+            workspace_profiles::Route::Bound(connection) => std::iter::once(initiator)
+                .chain(members.iter().map(String::as_str))
+                .map(|session| {
+                    let machine = self.agent_target(session);
+                    super::pane_open::profile_attachment(
+                        connection,
+                        session.to_owned(),
+                        machine.and_then(|target| target.remote_profile),
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         // A tab kept from an earlier swarm of the same name, pinned for
         // example, is not this swarm's unless it shows its members.
         let existing = space
@@ -982,9 +996,26 @@ impl Browser {
                         })
                     })
             })
-            .map(|tab| tab.id.clone());
+            .map(|tab| {
+                // Only from local to remote: an unread roster names no machine,
+                // and a pane on another tmux server is not this swarm's.
+                let wrong: Vec<(String, Attachment)> = tab
+                    .tree
+                    .leaves()
+                    .into_iter()
+                    .filter_map(|leaf| {
+                        let shown = leaf.attachment.as_ref()?;
+                        let local = shown.remote_profile.is_none()
+                            && (shown.source_socket.is_none() || shown.source_socket == source);
+                        let remote = wanted.iter().find(|wanted| {
+                            wanted.session == shown.session && wanted.remote_profile.is_some()
+                        })?;
+                        local.then(|| (leaf.id.clone(), remote.clone()))
+                    })
+                    .collect();
+                (tab.id.clone(), tab.focus.clone(), wrong)
+            });
         let key = (space.id.clone(), name.to_owned());
-        let source = self.swarm_source(space);
         let cwd = self.launch_directory();
         self.close_menus();
         if let Some(focus) = &self.navigation {
@@ -993,11 +1024,25 @@ impl Browser {
         let Some(layout) = &mut self.layout else {
             return;
         };
-        if let Some(tab) = existing {
+        if let Some((tab, focus, wrong)) = existing {
             // Even the tab it was begun from: going there leaves the draft.
             self.draft = None;
-            self.reset_focus |= layout.model_mut().choose_tab(&tab);
-            cx.notify();
+            if wrong.is_empty() {
+                self.reset_focus |= layout.model_mut().choose_tab(&tab);
+                cx.notify();
+                return;
+            }
+            let (base, mut proposed) = layout.save_snapshot();
+            proposed.choose_tab(&tab);
+            for (pane, attachment) in wrong {
+                if proposed.choose_pane(&pane) {
+                    proposed.attach(Some(attachment));
+                }
+            }
+            proposed.choose_pane(&focus);
+            self.creation_from = Some(Selection::capture(layout.model()));
+            self.pending_save = Some((base, proposed));
+            self.save(cx);
             return;
         }
         let (Some(source), Some(cwd)) = (source, cwd) else {
@@ -1005,20 +1050,14 @@ impl Browser {
             cx.notify();
             return;
         };
-        let attachment = |session: &str| Attachment {
-            remote_profile: None,
-            session: session.into(),
-            source_socket: Some(source.clone()),
+        let mut wanted = wanted.into_iter();
+        let Some(lead) = wanted.next() else {
+            return;
         };
         // The tab shows these sessions whether or not a later read lists them.
         watch_swarm(&mut self.watched_swarms, key, &source, initiator, members);
         let (base, mut proposed) = layout.save_snapshot();
-        if !proposed.add_group_tab(
-            name.into(),
-            attachment(initiator),
-            members.iter().map(|member| attachment(member)).collect(),
-            cwd,
-        ) {
+        if !proposed.add_group_tab(name.into(), lead, wanted.collect(), cwd) {
             return;
         }
         // The new tab is not in the displayed model yet; select it once saved.
@@ -1282,6 +1321,7 @@ impl Browser {
                 match result {
                     Ok(result) => {
                         let drag = browser.pane_drag.take();
+                        let mut created = false;
                         if let Some(layout) = &mut browser.layout {
                             let follow = browser.creation_from.as_ref()
                                 .is_some_and(|original| original.unchanged(layout.model()));
@@ -1299,10 +1339,11 @@ impl Browser {
                             if follow && !result.conflict {
                                 layout_edit::select_created(layout.model_mut(), &local);
                                 browser.reset_focus = true;
-                                if let Some(space) = layout.model().workspace()
-                                    && let Some(index) = space.tabs.iter().position(|tab| tab.id == space.selected)
-                                { browser.tabs_scroll.scroll_to_item(sidebar::tab_row(&space.tabs, index)); }
+                                created = true;
                             }
+                        }
+                        if created {
+                            browser.reveal_selected_tab();
                         }
                         browser.creation_from = None;
                         if let Some((connection, ids)) = browser.shells_after_close.take()
@@ -1767,6 +1808,14 @@ mod tests {
             harness.close(&mut vcx);
         }
 
+        #[cfg(debug_assertions)]
+        fn click(vcx: &mut gpui::VisualTestContext, selector: &'static str) {
+            let at = vcx.debug_bounds(selector).expect(selector).center();
+            vcx.simulate_click(at, gpui::Modifiers::none());
+            vcx.refresh().unwrap();
+        }
+
+        #[cfg(debug_assertions)]
         #[gpui::test]
         fn agent_stop_sends_registration_query_and_surfaces_cleanup(cx: &mut TestAppContext) {
             let reg = "019a7b201f007a528b136c4d2e9f0a17";
@@ -1777,26 +1826,25 @@ mod tests {
             let cleanup = serde_json::json!({"session": "coder", "ok": true, "cleaned_up": true});
             server.route("POST", &expected_path, FakeReply::ok(cleanup));
             let cursor = server.request_cursor();
-
-            let ticket = harness
-                .window
-                .update(&mut vcx, |browser, window, cx| {
-                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
-                    browser.agent_menu.as_ref().unwrap().ticket.clone()
-                })
-                .unwrap();
-            vcx.refresh().unwrap();
+            let posts = || {
+                let requests = server.requests().split_off(cursor);
+                requests.iter().filter(|req| req.method == "POST").count()
+            };
 
             harness
                 .window
                 .update(&mut vcx, |browser, window, cx| {
-                    browser.agent_action(&ticket, AgentAction::Stop, window, cx);
+                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
                 })
                 .unwrap();
-            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            click(&mut vcx, "agent-action-stop");
+            assert_eq!(posts(), 0, "Stop alone only asks");
 
+            click(&mut vcx, "agent-action-stop-confirm");
             server.wait_for_request(cursor, "POST", &expected_path);
             harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            assert_eq!(posts(), 1);
             let notice = harness
                 .window
                 .read_with(&vcx, |b, _| b.save_notice.clone())
@@ -1805,6 +1853,38 @@ mod tests {
                 notice.as_deref(),
                 Some("Cleared the previous session record for coder.")
             );
+            harness.close(&mut vcx);
+        }
+
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn a_stop_question_does_not_carry_over_to_another_agent(cx: &mut TestAppContext) {
+            let mut snapshot = coder_snapshot("busy", None);
+            snapshot.states.insert("reviewer".into(), "busy".into());
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-stop-asked"), true, snapshot, cx);
+            let open = |vcx: &mut gpui::VisualTestContext, name: &str| {
+                harness
+                    .window
+                    .update(vcx, |browser, window, cx| {
+                        browser.open_agent_menu(name, point(px(80.0), px(120.0)), window, cx);
+                    })
+                    .unwrap();
+                vcx.refresh().unwrap();
+            };
+
+            open(&mut vcx, "coder");
+            click(&mut vcx, "agent-action-stop");
+            assert!(vcx.debug_bounds("agent-action-stop-confirm").is_some());
+            // Neither another agent's menu nor the first one's, reopened, asks.
+            for name in ["reviewer", "coder"] {
+                open(&mut vcx, name);
+                assert!(vcx.debug_bounds("agent-action-stop").is_some(), "{name}");
+                assert!(
+                    vcx.debug_bounds("agent-action-stop-confirm").is_none(),
+                    "{name}"
+                );
+            }
             harness.close(&mut vcx);
         }
 

@@ -71,9 +71,12 @@ pub(super) struct State {
     /// Answers written on an earlier wording: not sent until the person
     /// takes them again on the one shown.
     stale: HashSet<String>,
-    /// Decisions whose details are open in place.
-    open: HashSet<String>,
-    /// Decisions whose sources are shown under their details.
+    /// Cards the person folded (`false`) or unfolded: the first card is open
+    /// otherwise, and the rest folded.
+    open: HashMap<String, bool>,
+    /// Decisions whose context the person hid: it shows otherwise.
+    context_hidden: HashSet<String>,
+    /// Decisions whose sources are shown under their context.
     sources: HashSet<String>,
     /// Why an answer was refused, kept on its card until it changes.
     refused: HashMap<String, &'static str>,
@@ -317,13 +320,14 @@ impl State {
         }
     }
 
-    /// Show the open queue with `id`'s details open, as a plan item waiting
+    /// Show the open queue with `id`'s card open, as a plan item waiting
     /// on it asks.
     pub(super) fn point_at(&mut self, id: &str) {
         if self.history {
             self.show_history(false);
         }
-        self.open.insert(id.to_owned());
+        self.open.insert(id.to_owned(), true);
+        self.context_hidden.remove(id);
     }
 
     /// The person took `id`'s answer up on the wording its card shows,
@@ -475,6 +479,8 @@ impl State {
         self.stale.remove(id);
         self.refused.remove(id);
         self.open.remove(id);
+        self.context_hidden.remove(id);
+        self.sources.remove(id);
     }
 
     /// The exact answer queued in an unconfirmed batch for `decision_id`, if any.
@@ -875,8 +881,7 @@ fn note_field(
     }
     // A note keeps its line breaks: Enter starts a line, ⌘↵ submits. It
     // takes any length, so a long paste stays and is said to be too long.
-    // One line shows; its lines scroll to the caret.
-    let height = tokens().size.decision_note - tokens().space.s12;
+    // It grows with its lines, as every writing field does.
     let locked = pane
         .reports
         .waiting
@@ -888,7 +893,7 @@ fn note_field(
         .note_drafts
         .remove(&decision.decision_id);
     let field = cx.new(|cx| {
-        let mut field = NameField::feedback(window, cx).with_height(height);
+        let mut field = NameField::feedback(window, cx);
         field.set_read_only(locked);
         if let Some(note) = &restored {
             field.set_value(note, cx);

@@ -111,7 +111,7 @@ other windows open. Command-O (Ctrl+Shift+O on Linux), or **Open another** in
 Settings, chooses another folder containing `layouts.db`.
 
 You can select and copy text in decisions, including expanded details and
-history, account dialogs, usage figures, agent details and activity records.
+history, account dialogs, usage figures and agent details.
 Text in these views, skills, policies and record readers supports drag selection,
 double-click word selection, and Command-C to copy (Control-C on Linux).
 Command-A selects the document text (Control-A on Linux). **Copy Markdown** in
@@ -133,20 +133,23 @@ The navigation panel on the left stands on the window, the full height of it. It
 shows the current workspace (click it for the workspace menu) with its tab count
 and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Pinned tabs come first, above a row with a faint pin and **+**
-for a new tab; drag a tab above that row to pin it, or below to unpin it;
-dropping a tab on the row itself pins it, or unpins a pinned one. Hover a tab
-below the row and click its **×** to close it; a pinned tab shows a pin that unpins
-it instead and is never closed. The **+** at the end of the workspace row starts
+every workspace. Each tab shows a small picture of its panes, coloured where an
+agent needs you or is working. Pinned tabs stay at the top in a shaded block,
+which scrolls only when the window is too short for it; the rest scroll under them once twelve tabs are in sight, and **New tab** stays
+below. When a tab that needs you is scrolled out of sight, an arrow at the end
+of **New tab** brings it back into view. Hold Command (Alt on Linux) to see the
+keys of the first nine tabs. Hover a tab to pin it or close it with **×**; a
+pinned tab shows a pin that unpins it instead and is never closed. You can also
+drag a tab into the pinned block to pin it, or out of it to unpin it. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
 each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
 
-If a session ends before you choose **Stop**, the notice says no session
-was running. If Core confirms it cleared a previous session record, the
-notice reports that cleanup instead.
+If a session ends before you choose **Stop agent**, the notice says no
+session was running. If Core confirms it cleared a previous session record,
+the notice reports that cleanup instead.
 
 Beside an agent or swarm member, a triangle counts running background runs
 and a clock counts queued runs. A ring with pause bars means the agent waits on
@@ -192,9 +195,8 @@ In a workspace with a profile, the status row also opens quick views over the
 panes, in groups. After your presence at the left, **For you** holds
 **Decisions**, **Responses** and **Notes** (which shows without a profile
 too); at the right, **Fleet** holds
-**Plans**, **Activity**, **Interactions**, **Reviews** (where Agent Interface
-Core keeps them) and **Usage** (and **Team** once you
-switch it on), and **Setup** holds **Access**, **Skills** and **Policies**. A group starts at a divider: click it to fold the group to its
+**Plans**, **Activity**, **Interactions**, **Usage** (and **Team** once you
+switch it on) and **Reviews** (where Agent Interface Core keeps them), and **Setup** holds **Access**, **Skills** and **Policies**. A group starts at a divider: click it to fold the group to its
 name, with the sum of its counts, and click the divider or the name to unfold
 it; drag a divider toward its group to fold it, or away to unfold it. While a
 view of a folded group is open, the name says which, such as **Fleet ·
@@ -221,9 +223,13 @@ by an edge or corner to size it; it stays where you put it until you quit.
 
 **Notes** opens the notes pad, in any workspace, with or without a profile.
 Notes are kept on this computer as you type, beside the settings, and the
-newest edited comes first. Search the list, start a note with **+** (or, when
-no note matches, press Enter in the search to start one named as you typed),
-and delete one with the bin; **Undo** brings it back for a few seconds. The panel button beside
+newest edited comes first. The list shows each note's name. Search the list,
+start a note with **New note** (or, when no note matches, press Enter in the
+search to start one named as you typed), and delete one with the bin beside
+its name, which shows on the open note and on any other under the pointer;
+**Undo** brings it back for a few seconds. A long note scrolls under its name,
+which stays in place: a line under the name and a fade mark text above, a fade
+at the foot marks text below, and a thumb at the edge shows where you are. The panel button beside
 **Notes** hides the list, leaving the open note's name as a chip to drag. To
 send a note to an agent, drag it from the list (or the chip) onto the agent in
 the Agents section: it goes through Agent Interface Core as a message from the app,
@@ -289,7 +295,7 @@ session and its hover says both, such as **Running sandboxed, unsandboxed from
 next start**. Where Agent Interface Core doesn't say which mode the session
 runs in, the shield is plain and says **Running mode not known** with the mode
 of the next start. The agent's card says the same under **Mode**, as do its
-**Runs** row in Access and its row in Usage's Agents tab.
+**Sandbox** row in Access and its row in Usage's Agents tab.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
@@ -429,9 +435,11 @@ is still running in one.
 
 **Policies**, in the status row, lists the whole policy library beside the
 policy you open, the first one open until you choose another. **Find a
-policy** searches the list, and **given to** narrows it to what one audience
-receives: everyone, a role, a swarm role or a tag, each with how many policies
-it is given. When the quick view is narrow, the list and the open policy take
+policy** searches the list, and **Given to**, at the header's end, narrows it
+to what one audience receives: everyone, a role, a swarm role or a tag. The
+open policy says whom it is given to under its name; choose one of those to
+list what that audience receives. Its file, its size and whether it is
+built in are at its foot. When the quick view is narrow, the list and the open policy take
 turns. The list keeps each policy once with every scope it
 is given to: **Universal** (every agent or every agent outside a
 swarm, whatever else it names, or more than one role with no tag), **Core
@@ -445,19 +453,22 @@ model, and its row says which; set one with `agent-interface templates amend`.
 Open **Policies** → **Core roles** → **role-reviewer** to read the built-in
 review policy. By default it goes only to reviewers, including independent
 reviews and persistent agents with the reviewer role; adding a scope gives it
-to the agents that scope matches as well. Choose **reviewer** under **given to**
+to the agents that scope matches as well. Choose **reviewer** under **Given to**
 to see what reviewers receive. Edits apply to independent reviews requested
 afterwards and to reviewer sessions started afterwards.
 
 Opening a policy or an amendment reads its text. To change a policy, choose
-**Edit**, change its text and choose **Save**. If someone else changed it,
+**Edit**, change its text in place of the policy's text and choose **Save**;
+the list stays beside it. Choosing another policy or audience while the draft
+has changes asks whether to discard it first. If someone else changed it,
 **Compare current text** shows their version alongside your draft. Save again
 to replace that version, or cancel and confirm that you want to discard the
 draft. If Core cannot confirm a save, the app checks the current text. It
 keeps your draft open unless the saved text matches.
 
-**Versions** lists changes newest first. Choose a version to read it, then
-**Back to current** to return. An opened policy of your own
+**Versions** lists changes newest first, with when and by whom. Choose
+**Read** on a version to read it, then **Back** to return, or **Restore** to
+open the editor with that version's text: **Save** makes it current again. An opened policy of your own
 has **Delete**: once you confirm, it is given to no one and leaves the list,
 and its earlier versions stay readable. A built-in policy whose text you
 changed has **Restore default** instead, which brings back Agent Interface Core's
@@ -472,16 +483,19 @@ amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `agent-interface templates give POLICY SCOPE`.
 
 Open **Skills** in the status row to browse the team’s skills. **Shared**
-groups the skill catalog by tag. Open a shared skill to see which agents it
-reaches. **Repository** lists skills kept in projects, and **User-level**
+groups the skill catalog by tag, those every agent loads first. Open a
+shared skill to see who loads it under its name, with how many agents carry
+each tag. **Repository** lists skills kept in projects, and **User-level**
 lists those in the user’s own CLI folders. **Find a skill** searches the
-list. **Add skill…** adds one to the shared store.
+list. **Add skill** adds one to the shared store.
 
 When Agent Interface Core supports it, **Runtime** groups read-only skills
 by CLI and source. It lists skills built into the CLI, synced from the
 signed-in account or supplied by plugins. Like **Repository** and **User-level**,
 it samples previews from up to 32 agents. A notice explains when Core can’t list a
-source. A missing group doesn’t mean the source has no skills.
+source. A missing group doesn’t mean the source has no skills. Core shares
+only a runtime skill's name and description, so choosing one shows those
+alone.
 
 Open **Skills** on an agent’s card to preview its **next start**. The preview
 can’t tell you what the current session has loaded.
@@ -490,33 +504,68 @@ can’t tell you what the current session has loaded.
 the preview can’t tell you, or the app doesn’t recognize the source.
 
 Other quick views in the status row show the rest of a profile's state:
-**Team** groups agents by folder, tag, swarm or (on multi-machine
-profiles) machine, where an offline row offers **Resume** and **Start** while
-other states offer **Restart** and **Stop**, and Option-click (Alt-click on
-Linux) opens a registered agent's card in a pane, with its status,
-background runs, connections, skills, next-start policies and usage;
-**Activity** shows a timeline of the last hour above recent deliveries and
-events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
-**Usage** shows the accounts each CLI is signed in to on the profile's
-machines. Check the profile and machine above the accounts before signing
-in. To see a different profile, choose **Switch profile…**, then **Open Usage**
-on that profile in **Settings → Profiles**. If the machine list fails to load,
-**Retry** asks Core for it again. Until then, Usage keeps the last list or
-shows just this machine if it has no list yet.
+**Team** groups agents by lead (a card for each agent others answer to,
+with those agents beneath it), tag, swarm or (on multi-machine profiles)
+machine. A row shows an agent's state, name and CLI; hover over its name for
+its state in words, what it waits on, its tags, machine and folder. A stopped
+agent's row offers **Resume**, and the menu at a row's end holds **Open its
+card**, **Start a new session** for a stopped agent, and **Restart** and
+**Stop** for a running one. After **Stop**, there and on an agent's card,
+choose **Stop agent** to confirm, or **Keep** to leave it running.
+Option-click (Alt-click on Linux) also opens a registered agent's card in a
+pane, with its status, background runs, connections, skills, next-start
+policies and usage;
+**Activity** shows which agents worked over **Last hour**, **Today** or
+**7 days**, and when. Agents that need you come first, then those working,
+then the rest by who worked last; an agent that did nothing in that time is
+not listed, and one on another machine names it. **Today** starts with the
+first work after the last long break, not at midnight, and covers a day at
+most. Each agent's line shows where it worked and where it waited on you,
+with a thin strip under it while agents it started were working. A row that
+ran something counts it under the agent's name and opens to it: its swarms by
+name (a running one lists its agents, and older finished ones fold into one
+line), **Reviews**, **Browser** (the signed-in browsers it held) and **Runs**
+(commands run for it with your sign-ins), failed ones in the attention
+colour. Point at any bar to read when it was and how long it took (one
+holding several, too close to show apart, lists each), and at a running
+swarm's agent for its role and exact model; and
+**Usage** shows the accounts each CLI is signed in to on one of the
+profile's machines at a time. The machine shown is named beside **Usage** in
+the header; choose it to list the profile's machines, each with how many
+accounts it keeps and how many need you, and pick another. Both tabs follow
+that machine. The same menu names the profile: check it and the machine
+before signing in. To see a different profile, choose **Switch profile…**,
+then **Open Usage** on that profile in **Settings → Profiles**. If the machine
+list fails to load, **Retry** asks Core for it again. Until then, Usage keeps
+the last list or shows just this machine if it has no list yet.
 
-The **Accounts** tab lists accounts by CLI with how much of the session and
-the week is left and which agents use each one. **Last known** shows an
-older reading. Select the account to see its masked login when reported (or
-**Login not reported** when Core has none) and when Core checked it. When a
-provider limits some models apart from the rest, an account is **Low** only
-when its overall allowance is, or, where it has none, when every group of
-models is. A single model's limit that is low or used up gets its own line
-under the account, and its alert names the model. **Refresh** asks Core to
-check this machine's accounts with their providers. Core may reuse recent
-readings. **Rename** changes the account's name: Agent Interface Core names a new
-account after its CLI, and you can rename it at any time. **Not reported** means
-the provider has no reading for that window. Core may still be able to show
-each agent's share of usage. Several agents can use the same account.
+The **Accounts** tab lists the machine's accounts under each CLI, one line
+each: what is left of the session, what is left of the week, and when it
+resets. A figure turns to the accent colour when little is left and to the
+attention colour when nothing is; a faded one is an older reading. Point at a
+figure or a reset to read the whole of it, the exact time included. When a
+provider limits some models apart from the rest, each group of models has a
+line of its own under the account, named as the provider names it. Core
+raises an alert for a group that is low or used up, naming the model when
+known and the agents set to use it, only while an agent is set to use those
+models; the group's name is in the attention colour while that alert stands.
+An account with nothing to show says why in a few words (**No limits
+reported**, **Not read yet**, **Not read**, **Signed out**), with the rest in
+its tooltip. In a narrow pane the figures and the reset are written under the
+name instead, with the same tooltips.
+
+Click an account to open it in place: its login as the CLI reports it (or
+**Signed in** or **Signed out** when Core has no name for it and knows which),
+what to do when it is signed out, when Core checked it, and each agent's
+share of its use this week. Several agents can use the same account, and Core
+may show their shares where the provider reports no limit. Click it again, or
+press Escape, to close it. The **⋯** at the end of an account's line holds
+what you can do with it: **Make default**, **Rename** (Agent Interface Core
+names a new account after its CLI, and you can rename it at any time),
+**Renew login** or **Sign in again**, and **Remove**, which asks once more
+under the account's line before anything is deleted. **Refresh**, the arrows
+in the header, asks Core to check this machine's accounts with their
+providers. Core may reuse recent readings.
 Agent Interface Core doesn't take over a login a CLI already had on a
 machine. Where a CLI's agents have no account Core keeps yet, the CLI's
 accounts say **Sign in to … once** on that machine and whether its agents
@@ -556,20 +605,32 @@ an agent with no default and no account of its own shows **No managed account
 selected**, and one running before Core has confirmed its account shows
 **Current account unknown**.
 
-On the Agents tab, above each machine's agents, **By CLI · When an account
-gives out** lists any per-CLI settings Agent Interface Core has for that
-machine. Click a CLI's line to choose what its agents do when an account gives
-out (**Only tell me**, or **Move to** another account of the same CLI or
-another CLI and model) or **Clear setting** to remove the CLI's saved rule.
-Moving automatically is offered only for CLIs whose accounts Core manages on
-that machine (OpenCode and unmanaged CLIs allow only **Only tell me** and
-**Clear setting**). Offline machines show their CLI settings read-only and say why. Any notices
-from Core about updated saved strategies appear once above all machines.
+The **Agents** tab lists the machine's agents under each CLI. Beside a CLI's
+name, **when it runs out** says in a few words what its agents do when an
+account gives out; choose it to change that (**Only tell me**, or **Move to**
+another account of the same CLI or another CLI and model) or **Clear
+setting** to remove the CLI's saved rule. Moving automatically is offered
+only for CLIs whose accounts Core manages on that machine (OpenCode and
+unmanaged CLIs allow only **Only tell me** and **Clear setting**). An offline
+machine shows its CLI settings read-only and says why. Any notices from Core
+about updated saved strategies appear once at the top. Under **ACCOUNT**, on
+the CLI's line, is its default account: choose it to make another one the
+default.
 
-Under each agent's account, the Agents tab says what the agent does when
-its account gives out and, when Core reports it, whether that setting is set
-for this agent, inherited from its CLI setting, or the default. Click the line
-to change it: **Only tell me**, or **Move to** another account of its CLI or
+Each agent's row has its symbol and name, the account it is kept on when
+that is not the default, and its share of the week's use. An agent that
+follows the CLI in everything shows only a small arrow under **ACCOUNT**;
+choose it to give the agent an account of its own or, under **When it runs
+out…**, a rule of its own. A rule set for the agent alone is then shown
+beside its name; so is any rule whose automatic move is under way, failed or
+can't be made, with how the move stands before the rule (**Last action
+failed**), and, with a version of Core that does not say where a rule
+comes from, any rule that acts. Point at a row to read the agent's mode, what is left on
+the account it runs on, and where it moves at its next start. Agents that
+used nothing this week on any of the CLI's accounts and have nothing of their
+own to show are folded into
+one line at the foot of the CLI; click it to list them. In the rule's menu
+choose **Only tell me**, or **Move to** another account of its CLI or
 to another CLI and model, from the accounts Agent Interface Core says it can
 move to. An agent still set to stop and wait by an older version of Core says
 so on its line until you choose again. When Core supports per-CLI settings,
@@ -587,16 +648,18 @@ saved as you make it. If Core refuses one, the notice above the tabs says why,
 and the line shows the strategy as Core has it.
 
 Each CLI has one **Default** per profile and machine. The first account you
-add becomes the default. On **Accounts**, choose another account and
-**Make default** to change it. You can also remove the account. A
-temporary substitute leaves the default in place.
+add becomes the default. On **Accounts**, open another account's **⋯** menu
+and choose **Make default** to change it, or choose it as the CLI's default
+on **Agents**. **Remove** is in the same menu. A temporary substitute leaves
+the default in place.
 
 To reuse a login, open **Agents** or choose **Assign accounts** in the
-profile’s settings. Find the agent under its machine and CLI. Where Core
-manages a CLI's accounts in both modes, sandboxed and unsandboxed agents
-choose from the same list; the tab says so only once every listed machine
-has answered and that holds on each, and otherwise each agent's own line
-says what applies to it.
+profile’s settings. Choose the agent's machine in the header and find the
+agent under its CLI. Where Core manages a CLI's accounts in both modes,
+sandboxed and unsandboxed agents choose from the same list; the tooltip of
+**ACCOUNT** says so only when that holds for every CLI with agents on the
+machine shown, and otherwise each agent's own tooltip says what applies to
+it.
 
 - **Use default** shows the default’s name. Choose it to clear an assignment
   and follow future changes.
@@ -604,17 +667,18 @@ says what applies to it.
   today’s default and the default changes later.
 
 Neither choice requires signing in again. Changes apply at the next start.
-When the running account differs, the row shows both accounts, and **Left
-now** shows what is left on the account the agent runs on now (or starts on
-next when stopped). If Core
-cannot verify the current account, the row says so. **Restart now**, when
-available, starts a fresh session. Leave the agent running to keep its
-current session. While a change to the agent's mode also waits for a restart,
+When the running account differs, the row marks the chosen account **after
+restart**, and its tooltip names both accounts and what is left on the one
+the agent runs on now (or starts on next when stopped). If Core
+cannot verify the current account, the tooltip says so. **Restart now**, in
+the same menu when available, starts a fresh session. Leave the agent running
+to keep its current session. While a change to the agent's mode also waits for a restart,
 **Restart now** isn't offered: choose **Restart** in the agent's own menu to
 apply both, or undo the mode change.
 
-Only use **Add account** for a new login. Where supported, choose which
-machine keeps the login, then the CLI. The app opens the provider's
+Only use **Add account** for a new login: the button in the header, or the
+**+** beside a CLI's name on **Accounts**, which starts with that CLI already
+chosen. Where supported, choose which machine keeps the login, then the CLI. The app opens the provider's
 sign-in page in your browser. The new account is named after its CLI:
 use **Rename** in Usage afterwards to change it. An account added from the
 terminal or from an agent's pane appears in Usage by itself and says where
@@ -628,8 +692,9 @@ either entering a device code on the provider's page, or pasting the code or
 callback address the provider's page gives back and choosing **Send code**
 (if it isn't accepted, the code stays in the field to correct). Remote
 sign-in never reads the clipboard automatically. To renew an existing
-account, open Usage and select its machine. If the CLI reports renewal
-support there, choose **Renew login** or, if signed out, **Sign in again**;
+account, open Usage and choose its machine. If the CLI reports renewal
+support there, open the account's **⋯** menu and choose **Renew login** or,
+if signed out, **Sign in again**;
 you do not need to stop running agents first. You can renew remotely when
 that machine supports remote sign-in for the CLI; otherwise sign in on that
 machine itself. If renewal is unavailable (for example, when the machine
@@ -671,9 +736,9 @@ ends; if the same trouble begins again, it is a new alert.
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Interface Core's push stream is connected or no
-workspace window can be seen. Team, Activity
+workspace window can be seen. Team
 and the answer and document lists are read again three seconds after
-each read, and Skills and Policies after 30; Usage reads its accounts every
+each read, Activity after ten, and Skills and Policies after 30; Usage reads its accounts every
 10 seconds while shown, and at once when Agent Interface Core reports a change; an
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
@@ -896,9 +961,18 @@ waits 30 seconds between tries while shown or two minutes while hidden; a try
 never starts an agent or creates a session on its own. A pane showing an agent on
 another machine retries in the same way after a dropped connection, and while
 its agent restarts. When the pane shows a stopped
-Agent Interface Core agent, **Resume** asks Agent Interface Core to continue its saved conversation
-and **Start new** starts a new one, both with the agent's saved runtime and model;
-the pane connects once the agent's session appears. While Agent Interface Core restarts an
+Agent Interface Core agent, a card over its last output says how long ago it stopped.
+**Resume** asks Agent Interface Core to continue its saved conversation with the
+agent's saved runtime and model. **Start new** starts a new conversation in the
+agent's own CLI; when its machine can start it in others too, it opens a menu of
+them, its own first, and choosing another starts the new conversation in that
+CLI, which Agent Interface Core then keeps as the agent's runtime. The card says
+**Resuming** or **Starting in** the CLI until the agent's session appears and
+the pane connects. When Agent Interface Core refuses, the card says so with its
+reason, and **Start new** becomes the main button. When an agent on another
+machine starts but its pane cannot open, the card says why and offers **Open
+again**; an agent that stops again before it is listed running gets its
+buttons back. While Agent Interface Core restarts an
 agent that asked for a fresh session, its live terminal is marked **Restart
 pending**; once the old session ends, the pane says the agent is restarting,
 offers neither Resume nor Start new, and attaches the new session by itself. A
@@ -998,17 +1072,17 @@ seen. An offline agent on another machine is listed, like one on this
 machine, only while its reviews or swarms go on; it is dimmed and listed last
 unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart**,
-**Restart (resume)** and **Stop**, or **Resume** and **Start new** when it is
-offline. The Team view can group agents by **Machine**, and Jump shows each
-agent's state and machine.
+**Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
+**Resume** and **Start new** when it is offline. The Team view can group
+agents by **Machine**, and Jump shows each agent's state and machine.
 
 An offline machine can still have a running agent. If the agent's menu
-offers **Stop**, the app shows **Stopping** with the agent's name while it
-waits for Core's reply. If Core can't reach the machine to check the session,
-it can't send the stop. If the connection fails after it sends the stop,
-the agent may already have stopped. The app shows the reason for a refusal
-or asks you to check the agent's status. Wait for the machine to reconnect
-and check before trying again.
+offers **Stop**, once you confirm it the app shows **Stopping** with the
+agent's name while it waits for Core's reply. If Core can't reach the machine
+to check the session, it can't send the stop. If the connection fails after it
+sends the stop, the agent may already have stopped. The app shows the reason
+for a refusal or asks you to check the agent's status. Wait for the machine to
+reconnect and check before trying again.
 
 To start elsewhere without waiting, see **Settings → Profiles → Machines →
 [Replace agent machine](#leaving-disconnecting-continuing-offline-and-replacing-a-machine)**.
@@ -1254,6 +1328,32 @@ the picture may be out of date. The app keeps trying and clears the warning
 when a new picture arrives. When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
 
+### A signed-in browser an agent holds
+
+While an agent on this computer holds one of your signed-in browsers (the
+machine's default or a named one), the agent lists one row for each of the
+browser's open pages, named by the page's title (or its site) and then the
+browser's name, and an empty pane's chooser lists the browser under that
+agent too. Until Agent Interface Core lists its pages, or while it has none,
+there is one row with the browser's name. The rows follow the pages as the
+agent opens and closes them; they appear when the hold starts and go when the
+agent lets the browser go or you take it back, and a view still open then
+says **The agent no longer holds this browser.**
+
+Clicking a row opens the same Browser view on that page, and you can watch
+and use the page as above; the view doesn't resize it and has no **Open in
+Chrome**. A page you chose stays the page you watch, as with a clean browser.
+The browser's row in the chooser, and **Watch** below, show the page the
+agent is using, or the page you chose from a row while it is open.
+
+**Access**, **Browsers** offers the same view: a browser an agent is using on
+this computer has **Watch** on its card, whether or not the card is open. The
+app asks Agent Interface Core where to watch at the moment you press it. If
+the browser has nothing to show yet, the card says **Nothing to watch yet**
+beside **Watch**; press it again a little later. A browser an agent holds on
+another machine says **Watch it on its own machine** instead: it can be
+watched only in the app running there.
+
 ## Connections
 
 **Connections** shows a profile's links with other Agent Interface Core profiles. Open
@@ -1355,17 +1455,24 @@ Document or Sheet, the agent you chose is no longer registered, or it is
 calculating another Sheet at that moment; choose the keep again once that
 has passed.
 
-To share a Document or Sheet, open it and choose **Share** in its bar, then
-the connected profile to send it to. The revision you are reading is the one
-sent, at most 2 MiB. The bar then says it was shared and waits for their
-review, or why it wasn't, in Agent Interface Core's words: too large, its title
-can't be shared, the connection stopped, or four shares already wait to
-leave. If Agent Interface Core stops answering mid-way, the bar says it isn't known
-whether the share went, with **Retry**, which sends the same request again
-and never makes a second share. **Share** shows where the profile has
-Connections; with no profile connected its menu says so. Without Pro it shows
-too: its menu offers **Share with a profile**, which opens the Pro card beside
-it, and once you are signed in, **Connect a profile** if none is connected yet. Escape closes the menu.
+To share a Document or Sheet, open it, choose **Share** in its bar, then
+**Share** beside the connected profile to send it to. The revision you are
+reading is the one sent, at most 2 MiB. The menu stays open: under the
+profile's name it then says the share waits for their review, or why it
+wasn't, in Agent Interface Core's words: too large, its title can't be
+shared, the connection stopped, or four shares already wait to leave. If
+Agent Interface Core stops answering mid-way, it says it isn't known whether
+the share went, with **Retry**, which sends the same request again and never
+makes a second share. Each profile keeps how its last share of that revision
+went, and one that is no longer connected keeps its row without **Share**.
+The menu lists the connected profiles where the profile
+has Connections; with no profile connected it says so. Without Pro it offers
+**Share with a profile**, which opens the Pro card beside it, and once you
+are signed in, **Connect a profile** if none is connected yet. Below them,
+the same menu saves what you are reading as a file: **Save as a file** for a
+Document once it has been read, **Save as** XLSX, CSV, TSV or JSON for a
+Sheet. In a pane narrower
+than 900 points **Share** is its icon alone. Escape closes the menu.
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
@@ -1380,20 +1487,36 @@ to. Open it from **Access** in the status row or from Jump (type `access` or
 `browsers`); it opens as a quick view. Tabs in its header switch
 between **Agents**, **Browsers** and **GitHub**.
 
-The agent list, under a find field, shows one line per agent, grouped with
-counts under **ORCHESTRATORS**, **COORDINATORS**,
-**MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role,
+The agent list, under a find field, shows one line per agent, grouped
+under **ORCHESTRATOR**, **COORDINATORS**, **SWARMS**, **MAIN AGENTS** and
+**REVIEWERS** (configured agents without a role,
 with an unrecognized role, or swarm agents with neither a usable swarm tag nor
 a matching swarm membership entry appear under **MAIN AGENTS**
-so none are hidden). Under **MAIN AGENTS**, agents
-that are running come first, so none of them is folded away under **and N
-more**. Choose an agent to see its access as one row per kind: **Runs**,
-**GitHub**, **Folders and files**, **Browsers**, **Docker and SSH**, **Approved commands**,
-**Development access** and **CLI extras** (each shown when Agent Interface Core
-offers it), **Other** (only when it holds grants this version can't change),
-**Manages** and **Role**, each saying
-what it holds in one line. Click a row to open its controls in place, closing
-the one open before. Role and **Answers to**
+so none are hidden). A swarm is one line; click it to list its members under
+it. A shield marks an agent that runs unsandboxed now or from its next start;
+hover it to see which. Under **MAIN AGENTS**, agents
+that are running come first, so none of them is folded away under **N
+more**. Finding by name opens the swarms with members that match; when nothing
+matches, the list says **Nothing by that name.** A filter that leaves out the
+open agent opens the first agent the list shows, or none; a filter chosen
+during a bulk edit does so when you click **Done**. An open agent folded away
+in a closed swarm or under **N more** is shown again. When the quick view is
+narrow, the list and the chosen agent take turns: choose one to open it, and
+**Agents** or Escape returns to the list. Choose an agent to see its access
+on two cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
+**Sandbox**; **CAN REACH** holds **GitHub**, **Folders**, **Browsers**,
+**Docker and SSH**, **Approved commands**, **Development tools** and **CLI
+extras** (each shown when Agent Interface Core offers it), and **Other** (only
+when it holds grants this version can't change). Each row says what it holds,
+with a note beside it: **Folders** names the first folder with its level and how
+many more there are, a folder whose grant doesn't hold yet first, **Browsers**
+the first browser with its sites. A note is
+muted unless it needs attention, such as a grant not yet enforced, a change
+waiting for a restart or a state that isn't known. Click a row to open its
+controls in place, closing the one open before. The agent's name heads the detail with its machine on the right
+(**This Mac** for this one); while saved changes wait for a restart,
+**Restart to apply** there opens the same confirmation as **Restart now**.
+Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
 requires a role first. Machine badges
 throughout Access use the machine name or ID reported by Agent Interface Core rather
@@ -1403,9 +1526,9 @@ than assuming the local host.
 first shows what an agent of that role manages and the capabilities it starts
 with; **Make it ROLE** confirms it.
 
-The rows from **Runs** through **CLI extras** show the agent's own access.
+The **Sandbox** row and the **CAN REACH** card show the agent's own access.
 
-- **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
+- **Sandbox**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
   mode first checks what switching does: it lists why it can't switch, or says
   when switching starts a fresh CLI session or turns **Skip prompts** off,
@@ -1424,7 +1547,7 @@ The rows from **Runs** through **CLI extras** show the agent's own access.
   another level in one click. When the agent reaches more on it through its
   role, as its own repository or through profile-wide reach, the row says so
   beside the grant's level.
-- Under **Folders and files**, a folder is granted
+- Under **Folders**, a folder is granted
   **Read**, **Write**, or **External, read-only** (root-owner-only) for one
   outside the profile's Dedicated Workspace Root; no agent has authority
   outside a Dedicated Workspace Root. A grant of a single file is listed with
@@ -1440,7 +1563,7 @@ The rows from **Runs** through **CLI extras** show the agent's own access.
   grant by switching it off. You can grant command access only by
   [answering a request](#answer-a-command-request). Bulk edits leave these
   grants alone.
-- **Development access** lets a sandboxed agent read and run installed
+- **Development tools** lets a sandboxed agent read and run installed
   developer tools. It starts off for each agent. Open the row to see which
   folders Core would make available on that agent's machine at its next start.
   Only the profile owner can turn it on. It never approves commands outside
@@ -1524,8 +1647,13 @@ there), or the whole profile, and the ten capabilities, each with Agent Interfac
 Core's sentence on what it lets this agent do. A capability can be switched
 only once that sentence has been read.
 
-**Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents:
-choose them in the list, then add a repository, folder or Docker grant, revoke
+The toolbar's chips narrow the list, each with how many agents it keeps:
+**All**, **Manage others** (those set to manage their team or every agent),
+**Unsandboxed** and **Uses a browser**.
+
+**Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents
+(**Done** leaves it):
+tick them in the list, then add a repository, folder or Docker grant, revoke
 one grant or, chosen as such, every grant of a kind, or set a capability. To
 revoke access to a single file, open its agent, or revoke every folder and file
 grant.
@@ -1536,19 +1664,22 @@ Its **Browsers** row has a switch for each named browser. A named browser is a s
 Chrome profile that you sign in to once; an agent holding a browser can act in
 its signed-in sessions. Make one under **Browsers** with **New browser**.
 
-**Browsers** is one column of cards, one per browser, each naming its sites
+**Browsers** is one column of cards under **BROWSERS**, one per browser,
+with **New browser** after them, each naming its sites
 and who is using it now (**Take it back** ends an agent's hold and closes its
-tabs at once; on the open card, **Watch** shows while it runs on this machine
-with a supported DevTools endpoint) or how many agents may use it, with **Open it yourself**.
+tabs at once; **Watch** opens it in a Browser view, as described under
+[A signed-in browser an agent holds](#a-signed-in-browser-an-agent-holds)) or
+how many agents may use it, with **Open it yourself**.
 Only one agent drives a browser at a time. Click a card to open it in place,
 closing the one open before; click it again to close it. An open card shows
-**SIGNED IN TO** (its sites, when its session was checked, and **Sign in to
-another site**), **AGENTS** (who may use it, with **Let an agent use it**),
-**GIVEN OUT BY** (the agents with the profile-wide **Named browsers**
-capability, with **Let an agent give named browsers out**), **LIMITS**
+**Signed in** (its sites, when its session was checked, and **Sign in to
+another site**), **Agents** (who may use it, acting as you on its sites,
+with **Let an agent use it**),
+**Given out by** (the agents with the profile-wide **Named browsers**
+capability, with **Let an agent give named browsers out**), **Limits**
 (**Keep agents on these sites**, and **Stop before the last button**, which
 asks the agent's browser tool to wait for you before posting, sending or
-paying), **RECENT USE**, and **Remove browser**, which asks before it signs
+paying), **Recent use**, and **Remove browser**, which asks before it signs
 out and deletes that Chrome. If another window or client changed a browser's
 limits after its card was drawn, a switch there is not made: the card shows
 the limits as they are now and says so, and you switch again if you still
@@ -1619,7 +1750,7 @@ them:
 Limits change with CLI versions. The badge and note in the app are what holds
 for the agent you are looking at.
 
-The closed row names what is allowed, or **None allowed** when all four are
+The closed row names what is allowed, or **None** when all four are
 known to be off. It adds a short warning when a limit applies, some of them are
 not known or a change waits for the next start. When Core can't be read or
 doesn't say, it shows **Not known**, and what is not known has no switch. If
@@ -1687,17 +1818,18 @@ a new one. Bulk edits leave SSH sign-ins alone.
 
 Each machine of a profile can have one default signed-in browser, marked
 **Default** on its card, that agents share site by site instead of being
-given the whole browser, so its card has no **AGENTS** or **GIVEN OUT BY**,
+given the whole browser, so its card has no **Agents** or **Given out by**,
 and an agent's **Browsers** row counts the sites there it may use, while it
 runs on that browser's machine. Until this
-machine has one, **SIGNED-IN BROWSER** at the top of **Browsers** offers
+machine has one, **Signed-in browser** at the top of **Browsers** offers
 **Add a site**, which makes it. A named browser that Agent Interface Core
 already shares site by site is shown the same way, without **All agents**.
 On both, **Keep agents on these sites** is always on: an agent's pages open
 only on the sites it may use. Every site shares the browser's sign-ins, so
 keep an account you want apart in a browser of its own. Its open card has these parts:
 
-- **REQUESTS**: agents asking you to sign in to a site, with why and when
+- **Sign-ins**, under **NEEDS YOU** above the browsers: agents asking you to
+  sign in to a site, with why and when
   they asked. **Sign in** opens that site in the browser's own Chrome window;
   **Decline** refuses it. A request to **Sign in again** renews a sign-in the
   agent already uses and lets nobody new use the site.
@@ -1713,7 +1845,7 @@ keep an account you want apart in a browser of its own. Its open card has these 
   which lets nobody new use the site. Agents that could use it already
   still can; to stop them, use **Remove access**. If Agent Interface Core can't confirm the
   sign-in yet, the card stays and says why.
-- **SITES**: each site by its exact address, with the agents that may use it.
+- **Sites**: each site by its exact address, with the agents that may use it.
   Add an agent from its menu. **All agents** lets every agent on that machine,
   including ones added later, act as you on that site; it's off unless you
   turn it on. **Remove access** stops every agent from using the site but
@@ -1723,7 +1855,7 @@ keep an account you want apart in a browser of its own. Its open card has these 
   If another window changed a site's agents after its card was drawn, the
   change is not made and the card waits until it shows the sites as they are
   now.
-- **WAITING**: the agents waiting to hold the browser, in the order they
+- **Waiting**: the agents waiting to hold the browser, in the order they
   asked. An agent holding it that stays idle (10 minutes by default) lets it
   go to the next one, and the card says when. **Take it back** ends the hold at once; the card says **Taking it
   back…** until no agent holds it. The card's head counts the agents waiting.
@@ -1770,15 +1902,25 @@ account, and where you set the Git author of agents' commits. All of it is
 changed only on the profile's home machine; on another machine the tab shows
 the same state without its buttons and names the machine to open instead.
 
-**Agents act as**, shown to the profile's owner, sets the profile's default:
-**Automatic**, **Bot** or **You**. With **Automatic** the row says which one
-it comes to now. An agent set apart in its own **Acts as** row keeps its own.
+The tab has two cards. **ON GITHUB** holds **Agents act as**, **GitHub
+App** and **Your account**; **GIT AUTHOR** holds **Name** and **Email**.
+Each row says what it holds; choose it to open it in place. While a step is
+under way, a form is open or the App has a problem, its row stays open.
 
-**GITHUB APP** shows the App's bot, what GitHub last said of it (**Connected**,
-**Suspended**, **Uninstalled** and so on) and any problem. Without an App,
-choose **Set up a new App** or **Connect an existing App**. A new App asks
-GitHub for the permissions listed with it; two switches let it also write
-Actions or change workflow files, each with its risk. Setup opens Agent Interface
+**Agents act as**, shown to the profile's owner, sets the profile's default:
+**Automatic**, **Bot** or **You**. The row says who agents act as now,
+marked automatic when **Automatic** chose it. An agent set apart in its own
+**Acts as** row keeps its own.
+
+**GitHub App** shows the App's bot, what GitHub last said of it (**Connected**,
+**Suspended**, **Uninstalled** and so on) and how many repositories it
+reaches; opened, it shows any problem, each installation with its
+repositories and what GitHub granted. Repositories and permissions are
+changed on GitHub: use the gear on an installation to open its settings.
+Without an App, choose **Set up a new App** or **Connect an existing App**. A
+new App asks GitHub for the permissions listed with it; the **Actions** and
+**Workflow files** rows say whether it may also change them, and open to a
+switch with its risk. Setup opens Agent Interface
 Core's own page in your browser to register the App on GitHub, then walks
 through three steps, shown as a card with the step and the one thing to do
 next: install the App on your account or an organization (**Install on
@@ -1789,17 +1931,17 @@ confirming changes: who each agent acts as before and after, and repositories
 granted to it that the App still doesn't reach. If that changed after it was shown, the
 tab shows it again and asks you to confirm once more. **Cancel setup** stops
 an attempt at any step; a connected App stays. With an App, **Verify again**
-checks it. If verification fails, the App card shows the reason Core gives.
-Use the gear on an installation to open its settings on GitHub.
+checks it. If verification fails, the App's row shows the reason Core gives.
 **Replace with a new App** asks first. The old App stays in
-use until the new one is confirmed, and the same two switches say what the new
+use until the new one is confirmed, and the same two rows say what the new
 one may write. The App's private key never passes
 through Agent Interface.
 
-**YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Paste a
-token** is the primary option and opens the form to store a personal access
-token. Agents using a personal token act as you with that token's permissions.
-The GitHub App above acts as a separate bot with per-repository tokens. When
+**Your account** says whether your `GITHUB_TOKEN` is stored, and since when.
+Opened, **Paste a token** is the primary option and opens the form to store a
+personal access token. Agents using a personal token act as you with that
+token's permissions. The GitHub App acts as a separate bot with
+per-repository tokens. When
 Agent Interface Core reports supported token kinds, the token form lists
 classic token scopes and fine-grained permissions separately as Core sends
 them, and shows any unfamiliar token kind by name alone. Fine-grained
@@ -1820,8 +1962,8 @@ its scopes, or why the sign-in didn't finish, until you leave the tab. When the
 profile already has a GitHub credential, signing in asks first and says what
 Agent Interface Core changes.
 
-**GIT AUTHOR** is the name and email agents' commits carry. **Set the Git
-author** or **Change** takes both; **Remove** clears it.
+**GIT AUTHOR** is the name and email agents' commits carry. Open either row:
+**Set the Git author** or **Change** takes both; **Remove** clears it.
 
 ## Pro
 
@@ -1913,7 +2055,11 @@ In a workspace with a profile, **Decisions** (Waiting on You) and
 **sheets** in an empty pane open the Workspace pane to read what Agent
 Interface Core keeps for you. A bar at the top of the Workspace pane switches between
 **Documents** and **Sheets**; the grid button at its left, or Escape at a
-view's top level, returns the pane to the new-pane chooser. When a
+view's top level, returns the pane to the new-pane chooser. An opened document
+or sheet has its own bar instead: **Documents** or **Sheets** at its left goes
+back to the list, then its title and writer, then its controls. In a pane
+narrower than 900 points the way back is its arrow alone and the writer is
+left out. When a
 conversation in the view has a draft or a message not yet delivered, the view
 says so first; leave again to discard it. Authored records cannot be edited.
 
@@ -1968,16 +2114,18 @@ request stays open there until you deny it or the agent withdraws it; ask the
 agent to request the command again. Core can also refuse a command meant for
 GitHub, where repository access under **Access** applies instead.
 
-Each decision card says who asks and what it is about, the question and a short
-outline, and the options; the recommended one says so.
-Choose an option, write a note, or both; a note alone is your own answer.
-Choosing an option again clears it. Enter in a note starts a new line.
-**Details** opens what the agent wrote under the question in place, the plan
-item your answer unblocks (choose it to open that agent's plan), and the
-sources it had: documents and sheets open in a pane, responses in
-**Responses**, and issues and pull requests on GitHub. Your answers stay.
-**Chat with** the agent's name opens what it
-has been doing in Interactions; going back from that agent returns here.
+Each decision card says who asks and what it is about, then the question. The
+first card is open; choose a card's top line to open or fold it. A folded card
+keeps its question and one line of its outline, and a check once it has an
+answer. An open card shows, in order, what the agent wrote: its outline, its
+background, and the options, each with what the agent says it sets in motion;
+the recommended one says so. Choose an option, write a note, or both; a note
+alone is your own answer. Choosing an option again clears it. Enter in a note
+starts a new line. Under the background are the plan item your answer
+unblocks (choose it to open that agent's plan) and **Sources the agent had**:
+documents and sheets open in a pane, responses in **Responses**, and issues
+and pull requests on GitHub. **Hide context** puts the background and these
+away, and **More context** brings them back. Your answers stay.
 
 Decision answers wait for you to submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or
@@ -2044,41 +2192,58 @@ uncertain.
 ### Documents
 
 **Documents** shows lasting rich documents stored by Agent Interface Core: pinned
-documents as cards at the top, and every other document in one table, the
-newest revision of each, newest first. A document's summary, when its author
-gave one, shows under its title on a card and after it in the table. Type in
-**Find a document** to search titles, summaries and authors, choose an agent to see only what it wrote, or choose
-**New or updated** for what you have not opened since it changed. Choose **Add
-document…** to upload a local `.html` or `.htm` file (UTF-8, up to 32 MiB) from
-this computer; the title is the first 240 characters of the filename without its
-extension. Choose a
-column heading to sort by it; choose it again to reverse, and a third time to
-return to newest first. The list holds the newest 500 documents; **Older
-documents** and **Newer documents** step through pages of up to 500. Open a document and choose **More from** its author to
-follow that stable author even after an agent is renamed or removed. A document
-an agent publishes appears within a few seconds, without leaving the list.
+documents as cards at the top, then every other document on one line, the
+newest revision of each, grouped by day: **Today**, **Yesterday**, **Last
+week**, then by month. A line shows the title, **new** or **updated** until you
+open it, the summary its author gave, the author and the time; hold the pointer
+on the time for the exact date, whether the document was corrected and, on a
+card, its summary. The
+column at the left holds **Find a document**, which searches titles, summaries
+and authors, then **All documents**, **New and updated** (with a dot while
+anything is unread) and **Archived**, then **Written by**: each author, the
+latest first, with when they last wrote. Choose an author to see only what they
+wrote, and again to see everyone's. In a pane narrower than 900 points the
+column folds into a search and a button in the bar that opens the same choices,
+and pinned cards lie on their side, two to a row. Moving
+to Sheets and back starts the list again without its search, shelf or author.
 
-Hover a card or row, or move to it with the arrow keys, to show its pin and
+The sort button in the bar orders the list newest first, by title, or by
+writer; choose the same order again to reverse it. While its menu is open,
+Escape closes it and other keys wait. Choose **Add document** to
+upload a local `.html` or `.htm` file (UTF-8, up to 32 MiB) from this computer;
+the title is the first 240 characters of the filename without its extension.
+The list holds the newest 500 documents; **Older documents** and **Newer
+documents** step through pages of up to 500. Open a document and choose **More
+from** its author in its **More** menu to follow that stable author even after
+an agent is renamed or removed; the list then shows that author chosen. Adding a document clears
+the search and shows every author's documents again, the new one among them. A document an agent
+publishes appears within a few seconds, without leaving the list.
+
+Hover a card or line, or move to it with the arrow keys, to show its pin and
 archive buttons. **P** pins or unpins, **E** archives, Enter opens and **/**
-goes to the search; Escape there returns to the list. In a narrow pane the
-table leaves out its author column. A pinned card stays at the top until you unpin it, and
-follows the document through its revisions. Archiving a document takes it out
-of the list at once; choose **Undo**, or press **⌘Z** (Ctrl-Z on Linux), to
-bring it back (Undo stays for 10 seconds or until you open a document). **N archived** shows what you archived, each with **Restore**.
+goes to the search; Escape there returns to the list. Drag across a title,
+summary or author to select it and copy it; a plain click opens. While you
+search, or look at a shelf other than **All documents**, pinned documents are
+lines like the others. A pinned card stays at the top until you unpin it, and follows the
+document through its revisions; its picture is the page as you last opened it.
+Archiving a document takes it out of the list at once; choose **Undo**, or press
+**⌘Z** (Ctrl-Z on Linux), to bring it back (Undo stays for 10 seconds or until
+you open a document). **Archived** shows what you archived, each with
+**Restore**.
 Documents never archive themselves; age changes nothing. Pins and archives
 belong to the profile, are kept on this computer only and change nothing in
 Agent Interface Core. A pinned document Agent Interface Core no longer has loses its pin.
 
 A pinned card shows a picture of the top of its page, taken a moment after
-you open the document. Until then it says **Not opened yet** (or **No picture
-of this page yet** if it was opened without one being saved). When the
+you open the document. Until then it shows the document's summary, or its
+title when it has none. When the
 document has been corrected since, the card keeps the picture and marks it
-**Picture of the version you last opened**; opening the document takes a new
+**Earlier version**; opening the document takes a new
 one. Pictures are kept on this computer only, in the `pictures` folder beside
 the app's settings, at most 64 of them; past that the oldest goes, a pinned
 document's last. They show the page in the theme it was opened in.
 
-An open Document, or a Response opened from a link, has a
+An open Document has a
 conversation with its author: **Chat** at the right end of the reader's toolbar. Choose it, or press **C**, to open it
 as a card lifted beside the record, headed with who it is with and what it is
 about; choose **Chat** again, the card's minimize button, press **C**
@@ -2091,13 +2256,14 @@ reference to the exact record being read. In a stored conversation, if no
 active responsible agent is named (for example, after an author retires), the
 composer lets you pick an active recipient; one-way feedback checks that the
 author is still registered before sending. A message shows **Sending…** until Agent
-Interface Core answers, then the time it was sent; **Not sent** offers **Retry**,
+Interface Core answers, then the time it was sent, with a check once Agent
+Interface Core has delivered it; **Not sent** offers **Retry**,
 and **Edit** to move the text back into an empty message field. It is kept until
 you retry, edit or discard it, and the next message waits for that.
 When Agent Interface Core knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
-revisions, in order, with an **N new** divider before what arrived since you last
-looked. It is read every five seconds while open, and every 25 seconds while
+revisions, in order, with a **New** line before what arrived since you last
+looked; it opens scrolled to that line, with what came before it above. It is read every five seconds while open, and every 25 seconds while
 closed, when **Chat** counts what is new. **Earlier messages** loads older
 ones. In a stored conversation, retrying an unconfirmed message with **Retry
 the same request** is safe (it is stored once, waiting while any earlier
@@ -2135,8 +2301,8 @@ Interface Core does not keep still disappear when you close the pane or quit
 the app. A message never changes the authored record.
 
 **Local draft recovery** saves your in-progress text in three places. Those are
-the chat box beside Documents, Responses, Sheets, Skills, Policies, and
-Interactions, Decision notes (preserving wording-changed checks without saving
+the chat box beside Documents and Sheets and in a recorded conversation
+opened from Interactions, Decision notes (preserving wording-changed checks without saving
 question text or unsubmitted option choices that have no note), and live
 Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
 join codes, account and Git identities, one-line fields, terminals, and browser
@@ -2176,22 +2342,29 @@ reinstalled or moved to another machine, direct retry is disabled. Check the
 conversation near the send time, individual decision history, or connection
 history, then decide whether to edit and send again or discard.
 
-A shared skill or policy opened in its reader has the same conversation once
-its snapshot has been read from the profile, so you can work on it with an
-agent. Agent Interface Core names a maintainer only when one has been set; until then,
-choose who to ask from the agents the skill reaches, the conversation's
-participants or the team. Skills kept in a repository or a CLI's own folder,
-the base brief, the setup brief, amendments, and policies opened from an
-agent's brief have no conversation.
+Responses, skills, policies and decisions have no conversation.
 
-Opening a document loads that exact revision. The reader toolbar shows a
-revision stepper (`< rev #N >`) to move between older and newer revisions in
-its chain. While it is open and in view, the
+Opening a document loads that exact revision. Its bar says when that revision
+was kept; choose it for **Versions**, the document's revisions newest first,
+each with when it was kept and who wrote it, the one shown checked, and
+**Older versions** for more. Choose one to read it. When the document's
+history cannot be read, the bar shows older and newer arrows (`< rev #N >`)
+instead, until the document is opened again or read again. While it is open
+and in view, the
 app checks every three seconds whether a newer revision is published, reading
-only revision metadata; the notice that a newer one is published then offers
-**Open newer revision**, which opens the linked correction, or the newest
-revision when no correction is linked yet. Its refresh button rereads the
-revision, its correction information and any local Git figures.
+only revision metadata; over an earlier revision the bar shows **Show the
+newest**, which opens the newest revision known in one step. A document with
+more than one heading besides its title has **Headings** in its bar, listing
+them, each set in by its level; choose one to go to it in the page. The bar's
+**More** menu (**⋯**) pins or unpins the document, shows **More from** its
+author, archives it (back to the list, with **Undo**) or restores it once
+archived, and **Read it again** rereads the revision, its correction
+information and any local Git figures. **Save as a file** in the **Share**
+menu saves the revision as one HTML file, its pictures written in; when it
+can't, the bar says so beside **Share**. In a pane narrower than 900 points the
+bar has no room for when the revision was kept: **Versions** is then the first
+choice in **More**, with that time beside it. While a menu of the bar is open,
+Escape closes it and other keys wait.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary record retention. A pane keeps the
 open document, its scroll and its inline controls while you switch to another
@@ -2242,7 +2415,8 @@ rows, and 32 MiB rendered view HTML:
 ```
 
 Diffs require Git 2.41 or later and code excerpts Git 2.31 or later. After new
-commits arrive, the reader's refresh button reads them from Git again.
+commits arrive, **Read it again** in the reader's **More** menu reads them from
+Git again.
 Unresolved or partial-clone figures stay as authored with no note added.
 Figures that hit a per-figure resource or time limit keep their original
 fallback with a short inline note explaining why. Documents kept from a peer's
@@ -2341,27 +2515,32 @@ that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
 reads them every 20 seconds while it is shown.
 
-Agents are grouped by what they need:
+Agents are grouped by how they are, each group on its own card:
 
 - **Needs you**: the agent waits on a decision from you, or for you in its
   terminal. **Decide** opens the decision.
-- **Stopped**: it is not working, has work left, and nothing holds that work.
-  The row says for how long, and **Resume** starts an offline agent again in
-  its last session.
 - **Working**: it is working now.
-- **Waiting**: it waits on other work, or on its own runs. Choose **waits
-  on** to go to that work.
-- **State not known**: it has work left, and the app cannot say how it is.
-- **Nothing under way**: agents with no work left or planned, by name.
+- **Waiting**: it waits on other work, or on its own runs. Choose the
+  **Waits on** line to go to that work.
+- **Idle**: it is running and not working.
+- **Stopped**: it is not running, or is no longer registered. The row says
+  for how long, and **Resume** starts an offline agent again in its last
+  session.
+- **State not known**: the app cannot say how it is.
 
-Each row shows the agent's name, the work it is on, and a track of its
-current direction. Finished work is left of the line they all share, what is
-on now sits on it, and what comes next is on the right. A track shows the
-last nine finished; its line runs on where there are more. Rest the pointer
-on a mark for its title, or click it to open the agent there.
+Each row shows the agent's name and the work it is on. Under the work is the
+step it is on (**Now** while it works, **Next** while it does not) or what
+it waits on, in the agent's own words; long
+text wraps instead of being cut. At the end is a track of its current
+direction. Finished work is left of the line they all share, what is on now
+sits on it, and what comes next is on the right. A track shows the last nine
+finished; its line runs on where there are more. Rest the pointer on a mark
+for its title, or click it to open the agent there.
 
-Choose a row to open the agent in its place, and again to close it. It shows
-its current direction: finished work folded into one line, then the rest, with
+Choose a row to open the agent in its place, and again to close it. First is
+**Where this is going, and why**, the agent's explanation of the whole plan.
+Then its current direction, with how much of it is done: finished work folded
+into one line, then the rest, each with how many of its steps are done, and
 the steps of the item it is on. Choose another item to see its steps. Choose
 the direction's title, the open item or a step with an arrow beside it to
 read what the agent wrote: what it is for, why it is needed, what waits on it,
@@ -2372,8 +2551,7 @@ its page on GitHub, and a link no longer found says so.
 
 Below the work, **more directions** lists the agent's other open directions
 and **finished directions** those it closed; choose one to see its work.
-**Older** reads further back. **Where this is going, and why** is the agent's
-explanation of the whole plan. A link to work under an older finished
+**Older** reads further back. A link to work under an older finished
 direction reads back through up to 20 more pages of finished directions until
 it finds it, and says so if it is no longer in the plan, was not found in
 those pages while older ones remain, or could not be read.
@@ -2390,25 +2568,35 @@ and step, how much of each is done, and what follows.
 
 **Interactions**, in the status row, shows how
 agents and you have exchanged messages. The time window at the top is **Last hour**, **7 hours**, **24
-hours** or **Custom…**, a start and end in local time. The list shows each
+hours** or **Custom…**, a start and end in local time; hover it for the
+exact span. The list shows each
 agent's sent and received counts, messages not delivered and retained
 activity; choose an agent to see its messages under hour headings, each marked
-with its direction and the other party. With an agent open, **Both**, **Sent**
-and **Received** filter by direction, and the counterparty menu narrows the
-list to one other party. Two kinds of row gather messages. Two or more
-messages in a row with you or with one agent, close together in time, show as
-a group; choose **Expand** to list its messages and **Collapse** to fold them
+with its direction and the other party, and the start of its text wherever
+there is room. A row's mark is what Agent Interface Core recorded: ✓
+delivered, ✓✓ acknowledged, a warning for not delivered; other states are
+said in words, and no read receipt is assumed. With an agent open, **Both**, **Sent**
+and **Received** filter by direction, and **Anyone** opens the counterparty
+menu, which narrows the list to one other party; the chosen one stays shown,
+even in a time window without its messages, until you clear it with **×**. Two kinds of row gather messages. Two or more
+messages in a row with you, with one agent or with the members of one running
+swarm, close together in time, show as a group; a swarm's group names the
+swarm and its messages name each member. Choose **Expand** to list its messages and **Collapse** to fold them
 again. A group can contain messages from different hours. A message, or
 several in a row, from one recorded conversation about a message shows as a
 conversation row, **Your conversation about …**; choosing it opens that
 conversation in the panel when the message it is about is still available and
-Agent Interface Core supports discussing it. Choose a message to read it. When Agent
-Interface Core supports a discussion for that message, **Chat** and **Ask about
-this message** open the conversation panel to discuss it; for a message with
-another agent, **Center …’s messages** shows that agent's messages in the same
-time window. A message's links open what they name; a link to a progress
+Agent Interface Core supports discussing it. Choose a message to read it. When the list stays visible, choose the row
+again to close it; when the message fills the view, choose **Messages** to
+return. An open message shows its time to the second (hover it for the date),
+who wrote to whom, its recorded links, its whole retained text and its
+delivery steps (hover one for its exact time); **Details** adds the record's
+exact facts. For a message with another agent, choose that agent's name to
+show its messages in the same time window; the way back, named for the agent
+you came from, then leads the bar over the messages, or the toolbar when
+narrower. A message's links open what they name; a link to a progress
 report, or to a conversation about a report or a plan, which Agent Interface Core
-no longer keeps, shows as a plain label. New messages wait behind **N new since …** until you choose it,
+no longer keeps, shows as a plain label. New messages wait behind **↑ N new** (hover it for since when) until you choose it,
 so the list does not move while you read. Delivery and state updates for the
 messages shown refresh on their own when no new messages arrive; otherwise
 they wait with them. States shown along the timeline are what was observed: a
@@ -2417,12 +2605,15 @@ quiet stretch does not mean the agent was inactive.
 
 Wide enough, the quick view puts the agents,
 the chosen agent's messages and the open message side by side. **Find an
-agent** searches the agents; each says its state, how many of its messages
-were not delivered and when it last spoke, and the newest opens by itself.
-The messages keep their groups, **Expand** and the timeline; in a narrow
-column a row shows the time, the other party and the state, without the text.
-A chosen message opens in the third column, and **Chat** opens the
-conversation in its place. In a narrow frame the agents step aside while a
+agent** searches the agents, those that need you first, then those
+working, then the rest by when they last spoke. Each shows its state, a
+warning when a message of its was not delivered (hover it for how many) and
+when it last spoke, and the first opens by itself.
+The messages keep their groups and the timeline, with a chevron in place of
+**Expand** and **Collapse** in a narrow column, and a row keeps the start of
+its text wherever the column leaves room for it.
+A chosen message opens in the third column, and a recorded conversation
+opens in its place. In a narrow frame the agents step aside while a
 message is open. Escape closes the open message, then the view. Narrower
 still, the agents and one agent's messages take turns.
 
@@ -2480,43 +2671,85 @@ workbook from those artifacts so readers can inspect the underlying data.
 Choose **sheets** under **VIEWS** in an empty pane, then a workbook, then a tab. The workspace's
 profile must be one that Agent Interface Core serves. While the list is shown, a
 workbook an agent creates or changes appears within a few seconds. Pinned
-workbooks show as cards with their tabs and first rows; the rest are in one
-table you can search, filter by agent and sort, as in Documents. A workbook's
-description, when its author gave one, shows under its title on a card and in
-place of its tab names in the table; the search finds it too. Pins work as
-they do for Documents, except that a pinned workbook Agent Interface Core no longer
-lists is only hidden. Archiving a workbook asks first; it keeps every row and
-its history, agents can still write to it, and **N archived** restores it.
-The grid is read-only. Select a cell, then drag, Shift-click or Shift-arrow to select a
-range. Click a column letter or row number to select that column or row on the
+workbooks show as cards with their first rows; the rest are lines grouped by
+day, with the same column, search and sort as Documents, and a sort by most
+rows. A workbook's description, when its author gave one, shows on its line;
+the search finds it and its tab names too, and the tip on its time gives its
+rows and tabs and, on a card, its description. Pins work as they do for Documents, except that a pinned
+workbook Agent Interface Core no longer lists is only hidden. Archiving a
+workbook asks first; it keeps every row and its history, agents can still write
+to it, and **Archived** restores it.
+The grid is read-only and spans the pane. Each column shows its name from the
+tab's header row with its letter, or its letter alone; columns of short values
+are as wide as they need, columns of sentences share the rest and wrap to three
+lines. Select a cell, then drag, Shift-click or Shift-arrow to select a
+range. Click a column's name or a row number to select that column or row on the
 displayed page, and Shift-click another to select several. Arrow keys and Tab move the selection.
 **⌘C** (Ctrl+C on Linux) copies the selection as tab-separated rows, and
 double-clicking a cell copies its value; **Copied** shows briefly under the grid.
-Row and column paging keep large
-workbooks bounded; labels retain canonical A1 coordinates under saved views.
+While more than one cell is selected and the conversation is closed, a pill
+over the foot of the grid names the range, with **Copy**, **Ask**, which opens
+the conversation about those cells, and a button that clears the selection.
+The workbook's tabs sit under the grid. Row and column paging keep large
+workbooks bounded: when a tab has more rows or columns than one page, the rows
+and columns shown and the arrows to the others sit beside the tabs; labels
+retain canonical A1 coordinates under saved views.
+Reading the newest revision of a workbook you opened before, a tab that fits
+on one page is compared with the newest earlier revision you opened: a mark
+beside each changed cell says in its tip what it said before, a moved row has
+one by its number, another tab found changed has a dot, and **N changed** in
+the bar goes to each changed row in turn. Nothing is marked when you opened no
+earlier revision, it cannot be read, or the tab is larger than one page.
 
 The workbook's conversation with its author sits on the right, as it does
-beside Documents and Responses. Open it, write your message and press Enter.
+beside a document. Open it, write your message and press Enter.
 The composer shows the cells it refers to, such as `Runs!C4`. Each message includes the
-displayed revision and selected cells (up to 100); without a selection it
-refers to the tab and whole workbook revision. Closing the conversation keeps
+displayed revision and selected cells, up to 100: with more selected, the
+message box says so and sends nothing until you select fewer. Without a
+selection it refers to the whole workbook revision. The thread is the one
+Agent Interface Core keeps for the workbook, with the author's replies, as
+beside a document. Until Core's first read of it returns, Enter sends
+nothing and keeps the draft; press it again once the thread shows.
+A draft written on an earlier revision still names that revision. Click the cells named on a message you sent, such as
+`Runs!C4`, to select them again. Under a reply that published a revision,
+**Changed** lists the cells it changed, when Agent Interface Core could work
+them out; click one to select those cells. Either opens their tab when another is shown,
+at its first page, and finds only cells on the shown page; cells a sort has moved
+apart select only the first one named. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
-or page. Leaving the view waits the same way, until a message being sent has
-its answer, and until a message whose delivery is unknown has been retried.
-In a workbook, Escape closes an open **Share** or **Export** menu first, then
-returns from revision history to the cells, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
-original operation without creating another feedback message. A message that
-was not sent offers **Edit**, so you can resend it with the current selection.
-Each workbook keeps its own conversation. Delivery status
-does not mean the agent has
-answered. **Copy feedback receipt** preserves the identifiers for checking delivery.
+or page. Feedback an earlier version of the app sent without learning its
+outcome holds them too, and leaving the view, until it is retried.
+Leaving the view with a draft, or a message not yet delivered, in any
+workbook's conversation warns once; leave again to close the view.
+In a workbook, Escape closes an open **Share**, **Versions** or **More**
+menu, or the archive question, first, then goes back to the list.
+Feedback an earlier version of the app sent without learning its outcome
+shows in the thread; **Retry the same request** finishes it once, as
+feedback, without creating another message. A message that was not sent
+offers **Edit**, so you can resend it with the current selection. Each
+workbook keeps its own conversation. Delivery status does not mean the agent
+has answered.
 
-The revision control's back arrow opens earlier retained revisions, and its
-forward arrow or the refresh button loads the latest revision. **Copy selected
-values** copies the selected cells as tab-separated text, or **Copy displayed
-values** the shown cells without a selection. Text values that could
+The bar says when the revision being read was made; choose it for
+**Versions**, the workbook's revisions newest first, each with when it was
+made and who made it, the one shown checked, and **Older versions** for more.
+Choose one to read it at the same tab. When the workbook's history cannot be
+read, the bar shows arrows instead until the workbook is opened again or read
+again: the older one steps back one revision, the newer one opens the latest. **Show the newest** on
+an earlier revision, or **Read it again**, loads the latest revision.
+
+The bar's **More** menu (**⋯**) pins or unpins the workbook, copies the tab,
+shows **More from** its writer, reads it again, and archives it (it asks
+first, then goes back to the list) or restores it once archived; in a pane
+narrower than 900 points **Versions** is its first choice. **Copy the whole
+tab** copies every cell of the tab as tab-separated text; when the tab is
+larger than one page it says **Copy the shown cells** and copies those.
+⌘C (Ctrl-C on Linux) copies the selected cells, and a double-click one
+cell. Text values that could
 be interpreted as formulas receive a leading apostrophe for pasting into a spreadsheet;
-numeric values are preserved. **Export** saves the displayed revision. JSON/XLSX preserve supported workbook features, while CSV/TSV
-export one tab as values only. Read any export warnings. This is not a claim of full
+numeric values are preserved. **Save as** in the **Share** menu saves the
+displayed revision as XLSX, CSV, TSV or JSON. JSON/XLSX preserve supported
+workbook features, while CSV/TSV save one tab as values only. Read any
+warnings it reports. This is not a claim of full
 Excel or Google Sheets compatibility. Cell editing, workbook creation and import
 are managed by agents, with no editing controls in this view.

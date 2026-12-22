@@ -8,7 +8,7 @@ use gpui::{Context, Window, div, point, prelude::*, px};
 use super::{
     Beside, Browser, Copy, GiveKeysBack, LeafIndex, LiveTerminal, ReconcileCache, SelectAll,
     Target, agent_status, browser_view, components, design, keep_owed, navigation_origin, new_pane,
-    pane_open::attached_agent, peer_inbox, pro, recent_agents, settings_window, shortcuts,
+    pane_open::attached_agent, peer_inbox, pro, recent_agents, settings_window, shortcuts, sidebar,
     terminal, views, window_controls, workspace_profiles,
 };
 
@@ -416,14 +416,18 @@ impl Render for Browser {
                             let shown = !browser.profile_flow_here(cx)
                                 && browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
                             let focused = window.focused(cx);
-                            // Jump or an inline rename already holding the keys
-                            // keeps them across both Connected events.
-                            let typing =
-                                browser.jump.as_ref().is_some_and(|jump| {
-                                    jump.field.read(cx).focus.is_focused(window)
-                                }) || browser.editing.as_ref().is_some_and(|edit| {
-                                    edit.field.read(cx).focus.is_focused(window)
-                                });
+                            // Jump, an inline rename or the banner's code already
+                            // holding the keys keeps them across both Connected
+                            // events.
+                            let typing = [
+                                browser.jump.as_ref().map(|jump| &jump.field),
+                                browser.editing.as_ref().map(|edit| &edit.field),
+                                browser.peer_edit.as_ref().map(|edit| &edit.field),
+                                browser.pro_code.as_ref(),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .any(|field| field.read(cx).focus.is_focused(window));
                             // Keys put elsewhere since, as in a field, stay there.
                             let moved = waited_from.take().is_some_and(|before| {
                                 focused.is_some()
@@ -458,40 +462,30 @@ impl Render for Browser {
                     &terminal,
                     window,
                     |browser, terminal, _: &crate::view::Focus, window, cx| {
-                        let target = &terminal.read(cx).target;
-                        let expected = target
-                            .connection
-                            .as_ref()
-                            .map(|c| workspace_profiles::Owner::Bound(c.connection_key()))
-                            .unwrap_or(workspace_profiles::Owner::Standalone);
-                        if browser.pane_owner(&target.leaf.id).as_ref() != Some(&expected) {
-                            return;
+                        let target = terminal.read(cx).target.clone();
+                        browser.choose_terminal(&target, window, cx);
+                    },
+                )
+                .detach();
+                cx.subscribe_in(
+                    &terminal,
+                    window,
+                    |browser, terminal, _: &terminal::CardPressed, window, cx| {
+                        let target = terminal.read(cx).target.clone();
+                        // The keys leave the pane they were in, unless the
+                        // click opened the card's menu, which took them.
+                        if browser.choose_terminal(&target, window, cx)
+                            && !terminal.read(cx).menu_open()
+                        {
+                            browser.focus_selected(window, cx);
                         }
-                        let in_tab = browser.layout.as_ref().is_some_and(|layout| {
-                            layout.model().tab().is_some_and(|tab| {
-                                tab.tree
-                                    .leaves()
-                                    .iter()
-                                    .any(|leaf| target.matches_leaf(leaf))
-                            })
-                        });
-                        if in_tab {
-                            // A terminal that took the keys, as by a right
-                            // click or a file dropped on it, is chosen over
-                            // a draft beside it.
-                            browser.leave_draft();
-                        }
-                        if in_tab && let Some(layout) = &mut browser.layout {
-                            layout.navigate_mut(|m| m.choose_pane(&target.leaf.id));
-                            for (view, _) in browser.views.values() {
-                                view.read(cx).focus_native();
-                            }
-                            cx.notify();
-                        }
-                        // It has the keys now, not a quick view open beside it.
-                        if in_tab {
-                            browser.quick_lets_go(window, cx);
-                        }
+                    },
+                )
+                .detach();
+                cx.subscribe(
+                    &terminal,
+                    |browser, terminal, _: &terminal::Starting, cx| {
+                        browser.terminal_to_focus = Some(terminal.read(cx).target.leaf.id.clone());
                     },
                 )
                 .detach();
@@ -1034,10 +1028,10 @@ impl Render for Browser {
             }
         }
         // Only an open chooser lists them.
-        let browsers = if self.new_panes.is_empty() {
-            Vec::new()
+        let (browsers, held) = if self.new_panes.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
-            self.chooser_browsers(cx)
+            (self.chooser_browsers(cx), self.held_browsers(cx).to_vec())
         };
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.
@@ -1071,7 +1065,7 @@ impl Render for Browser {
                         && expanded.is_none_or(|focused| focused == id),
                     cx,
                 );
-                chooser.set_browsers(browsers.clone(), cx);
+                chooser.set_browsers(browsers.clone(), held.clone(), cx);
                 chooser.set_connections(connections, cx);
             });
         }
@@ -1157,6 +1151,16 @@ impl Render for Browser {
             .font_family(t.font.ui.clone())
             .text_size(t.text.row.size())
             .when_some(self.navigation.clone(), |el, focus| el.track_focus(&focus))
+            // The first nine tabs show their keys while those are held.
+            .on_modifiers_changed(cx.listener(
+                |browser, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    let held = sidebar::numbers_held(&event.modifiers);
+                    if held != browser.numbers_held {
+                        browser.numbers_held = held;
+                        cx.notify();
+                    }
+                },
+            ))
             .on_action(
                 cx.listener(|browser, _: &Copy, window, cx| browser.reader_edit("c", window, cx)),
             )
@@ -1287,6 +1291,7 @@ impl Render for Browser {
                     if (browser.tab_menu.is_some()
                         || browser.agent_menu.is_some()
                         || browser.peer_menu.is_some()
+                        || browser.account_menu.is_some()
                         || browser.presence_menu.is_some()
                         || browser.workspace_menu
                         || browser.icon_picker)
@@ -1457,6 +1462,7 @@ impl Render for Browser {
                         && browser.tab_menu.is_none()
                         && browser.agent_menu.is_none()
                         && browser.peer_menu.is_none()
+                        && browser.account_menu.is_none()
                         && browser.presence_menu.is_none()
                         && !browser.workspace_menu
                         && !browser.icon_picker
@@ -1657,7 +1663,11 @@ impl Browser {
             }
             // Routed by the shown workspace's roster, so
             // only while the pane's workspace is shown.
-            new_pane::NewPaneEvent::Browser(_) if !placed => {}
+            new_pane::NewPaneEvent::Browser(_) | new_pane::NewPaneEvent::HeldBrowser(..)
+                if !placed => {}
+            new_pane::NewPaneEvent::HeldBrowser(id, since) => {
+                browser.open_held_browser(id, since, Some(&pane), None, window, cx)
+            }
             new_pane::NewPaneEvent::Browser(agent) => {
                 match browser.browser_route(agent) {
                     Some(browser_view::BrowserRoute::Clean) => {
@@ -1705,6 +1715,48 @@ impl Browser {
             new_pane::NewPaneEvent::Dismiss => {}
         }
     }
+    /// Choose the pane of the terminal at `target`, which took the keys or
+    /// whose card was pressed; false when the shown tab has it no more.
+    fn choose_terminal(
+        &mut self,
+        target: &terminal::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let expected = target
+            .connection
+            .as_ref()
+            .map(|c| workspace_profiles::Owner::Bound(c.connection_key()))
+            .unwrap_or(workspace_profiles::Owner::Standalone);
+        if self.pane_owner(&target.leaf.id).as_ref() != Some(&expected) {
+            return false;
+        }
+        let in_tab = self.layout.as_ref().is_some_and(|layout| {
+            layout.model().tab().is_some_and(|tab| {
+                tab.tree
+                    .leaves()
+                    .iter()
+                    .any(|leaf| target.matches_leaf(leaf))
+            })
+        });
+        if !in_tab {
+            return false;
+        }
+        // A terminal that took the keys, as by a right click or a file
+        // dropped on it, is chosen over a draft beside it.
+        self.leave_draft();
+        if let Some(layout) = &mut self.layout {
+            layout.navigate_mut(|m| m.choose_pane(&target.leaf.id));
+            for (view, _) in self.views.values() {
+                view.read(cx).focus_native();
+            }
+            cx.notify();
+        }
+        // It has the keys now, not a quick view open beside it.
+        self.quick_lets_go(window, cx);
+        true
+    }
+
     /// Give the keys to the selected pane: its chooser or connected
     /// terminal, whose taking them it returns; else to the panel, which
     /// passes them to a view.

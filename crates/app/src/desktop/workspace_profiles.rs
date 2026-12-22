@@ -780,8 +780,10 @@ impl Browser {
             });
             self.site_requests.entry(id.clone()).or_insert_with(|| {
                 let requests = super::site_requests::SiteRequests::shared(&connection, cx);
-                // A hidden window draws them when shown.
+                // A hidden window draws them when shown, but stops watching
+                // a hold that ended now.
                 let watch = cx.observe(&requests, |browser, _, cx| {
+                    browser.end_let_go_browsers(cx);
                     if !browser.window_hidden {
                         cx.notify();
                     }
@@ -822,6 +824,7 @@ impl Browser {
             self.roster_updates =
                 Some(cx.observe_global::<agent_status::Sources>(|browser, cx| {
                     browser.follow_restarts(cx);
+                    browser.follow_agent_stop();
                     // A changed roster already redraws every window; a hidden
                     // window draws its closed tabs when it shows.
                     if browser.close_finished_swarm_tabs(cx) && !browser.window_hidden {
@@ -1289,6 +1292,7 @@ impl Browser {
             || self.tab_menu.is_some()
             || self.agent_menu.is_some()
             || self.peer_menu.is_some()
+            || self.account_menu.is_some()
             || self.presence_menu.is_some()
             || self.workspace_menu
     }

@@ -1,5 +1,6 @@
 //! Recovery of original first-agent requests, independent of catalog readiness.
 use super::{Back, Open, PAGE_SIZE, Ticket, ui};
+use crate::desktop::components::Scrolling as _;
 use crate::{
     desktop::design::{colors, tokens},
     profiles::{
@@ -1157,7 +1158,7 @@ impl Render for Pane {
             .id("setup-recovery-body")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scrolls_y()
             .p(px(t.space.s12))
             .flex()
             .flex_col()

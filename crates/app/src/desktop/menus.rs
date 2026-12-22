@@ -14,7 +14,9 @@ use super::{
 impl Browser {
     /// A tab's options, opened from a right-click.
     pub(super) fn tab_options(&self, cx: &mut Context<Self>) -> Div {
-        let mut menu = ui::menu();
+        // As wide as its longest row, never narrower than the board's.
+        let width = px(tokens().size.tab_menu);
+        let mut menu = ui::menu().min_w(width);
         let Some(ticket) = self.tab_menu.as_ref().map(|menu| menu.ticket.clone()) else {
             return menu;
         };
@@ -35,12 +37,6 @@ impl Browser {
         if let (Some(tab_menu), Some(layout)) = (&self.tab_menu, &self.layout) {
             let model = layout.model();
             pinned = tab_menu.tab.pinned;
-            menu = menu
-                .child(ui::menu_subject(
-                    tab_menu.tab.name.clone(),
-                    if pinned { "pinned" } else { "active" },
-                ))
-                .child(ui::menu_rule());
             items.push(if pinned {
                 ("Unpin tab".into(), TabAction::Pin(false), None)
             } else {
@@ -106,17 +102,14 @@ impl Browser {
             );
         }
         if !destinations.is_empty() {
-            menu = menu
-                .child(ui::menu_rule())
-                .child(ui::menu_heading("MOVE TO"));
+            menu = menu.child(ui::menu_heading("MOVE TO"));
             for (name, id) in destinations {
                 let ticket = ticket.clone();
                 menu = menu.child(
-                    ui::menu_item(
+                    named_item(
                         SharedString::from(format!("tab-move-{id}")),
                         mark("arrow-right"),
                         name,
-                        None,
                     )
                     .on_click(cx.listener(move |browser, _, window, cx| {
                         browser.tab_action(&ticket, TabAction::Transfer(id.clone()), window, cx)
@@ -148,7 +141,8 @@ impl Browser {
     /// Actions for one roster agent: open terminal, start/resume, restart or stop.
     pub(super) fn agent_options(&self, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let mut menu = ui::menu();
+        let width = px(t.size.agent_menu);
+        let mut menu = ui::menu().min_w(width);
         let Some(agent) = &self.agent_menu else {
             return menu;
         };
@@ -199,7 +193,8 @@ impl Browser {
             } else {
                 c.muted
             };
-            let item = ui::menu_item(id, mark(icon_name, color), label, None);
+            let item = ui::menu_item(id, mark(icon_name, color), label, None)
+                .debug_selector(move || id.into());
             if agent.in_flight {
                 menu.child(item.text_color(c.faint).cursor_default())
             } else {
@@ -260,14 +255,41 @@ impl Browser {
                 false,
                 AgentAction::Restart { resume: true },
             );
-            menu = add(
-                menu,
-                "agent-action-stop",
-                "square",
-                "Stop",
-                true,
-                AgentAction::Stop,
-            );
+            // Stop asks for a confirm in its place.
+            let ask = |ask: bool| {
+                let ticket = ticket.clone();
+                cx.listener(move |browser, _: &gpui::ClickEvent, _, cx| {
+                    browser.ask_agent_stop(&ticket, ask, cx)
+                })
+            };
+            if agent.confirming_stop {
+                menu = add(
+                    menu,
+                    "agent-action-stop-confirm",
+                    "square",
+                    "Stop agent",
+                    true,
+                    AgentAction::Stop,
+                );
+                menu = menu.child(
+                    ui::menu_item("agent-action-stop-keep", None, "Keep", None)
+                        .on_click(ask(false)),
+                );
+            } else {
+                let color = if agent.in_flight {
+                    c.faint
+                } else {
+                    c.attention_text
+                };
+                let stop = ui::menu_item("agent-action-stop", mark("square", color), "Stop", None)
+                    .debug_selector(|| "agent-action-stop".into())
+                    .text_color(color);
+                menu = menu.child(if agent.in_flight {
+                    stop.cursor_default()
+                } else {
+                    stop.on_click(ask(true))
+                });
+            }
         }
         menu
     }
@@ -275,7 +297,10 @@ impl Browser {
     /// Switch workspaces, then act on the current one.
     pub(super) fn workspace_options(&self, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let mut menu = ui::menu().child(ui::menu_heading("WORKSPACES"));
+        let width = px(t.size.workspace_menu);
+        let mut menu = ui::menu()
+            .min_w(width)
+            .child(ui::menu_heading("WORKSPACES"));
         let Some(model) = self.layout.as_ref().map(|layout| layout.model()) else {
             return menu;
         };
@@ -293,15 +318,19 @@ impl Browser {
                     format!("Ctrl+Alt+{}", index + 1)
                 }
             });
+            // Its icon in the slot; the current one checked before its key.
+            let glyph = icons::workspace(space.symbol.as_deref(), space.icon.as_deref());
+            let check = ui::icon("check", t.size.menu_icon, c.accent);
             menu = menu.child(
-                ui::menu_item(
+                named_item(
                     SharedString::from(format!("workspace-{id}")),
-                    current.then(|| ui::icon("check", t.size.icon, c.accent)),
+                    glyph.map(|glyph| ui::icon(glyph, t.size.icon, c.muted)),
                     space.name.clone(),
-                    key,
                 )
                 .text_color(if current { c.text } else { c.text_2 })
                 .when(needs_you, |el| el.child(ui::dot(c.attention)))
+                .when(current, |el| el.child(check))
+                .children(key.map(ui::key_hint))
                 .on_click(cx.listener(move |browser, _, window, cx| {
                     if !browser.workspace_menu_is_current(&ticket) {
                         return;
@@ -377,8 +406,7 @@ impl Browser {
                 },
             )),
         };
-        menu.child(ui::menu_rule())
-            .child(ui::menu_heading("THIS WORKSPACE"))
+        menu.child(ui::menu_heading("THIS WORKSPACE"))
             .child(
                 ui::menu_item(
                     "rename-workspace",
@@ -511,4 +539,42 @@ impl Browser {
                 })),
             )
     }
+}
+
+/// A menu item named by the owner, as a workspace: a [`ui::menu_item`]
+/// whose name is cut at `popover_min_width` rather than widening the menu.
+fn named_item(
+    id: SharedString,
+    mark: Option<gpui::Svg>,
+    name: impl Into<SharedString>,
+) -> gpui::Stateful<Div> {
+    let t = tokens();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(t.space.s10))
+        .h(px(t.size.menu_row))
+        .px(px(t.space.s8))
+        .rounded(px(t.radius.menu_item))
+        .cursor_pointer()
+        .hover(|el| el.bg(ui::wash(true)))
+        .child(
+            div()
+                .w(px(t.size.icon_large))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .children(mark.map(|mark| mark.size(px(t.size.menu_icon)))),
+        )
+        .child(
+            div().flex_1().min_w_0().overflow_hidden().child(
+                div()
+                    .max_w(px(t.size.popover_min_width))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(name.into()),
+            ),
+        )
 }

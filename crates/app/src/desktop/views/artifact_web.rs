@@ -55,6 +55,18 @@ impl PageSource {
             .ok_or_else(|| io::Error::other("page render cancelled"))
     }
 
+    /// The Document as a file of its own: its stored HTML with its assets
+    /// written in, and none of the reader's own markers.
+    fn file_bytes(&self) -> io::Result<Vec<u8>> {
+        let assets = self
+            .patches
+            .iter()
+            .filter(|patch| matches!(patch, Patch::Asset { .. }))
+            .cloned()
+            .collect();
+        Self::new(self.body.clone(), assets).render_bytes()
+    }
+
     /// Assemble the complete UTF-8 HTML reply bytes, checking `live()` between
     /// chunks with no time limit. Returns `Ok(None)` when `live()` turns false.
     pub fn render_bytes_checked(&self, live: &dyn Fn() -> bool) -> io::Result<Option<Vec<u8>>> {
@@ -218,6 +230,11 @@ impl Page {
         let bytes = html.as_bytes().to_vec();
         let source = Arc::new(PageSource::new(DocumentBody::Memory(html), Vec::new()));
         Self::new(source, bytes)
+    }
+
+    /// The Document as a file of its own, as [`PageSource::file_bytes`].
+    pub fn file_bytes(&self) -> io::Result<Vec<u8>> {
+        self.source.file_bytes()
     }
 
     /// Take the pre-built reply bytes on the first protocol request, or
@@ -544,6 +561,22 @@ impl Surface {
             let _ = (expected_generation, script);
             None
         }
+    }
+
+    /// Scroll the page to its heading `index`, counted among its `h1` to
+    /// `h6` in order, by a script of the reader's own: the page is told one
+    /// number and tells nothing back.
+    pub fn show_heading(&self, index: usize) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(view) = &self.view {
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            let _ = view.evaluate_script(&format!(
+                "(function(i){{var h=document.querySelectorAll('h1,h2,h3,h4,h5,h6')[i];if(h)h.scrollIntoView({{block:'start'}});}})({index})"
+            ));
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let _ = index;
     }
 
     pub fn focus_parent(&self) {
@@ -1634,6 +1667,12 @@ mod tests {
         let page = Page::new(staged_source, built.clone());
         assert_eq!(page.take_or_build(), built);
         assert_eq!(page.take_or_build(), built);
+        // Saved as a file: the asset written in, the figure marker left out.
+        let file = format!(
+            r#"<img src='data:image/png;base64,{}'><pre>ok</pre>"#,
+            base64::engine::general_purpose::STANDARD.encode(asset_raw)
+        );
+        assert_eq!(String::from_utf8(page.file_bytes().unwrap()).unwrap(), file);
 
         // Out-of-order / overlapping and out-of-range patches fail cleanly instead of skipping.
         let bad_overlap = PageSource::new(

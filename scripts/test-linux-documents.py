@@ -164,7 +164,9 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 # page segmentation can omit the large HTML heading entirely.
                 tsv = command('tesseract', str(OUTPUT / 'current.png'), 'stdout', '--psm', '11', 'tsv')
                 (OUTPUT / 'current.tsv').write_text(tsv)
-                return list(csv.DictReader(io.StringIO(tsv), delimiter='\t'))
+                # Tesseract quotes nothing: an icon read as a lone " is a word,
+                # not the start of a field that swallows the rows after it.
+                return list(csv.DictReader(io.StringIO(tsv), delimiter='\t', quoting=csv.QUOTE_NONE))
 
             def find(text, last=False):
                 found = [word for word in words() if (word.get('text') or '').strip().rstrip('.,:;') == text]

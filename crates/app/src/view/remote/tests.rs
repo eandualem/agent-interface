@@ -1,6 +1,8 @@
 //! Exercise the native worker and profile opener together without using live agents.
 use super::*;
 use agent_interface_roster::profiles::Profile;
+use agent_interface_term::input::KeyPress;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -61,6 +63,14 @@ fn command(stream: &mut BufReader<UnixStream>) -> Value {
     let mut line = String::new();
     stream.read_line(&mut line).unwrap();
     serde_json::from_str(&line).unwrap()
+}
+
+fn key(ch: &str) -> Input {
+    Input::Key(KeyPress {
+        key: ch.into(),
+        text: Some(ch.into()),
+        ..Default::default()
+    })
 }
 
 fn fixture(
@@ -234,18 +244,12 @@ fn a_stalled_repaint_ends_the_view_and_detaches_the_socket() {
     })
     .unwrap();
     done.recv_timeout(REPAINT_TIMEOUT + WAIT).unwrap();
-    assert_eq!(
-        view.failure().as_deref(),
-        Some("Remote terminal repaint timed out")
-    );
+    assert_eq!(view.failure().as_deref(), Some(CONNECTION_LOST));
     server.join().unwrap();
 }
 
 #[test]
 fn large_remote_paste_over_8_mib_streams_with_echo_ordering_and_place_guard() {
-    use agent_interface_term::input::KeyPress;
-    use base64::{Engine, engine::general_purpose::STANDARD};
-
     let (enable_tx, enable_rx) = mpsc::channel();
     let (mid_paste_tx, mid_paste_rx) = mpsc::channel();
     let (resize_sent_tx, resize_sent_rx) = mpsc::channel();
@@ -355,13 +359,6 @@ fn large_remote_paste_over_8_mib_streams_with_echo_ordering_and_place_guard() {
         }
     }
 
-    let key = |ch: &str| {
-        Input::Key(KeyPress {
-            key: ch.into(),
-            text: Some(ch.into()),
-            ..Default::default()
-        })
-    };
     let body_len = 8 * 1024 * 1024;
     let mut payload = String::with_capacity(body_len + 64);
     payload.push_str("START\n€😀");
@@ -462,5 +459,225 @@ fn closing_remote_cancels_in_flight_large_paste() {
     );
     pasting.join().unwrap();
     let _ = done_tx.send(());
+    server.join().unwrap();
+}
+
+/// Open the fixture's terminal, and hear of every screen it publishes.
+fn open(profile: &Profile) -> (Arc<Remote>, Receiver<()>) {
+    let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
+    let (wake, woken) = mpsc::channel();
+    let remote = Remote::start(stream, writer, close, move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    (Arc::new(remote), woken)
+}
+
+#[test]
+fn input_during_a_repaint_is_sent_once_and_in_order_when_it_ends() {
+    let (finish_tx, finish) = mpsc::channel::<()>();
+    let (typed_tx, typed) = mpsc::channel();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        for repaint in 0..2 {
+            // The first repaint is the open's. The next follows lost output,
+            // as when a hidden pane is shown.
+            if repaint > 0 {
+                stream
+                    .get_mut()
+                    .write_all(b"{\"type\":\"dropped\"}\n")
+                    .unwrap();
+            }
+            finish.recv_timeout(WAIT).unwrap();
+            // The repaint is what says the program takes bracketed paste.
+            let data = STANDARD.encode(b"\x1b[?2004hready");
+            let screen = json!({"type": "output", "data_b64": data});
+            writeln!(stream.get_mut(), "{screen}").unwrap();
+            let end = json!({"type": "repaint_end"});
+            writeln!(stream.get_mut(), "{end}").unwrap();
+            let mut bytes = Vec::new();
+            while bytes.last() != Some(&b'!') {
+                let frame = command(&mut stream);
+                assert_eq!(frame["type"], "input");
+                let data = frame["data_b64"].as_str().unwrap();
+                bytes.extend(STANDARD.decode(data).unwrap());
+            }
+            typed_tx.send(String::from_utf8(bytes).unwrap()).unwrap();
+        }
+    });
+    let (remote, woken) = open(&profile);
+    let queue = crate::view::input_queue(Arc::clone(&remote), |_| {});
+    let send = |input| queue.try_send((PANE, input)).unwrap();
+    let first_row = || {
+        let screen = remote.read_rows(PANE, 0..1).unwrap();
+        (0..screen.cols())
+            .filter_map(|col| screen.cell(0, col).map(|(text, _)| text))
+            .collect::<String>()
+    };
+    // A note is refused at a prompt without bracketed paste: the repainted
+    // screen decides that too.
+    for paste in [
+        Input::Paste("one\ntwo".into()),
+        Input::Place("one\ntwo".into()),
+    ] {
+        let deadline = Instant::now() + WAIT;
+        while !first_row().trim().is_empty() {
+            assert!(Instant::now() < deadline, "the lost screen was kept");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Nothing more is published until the repaint ends.
+        let _ = remote.take_update();
+        send(key("a"));
+        send(paste);
+        send(key("b"));
+        // Time to reach the worker, still repainting.
+        thread::sleep(Duration::from_millis(200));
+        finish_tx.send(()).unwrap();
+        while remote.take_update().is_none() {
+            woken.recv_timeout(WAIT).unwrap();
+        }
+        send(key("!"));
+        assert_eq!(
+            typed.recv_timeout(WAIT).unwrap(),
+            "a\x1b[200~one\ntwo\x1b[201~b!"
+        );
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn input_held_when_the_stream_ends_is_refused_and_never_sent() {
+    for input in [key("a"), Input::Paste("a".into())] {
+        let (end_tx, end) = mpsc::channel::<()>();
+        let (_dir, profile, server) = fixture("type", move |mut stream| {
+            end.recv_timeout(WAIT).unwrap();
+            stream
+                .get_mut()
+                .write_all(b"{\"type\":\"ended\",\"reason\":\"connection_lost\"}\n")
+                .unwrap();
+            let mut sent = String::new();
+            stream.read_to_string(&mut sent).unwrap();
+            assert_eq!(sent, "");
+        });
+        let (remote, _woken) = open(&profile);
+        let (answer_tx, answer) = mpsc::channel();
+        thread::spawn(move || {
+            let result = remote.send_reserved_input(PANE, input, None);
+            let _ = answer_tx.send(result.map_err(|error| error.to_string()));
+        });
+        assert_eq!(
+            answer.recv_timeout(Duration::from_millis(200)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "answered during the repaint"
+        );
+        end_tx.send(()).unwrap();
+        let refused = answer.recv_timeout(WAIT).unwrap().unwrap_err();
+        assert!(refused.contains("not sent"), "{refused}");
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn a_hidden_repaint_refuses_input_after_its_time_and_keeps_the_stream() {
+    let (seen_tx, seen) = mpsc::channel();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        for wanted in ["pause", "resume", "pause", "resume"] {
+            assert_eq!(command(&mut stream), json!({ "type": wanted }));
+            seen_tx.send(()).unwrap();
+        }
+        stream
+            .get_mut()
+            .write_all(b"{\"type\":\"repaint_end\"}\n")
+            .unwrap();
+        let data = STANDARD.encode(b"c");
+        assert_eq!(
+            command(&mut stream),
+            json!({"type": "input", "data_b64": data})
+        );
+    });
+    let (remote, woken) = open(&profile);
+    let show = |shown| {
+        remote.set_visible(shown);
+        seen.recv_timeout(WAIT).unwrap();
+    };
+    let typing = Arc::clone(&remote);
+    let (answer_tx, answer) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = answer_tx.send(typing.send_reserved_input(PANE, key("a"), None));
+    });
+    show(false);
+    // Shown for a moment two thirds into the limit. The key is refused a third
+    // later; a limit that began again would be a whole one away.
+    thread::sleep(REPAINT_TIMEOUT * 2 / 3);
+    show(true);
+    show(false);
+    let refused = answer
+        .recv_timeout(REPAINT_TIMEOUT * 2 / 3)
+        .expect("the key outlived the limit it was typed under")
+        .unwrap_err();
+    assert!(refused.to_string().contains("not sent"), "{refused}");
+    // The scroll keeps what was said of the keys before it.
+    for input in [key("b"), Input::Scroll(Scroll::Lines(-1))] {
+        let refused = remote.send_reserved_input(PANE, input, None).unwrap_err();
+        assert!(refused.to_string().contains("not sent"), "{refused}");
+    }
+    assert!(!remote.is_finished());
+    show(true);
+    woken.recv_timeout(WAIT).unwrap();
+    remote.send_reserved_input(PANE, key("c"), None).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn a_scroll_during_a_repaint_costs_no_key_typed_after_it() {
+    let (seen_tx, seen) = mpsc::channel();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        for wanted in ["pause", "resume"] {
+            assert_eq!(command(&mut stream), json!({ "type": wanted }));
+            seen_tx.send(()).unwrap();
+        }
+        // Time for the key to be typed before the repaint ends.
+        thread::sleep(Duration::from_millis(500));
+        stream
+            .get_mut()
+            .write_all(b"{\"type\":\"repaint_end\"}\n")
+            .unwrap();
+        let data = STANDARD.encode(b"a");
+        assert_eq!(
+            command(&mut stream),
+            json!({"type": "input", "data_b64": data})
+        );
+    });
+    let (remote, _woken) = open(&profile);
+    let queue = crate::view::input_queue(Arc::clone(&remote), |_| {});
+    let scroll = Input::Scroll(Scroll::Lines(-1));
+    queue.try_send((PANE, scroll)).unwrap();
+    remote.set_visible(false);
+    seen.recv_timeout(WAIT).unwrap();
+    // Past the limit, shown again and typed into at once.
+    thread::sleep(REPAINT_TIMEOUT);
+    remote.set_visible(true);
+    remote
+        .send_reserved_input(PANE, key("a"), None)
+        .expect("the key was refused");
+    server.join().unwrap();
+}
+
+#[test]
+fn a_watched_terminal_refuses_input_at_once_during_a_repaint() {
+    let (_dir, profile, server) = fixture("watch", |mut stream| {
+        let mut sent = String::new();
+        stream.read_to_string(&mut sent).unwrap();
+        assert_eq!(sent, "");
+    });
+    let (remote, _woken) = open(&profile);
+    // A scroll before them keeps them waiting for nothing.
+    remote
+        .send_reserved_input(PANE, Input::Scroll(Scroll::Lines(-1)), None)
+        .unwrap();
+    for input in [key("a"), Input::Paste("a".into())] {
+        let refused = remote.send_reserved_input(PANE, input, None).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+    }
+    remote.shutdown();
     server.join().unwrap();
 }

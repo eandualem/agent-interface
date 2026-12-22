@@ -23,6 +23,8 @@ use std::collections::HashMap;
 mod render;
 mod sites;
 
+#[cfg(test)]
+pub(super) use render::why_unwatched;
 pub(super) use render::{last_used, letter_mark, row_note, sites, when};
 
 /// The browsers view's own state.
@@ -68,6 +70,22 @@ pub(super) struct Browsing {
     /// The browser being taken back, by ID, with since when the hold
     /// taken back began, until that hold is no longer shown.
     pub taking_back: Option<(String, String)>,
+    /// Why the hold Watch was pressed on, `(browser_id, since)`, could not
+    /// be watched, until that hold is no longer shown.
+    pub unwatched: Option<(String, String, &'static str)>,
+    /// The pane's reads begun when `unwatched` was said: one begun later
+    /// that finds an endpoint for that hold takes it back.
+    pub unwatched_at: u64,
+    /// Counts the presses of Watch and everything an answer must not
+    /// interrupt: any press of the pointer or key in Access, leaving
+    /// Browsers, an edit to a draft, a change sent. Only the latest press
+    /// is answered, and only while none of those came after it.
+    pub watch_asked: u64,
+    /// The hold the Watch being read is of, `(browser_id, since)`. Once a
+    /// read or a pushed change shows that hold ended, the Watch is ended
+    /// too, for good: an older answer showing the hold again, as a change's
+    /// reply can, does not bring it back.
+    pub watching: Option<(String, String)>,
     /// The hold Take it back was pressed on, `(browser_id, since)`, while
     /// that is sent: the next hold can be shown before the reply.
     pub pending_take_back: Option<(String, String)>,
@@ -249,6 +267,19 @@ impl Browsing {
         }
     }
 
+    /// Take back why a hold could not be watched once `detail`, read by the
+    /// pane's read begun as `started`, after that was said, has an endpoint
+    /// for it.
+    pub fn endpoint_read(&mut self, detail: &Detail, started: u64) {
+        if started > self.unwatched_at
+            && detail.devtools.as_deref().is_some_and(watchable)
+            && let (Some((id, since, _)), Some(holder)) = (&self.unwatched, &detail.holder)
+            && (id, since) == (&detail.browser.id, &holder.since)
+        {
+            self.unwatched = None;
+        }
+    }
+
     /// Keep a detail that was read, unless another browser is shown by now.
     /// Says whether it changed what is shown.
     pub fn read(&mut self, detail: Option<Detail>) -> bool {
@@ -283,6 +314,7 @@ impl Pane {
     /// first. Never switches while a new-browser sheet is open so a partial
     /// browser list cannot clear the draft's detail.
     pub(super) fn keep_browser(&mut self) {
+        self.end_watch_of_a_hold_ended();
         let Some(model) = &self.model else { return };
         let items = &model.browsers.items;
         // Taken back once the hold taken back is no longer shown, even if
@@ -293,6 +325,13 @@ impl Pane {
                 .any(|b| &b.id == id && held_since(b) == Some(since))
         {
             self.browsing.taking_back = None;
+        }
+        if let Some((id, since, _)) = &self.browsing.unwatched
+            && !items
+                .iter()
+                .any(|b| &b.id == id && held_since(b) == Some(since))
+        {
+            self.browsing.unwatched = None;
         }
         // A first site's draft belongs to the default browser once Core
         // made it, even if its sign-in was refused.
@@ -384,6 +423,7 @@ impl Pane {
             .map(|model| model.overview.agents.as_slice())
             .unwrap_or_default();
         let draft_id = self.browsing.allocate_draft_id();
+        self.browsing.watch_asked += 1;
         self.browsing.new = Some(NewBrowser {
             draft_id,
             id: None,
@@ -436,6 +476,7 @@ impl Pane {
             .map(|model| model.overview.agents.as_slice())
             .unwrap_or_default();
         let draft_id = self.browsing.allocate_draft_id();
+        self.browsing.watch_asked += 1;
         self.browsing.new = Some(NewBrowser {
             draft_id,
             id: Some(browser.id.clone()),
@@ -789,7 +830,7 @@ impl Pane {
         if let Some(model) = self.model.as_mut() {
             model.remove_browser(id);
         }
-        self.sites_forgotten += 1;
+        self.browsers_changed += 1;
         self.browsing.deleting.remove(id);
         self.browsing.user_add_error.remove(id);
         self.browsing.giver_add_error.remove(id);
@@ -836,6 +877,8 @@ impl Pane {
     pub(super) fn open_add_site(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.browsing.adding_site = Some((id.to_owned(), None));
         self.browsing.site_draft += 1;
+        // A Watch still being read would close Access over the address.
+        self.browsing.watch_asked += 1;
         self.site_field.update(cx, |field, cx| field.clear(cx));
         let field = self.site_field.read(cx).focus.clone();
         self.enter_field(field, window, cx);
@@ -1032,6 +1075,141 @@ impl Pane {
 }
 
 pub(super) use crate::agent_browser::watchable;
+
+/// Said in place of Watch for an agent's hold on another machine.
+pub(super) const WATCHED_ELSEWHERE: &str = "Watch it on its own machine";
+/// Said in place of Watch while the service gives no endpoint for a hold.
+pub(super) const NOTHING_TO_WATCH: &str = "Nothing to watch yet";
+/// Said in place of Watch when the service could not be asked for one.
+pub(super) const WATCH_NOT_READ: &str = "Could not be read to watch";
+
+impl Pane {
+    /// Take the browser `id` back from the hold begun at `since`. Sending
+    /// it ends a Watch of that hold still being read, as any change does.
+    pub(super) fn take_back(&mut self, id: &str, since: &str, cx: &mut Context<Self>) {
+        // As `send` does: one change at a time.
+        if self.sending.is_some() {
+            return;
+        }
+        self.browsing.pending_take_back = Some((id.to_owned(), since.to_owned()));
+        self.send(
+            "access-browser-take-back".into(),
+            Change::Browser(BrowserChange::TakeBack(id.to_owned())),
+            cx,
+        );
+    }
+
+    /// End the Watch being read once the list, just read or pushed, no
+    /// longer shows the hold it is of.
+    pub(super) fn end_watch_of_a_hold_ended(&mut self) {
+        let Some(model) = &self.model else { return };
+        if let Some((id, since)) = &self.browsing.watching
+            && !model
+                .browsers
+                .items
+                .iter()
+                .any(|b| &b.id == id && b.holder.as_ref().is_some_and(|h| &h.since == since))
+        {
+            self.browsing.watching = None;
+            self.browsing.watch_asked += 1;
+        }
+    }
+
+    /// End a Watch still being read, which then opens nothing: the person
+    /// went on to something else, in Access or, told by the window, beside it.
+    pub(in crate::desktop) fn end_watch(&mut self) {
+        self.browsing.watch_asked += 1;
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn watch_for_test(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let held = self.model.as_ref().and_then(|model| {
+            let browser = model.browsers.items.iter().find(|b| b.id == id)?;
+            Some(browser.holder.as_ref()?.since.clone())
+        });
+        if let Some(since) = &held {
+            self.watch_browser(id, since, cx);
+        }
+        held.is_some()
+    }
+
+    /// Watch the browser `id`, held since `since`. Its endpoint is read at
+    /// the press, as it changes with every hold; when there is none, the
+    /// hold says why beside Watch. Nothing is watched of another hold, or of
+    /// a browser that is not this one on this machine.
+    pub(super) fn watch_browser(&mut self, id: &str, since: &str, cx: &mut Context<Self>) {
+        let (id, since) = (id.to_owned(), since.to_owned());
+        // Not of a hold being taken back, or taken back and still listed:
+        // it is ended, whatever its endpoint still answers.
+        let hold = Some((id.clone(), since.clone()));
+        if self.browsing.pending_take_back == hold || self.browsing.taking_back == hold {
+            return;
+        }
+        let connection = self.connection.clone();
+        self.browsing.watching = hold;
+        self.browsing.watch_asked += 1;
+        let press = self.browsing.watch_asked;
+        let asked = id.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.browser(&asked) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                // While it was read, the person pressed Watch again or did
+                // anything else in Access.
+                if pane.browsing.watch_asked != press {
+                    return;
+                }
+                pane.browsing.watching = None;
+                // The list as it stands, pushed changes included, no longer
+                // shows that hold, the owner's own or an agent's.
+                let listed =
+                    pane.model.as_ref().is_some_and(|model| {
+                        model.browsers.items.iter().any(|b| {
+                            b.id == id && b.holder.as_ref().is_some_and(|h| h.since == since)
+                        })
+                    });
+                if !listed {
+                    return;
+                }
+                let why = match read {
+                    Ok(detail) => {
+                        let ours = detail.browser.id == id
+                            && pane.on_this_machine(Some(&detail.browser.machine));
+                        let holder = detail.holder.filter(|holder| holder.since == since);
+                        let (true, Some(holder)) = (ours, holder) else {
+                            // Another hold by now, which the next read shows.
+                            return;
+                        };
+                        match detail.devtools.filter(|devtools| watchable(devtools)) {
+                            Some(endpoint) => {
+                                pane.browsing.unwatched = None;
+                                cx.emit(WatchBrowser {
+                                    id,
+                                    name: detail.browser.name,
+                                    endpoint,
+                                    session: holder.agent_browser_session,
+                                    since: holder.agent.map(|_| since),
+                                    pages: detail.pages,
+                                    target: detail.target,
+                                });
+                                cx.notify();
+                                return;
+                            }
+                            None => NOTHING_TO_WATCH,
+                        }
+                    }
+                    Err(_) => WATCH_NOT_READ,
+                };
+                pane.browsing.unwatched = Some((id, since, why));
+                pane.browsing.unwatched_at = pane.fetch_seq;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
 
 /// An address without its scheme and trailing slash.
 fn host(address: &str) -> &str {

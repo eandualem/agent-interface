@@ -1,4 +1,4 @@
-//! Team: who works where. Agents grouped by folder, tag, swarm or machine, with
+//! Team: who works where. Agents grouped by lead, tag, swarm or machine, with
 //! their states; ⌥-click opens an agent's card beside this pane.
 
 use std::collections::{BTreeMap, HashSet};
@@ -7,7 +7,10 @@ use agent_interface_model::View;
 use agent_interface_roster::views::{Member, Team};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
-use super::{Grouping, TeamAgentAction, ViewEvent, ViewPane, home, line, mono, since};
+use super::{
+    Grouping, TeamAgentAction, TeamMenu, ViewEvent, ViewPane, accounts::runtime_label, home, line,
+    since,
+};
 use crate::desktop::{
     agent_groups::{self, MachinePresence},
     components::{self as ui, AgentState, Tone},
@@ -27,52 +30,21 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
     let (t, c) = (tokens(), colors());
     let multi_machine = pane.agents.is_multi_machine(&team.members);
     let active_grouping = if pane.grouping == Grouping::Machine && !multi_machine {
-        Grouping::Folder
+        Grouping::Lead
     } else {
         pane.grouping
     };
-    let mut online = 0usize;
-    let mut stale_count = 0usize;
-    let mut needing = 0usize;
-    let mut working = 0usize;
-    let mut idle = 0usize;
-    let mut offline = 0usize;
-    let mut unknown = 0usize;
-    let mut unavailable = 0usize;
-    for member in &team.members {
-        let status = pane.agents.get(&member.name);
-        if status.stale {
-            stale_count += 1;
-            continue;
-        }
-        if status.online {
-            online += 1;
-        }
-        if status.state.needs_you() {
-            needing += 1;
-        }
-        if status.state.working() {
-            working += 1;
-        }
-        match status.state {
-            AgentState::Idle => idle += 1,
-            AgentState::Offline => offline += 1,
-            AgentState::Unknown => unknown += 1,
-            AgentState::Unavailable => unavailable += 1,
-            _ => {}
-        }
-    }
     let mut grouping = ui::segments();
     let choices: &[(&'static str, Grouping)] = if multi_machine {
         &[
-            ("Folder", Grouping::Folder),
+            ("Lead", Grouping::Lead),
             ("Tag", Grouping::Tag),
             ("Swarm", Grouping::Swarm),
             ("Machine", Grouping::Machine),
         ]
     } else {
         &[
-            ("Folder", Grouping::Folder),
+            ("Lead", Grouping::Lead),
             ("Tag", Grouping::Tag),
             ("Swarm", Grouping::Swarm),
         ]
@@ -86,80 +58,17 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
             )
             .on_click(cx.listener(move |pane, _, _, cx| {
                 pane.grouping = choice;
+                pane.team_menu = None;
                 cx.notify();
             })),
         );
     }
     let header = ui::quick_header("Team")
-        .child(format!(
-            "{} · {online} online",
-            match team.members.len() {
-                1 => "1 agent".to_string(),
-                n => format!("{n} agents"),
-            }
-        ))
         .child(div().flex_1())
         .child(grouping);
 
-    let summary = ui::text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s16))
-            .h(px(t.size.view_toolbar))
-            .border_b(px(t.size.hairline))
-            .border_color(c.line)
-            .text_color(c.muted),
-        &t.text.status,
-    )
-    .child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s6))
-            .text_color(c.attention_text)
-            .child(ui::agent_symbol(AgentState::NeedsYou))
-            .child(format!("{needing} need you")),
-    )
-    .child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s6))
-            .text_color(c.accent_text)
-            .child(ui::agent_symbol(if working > 0 {
-                AgentState::Working
-            } else {
-                AgentState::Idle
-            }))
-            .child(format!("{working} active")),
-    )
-    .child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s6))
-            .child(ui::agent_symbol(AgentState::Idle))
-            .child(format!("{idle} idle")),
-    )
-    .child(format!("{offline} offline"))
-    .when(stale_count > 0, |el| {
-        el.child(
-            div()
-                .text_color(c.attention_text)
-                .child(format!("{stale_count} stale")),
-        )
-    })
-    .when(unknown > 0, |el| {
-        el.child(format!("{unknown} status unknown"))
-    })
-    .when(unavailable > 0, |el| {
-        el.child(format!("{unavailable} status unavailable"))
-    });
-
     let column = match active_grouping {
-        Grouping::Folder => folders(pane, team, cx),
+        Grouping::Lead => leads(pane, team, cx),
         Grouping::Tag => by_tag(pane, team, cx),
         Grouping::Swarm => swarms(pane, team, cx),
         Grouping::Machine => by_machine(pane, team, cx),
@@ -192,7 +101,6 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         .flex_col()
         // The header spans the panel, clear of its buttons.
         .child(header)
-        .child(ui::grouped_strip(summary))
         .children(notice.map(ui::grouped_strip))
         .child(ui::grouped_page("team-rows", column))
         .into_any_element()
@@ -202,24 +110,14 @@ fn plural(count: usize) -> String {
     format!("{count} agent{}", if count == 1 { "" } else { "s" })
 }
 
-fn name_of(path: &str) -> &str {
-    path.rsplit('/')
-        .find(|part| !part.is_empty())
-        .unwrap_or(path)
+/// The agent `member` answers to, when the roster lists it.
+fn lead_of<'a>(member: &'a Member, team: &Team) -> Option<&'a str> {
+    let lead = member.superior.as_deref()?;
+    (lead != member.name && team.members.iter().any(|other| other.name == lead)).then_some(lead)
 }
 
-fn parent(path: &str) -> &str {
-    path.trim_end_matches('/')
-        .rsplit_once('/')
-        .map_or("", |(parent, _)| parent)
-}
-
-/// Whether an agent coordinates its folder: its own folder is named so.
-fn coordinates(member: &Member) -> bool {
-    name_of(&member.dir) == "coordinator"
-}
-
-/// One card of agents, with tree guides for the agents a coordinator leads.
+/// One card of agents: `lead` first when there is one, the agents it leads
+/// joined to it by a guide.
 fn card(
     pane: &ViewPane,
     members: &[&Member],
@@ -228,97 +126,72 @@ fn card(
     cx: &mut Context<ViewPane>,
 ) -> gpui::Div {
     let mut card = ui::group_card();
-    let mut first = true;
     if let Some(lead) = lead {
-        card = card.child(agent_row(pane, lead, "", group, true, cx));
-        first = false;
+        card = card.child(agent_row(pane, lead, Place::Lead, group, true, cx));
     }
-    // A coordinator leads the agents in its own folder; others on the card
-    // follow without a guide.
-    let (led, rest): (Vec<&Member>, Vec<&Member>) = members
-        .iter()
-        .copied()
-        .filter(|member| lead.is_none_or(|lead| lead.name != member.name))
-        .partition(|member| lead.is_some_and(|lead| parent(&member.dir) == parent(&lead.dir)));
-    for (index, member) in led.iter().enumerate() {
-        let guide = if index + 1 == led.len() {
-            "└ "
-        } else {
-            "├ "
-        };
-        card = card.child(agent_row(pane, member, guide, group, first, cx));
-        first = false;
-    }
-    for member in rest {
-        card = card.child(agent_row(pane, member, "", group, first, cx));
-        first = false;
+    let place = if lead.is_some() {
+        Place::Led
+    } else {
+        Place::Alone
+    };
+    for (index, member) in members.iter().enumerate() {
+        let first = lead.is_none() && index == 0;
+        card = card.child(agent_row(pane, member, place, group, first, cx));
     }
     card
 }
 
-/// Agents by the folder they work in, ordered by path so a folder's
-/// subfolders follow it, lone folders last. A folder's coordinator comes first and leads the
-/// others; a subfolder without one says which coordinator above leads it.
-fn folders(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div {
-    let mut groups: BTreeMap<(bool, String), Vec<&Member>> = BTreeMap::new();
+/// The cards of [`leads`] in order: each lead with the agents under it, the
+/// agents without a lead last under `None`.
+fn lead_cards<'a>(pane: &ViewPane, team: &'a Team) -> Vec<(Option<&'a Member>, Vec<&'a Member>)> {
+    let mut led: BTreeMap<&str, Vec<&Member>> = BTreeMap::new();
     for member in &team.members {
-        let folder = parent(&member.dir).to_owned();
-        groups
-            .entry((folder.is_empty(), folder))
-            .or_default()
-            .push(member);
-    }
-    // Each folder's coordinator, to find the nearest one above a folder.
-    let leads: BTreeMap<&str, &Member> = groups
-        .iter()
-        .filter_map(|((_, folder), members)| {
-            let lead = members.iter().copied().find(|member| coordinates(member))?;
-            Some((folder.as_str(), lead))
-        })
-        .collect();
-    // Team folders first; a folder holding one agent that no coordinator
-    // leads, such as a scratch directory, follows them.
-    let mut order: Vec<_> = groups.iter().collect();
-    order.sort_by_key(|((empty, folder), members)| {
-        let lone = members.len() == 1
-            && !leads.contains_key(folder.as_str())
-            && led_from(&leads, folder).is_none();
-        (*empty, lone, folder.clone())
-    });
-    let mut column = div();
-    for ((_, folder), members) in order {
-        let mut members = members.clone();
-        members.sort_by_key(|member| rank(member, pane));
-        let lead = leads.get(folder.as_str()).copied();
-        let above = lead.is_none().then(|| led_from(&leads, folder)).flatten();
-        let (title, mut note) = if folder.is_empty() {
-            ("No folder".to_owned(), plural(members.len()))
-        } else {
-            (
-                name_of(folder).to_owned(),
-                format!("{} · {}", home(folder), plural(members.len())),
-            )
-        };
-        if let Some(above) = above {
-            note.push_str(&format!(" · led by {}", above.name));
+        if let Some(lead) = lead_of(member, team) {
+            led.entry(lead).or_default().push(member);
         }
-        column = column
-            .child(ui::group_title(title, note))
-            .child(card(pane, &members, folder, lead, cx));
     }
-    column
+    let mut cards: Vec<(Option<&Member>, Vec<&Member>)> = Vec::new();
+    let mut alone: Vec<&Member> = Vec::new();
+    for member in &team.members {
+        if led.contains_key(member.name.as_str()) {
+            let mut members: Vec<&Member> = led[member.name.as_str()]
+                .iter()
+                .copied()
+                .filter(|member| !led.contains_key(member.name.as_str()))
+                .collect();
+            members.sort_by_key(|member| rank(member, pane));
+            cards.push((Some(member), members));
+        } else if lead_of(member, team).is_none() {
+            alone.push(member);
+        }
+    }
+    cards.sort_by_key(|(lead, members)| {
+        let urgency = members
+            .iter()
+            .chain(lead.iter())
+            .map(|member| rank(member, pane).0)
+            .min();
+        (urgency, lead.map(|lead| lead.name.to_ascii_lowercase()))
+    });
+    alone.sort_by_key(|member| rank(member, pane));
+    if !alone.is_empty() {
+        cards.push((None, alone));
+    }
+    cards
 }
 
-/// The coordinator of the nearest folder above `folder` that has one.
-fn led_from<'a>(leads: &BTreeMap<&str, &'a Member>, folder: &str) -> Option<&'a Member> {
-    let mut at = parent(folder);
-    while !at.is_empty() {
-        if let Some(lead) = leads.get(at) {
-            return Some(lead);
-        }
-        at = parent(at);
+/// Agents by who leads them: a card for each agent others answer to, itself
+/// first, then a card of the agents nobody listed leads. An agent that
+/// leads has its own card rather than a row on its lead's. The card whose
+/// agents most need a look comes first.
+fn leads(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div {
+    let cards = lead_cards(pane, team);
+    let mut column = div().flex().flex_col().gap(px(tokens().space.s10));
+    for (lead, members) in cards {
+        let group = lead.map_or("", |lead| lead.name.as_str());
+        column = column.child(card(pane, &members, group, lead, cx));
     }
-    None
+    column
 }
 
 fn by_tag(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div {
@@ -497,12 +370,54 @@ fn by_machine(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui:
     column
 }
 
-/// One agent on a card: its state, name, CLI and tags, what it is doing and
-/// for how long. `guide` draws its place under a coordinator.
+/// Where a row sits on its card.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// The agent the card's others answer to.
+    Lead,
+    /// Under the card's lead, joined to it by a guide.
+    Led,
+    /// On a card without a lead.
+    Alone,
+}
+
+/// What the row no longer spells out, for its tip: the agent's state and
+/// what it waits on, its tags, its machine when that is another one, and
+/// its folder.
+fn about(pane: &ViewPane, member: &Member) -> String {
+    let status = pane.agents.get(&member.name);
+    let mut state = status.label.clone();
+    if status.state == AgentState::Offline {
+        let age = since(status.since);
+        if !age.is_empty() {
+            state.push_str(&format!(" · {age}"));
+        }
+    }
+    let local = pane.agents.local_machine_id();
+    let machine = member
+        .machine
+        .as_ref()
+        .filter(|machine| local.as_deref().is_some_and(|local| local != machine.id))
+        .map(|machine| format!("on {}", pane.agents.machine_display_name(machine)));
+    [
+        Some(state),
+        status.line.as_deref().map(line),
+        (!member.tags.is_empty()).then(|| member.tags.join(" · ")),
+        machine,
+        (!member.dir.is_empty()).then(|| home(&member.dir)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+/// One agent on a card: its state, name and CLI, Resume when it is stopped,
+/// and a menu of what else can be done with it.
 fn agent_row(
     pane: &ViewPane,
     member: &Member,
-    guide: &'static str,
+    place: Place,
     group: &str,
     first: bool,
     cx: &mut Context<ViewPane>,
@@ -512,40 +427,145 @@ fn agent_row(
     let state = state(member, pane);
     let name = member.name.clone();
     let registration = member.registration_id.clone();
-    let local_id = pane.agents.local_machine_id();
-    let remote_badge = (pane.grouping != Grouping::Machine)
-        .then(|| {
-            member
-                .machine
-                .as_ref()
-                .filter(|machine| {
-                    local_id
-                        .as_deref()
-                        .is_some_and(|local| local != machine.id.as_str())
-                })
-                .map(|machine| pane.agents.machine_display_name(machine))
-        })
-        .flatten();
-    let busy_action = pane.team_actions_in_flight.contains(&name);
+    let busy = pane.team_actions_in_flight.contains(&name);
     let can_act = pane.connection.is_some();
     // An agent can appear in several groups; each row needs its own identity.
-    let id = SharedString::from(format!("team-{group}-{name}-{}", guide.len()));
-    let action_btn = |label: &'static str, suffix: &'static str, action: TeamAgentAction| {
-        let agent_name = name.clone();
-        let reg = registration.clone();
-        ui::segment(SharedString::from(format!("{id}-{suffix}")), label, false)
-            .when(busy_action, |el| el.opacity(0.4))
+    let id = SharedString::from(format!("team-{group}-{name}"));
+    let act = |action: TeamAgentAction| {
+        let (name, registration) = (name.clone(), registration.clone());
+        cx.listener(move |pane: &mut ViewPane, _: &gpui::ClickEvent, _, cx| {
+            cx.stop_propagation();
+            pane.team_menu = None;
+            pane.run_team_action(name.clone(), registration.clone(), action, cx);
+        })
+    };
+    let resume = (can_act && state == AgentState::Offline).then(|| {
+        ui::button(format!("{id}-resume"), "Resume", ui::Button::Quiet)
+            .when(busy, |el| el.opacity(0.4))
+            .on_click(act(TeamAgentAction::Start { resume: true }))
+    });
+    let has_card = row_event(&name, registration.as_deref(), true).is_some();
+    let menu = pane.team_menu.as_ref().filter(|menu| menu.row == id);
+    let menu_open = menu.is_some();
+    let stopping = menu
+        .and_then(|menu| menu.stopping.as_ref())
+        .is_some_and(|(asked, under)| *asked == name && *under == registration);
+    // Stop asks for a confirm in its place.
+    let ask = |ask: bool| {
+        let agent = (name.clone(), registration.clone());
+        cx.listener(move |pane: &mut ViewPane, _: &gpui::ClickEvent, _, cx| {
+            cx.stop_propagation();
+            if let Some(menu) = &mut pane.team_menu
+                && !pane.team_actions_in_flight.contains(&agent.0)
+            {
+                menu.stopping = ask.then(|| agent.clone());
+                cx.notify();
+            }
+        })
+    };
+    let more = (can_act || has_card).then(|| {
+        let key = id.clone();
+        let selector = format!("{id}-more");
+        let button = ui::icon_button(selector.clone(), "ellipsis")
+            .debug_selector(move || selector)
+            .occlude()
+            .when(menu_open, |el| el.bg(c.selected))
+            .tooltip(|_, cx| {
+                cx.new(|_| ui::Tip::new("Open its card, start, restart, stop"))
+                    .into()
+            })
             .on_click(cx.listener(move |pane, _, _, cx| {
                 cx.stop_propagation();
-                pane.run_team_action(agent_name.clone(), reg.clone(), action, cx);
-            }))
-    };
+                let dismissed = ui::just_dismissed(&mut pane.team_menu_dismissed, key.clone());
+                let open = pane.team_menu.as_ref().is_some_and(|menu| menu.row == key);
+                pane.team_menu = (!open && !dismissed).then(|| TeamMenu {
+                    row: key.clone(),
+                    stopping: None,
+                });
+                cx.notify();
+            }));
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(button)
+            .when(menu_open, |el| {
+                let key = id.clone();
+                let mut menu = ui::menu()
+                    .id(SharedString::from(format!("{id}-menu")))
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(move |pane, _, _, cx| {
+                        pane.team_menu = None;
+                        pane.team_menu_dismissed = Some((key.clone(), std::time::Instant::now()));
+                        cx.notify();
+                    }));
+                if has_card {
+                    let (name, registration) = (name.clone(), registration.clone());
+                    menu = menu.child(
+                        ui::menu_item(format!("{id}-card"), None, "Open its card", None).on_click(
+                            cx.listener(move |pane, _, _, cx| {
+                                cx.stop_propagation();
+                                pane.team_menu = None;
+                                if let Some(card) = row_event(&name, registration.as_deref(), true)
+                                {
+                                    cx.emit(card);
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                if can_act {
+                    let entry = |suffix: &str, label: &'static str| {
+                        let id = format!("{id}-{suffix}");
+                        ui::menu_item(id.clone(), None, label, None)
+                            .debug_selector(move || id)
+                            .when(busy, |el| el.opacity(0.4))
+                    };
+                    let item = |suffix: &str, label: &'static str, action| {
+                        entry(suffix, label).on_click(act(action))
+                    };
+                    menu = if state == AgentState::Offline {
+                        menu.child(item(
+                            "start",
+                            "Start a new session",
+                            TeamAgentAction::Start { resume: false },
+                        ))
+                    } else {
+                        let menu = menu.child(item("restart", "Restart", TeamAgentAction::Restart));
+                        if stopping {
+                            menu.child(
+                                item("stop-confirm", "Stop agent", TeamAgentAction::Stop)
+                                    .text_color(c.attention_text),
+                            )
+                            .child(entry("stop-keep", "Keep").on_click(ask(false)))
+                        } else {
+                            menu.child(entry("stop", "Stop").on_click(ask(true)))
+                        }
+                    };
+                }
+                // Leftward from the row's end, so it stays over the view.
+                el.child(gpui::deferred(
+                    div()
+                        .absolute()
+                        .top(gpui::relative(1.))
+                        .right_0()
+                        .mt(px(t.space.s4))
+                        .child(
+                            gpui::anchored()
+                                .anchor(gpui::Anchor::TopRight)
+                                .snap_to_window_with_margin(px(t.space.s8))
+                                .child(menu),
+                        ),
+                ))
+            })
+    });
+    let tip = SharedString::from(about(pane, member));
     div()
         .id(id.clone())
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(t.space.s8))
+        .gap(px(t.space.s12))
         .h(px(t.size.group_row))
         .px(px(t.space.s14))
         .when(!first, |el| {
@@ -554,115 +574,66 @@ fn agent_row(
         .when(registration.is_some(), |el| {
             el.cursor_pointer().hover(|el| el.bg(colors().hover))
         })
-        .when(state == AgentState::Offline || status.stale, |el| {
-            el.opacity(0.75)
-        })
-        .when(!guide.is_empty(), |el| {
-            el.child(mono(guide).text_color(c.faint))
-        })
-        .child(ui::agent_symbol(ui::shown_state(
-            status.state,
-            status.stale,
-        )))
-        .child(
-            ui::text(div().flex_shrink_0(), &t.text.row)
-                .text_color(if !status.stale && (state.working() || state.needs_you()) {
-                    c.text
-                } else {
-                    c.muted
-                })
-                .child(super::selection::row_text(pane, &name, cx)),
-        )
-        .child(ui::badge(member.runtime.clone()))
-        .when_some(remote_badge, |el, machine| {
-            el.child(ui::tag(machine, Tone::Quiet))
-        })
-        .when(coordinates(member), |el| {
-            el.child(ui::tag("coordinator", Tone::Plain))
-        })
-        .child(
-            ui::text(
+        // The guide runs the row's height under the lead's symbol.
+        .when(place == Place::Led, |el| {
+            el.child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(c.muted),
-                &t.text.meta,
+                    .flex_shrink_0()
+                    .h_full()
+                    .w(px(t.space.s10))
+                    .ml(px(t.size.agent_symbol / 2.0 - t.size.hairline))
+                    .border_l(px(t.size.hairline))
+                    .border_color(c.line),
             )
-            .child(super::selection::row_text(
-                pane,
-                &member.tags.join(" · "),
-                cx,
-            )),
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-who")))
+                .flex()
+                // Its name gives way after the CLI beside it.
+                .flex_auto()
+                .min_w_0()
+                .items_center()
+                .gap(px(t.space.s12))
+                .child(ui::agent_symbol(ui::shown_state(
+                    status.state,
+                    status.stale,
+                )))
+                .child(
+                    ui::text(
+                        div().min_w_0().truncate().text_color(c.text),
+                        if place == Place::Lead {
+                            &t.text.row_selected
+                        } else {
+                            &t.text.row
+                        },
+                    )
+                    .child(super::selection::row_text(pane, &name, cx)),
+                )
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone()).max_width(320.)).into()),
         )
-        // What it waits on and its run counts give way well before its
-        // state, which gives way last so the row's buttons stay in sight.
-        .children(status.line.as_deref().map(|text| {
+        .child(
             ui::text(
                 div()
                     .flex_shrink(100.0)
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(if status.stale {
-                        c.attention_text
-                    } else {
-                        c.muted
-                    }),
+                    .w(px(t.size.team_cli))
+                    .truncate()
+                    .font_family(t.font.mono.clone())
+                    .text_color(c.muted),
                 &t.text.meta,
             )
-            .child(super::selection::row_text(pane, &line(text), cx))
-        }))
-        .child(ui::text(ui::agent_status_text(&status), &t.text.meta))
-        .when(can_act, |el| {
-            let mut controls = div()
+            .child(runtime_label(&member.runtime).to_owned()),
+        )
+        .child(
+            div()
                 .flex()
                 .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s4));
-            if state == AgentState::Offline {
-                controls = controls
-                    .child(action_btn(
-                        "Resume",
-                        "resume",
-                        TeamAgentAction::Start { resume: true },
-                    ))
-                    .child(action_btn(
-                        "Start",
-                        "start",
-                        TeamAgentAction::Start { resume: false },
-                    ));
-            } else {
-                controls = controls
-                    .child(action_btn("Restart", "restart", TeamAgentAction::Restart))
-                    .child(action_btn("Stop", "stop", TeamAgentAction::Stop));
-            }
-            el.child(controls)
-        })
-        .child(
-            ui::text(
-                // Blank for a live agent, its column gives way first.
-                div()
-                    .flex_shrink(100.0)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .w(px(t.size.pane_header + t.space.s8))
-                    .text_right()
-                    .text_color(c.muted),
-                &t.text.meta,
-            )
-            // Core's time for a live agent is when it was last read, not
-            // when its state began; only an offline agent's says something.
-            .child(if state == AgentState::Offline {
-                since(status.since)
-            } else {
-                String::new()
-            }),
+                .justify_end()
+                .w(px(t.size.team_action))
+                .children(resume),
         )
+        .children(more)
         .on_click(cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
             if !pane.selection.borrow().dragged(event)
                 && let Some(event) =
@@ -746,6 +717,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn agents_are_carded_under_the_agent_they_answer_to(cx: &mut gpui::TestAppContext) {
+        let agent = |name: &str, superior: Option<&str>, state: &str| {
+            json!({
+                "name": name, "runtime": "claude", "dir": "", "tags": [],
+                "superior": superior, "online": state != "offline", "state": state
+            })
+        };
+        let list = json!([
+            agent("top", None, "idle"),
+            agent("mid", Some("top"), "idle"),
+            agent("quiet", Some("top"), "offline"),
+            agent("asking", Some("mid"), "waiting_for_human"),
+            agent("loner", None, "idle"),
+            agent("orphan", Some("gone"), "idle"),
+        ]);
+        let harness = open_team(
+            "team-leads",
+            move |core| {
+                let payload = json!({ "items": list, "agents": list });
+                core.route("GET", "/api/agents", FakeReply::ok(payload));
+            },
+            cx,
+        );
+        let cards = harness.read(|pane, _| {
+            let Some(Data::Team(team)) = &pane.data else {
+                unreachable!()
+            };
+            lead_cards(pane, team)
+                .into_iter()
+                .map(|(lead, members)| {
+                    let names = |m: &Member| m.name.clone();
+                    (lead.map(names), members.into_iter().map(names).collect())
+                })
+                .collect::<Vec<(Option<String>, Vec<String>)>>()
+        });
+        // A lead has its own card rather than a row under its lead; the card
+        // with an agent that needs someone comes first; agents whose lead is
+        // not listed sit with those that have none.
+        let card = |lead: Option<&str>, members: &[&str]| {
+            (
+                lead.map(str::to_owned),
+                members.iter().map(|name| (*name).to_owned()).collect(),
+            )
+        };
+        assert_eq!(
+            cards,
+            vec![
+                card(Some("mid"), &["asking"]),
+                card(Some("top"), &["quiet"]),
+                card(None, &["loner", "orphan"]),
+            ]
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn team_start_action_posts_start_route_with_starting_notice(cx: &mut gpui::TestAppContext) {
         let mut harness = open_team(
             "team-start",
@@ -785,6 +812,7 @@ mod tests {
         harness.finish();
     }
 
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn team_stop_action_posts_expected_registration_with_stopped_notice(
         cx: &mut gpui::TestAppContext,
@@ -801,18 +829,32 @@ mod tests {
         );
 
         let since = harness.core.requests().len();
+        harness.click("team--coord-more");
+        harness.click("team--coord-stop");
+        assert_eq!(harness.posts(since), 0, "Stop alone only asks");
+
+        // The quick view is closed by its key, then opened again.
         harness.update(|pane, _, cx| {
-            pane.run_team_action(
-                "coord".into(),
-                Some(REG_ID.into()),
-                TeamAgentAction::Stop,
-                cx,
-            );
+            let _ = pane.set_visible(false, true, cx);
+            let _ = pane.set_visible(true, false, cx);
+            pane.wake(cx);
         });
+        harness.draw();
+        assert!(
+            harness
+                .visual
+                .debug_bounds("team--coord-stop-confirm")
+                .is_none(),
+            "a Team view shown again must not still ask"
+        );
+
+        harness.click("team--coord-stop");
+        harness.click("team--coord-stop-confirm");
         let req = harness.drive_until_request(since, "POST", &stop_path);
         assert!(req.body.is_empty());
         harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
         harness.draw();
+        assert_eq!(harness.posts(since), 1);
         assert_eq!(
             harness.read(|pane, _| pane.team_notice.clone()),
             Some("Stopped coord.".into())

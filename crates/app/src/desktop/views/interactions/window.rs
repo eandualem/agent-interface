@@ -39,14 +39,6 @@ impl Preset {
             _ => 45.,
         }
     }
-
-    pub fn gap_threshold(self) -> f64 {
-        60. * match self {
-            Self::Hour => 2.,
-            Self::Day => 10.,
-            _ => 5.,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

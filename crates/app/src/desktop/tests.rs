@@ -391,6 +391,14 @@ impl FakeCore {
         .unwrap();
     }
 
+    /// Tell the open terminal that output was lost, with no repaint after it.
+    pub fn drop_remote_output_without_repaint(&self) {
+        use std::io::Write;
+        let mut streams = self.upgraded_sockets.lock().unwrap();
+        let stream = streams.last_mut().expect("open terminal");
+        writeln!(stream, "{}", serde_json::json!({"type":"dropped"})).unwrap();
+    }
+
     pub fn connection(&self) -> agent_interface_roster::profiles::Connection {
         self.connection.clone()
     }

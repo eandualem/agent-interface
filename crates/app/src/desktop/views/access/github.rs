@@ -7,6 +7,7 @@
 //! again while the view is shown, which also follows a pending sign-in.
 use super::super::{connections::hinted, selection};
 use super::{inline_error, section};
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
@@ -140,30 +141,6 @@ pub(super) const PERSONAL: [&str; 4] = [
 ];
 
 pub(super) const VERIFICATION_FAILED: &str = "Verification could not finish. Try again.";
-
-/// What GitHub last said of the App; a service from before it said so
-/// tells only whether the App is ready.
-pub(super) fn app_words(identity: &Identity) -> String {
-    let state = match identity.app_state {
-        None if identity.app_ready => "ready",
-        None | Some(AppState::None) => "not set up",
-        Some(AppState::Connected) => "connected",
-        Some(AppState::Refused) => "refused by GitHub",
-        Some(AppState::Uninstalled) => "uninstalled on GitHub",
-        Some(AppState::Suspended) => "suspended by GitHub",
-        Some(AppState::Unknown) => "state unknown",
-    };
-    match identity
-        .bot_login
-        .as_deref()
-        .filter(|login| !login.is_empty())
-    {
-        Some(login) if identity.app_state.is_some_and(|s| s != AppState::None) => {
-            format!("{state}, as {login}")
-        }
-        _ => state.to_owned(),
-    }
-}
 
 /// Core can give a more specific cause for a failed verification.
 pub(super) fn problem_words(problem: &Problem) -> Option<String> {
@@ -300,6 +277,10 @@ pub(super) struct GitHub {
     connected_token: Option<Option<String>>,
     /// What had the keys before a form's field took them.
     return_focus: Option<FocusHandle>,
+    /// The row opened in place, if any.
+    fold: Option<Hub>,
+    /// The width the tab was last drawn at.
+    width: super::super::listing::Width,
 }
 
 impl GitHub {
@@ -328,6 +309,8 @@ impl GitHub {
             removing_token: None,
             connected_token: None,
             return_focus: None,
+            fold: None,
+            width: Default::default(),
         }
     }
 
@@ -398,6 +381,7 @@ impl GitHub {
                     {
                         view.replacing = None;
                     }
+                    view.open_on_ending(read.setup.as_ref());
                     view.read = Some(read);
                     view.settle();
                 }
@@ -1081,7 +1065,20 @@ impl GitHub {
     }
 
     fn show_setup(&mut self, setup: Setup) {
+        self.open_on_ending(Some(&setup));
         self.read.get_or_insert_with(Read::default).setup = Some(setup);
+    }
+
+    /// A setup under way that `next` ends opens the App's row, whichever
+    /// row was chosen: how it ended is said only there, and the row it held
+    /// open would otherwise shut on it.
+    fn open_on_ending(&mut self, next: Option<&Setup>) {
+        let was = self.read.as_ref().and_then(|read| read.setup.as_ref());
+        if was.is_some_and(|setup| under_way(setup.state))
+            && !next.is_some_and(|setup| under_way(setup.state))
+        {
+            self.fold = Some(Hub::App);
+        }
     }
 
     fn block(&mut self, refusal: Refusal) {
@@ -1270,19 +1267,6 @@ fn app_configured(identity: Option<&Identity>) -> bool {
     })
 }
 
-/// What Automatic comes to now; nothing for a choice that says so itself.
-fn automatic_words(identity: &Identity) -> Option<&'static str> {
-    if identity.default_choice != Choice::Auto {
-        return None;
-    }
-    Some(match identity.default_mode {
-        Some(Mode::Bot) => "Now the bot",
-        Some(Mode::Personal) => "Now you",
-        Some(Mode::Unknown) => return None,
-        None => "No GitHub credential yet",
-    })
-}
-
 /// An RFC 3339 time as the person's clock shows it.
 pub(super) fn clock(at: Option<&str>) -> Option<String> {
     let at = chrono::DateTime::parse_from_rfc3339(at?).ok()?;
@@ -1336,8 +1320,8 @@ fn covers(installation: &Installation) -> String {
     }
 }
 
-/// One line of a card: wraps, and is separated from the line above by a
-/// hairline.
+/// One line inside an opened row: wraps, and is separated from the line
+/// above by a hairline.
 fn row(first: bool) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
@@ -1364,14 +1348,9 @@ fn meta(text: impl Into<SharedString>) -> Div {
     ui::text(div().text_color(c.muted), &t.text.meta).child(text.into())
 }
 
+/// Lines in an opened row: flat, as an agent's opened rows show theirs.
 fn card() -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex()
-        .flex_col()
-        .rounded(px(t.radius.row))
-        .border(px(t.size.hairline))
-        .border_color(c.line)
+    div().flex().flex_shrink_0().flex_col()
 }
 
 fn actions() -> Div {
@@ -1382,6 +1361,167 @@ fn actions() -> Div {
         .items_center()
         .gap(px(t.space.s8))
         .pt(px(t.space.s4))
+}
+
+/// A row of the tab's cards. Rows open in place one at a time, as an
+/// agent's rows do, and a step under way holds its row open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hub {
+    ActsAs,
+    App,
+    Actions,
+    Workflows,
+    Account,
+    Name,
+    Email,
+}
+
+impl Hub {
+    fn label(self) -> &'static str {
+        match self {
+            Hub::ActsAs => "Agents act as",
+            Hub::App => "GitHub App",
+            Hub::Actions => "Actions",
+            Hub::Workflows => "Workflow files",
+            Hub::Account => "Your account",
+            Hub::Name => "Name",
+            Hub::Email => "Email",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Hub::ActsAs => "acts-as",
+            Hub::App => "app",
+            Hub::Actions => "actions",
+            Hub::Workflows => "workflows",
+            Hub::Account => "account",
+            Hub::Name => "name",
+            Hub::Email => "email",
+        }
+    }
+}
+
+/// What a row holds, then its state and a note on it; the note gives way
+/// first.
+fn said(value: impl IntoElement, tag: Option<(&'static str, Tone)>, note: Option<String>) -> Div {
+    said_of(Some(value), tag, note)
+}
+
+/// [`said`], with nothing in the value's place when there is none.
+fn said_of(
+    value: Option<impl IntoElement>,
+    tag: Option<(&'static str, Tone)>,
+    note: Option<String>,
+) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(px(t.space.s12))
+        .children(value.map(|value| {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(c.text_2)
+                .child(value)
+        }))
+        .children(tag.map(|(label, tone)| ui::tag(label, tone).flex_shrink_0()))
+        .children(note.map(|note| {
+            ui::text(
+                div()
+                    .min_w_0()
+                    .flex_shrink(100.)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(c.muted),
+                &t.text.status,
+            )
+            .child(note)
+        }))
+}
+
+/// A row's value that says nothing is there, or nothing is known.
+fn quiet(text: &'static str) -> Div {
+    div().text_color(colors().muted).child(text)
+}
+
+/// The App's row: its bot, what GitHub last said of it, and how many
+/// repositories it reaches.
+fn app_said(view: &GitHub, read: &Read, cx: &Context<GitHub>) -> Div {
+    let Some(identity) = read.identity.as_ref() else {
+        return said(quiet("Couldn't read"), None, None);
+    };
+    // As app_configured tells it: a service from before the App's state was
+    // reported says only whether it is ready.
+    let tag = match identity.app_state {
+        None if identity.app_ready => ("Ready", Tone::Done),
+        None | Some(AppState::None) => {
+            let note = "agents acting as the bot are refused".to_owned();
+            // How the last setup ended stays said with the row closed; a
+            // cancelled one was the person's own choice.
+            let ended = match read.setup.as_ref().map(|setup| setup.state) {
+                Some(SetupState::Failed) => Some(("Setup failed", Tone::Attention)),
+                Some(SetupState::Expired) => Some(("Setup expired", Tone::Attention)),
+                _ => None,
+            };
+            return said(quiet("None"), ended, Some(note));
+        }
+        Some(AppState::Connected) => ("Connected", Tone::Done),
+        Some(AppState::Refused) => ("Refused", Tone::Attention),
+        Some(AppState::Uninstalled) => ("Uninstalled", Tone::Attention),
+        Some(AppState::Suspended) => ("Suspended", Tone::Attention),
+        Some(AppState::Unknown) => ("State unknown", Tone::Attention),
+    };
+    let reach = read
+        .setup
+        .as_ref()
+        .filter(|setup| setup.state == SetupState::Connected)
+        .and_then(|setup| setup.installations.as_deref())
+        .and_then(|installations| installations.iter().find(|i| i.selected))
+        .map(covers);
+    let login = identity
+        .bot_login
+        .as_deref()
+        .filter(|login| !login.is_empty())
+        .map(|login| ui::mono_with(selection::row_text(view, login, cx)));
+    said_of(login, Some(tag), reach)
+}
+
+/// The owner's token: whether it is stored, and since when.
+fn token_said(identity: Option<&Identity>) -> Div {
+    let set = identity
+        .and_then(|identity| identity.pat.as_ref())
+        .filter(|pat| pat.present)
+        .and_then(|pat| clock(pat.set_at.as_deref()));
+    match token_stored(identity) {
+        Some(true) => said("Token stored", None, set.map(|at| format!("since {at}"))),
+        Some(false) => said(quiet("None"), None, None),
+        None => said(quiet("Couldn't read"), None, None),
+    }
+}
+
+/// The Git author's name, or its email, as its row says it.
+fn author_said(
+    view: &GitHub,
+    identity: Option<&Identity>,
+    email: bool,
+    cx: &Context<GitHub>,
+) -> Div {
+    let author = identity.and_then(|identity| identity.author.as_ref());
+    match (author, identity) {
+        (Some(author), _) if email => said(
+            ui::mono_with(selection::row_text(view, &author.email, cx)),
+            None,
+            None,
+        ),
+        (Some(author), _) => said(selection::row_text(view, &author.name, cx), None, None),
+        // Not read is not unset.
+        (None, None) => said(quiet("Couldn't read"), None, None),
+        (None, Some(_)) => said(quiet("None"), None, None),
+    }
 }
 
 impl selection::Selectable for GitHub {
@@ -1407,48 +1547,54 @@ impl Render for GitHub {
     }
 }
 
+/// A row's head, and what it shows beneath while open.
+type Fold = (gpui::Stateful<Div>, Option<Div>);
+
 impl GitHub {
-    fn body(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn body(&self, cx: &mut Context<Self>) -> crate::desktop::components::Scrolls {
         let t = tokens();
         let body = div()
             .id("access-github")
+            .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scrolls_y()
             .flex()
             .flex_col()
-            .gap(px(t.space.s20))
+            .gap(px(t.space.s14))
             .px(px(t.space.s24))
-            .pt(px(t.space.s12))
-            .pb(px(t.space.s20));
+            .pt(px(t.space.s14))
+            .pb(px(t.space.s20))
+            .child(super::super::listing::measure(&self.width, &cx.entity()));
         let Some(read) = &self.read else {
             return body.child(meta("Reading GitHub…"));
         };
-        let mut body = body.children(self.note.clone().map(|(text, warning)| {
+        let body = body.children(self.note.clone().map(|(text, warning)| {
             if warning {
                 inline_error(selection::text(self, &text, cx))
             } else {
                 meta(text)
             }
         }));
-        body = body.children(self.acts_as(read, cx));
+        let identity = read.identity.as_ref();
         if member(read) {
-            let identity = read.identity.as_ref();
+            let account = self.head(Hub::Account, token_said(identity), false, cx);
+            let mut rows: Vec<Fold> = self.acts_as(read, cx).into_iter().collect();
+            rows.push((
+                self.head(Hub::App, app_said(self, read, cx), false, cx),
+                None,
+            ));
+            rows.push((account, None));
+            let name = author_said(self, identity, false, cx);
+            let name = self.head(Hub::Name, name, false, cx);
+            let email = author_said(self, identity, true, cx);
+            let email = self.head(Hub::Email, email, false, cx);
             return body
-                .child(section(
-                    "GITHUB APP",
-                    None,
-                    card().child(self.summary(identity, true, cx)),
-                ))
-                .child(section(
-                    "YOUR GITHUB ACCOUNT",
-                    None,
-                    card().child(token_row(identity)),
-                ))
+                .child(section("ON GITHUB", None, self.card_of(rows)))
                 .child(section(
                     "GIT AUTHOR",
                     None,
-                    card().child(self.author_row(identity, cx)),
+                    self.card_of(vec![(name, None), (email, None)]),
                 ))
                 .child(
                     div()
@@ -1467,91 +1613,318 @@ impl GitHub {
                 ),
                 _ => refused_words(blocked),
             };
-            body = body.child(section(
-                "GITHUB APP",
-                None,
-                card()
-                    .child(self.summary(read.identity.as_ref(), true, cx))
-                    .child(
-                        row(false)
-                            .child(ui::icon("lock", t.size.icon, colors().muted))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(selection::text(self, &place, cx)),
-                            ),
-                    ),
-            ));
-            return body;
+            let lock = row(true)
+                .child(ui::icon("lock", t.size.icon, colors().muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(selection::text(self, &place, cx)),
+                );
+            let mut rows: Vec<Fold> = self.acts_as(read, cx).into_iter().collect();
+            let app = self.head(Hub::App, app_said(self, read, cx), false, cx);
+            rows.push((app, Some(lock)));
+            return body.child(section("ON GITHUB", None, self.card_of(rows)));
         }
-        body.child(self.app(read, cx))
-            .child(self.account(read, cx))
-            .child(self.author(read, cx))
+        body.child(section("ON GITHUB", None, self.on_github(read, cx)))
+            .child(section("GIT AUTHOR", None, self.author(read, cx)))
     }
-}
 
-/// The owner's token: whether it is stored, and since when.
-fn token_row(identity: Option<&Identity>) -> Div {
-    let (t, c) = (tokens(), colors());
-    let set = identity
-        .and_then(|identity| identity.pat.as_ref())
-        .filter(|pat| pat.present)
-        .and_then(|pat| clock(pat.set_at.as_deref()));
-    row(true)
-        .child(ui::icon("user", t.size.icon, c.muted))
-        .child(div().text_color(c.text).child("Your GitHub token"))
-        .child(match token_stored(identity) {
-            Some(true) => ui::tag("Stored", Tone::Done),
-            Some(false) => ui::tag("Not stored", Tone::Quiet),
-            None => ui::tag("Couldn't read", Tone::Quiet),
-        })
-        .children(set.map(|at| meta(format!("since {at}"))))
-        .child(div().flex_1())
-        .child(meta("What agents acting as you write appears as yours."))
-}
+    /// Whether the pane is too narrow to spare the label column beside an
+    /// opened row's lines.
+    fn stacked(&self) -> bool {
+        let width = self.width.get();
+        width > 0.0 && width < tokens().size.access_stacked
+    }
 
-impl GitHub {
-    /// The Git author's line: the name and email agents' commits carry.
-    fn author_row(&self, identity: Option<&Identity>, cx: &Context<Self>) -> Div {
+    /// Whether a row is open: the one chosen, or one held open.
+    fn opened(&self, hub: Hub) -> bool {
+        self.fold == Some(hub) || self.held(hub)
+    }
+
+    /// Whether a step under way, or something said of a row, holds it open
+    /// so it stays in sight, whichever row is chosen.
+    fn held(&self, hub: Hub) -> bool {
+        let failed = |form: Form| {
+            self.form_error
+                .as_ref()
+                .is_some_and(|(failed, _)| *failed == form)
+        };
+        match hub {
+            Hub::App => {
+                self.replacing.is_some()
+                    || self.read.as_ref().is_some_and(|read| {
+                        // Not how the last setup ended: Core keeps saying
+                        // so, and the row could never close.
+                        app_messages(read).0.is_some()
+                            || read.unread.is_some()
+                            || read
+                                .setup
+                                .as_ref()
+                                .is_some_and(|setup| under_way(setup.state))
+                    })
+            }
+            Hub::Account => {
+                self.token_form.is_some()
+                    || self.replacing_token.is_some()
+                    || self.removing_token.is_some()
+                    || self.sign_in_note.is_some()
+                    || failed(Form::Token)
+                    || self
+                        .sign_in
+                        .as_ref()
+                        .is_some_and(|s| s.state != SignInState::Connected)
+            }
+            // The Git author's form is drawn under its Email row when that
+            // one is open, and under its Name row otherwise: whichever has
+            // it is held.
+            Hub::Name => {
+                (self.author_form.is_some() || failed(Form::Author))
+                    && self.fold != Some(Hub::Email)
+            }
+            Hub::Email => {
+                (self.author_form.is_some() || failed(Form::Author))
+                    && self.fold == Some(Hub::Email)
+            }
+            Hub::ActsAs | Hub::Actions | Hub::Workflows => false,
+        }
+    }
+
+    /// A row as it is closed: its label and what it holds and, where it
+    /// opens in place, the chevron that opens it, closing any other.
+    fn head(
+        &self,
+        hub: Hub,
+        holds: Div,
+        opens: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        let author = identity
-            .and_then(|identity| identity.author.as_ref())
-            .map(|author| format!("{} <{}>", author.name, author.email));
-        row(true)
-            .child(ui::icon("git-branch", t.size.icon, c.muted))
-            .child(match &author {
-                Some(author) => ui::text(
-                    ui::mono_with(selection::text(self, author, cx)).text_color(c.text),
-                    &t.text.status,
-                ),
-                None if identity.is_none() => div().text_color(c.text).child("Git author"),
-                None => div().text_color(c.text).child("No Git author"),
-            })
-            .children(
-                identity
-                    .is_none()
-                    .then(|| ui::tag("Couldn't read", Tone::Quiet)),
-            )
-            .child(div().flex_1())
-            .child(meta(match (&author, identity) {
-                (Some(_), _) => "Agents' commits carry this name and email.",
-                // Not read is not unset: nothing is offered over it.
-                (None, None) => "The name and email agents' commits carry.",
-                (None, Some(_)) => "Set the name and email agents' commits carry.",
+        let head = ui::text(
+            div()
+                .id(SharedString::from(format!(
+                    "access-github-row-{}",
+                    hub.key()
+                )))
+                .debug_selector(move || format!("access-github-row-{}", hub.key()))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(t.space.s12))
+                .min_h(px(t.size.card_row))
+                .pl(px(t.space.s16))
+                .pr(px(t.space.s14))
+                .whitespace_nowrap(),
+            &t.text.row,
+        )
+        .child(
+            ui::text(div().w(px(t.size.access_label)), &t.text.row_selected)
+                .flex_shrink_0()
+                .text_color(c.text)
+                .child(hub.label()),
+        )
+        .child(holds)
+        .child(div().flex_1());
+        if !opens {
+            return head;
+        }
+        let open = self.opened(hub);
+        let head = head.child(ui::icon(
+            if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            t.size.icon - 2.0,
+            c.muted,
+        ));
+        // A row held open can't be closed: it is no button until it is let go.
+        if self.held(hub) {
+            return head;
+        }
+        head.role(gpui::accesskit::Role::Button)
+            .aria_label(hub.label())
+            .aria_expanded(open)
+            .cursor_pointer()
+            .hover(|el| el.bg(colors().hover))
+            .on_click(cx.listener(move |view, event, _, cx| {
+                // A drag over its words selects them.
+                if view.selection.borrow().dragged(event) {
+                    return;
+                }
+                view.fold = if view.fold == Some(hub) {
+                    None
+                } else {
+                    Some(hub)
+                };
+                cx.notify();
             }))
     }
 
-    /// The Git author, and typing another.
-    fn author(&self, read: &Read, cx: &mut Context<Self>) -> Div {
+    /// A card of rows, each with what it shows while open beneath its head.
+    fn card_of(&self, rows: Vec<Fold>) -> Div {
         let (t, c) = (tokens(), colors());
+        // Under the labels too where the pane can't spare their column.
+        let lead = if self.stacked() {
+            t.space.s16
+        } else {
+            t.space.s16 + t.size.access_label + t.space.s12
+        };
+        let mut card = ui::group_card();
+        for (index, (head, lines)) in rows.into_iter().enumerate() {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .flex_col()
+                    .when(index > 0, |el| {
+                        el.border_t(px(t.size.hairline)).border_color(c.line)
+                    })
+                    .child(head)
+                    .children(lines.map(|lines| {
+                        div()
+                            .pl(px(lead))
+                            .pr(px(t.space.s14))
+                            .pt(px(t.space.s2))
+                            .pb(px(t.space.s12))
+                            .child(lines)
+                    })),
+            );
+        }
+        card
+    }
+
+    /// The ON GITHUB card: who agents act as, the App and what a new one may
+    /// write, and the owner's own account.
+    fn on_github(&self, read: &Read, cx: &mut Context<Self>) -> Div {
         let identity = read.identity.as_ref();
+        let mut rows: Vec<Fold> = self.acts_as(read, cx).into_iter().collect();
+        let app = self.opened(Hub::App).then(|| self.app(read, cx));
+        let head = self.head(Hub::App, app_said(self, read, cx), true, cx);
+        rows.push((head, app));
+        // What a new App may write is chosen before it is set up, or when it
+        // replaces the one there is.
+        let setting_up = read
+            .setup
+            .as_ref()
+            .is_some_and(|setup| under_way(setup.state));
+        let choosing = !setting_up
+            && self.replacing.as_ref().map_or_else(
+                || !app_configured(identity),
+                |replacing| replacing.source == Source::Create,
+            );
+        if choosing {
+            rows.push(self.write_row(Hub::Actions, cx));
+            rows.push(self.write_row(Hub::Workflows, cx));
+        }
+        let account = self.opened(Hub::Account).then(|| self.account(read, cx));
+        let head = self.head(Hub::Account, token_said(identity), true, cx);
+        rows.push((head, account));
+        self.card_of(rows)
+    }
+
+    /// Who the profile's agents act as unless set apart: chosen in the row
+    /// for whoever Core lets choose, and only said on a member machine.
+    fn acts_as(&self, read: &Read, cx: &mut Context<Self>) -> Option<Fold> {
+        let identity = read.identity.as_ref()?;
+        let member = member(read);
+        if !member && !default_choosable(read) {
+            return None;
+        }
+        let (value, note) = match identity.default_choice {
+            Choice::Auto => match identity.default_mode {
+                Some(Mode::Bot) => ("The bot", Some("automatic")),
+                Some(Mode::Personal) => ("You", Some("automatic")),
+                None => ("No GitHub credential yet", Some("automatic")),
+                Some(Mode::Unknown) => ("Automatic", None),
+            },
+            Choice::Bot => ("The bot", None),
+            Choice::Personal => ("You", None),
+            Choice::Unknown if member => return None,
+            Choice::Unknown => ("A choice this version doesn't know", None),
+        };
+        let head = self.head(
+            Hub::ActsAs,
+            said(value, None, note.map(str::to_owned)),
+            !member,
+            cx,
+        );
+        if member || !self.opened(Hub::ActsAs) {
+            return Some((head, None));
+        }
+        let segment = |choice: Choice, label: &'static str| {
+            let on = identity.default_choice == choice;
+            ui::segment(
+                SharedString::from(format!("access-github-default-{label}")),
+                label,
+                on,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if !on {
+                    view.choose(choice, cx);
+                }
+            }))
+        };
+        let choices = ui::segments()
+            .child(segment(Choice::Auto, "Automatic"))
+            .child(segment(Choice::Bot, "Bot"))
+            .child(segment(Choice::Personal, "You"));
+        let lines = div()
+            .flex()
+            .pt(px(tokens().space.s4))
+            .child(choices.when(self.sending, |el| el.opacity(colors().pane_dim)));
+        Some((head, Some(lines)))
+    }
+
+    /// What a new App may also write, and while open its switch and risk.
+    fn write_row(&self, hub: Hub, cx: &mut Context<Self>) -> Fold {
+        let on = match hub {
+            Hub::Actions => self.actions_write,
+            _ => self.workflows_write,
+        };
+        let value = if on { "May change" } else { "May not change" };
+        let note = self.replacing.is_some().then(|| "the new App".to_owned());
+        let head = self.head(hub, said(value, None, note), true, cx);
+        let lines = self.opened(hub).then(|| match hub {
+            Hub::Actions => self.write_option(
+                "access-github-actions",
+                "Let it write Actions",
+                "Running workflows, and destructive operations such as deleting runs, logs and artifacts.",
+                on,
+                Self::toggle_actions,
+                cx,
+            ),
+            _ => self.write_option(
+                "access-github-workflows",
+                "Let it change workflow files",
+                "Workflow files run with the repository's secrets.",
+                on,
+                Self::toggle_workflows,
+                cx,
+            ),
+        });
+        (head, lines)
+    }
+
+    /// The GIT AUTHOR card: the name and email agents' commits carry.
+    fn author(&self, read: &Read, cx: &mut Context<Self>) -> Div {
+        let identity = read.identity.as_ref();
+        // Nothing is offered over an author that couldn't be read.
+        let opens = identity.is_some();
+        let mut rows = Vec::new();
+        for (hub, email) in [(Hub::Name, false), (Hub::Email, true)] {
+            let head = self.head(hub, author_said(self, identity, email, cx), opens, cx);
+            let lines = self.opened(hub).then(|| self.author_lines(identity, cx));
+            rows.push((head, lines));
+        }
+        self.card_of(rows)
+    }
+
+    /// The Git author's form, or what can be done with the one set.
+    fn author_lines(&self, identity: Option<&Identity>, cx: &mut Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
         let set = identity.is_some_and(|identity| identity.author.is_some());
-        let column = div().flex().flex_col().gap(px(t.space.s12)).child(section(
-            "GIT AUTHOR",
-            None,
-            card().child(self.author_row(identity, cx)),
-        ));
+        let column = div().flex().flex_col().gap(px(t.space.s12));
         if let Some(form) = &self.author_form {
             let field = |field: &Entity<NameField>, hint: &'static str| {
                 ui::field_frame(true)
@@ -1605,104 +1978,18 @@ impl GitHub {
 }
 
 impl GitHub {
-    /// Who the profile's agents act as unless set apart, for whoever Core
-    /// lets choose.
-    fn acts_as(&self, read: &Read, cx: &mut Context<Self>) -> Option<Div> {
-        let identity = read.identity.as_ref()?;
-        // A member machine shows the choice, which is made on the home.
-        if member(read) {
-            let chosen = match identity.default_choice {
-                Choice::Auto => "Automatic",
-                Choice::Bot => "Bot",
-                Choice::Personal => "You",
-                Choice::Unknown => return None,
-            };
-            let line = row(true)
-                .child(div().text_color(colors().text).child("Agents act as"))
-                .child(ui::tag(chosen, Tone::Quiet))
-                .child(div().flex_1())
-                .children(automatic_words(identity).map(meta));
-            return Some(section("ON GITHUB", None, card().child(line)));
-        }
-        if !default_choosable(read) {
-            return None;
-        }
-        let segment = |choice: Choice, label: &'static str| {
-            let on = identity.default_choice == choice;
-            ui::segment(
-                SharedString::from(format!("access-github-default-{label}")),
-                label,
-                on,
-            )
-            .on_click(cx.listener(move |view, _, _, cx| {
-                if !on {
-                    view.choose(choice, cx);
-                }
-            }))
-        };
-        let choices = ui::segments()
-            .child(segment(Choice::Auto, "Automatic"))
-            .child(segment(Choice::Bot, "Bot"))
-            .child(segment(Choice::Personal, "You"));
-        let mut line = row(true)
-            .child(div().text_color(colors().text).child("Agents act as"))
-            .child(choices.when(self.sending, |el| el.opacity(colors().pane_dim)))
-            .child(div().flex_1());
-        if let Some(now) = automatic_words(identity) {
-            line = line.child(meta(now));
-        }
-        Some(section("ON GITHUB", None, card().child(line)))
-    }
-
-    /// The App's line: its bot and what GitHub last said of it.
-    fn summary(&self, identity: Option<&Identity>, first: bool, cx: &Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
-        let Some(identity) = identity else {
-            return row(first)
-                .child(ui::icon("bot", t.size.icon, c.muted))
-                .child("The App's state couldn't be read.");
-        };
-        let (tag, tone) = match identity.app_state {
-            None if identity.app_ready => ("Ready", Tone::Done),
-            None | Some(AppState::None) => ("Not set up", Tone::Quiet),
-            Some(AppState::Connected) => ("Connected", Tone::Done),
-            Some(AppState::Refused) => ("Refused", Tone::Attention),
-            Some(AppState::Uninstalled) => ("Uninstalled", Tone::Attention),
-            Some(AppState::Suspended) => ("Suspended", Tone::Attention),
-            Some(AppState::Unknown) => ("State unknown", Tone::Attention),
-        };
-        let configured = app_configured(Some(identity));
-        let name = identity
-            .bot_login
-            .clone()
-            .filter(|login| configured && !login.is_empty());
-        row(first)
-            .child(ui::icon("bot", t.size.icon, c.muted))
-            .child(match name {
-                Some(login) => ui::text(
-                    ui::mono_with(selection::text(self, &login, cx)).text_color(c.text),
-                    &t.text.status,
-                ),
-                None if configured => div().text_color(c.text).child("GitHub App"),
-                None => div().text_color(c.text).child("No GitHub App"),
-            })
-            .child(ui::tag(tag, tone))
-            .child(div().flex_1())
-            .child(meta(if configured {
-                format!("GitHub App: {}.", app_words(identity))
-            } else {
-                "Agents acting as the bot are refused until one is set up.".to_owned()
-            }))
-    }
-
+    /// The App's row while open: what GitHub last said of it, its
+    /// installations and what they were granted, which are changed on
+    /// GitHub, and setting one up or replacing it.
     fn app(&self, read: &Read, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let identity = read.identity.as_ref();
-        let mut lines = card().child(self.summary(identity, true, cx));
+        let mut lines = card();
+        let mut first = true;
         let (problem, setup_note) = app_messages(read);
         if let Some(problem) = problem {
             lines = lines.child(
-                row(false)
+                row(first)
                     .text_color(c.attention_text)
                     .child(ui::icon("triangle-alert", t.size.icon, c.attention_text))
                     .child(
@@ -1712,20 +1999,18 @@ impl GitHub {
                             .child(selection::text(self, &problem, cx)),
                     ),
             );
+            first = false;
         }
         if let Some(unread) = &read.unread {
-            lines = lines.child(row(false).child(meta(unread.clone())));
+            lines = lines.child(row(first).child(meta(unread.clone())));
+            first = false;
         }
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s12))
+            .when(!first, |el| el.child(lines));
         let setup = read.setup.as_ref();
-        let note = setup
-            .filter(|setup| under_way(setup.state))
-            .map(|_| "setting up".to_owned());
-        let mut column =
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s12))
-                .child(section("GITHUB APP", note, lines));
         match setup {
             Some(setup) if under_way(setup.state) => {
                 column = column.children(self.attempt(setup, setup_note, cx));
@@ -1735,7 +2020,8 @@ impl GitHub {
                     column = column.children(installations(setup, None, cx));
                 }
                 if let Some(ended) = setup_note {
-                    column = column.child(meta(ended));
+                    let ended = meta(ended).debug_selector(|| "access-github-ended".into());
+                    column = column.child(ended);
                 }
                 column = column.child(self.offer(app_configured(identity), cx));
             }
@@ -1766,7 +2052,6 @@ impl GitHub {
                 .child(meta(
                     "It stays in use until the new App is confirmed. Agents keep their choices and grants.",
                 ))
-                .when(source == Source::Create, |el| el.child(self.write_options(cx)))
                 .child(
                     actions()
                         .child(
@@ -1787,11 +2072,9 @@ impl GitHub {
         let busy = self.sending;
         let mut offer = div().flex().flex_col().gap(px(t.space.s8));
         if !configured {
-            offer = offer
-                .child(meta(
-                    "A new App is registered on GitHub from Agent Interface Core's own page, then installed on your account or an organization. The App's key never passes through Agent Interface.",
-                ))
-                .child(self.write_options(cx));
+            offer = offer.child(meta(
+                "A new App is registered on GitHub from Agent Interface Core's own page, then installed on your account or an organization. The App's key never passes through Agent Interface.",
+            ));
         }
         let buttons = if configured {
             actions()
@@ -1851,30 +2134,6 @@ impl GitHub {
                 )
         };
         offer.child(buttons.when(busy, |el| el.opacity(c.pane_dim)))
-    }
-
-    /// What a new App may also write, each with its risk.
-    fn write_options(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(tokens().space.s8))
-            .child(self.write_option(
-                "access-github-actions",
-                "Let it write Actions",
-                "Running workflows, and destructive operations such as deleting runs, logs and artifacts.",
-                self.actions_write,
-                Self::toggle_actions,
-                cx,
-            ))
-            .child(self.write_option(
-                "access-github-workflows",
-                "Let it change workflow files",
-                "Workflow files run with the repository's secrets.",
-                self.workflows_write,
-                Self::toggle_workflows,
-                cx,
-            ))
     }
 
     fn write_option(
@@ -2032,27 +2291,25 @@ impl GitHub {
         parts
     }
 
-    /// The owner's own GitHub account: whether its token is stored, and
-    /// signing in with GitHub's device code.
+    /// The owner's own account while its row is open: signing in with
+    /// GitHub's device code, or pasting or removing a token.
     fn account(&self, read: &Read, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let stored = token_stored(read.identity.as_ref()) == Some(true);
-        let mut lines = card().child(token_row(read.identity.as_ref()));
         let mut column = div().flex().flex_col().gap(px(t.space.s12));
         let sign_in = self.sign_in.as_ref();
         // A connected sign-in says whose token it stored, and only while
         // one is: it may have been replaced or removed since.
         if let Some(sign_in) = sign_in.filter(|s| stored || s.state != SignInState::Connected) {
-            lines = sign_in_lines(self, cx, sign_in, lines);
+            column = column.child(sign_in_lines(self, cx, sign_in, card()));
         }
-        column = column.child(section("YOUR GITHUB ACCOUNT", None, lines));
         // Contrast personal PAT vs GitHub App bot identity, then note what
-        // personal-token access turns on (the first line is the card's own).
+        // personal-token access turns on.
         column = column
             .child(meta(
-                "Agents using a personal token act as you with that token's permissions. The GitHub App above acts as a separate bot with per-repository tokens.",
+                "Agents using a personal token act as you with that token's permissions. The GitHub App acts as a separate bot with per-repository tokens.",
             ))
-            .child(meta(PERSONAL[1..].join(" ")));
+            .child(meta(PERSONAL.join(" ")));
         if let Some(off) = &self.sign_in_off {
             column = column.child(meta(off.clone()));
         }
@@ -2244,20 +2501,21 @@ impl GitHub {
     }
 }
 
-/// The lines a sign-in adds to the account's card.
+/// The lines a sign-in adds under the account's row.
 fn sign_in_lines(view: &GitHub, cx: &Context<GitHub>, sign_in: &SignIn, mut lines: Div) -> Div {
     let (t, c) = (tokens(), colors());
     match sign_in.state {
         SignInState::Pending => {
             if !sign_in.affected_agents.is_empty() {
-                lines = lines.child(row(false).child(meta("Once you sign in:")).children(
+                lines = lines.child(row(true).child(meta("Once you sign in:")).children(
                     sign_in.affected_agents.iter().map(|agent| {
                         meta(format!("{} acts as {}", agent.name, acting(&agent.after)))
                     }),
                 ));
             }
             let code = sign_in.user_code.clone().unwrap_or_default();
-            let mut code_row = row(false)
+            // The first line, unless the agents it changes come first.
+            let mut code_row = row(sign_in.affected_agents.is_empty())
                 .child(ui::icon("lock", t.size.icon, c.muted))
                 .child(ui::text(
                     ui::mono_with(selection::text(view, &code, cx)).text_color(c.text),
@@ -2302,7 +2560,7 @@ fn sign_in_lines(view: &GitHub, cx: &Context<GitHub>, sign_in: &SignIn, mut line
                     format!(" · {}", account.scopes.join(", "))
                 };
                 lines = lines.child(
-                    row(false)
+                    row(true)
                         .child(ui::icon("circle-check", t.size.icon, c.ok))
                         .child(format!("Signed in here as {}{scopes}", account.login)),
                 );
@@ -2313,7 +2571,7 @@ fn sign_in_lines(view: &GitHub, cx: &Context<GitHub>, sign_in: &SignIn, mut line
         | SignInState::Expired
         | SignInState::Failed => {
             lines = lines.child(
-                row(false)
+                row(true)
                     .text_color(c.attention_text)
                     .child(ui::icon("triangle-alert", t.size.icon, c.attention_text))
                     .child(div().flex_1().min_w_0().child(selection::text(
@@ -2530,9 +2788,7 @@ fn installations(setup: &Setup, confirming: Option<bool>, cx: &mut Context<GitHu
         }
         lines = lines.child(line);
     }
-    let note = (setup.coverage.as_deref() == Some("all_eligible_installations"))
-        .then(|| "each serves agents in the repositories it covers".to_owned());
-    let mut parts = vec![section("INSTALLATIONS", note, lines)];
+    let mut parts = vec![section("INSTALLATIONS", None, lines)];
     if !setup.repository_checks.is_empty() {
         let mut checks = card();
         for (index, check) in setup.repository_checks.iter().enumerate() {
