@@ -333,7 +333,8 @@ fn connection_start_agent_posts_resume_flag_and_maps_binding_mismatch() {
 fn connection_start_agent_in_posts_a_fresh_start_in_that_runtime() {
     let (directory, listener, socket) = crate::transport::tests::local_listener();
     let (profile, identity) = profile_at(directory.path(), &socket);
-    let accepted = json!({"ok": true, "session": "coder", "already_existed": false, "ready": "ready"});
+    let accepted =
+        json!({"ok": true, "session": "coder", "already_existed": false, "ready": "ready"});
     let server = serve(listener, vec![(200, identity), (200, accepted)]);
 
     let connection = profile.connect().unwrap();

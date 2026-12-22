@@ -22,7 +22,10 @@ pub(super) enum Launch {
     Resume,
     /// A new conversation in the CLI named `cli`; `runtime` when that is
     /// not the agent's own, which Core then saves on the agent.
-    Fresh { cli: String, runtime: Option<String> },
+    Fresh {
+        cli: String,
+        runtime: Option<String>,
+    },
 }
 
 /// What the card says.
@@ -32,7 +35,10 @@ enum Over {
     Stopped(Option<String>),
     Starting(Launch),
     /// Core refused the launch or could not confirm it, saying why.
-    Refused { resume: bool, reason: String },
+    Refused {
+        resume: bool,
+        reason: String,
+    },
 }
 
 /// The stopped card's own state.
@@ -189,7 +195,8 @@ impl LiveTerminal {
                     if own.as_deref() == Some(runtime.id.as_str()) {
                         menu.own = Some(runtime.display_name.clone());
                     } else {
-                        menu.others.push((runtime.id.clone(), runtime.display_name.clone()));
+                        menu.others
+                            .push((runtime.id.clone(), runtime.display_name.clone()));
                     }
                 }
                 cx.notify();
@@ -261,7 +268,7 @@ impl LiveTerminal {
         )
         .child(
             div()
-                .flex_grow()
+                .flex_grow(1.)
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .text_color(color)
@@ -296,12 +303,7 @@ impl LiveTerminal {
     /// Resume, Start new and Detach. The focused pane fills Resume with the
     /// accent, or Start new once a launch was refused. A remote agent the
     /// roster lists running, whose start was refused, offers Open again.
-    fn card_buttons(
-        &self,
-        refused: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    fn card_buttons(&self, refused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let name = self.agent.clone();
         let button = |id: &'static str, say: String, main: bool| {
@@ -325,30 +327,38 @@ impl LiveTerminal {
             .gap(px(t.space.s6))
             .when_some(name, |el, name| {
                 el.child(
-                    button("resume-agent", format!("Resume {name}"), focused && !refused)
-                        .child("Resume")
-                        .on_click(cx.listener(|terminal, _, _, cx| {
-                            terminal.launch(Launch::Resume, cx)
-                        })),
+                    button(
+                        "resume-agent",
+                        format!("Resume {name}"),
+                        focused && !refused,
+                    )
+                    .child("Resume")
+                    .on_click(
+                        cx.listener(|terminal, _, _, cx| terminal.launch(Launch::Resume, cx)),
+                    ),
                 )
                 .child(
                     div().relative().children(menu).child(
-                        button("start-agent", format!("Start {name} new"), focused && refused)
-                            .pr(px(t.space.s8))
-                            .gap(px(t.space.s4))
-                            .child("Start new")
-                            .child(div().flex().opacity(BEHIND).child(ui::icon(
-                                "chevron-down",
-                                t.space.s12,
-                                if focused && refused {
-                                    c.on_accent
-                                } else {
-                                    c.text
-                                },
-                            )))
-                            .on_click(cx.listener(|terminal, _, window, cx| {
-                                terminal.toggle_menu(window, cx)
-                            })),
+                        button(
+                            "start-agent",
+                            format!("Start {name} new"),
+                            focused && refused,
+                        )
+                        .pr(px(t.space.s8))
+                        .gap(px(t.space.s4))
+                        .child("Start new")
+                        .child(div().flex().opacity(BEHIND).child(ui::icon(
+                            "chevron-down",
+                            t.space.s12,
+                            if focused && refused {
+                                c.on_accent
+                            } else {
+                                c.text
+                            },
+                        )))
+                        .on_click(
+                            cx.listener(|terminal, _, window, cx| terminal.toggle_menu(window, cx)),
+                        ),
                     ),
                 )
             })
@@ -430,14 +440,16 @@ impl LiveTerminal {
             .min_w(px(t.size.start_menu))
             .occlude()
             .track_focus(&menu.focus)
-            .on_key_down(cx.listener(|terminal, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    terminal.card.menu = None;
-                    terminal.focus_terminal(window, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
+            .on_key_down(
+                cx.listener(|terminal, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        terminal.card.menu = None;
+                        terminal.focus_terminal(window, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_down_out(cx.listener(|terminal, _, _, cx| {
                 terminal.card.menu = None;
                 terminal.card.dismissed = Some(((), Instant::now()));
@@ -448,17 +460,12 @@ impl LiveTerminal {
             .children(others);
         Some(
             gpui::deferred(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .mt(px(-t.space.s6))
-                    .child(
-                        gpui::anchored()
-                            .anchor(gpui::Anchor::BottomLeft)
-                            .snap_to_window_with_margin(px(t.space.s8))
-                            .child(design::Lifted(body.into_any_element())),
-                    ),
+                div().absolute().top_0().left_0().mt(px(-t.space.s6)).child(
+                    gpui::anchored()
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .snap_to_window_with_margin(px(t.space.s8))
+                        .child(design::Lifted(body.into_any_element())),
+                ),
             )
             .with_priority(1)
             .into_any_element(),

@@ -127,8 +127,13 @@ impl Browser {
                     )
                     .child(
                         ui::button("first-tab", "New tab", ui::Button::Primary)
-                            .child(ui::key_hint(shortcuts::label(Command::NewTab)).text_color(c.on_accent))
-                            .on_click(cx.listener(move |browser, _, window, cx| browser.begin_draft(None, creation.as_ref(), window, cx))),
+                            .child(
+                                ui::key_hint(shortcuts::label(Command::NewTab))
+                                    .text_color(c.on_accent),
+                            )
+                            .on_click(cx.listener(move |browser, _, window, cx| {
+                                browser.begin_draft(None, creation.as_ref(), window, cx)
+                            })),
                     ),
                 )
                 .into_any_element();

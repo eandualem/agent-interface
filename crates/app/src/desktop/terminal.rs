@@ -2252,7 +2252,10 @@ mod tests {
         });
         vcx.run_until_parked();
         let asked = core.wait_for_request(since, "POST", "/api/agents/worker/start");
-        assert_eq!(asked.json(), serde_json::json!({ "resume": false, "wait": false }));
+        assert_eq!(
+            asked.json(),
+            serde_json::json!({ "resume": false, "wait": false })
+        );
     }
 
     #[gpui::test]
