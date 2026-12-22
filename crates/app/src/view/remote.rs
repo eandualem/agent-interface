@@ -42,7 +42,9 @@ enum Work {
         reply: mpsc::Sender<io::Result<bool>>,
     },
     Rows(Range<usize>, mpsc::Sender<io::Result<Screen>>),
-    Paused(bool),
+    /// Wakes the grid, which may wait without a limit, to see in the state
+    /// whether its view is shown.
+    Wake,
     WriteFailed(io::Error),
 }
 
@@ -299,7 +301,7 @@ fn run_writer(
             if need_pause {
                 writer.pause(hide)?;
                 sent_paused = hide;
-                let _ = work.send(Work::Paused(hide));
+                let _ = work.send(Work::Wake);
             }
             if !sent_paused
                 && let Some(wanted) = requested
@@ -407,6 +409,15 @@ fn run(
             let Ok(work) = pending.recv() else { break };
             work
         };
+        // Read here and not sent with the wake, which comes after a socket
+        // write: a key typed into a view just shown can be ahead of it.
+        let hide = state.lock().unwrap().paused;
+        if hide != paused {
+            paused = hide;
+            if !paused && held.is_none() {
+                repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
+            }
+        }
         match work {
             Work::Wire(Ok(Event::Output(bytes))) => {
                 terminal.write_stream(&bytes);
@@ -524,14 +535,7 @@ fn run(
                 };
                 let _ = reply.send(result);
             }
-            Work::Paused(hide) => {
-                if hide != paused {
-                    paused = hide;
-                    if !paused && held.is_none() {
-                        repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
-                    }
-                }
-            }
+            Work::Wake => {}
             Work::WriteFailed(error) => {
                 write_failure.get_or_insert_with(|| (Instant::now() + CLOSE_GRACE, error));
             }
