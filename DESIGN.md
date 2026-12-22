@@ -102,21 +102,25 @@ extending an existing component to drawing a similar one in a view.
     AGENTS      2 need you
     ! reviewer         ▤ 2          the status row sits under the panes only;
     ◔ builder     mini ▸ 1          the panel runs the full height of the window
-    [◆][★][⌂][+]        [≡]   switcher strip 40
-   panel 232 (drag 140–600), rail 68 when collapsed
+   (◆ ★ ⌂)[+][≡]              switcher strip 40, 8 from the panel's foot
+   panel 270 (drag 140–600), rail 68 when collapsed
 ```
 
 - **Window**: `chrome`, fading `chrome_fade` toward `accent` at its foot,
   behind the panel, the panes and the status row.
 - **Panel** (`sidebar.rs`): straight on the window, with no card, shadow or
-  lines, the full height of the window and inset `window_inset`. Its hover
+  lines, the full height of the window from its left edge (the rail is
+  inset `window_inset`), its sections `s8` in from its sides. Its hover
   and selection fills, and the status row's, are the text colour at `wash`
   and `wash_strong`, so they read on any theme's window. A strip for macOS's window controls (`controls_row`; `s8` in full
   screen and on Linux), the workspace block (icon tile, name, tab count and
   profile, the collapse button; Command-K opens Jump under it), the tab list,
   the agents and connections
   sections (when the active workspace's profile has them) and the workspace
-  switcher strip (`slot_row`) with Settings. Its right edge drags
+  switcher: a strip (`slot_row`) in a `well`, `s8` from the panel's foot and
+  left edge, as wide as its slots up to the panel's width. Its workspaces
+  scroll inside it, `slot_gap` apart, a `slot_dot` on each that needs the
+  person; New workspace and Settings stay at its end. Its right edge drags
   to resize.
 - **Tabs** (`sidebar.rs`): each row is a picture of its tab's layout
   (`tab_mark_width` by `tab_mark_height`, cells `tab_cell_gap` apart and at

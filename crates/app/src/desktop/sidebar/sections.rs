@@ -188,28 +188,33 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, c) = (tokens(), colors());
-        let row = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s2))
-            .mx(px(t.space.s8))
-            .mb(px(t.space.s6))
-            .map(|row| {
-                if rail {
-                    // Shrinks with the tabs and agents, but never below one
-                    // workspace and Settings.
-                    row.flex_col()
-                        .flex_shrink(1.)
-                        .min_h(px(t.size.slot * 2.0 + t.space.s2 + t.space.s4 * 2.0))
-                        .overflow_hidden()
-                        .py(px(t.space.s4))
-                } else {
-                    row.h(px(t.size.slot_row))
-                        .px(px(t.space.s2))
-                        .debug_selector(|| "workspace-switcher".into())
-                }
-            });
+        let row = div().flex().flex_shrink_0().items_center().map(|row| {
+            if rail {
+                // Shrinks with the tabs and agents, but never below one
+                // workspace and Settings.
+                row.flex_col()
+                    .gap(px(t.space.s2))
+                    .mx(px(t.space.s8))
+                    .mb(px(t.space.s6))
+                    .flex_shrink(1.)
+                    .min_h(px(t.size.slot * 2.0 + t.space.s2 + t.space.s4 * 2.0))
+                    .overflow_hidden()
+                    .py(px(t.space.s4))
+            } else {
+                // A strip in a well over the panel's foot, as wide as its
+                // slots up to the panel's width.
+                row.absolute()
+                    .left(px(t.space.s8))
+                    .bottom(px(t.space.s8))
+                    .max_w(width - px(2.0 * t.space.s8))
+                    .h(px(t.size.slot_row))
+                    .p(px(t.space.s4))
+                    .gap(px(t.size.slot_gap))
+                    .rounded(px(t.radius.well))
+                    .bg(c.well)
+                    .debug_selector(|| "workspace-switcher".into())
+            }
+        });
         let slot = |id: SharedString| {
             div()
                 .id(id)
@@ -224,17 +229,19 @@ impl Browser {
         };
         let mut slots = div()
             .id("workspace-slots")
-            .flex_1()
             .min_w_0()
             .min_h_0()
             .flex()
             .items_center()
-            .gap(px(t.space.s4))
             .map(|slots| {
                 if rail {
-                    slots.flex_col().overflow_y_scroll()
+                    slots
+                        .flex_1()
+                        .gap(px(t.space.s4))
+                        .flex_col()
+                        .overflow_y_scroll()
                 } else {
-                    slots.overflow_x_scroll()
+                    slots.gap(px(t.size.slot_gap)).overflow_x_scroll()
                 }
             })
             .track_scroll(&self.workspaces_scroll);
@@ -323,13 +330,11 @@ impl Browser {
                             el.child(
                                 div()
                                     .absolute()
-                                    .top(px(t.space.s4))
-                                    .right(px(t.space.s4))
-                                    .child(
-                                        ui::dot(c.attention)
-                                            .border(px(t.space.s2))
-                                            .border_color(ui::window_at(1.0)),
-                                    ),
+                                    .top(px(t.size.slot_dot))
+                                    .right(px(t.size.slot_dot))
+                                    .size(px(t.size.slot_dot))
+                                    .rounded_full()
+                                    .bg(c.attention),
                             )
                         })
                         .on_mouse_down(
@@ -362,19 +367,25 @@ impl Browser {
                         })),
                 );
             }
-            // A new workspace, at the end of the row the plus moves along.
-            slots = slots.child(
-                slot("new-workspace-slot".into())
-                    .hover(|el| el.bg(ui::wash(false)))
-                    .child(ui::icon("plus", t.size.icon_large, c.muted))
-                    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New workspace")).into())
-                    .on_click(cx.listener(|browser, _, window, cx| {
-                        browser.close_menus();
-                        browser.begin_workspace(window, cx)
-                    })),
-            );
         }
+        // A new workspace: at the end of the rail's column, which it moves
+        // along; beside the strip's slots, which scroll without it.
+        let new = slot("new-workspace-slot".into())
+            .hover(|el| el.bg(ui::wash(false)))
+            .child(ui::icon("plus", t.size.icon_large, c.muted))
+            .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New workspace")).into())
+            .on_click(cx.listener(|browser, _, window, cx| {
+                browser.close_menus();
+                browser.begin_workspace(window, cx)
+            }));
+        let new = self.layout.is_some().then_some(new);
+        let (slots, new) = if rail {
+            (slots.children(new), None)
+        } else {
+            (slots, new)
+        };
         row.child(slots)
+            .children(new)
             .child(
                 slot("open-settings".into())
                     .hover(|el| el.bg(ui::wash(false)))

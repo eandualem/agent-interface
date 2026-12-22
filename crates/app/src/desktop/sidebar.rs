@@ -144,6 +144,13 @@ fn rows_height(count: usize, scale: f32) -> f32 {
     count * snapped(t.size.row, scale) + (count - 1.0).max(0.0) * snapped(t.size.hairline, scale)
 }
 
+/// The room under the panel's sections for the switcher strip, which
+/// stands over the panel's foot with a margin all round.
+fn switcher_foot() -> f32 {
+    let t = tokens();
+    t.size.slot_row + 2.0 * t.space.s8
+}
+
 /// Which way an unpinned tab out of sight lies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Beyond {
@@ -655,6 +662,7 @@ impl Browser {
         let agents = self.agents_block(window, cx);
         let connections = self.connections_block(cx);
         self.panel_card(width, window)
+            .pb(px(switcher_foot()))
             .child(self.workspace_block(cx))
             .child(self.tab_list(agents, connections, window, cx))
             .child(self.switcher(width, false, cx))
@@ -692,8 +700,6 @@ impl Browser {
             .relative()
             .w(width)
             .flex_shrink_0()
-            .m(px(t.size.window_inset))
-            .mr_0()
             .flex()
             .flex_col()
             .font_family(t.font.ui.clone())
@@ -1340,12 +1346,10 @@ impl Browser {
     fn tabs_room(&self, window: &Window, cx: &Context<Self>) -> TabsRoom {
         let t = tokens();
         let rest = self.beside_tabs.get().unwrap_or_else(|| {
-            2.0 * t.size.window_inset
-                + self.sidebar_top(window)
+            self.sidebar_top(window)
                 + t.size.workspace_tile
                 + 2.0 * t.size.workspace_block_padding
-                + t.size.slot_row
-                + t.space.s6
+                + switcher_foot()
         });
         let beside = Rc::clone(&self.beside_tabs);
         let browser = cx.entity().downgrade();

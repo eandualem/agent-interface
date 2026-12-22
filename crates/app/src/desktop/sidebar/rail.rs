@@ -71,6 +71,8 @@ impl Browser {
             .tooltip(tip("Expand navigation"))
             .on_click(cx.listener(|browser, _, _, cx| browser.toggle_sidebar(cx)));
         self.panel_card(width, window)
+            .m(px(t.size.window_inset))
+            .mr_0()
             .items_center()
             .child(tile)
             .child(expand)
