@@ -1809,6 +1809,14 @@ mod tests {
             harness.close(&mut vcx);
         }
 
+        #[cfg(debug_assertions)]
+        fn click(vcx: &mut gpui::VisualTestContext, selector: &'static str) {
+            let at = vcx.debug_bounds(selector).expect(selector).center();
+            vcx.simulate_click(at, gpui::Modifiers::none());
+            vcx.refresh().unwrap();
+        }
+
+        #[cfg(debug_assertions)]
         #[gpui::test]
         fn agent_stop_sends_registration_query_and_surfaces_cleanup(cx: &mut TestAppContext) {
             let reg = "019a7b201f007a528b136c4d2e9f0a17";
@@ -1819,26 +1827,25 @@ mod tests {
             let cleanup = serde_json::json!({"session": "coder", "ok": true, "cleaned_up": true});
             server.route("POST", &expected_path, FakeReply::ok(cleanup));
             let cursor = server.request_cursor();
-
-            let ticket = harness
-                .window
-                .update(&mut vcx, |browser, window, cx| {
-                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
-                    browser.agent_menu.as_ref().unwrap().ticket.clone()
-                })
-                .unwrap();
-            vcx.refresh().unwrap();
+            let posts = || {
+                let requests = server.requests().split_off(cursor);
+                requests.iter().filter(|req| req.method == "POST").count()
+            };
 
             harness
                 .window
                 .update(&mut vcx, |browser, window, cx| {
-                    browser.agent_action(&ticket, AgentAction::Stop, window, cx);
+                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
                 })
                 .unwrap();
-            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            click(&mut vcx, "agent-action-stop");
+            assert_eq!(posts(), 0, "Stop alone only asks");
 
+            click(&mut vcx, "agent-action-stop-confirm");
             server.wait_for_request(cursor, "POST", &expected_path);
             harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            assert_eq!(posts(), 1);
             let notice = harness
                 .window
                 .read_with(&vcx, |b, _| b.save_notice.clone())
@@ -1847,6 +1854,38 @@ mod tests {
                 notice.as_deref(),
                 Some("Cleared the previous session record for coder.")
             );
+            harness.close(&mut vcx);
+        }
+
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn a_stop_question_does_not_carry_over_to_another_agent(cx: &mut TestAppContext) {
+            let mut snapshot = coder_snapshot("busy", None);
+            snapshot.states.insert("reviewer".into(), "busy".into());
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-stop-asked"), true, snapshot, cx);
+            let open = |vcx: &mut gpui::VisualTestContext, name: &str| {
+                harness
+                    .window
+                    .update(vcx, |browser, window, cx| {
+                        browser.open_agent_menu(name, point(px(80.0), px(120.0)), window, cx);
+                    })
+                    .unwrap();
+                vcx.refresh().unwrap();
+            };
+
+            open(&mut vcx, "coder");
+            click(&mut vcx, "agent-action-stop");
+            assert!(vcx.debug_bounds("agent-action-stop-confirm").is_some());
+            // Neither another agent's menu nor the first one's, reopened, asks.
+            for name in ["reviewer", "coder"] {
+                open(&mut vcx, name);
+                assert!(vcx.debug_bounds("agent-action-stop").is_some(), "{name}");
+                assert!(
+                    vcx.debug_bounds("agent-action-stop-confirm").is_none(),
+                    "{name}"
+                );
+            }
             harness.close(&mut vcx);
         }
 

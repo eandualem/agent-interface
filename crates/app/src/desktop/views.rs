@@ -31,6 +31,7 @@ use super::agent_status;
 use super::{
     components::{self as ui, mono},
     design::{colors, tokens},
+    menu_actions::stop_stands,
     name::{NameEvent, NameField},
 };
 pub(super) use access::refusal as access_refusal;
@@ -235,6 +236,13 @@ impl TeamAgentAction {
     }
 }
 
+/// A Team row's open menu.
+struct TeamMenu {
+    row: SharedString,
+    /// The agent, by name and registration, whose Stop waits to be confirmed.
+    stopping: Option<(String, Option<String>)>,
+}
+
 /// Which kind of Workspace section a pane shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shown {
@@ -351,7 +359,7 @@ pub(super) struct ViewPane {
     team_notice: Option<String>,
     /// The Team row whose menu is open, and the one a press outside just
     /// closed.
-    team_menu: Option<SharedString>,
+    team_menu: Option<TeamMenu>,
     team_menu_dismissed: Option<(SharedString, std::time::Instant)>,
     team_actions_in_flight: HashSet<String>,
     /// The Activity view's span and open rows.
@@ -950,8 +958,13 @@ impl ViewPane {
         {
             conversation.update(cx, |conversation, cx| conversation.read_now(cx));
         }
+        // A question to stop an agent ends when its view is left.
+        if let Some(menu) = &mut self.team_menu {
+            menu.stopping = None;
+        }
         if let Some(card) = &self.bound_agent {
             card.update(cx, |card, cx| {
+                card.keep_running();
                 card.refresh(cx);
                 if card.shown {
                     cx.notify();
@@ -1244,6 +1257,20 @@ impl ViewPane {
                     && pane.reports.open.is_none()
                 {
                     cx.notify();
+                }
+            }));
+        // An agent that is no longer running ends the question to stop it. A
+        // changed roster already redraws every window.
+        pane._search
+            .push(cx.observe_global::<agent_status::Sources>(|pane, cx| {
+                if let Some(card) = &pane.bound_agent {
+                    card.update(cx, |card, _| card.follow_stop());
+                }
+                if let Some(menu) = &mut pane.team_menu
+                    && let Some((name, registration)) = &menu.stopping
+                    && !stop_stands(&pane.agents, name, registration.as_deref())
+                {
+                    menu.stopping = None;
                 }
             }));
         if pane.connection.is_none() && pane.view.registration_id.is_some() {
