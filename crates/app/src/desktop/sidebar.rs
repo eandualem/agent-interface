@@ -117,16 +117,13 @@ struct TabsRoom {
 /// The heights `room` gives parts that want a whole and a least height,
 /// listed in the order they give way: all whole while they fit, else each
 /// gives way to its least before the next gives any.
-fn share(room: f32, parts: &[(f32, f32)]) -> Vec<f32> {
+fn share(room: f32, parts: [(f32, f32); 4]) -> [f32; 4] {
     let mut over = parts.iter().map(|(full, _)| full).sum::<f32>() - room;
-    parts
-        .iter()
-        .map(|&(full, least)| {
-            let give = over.clamp(0.0, (full - least).max(0.0));
-            over -= give;
-            full - give
-        })
-        .collect()
+    parts.map(|(full, least)| {
+        let give = over.clamp(0.0, (full - least).max(0.0));
+        over -= give;
+        full - give
+    })
 }
 
 /// A length as GPUI lays it out at `scale`: on whole device pixels, a half
@@ -1138,15 +1135,6 @@ impl Browser {
         let t = tokens();
         let scale = window.scale_factor();
         let room = self.tabs_room(window, cx);
-        let column = div()
-            .id("tabs")
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(room.measure);
         let space = self
             .layout
             .as_ref()
@@ -1178,31 +1166,47 @@ impl Browser {
             part.as_ref()
                 .map_or((0.0, 0.0), |(_, full, least)| (*full, *least))
         };
-        let heights = share(
-            room.height - fixed,
-            &[
-                if loose > 0 {
-                    (
-                        rows_height(loose_room(pinned).min(loose), scale),
-                        rows_height(loose.min(2), scale),
-                    )
+        let parts = [
+            if loose > 0 {
+                (
+                    rows_height(loose_room(pinned).min(loose), scale),
+                    rows_height(loose.min(2), scale),
+                )
+            } else {
+                (0.0, 0.0)
+            },
+            want(&agents),
+            want(&connections),
+            if pinned > 0 {
+                (
+                    rows_height(pinned, scale) + well_padding + well_edges,
+                    rows_height(1, scale) + well_padding + well_edges,
+                )
+            } else {
+                (0.0, 0.0)
+            },
+        ];
+        // Too short for even each part's least: the column scrolls, so
+        // nothing is out of reach.
+        let cramped =
+            parts.iter().map(|(_, least)| least).sum::<f32>() > room.height - fixed + 0.5;
+        let [loose_height, agents_height, connections_height, well_height] =
+            share(room.height - fixed, parts);
+        let column = div()
+            .id("tabs")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .map(|column| {
+                if cramped {
+                    column.overflow_y_scroll()
                 } else {
-                    (0.0, 0.0)
-                },
-                want(&agents),
-                want(&connections),
-                if pinned > 0 {
-                    (
-                        rows_height(pinned, scale) + well_padding + well_edges,
-                        rows_height(1, scale) + well_padding + well_edges,
-                    )
-                } else {
-                    (0.0, 0.0)
-                },
-            ],
-        );
-        let (loose_height, agents_height, connections_height, well_height) =
-            (heights[0], heights[1], heights[2], heights[3]);
+                    column.overflow_hidden()
+                }
+            })
+            .child(room.measure);
         // A section at the foot, at its share.
         let foot = |part: Option<Part>, height: f32| {
             part.map(|(element, _, _)| {

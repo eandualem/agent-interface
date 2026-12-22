@@ -63,7 +63,20 @@ enum Action {
     Disconnect,
 }
 
+/// The most lines a rejected rename's explanation takes under its row.
+const ERROR_LINES: usize = 2;
+
 impl Browser {
+    /// What a rejected rename's explanation adds under its row, at most.
+    pub(super) fn peer_name_error_height(&self) -> f32 {
+        let t = tokens();
+        if self.peer_edit.as_ref().is_some_and(|e| e.error.is_some()) {
+            t.space.s4 + ERROR_LINES as f32 * t.size.keycap
+        } else {
+            0.0
+        }
+    }
+
     pub(super) fn sync_peer_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .peer_menu
@@ -130,7 +143,9 @@ impl Browser {
                                         .flex_1()
                                         .min_w_0()
                                         .text_color(c.attention_text)
-                                        .pt(px(t.space.s4)),
+                                        .pt(px(t.space.s4))
+                                        .line_height(px(t.size.keycap))
+                                        .line_clamp(ERROR_LINES),
                                     &t.text.meta,
                                 )
                                 .child(format!("The name wasn’t saved. {reason}")),
@@ -138,6 +153,7 @@ impl Browser {
                             .when(entry.local_name == edit.original, |row| {
                                 row.child(
                                     ui::text_action("retry-peer-name", "Try again")
+                                        .debug_selector(|| "retry-peer-name".into())
                                         .flex_shrink_0()
                                         .text_color(c.accent_text)
                                         .on_click(cx.listener(move |b, _, window, cx| {
@@ -499,6 +515,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn in_a_panel_too_short_for_every_section_the_column_scrolls_to_reach_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let service = FakeCore::start("sidebar-cramped");
+        route_default_core(&service);
+        service.enable_peer_stream();
+        let overview: Value = serde_json::from_str(include_str!(
+            "../../../roster/src/profiles/peers/fixtures/peer-overview.json"
+        ))
+        .unwrap();
+        service.route("GET", "/api/peer-connections", FakeReply::ok(&overview));
+        let (_dir, window, mut vcx) = open_bound_browser(&service, true, cx);
+        wait_until(&mut vcx, window, |b, cx| {
+            b.peer_inboxes
+                .values()
+                .any(|(_, i, _)| i.read(cx).summary.is_some())
+        });
+        // One pinned tab and two more.
+        window
+            .update(&mut vcx, |b, _, cx| {
+                let model = b.layout.as_mut().unwrap().model_mut();
+                for index in 1..3 {
+                    assert!(model.add_tab(Some(format!("Tab {index}")), "/work".into(), true));
+                }
+                let first = model.workspace().unwrap().tabs[0].id.clone();
+                assert!(model.set_tab_pinned(&first, true));
+                cx.notify();
+            })
+            .unwrap();
+        // Drawn, then again once the panel has measured its column.
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+        };
+        vcx.simulate_resize(gpui::size(px(1200.), px(376.)));
+        draw(&mut vcx);
+        let bounds = |vcx: &mut gpui::VisualTestContext| {
+            let switcher = vcx.debug_bounds("workspace-switcher").unwrap();
+            (vcx.debug_bounds("connection-rows").unwrap(), switcher)
+        };
+        let (rows, switcher) = bounds(&mut vcx);
+        assert!(rows.bottom() > switcher.top(), "too short for it all at once");
+        // The wheel over the row that makes a new tab scrolls the column.
+        let new_tab = window
+            .read_with(&vcx, |b, _| {
+                let list = b.tabs_scroll.bounds();
+                gpui::point(list.center().x, list.bottom() + px(tokens().size.row / 2.))
+            })
+            .unwrap();
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: new_tab,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        draw(&mut vcx);
+        let (rows, switcher) = bounds(&mut vcx);
+        assert!(switcher.bottom() <= px(376.));
+        assert!(rows.bottom() <= switcher.top());
+        assert!(rows.size.height >= px(tokens().size.row));
+        close_browser(window, &mut vcx);
+    }
+
+    #[gpui::test]
     fn sidebar_refusal_keeps_the_draft_and_retry_renames_without_opening_a_pane(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -591,6 +673,17 @@ mod tests {
                 .as_ref()
                 .is_some_and(|e| e.error.is_some() && e.field.read(cx).value() == "Harbor")
         });
+        // The explanation and its retry are in sight under the row, in a
+        // panel with room for them.
+        vcx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let rows = vcx.debug_bounds("connection-rows").unwrap();
+        let retry = vcx.debug_bounds("retry-peer-name").unwrap();
+        assert!(retry.top() >= rows.top() && retry.bottom() <= rows.bottom());
         service.route(
             "PATCH",
             &path,

@@ -701,29 +701,22 @@ fn in_a_short_window_the_tab_that_needs_you_is_still_brought_back_and_pins_scrol
 fn a_tab_that_needs_you_is_pointed_to_as_soon_as_its_workspace_is_shown(
     cx: &mut gpui::TestAppContext,
 ) {
-    // Twelve tabs here; thirty in the other workspace, the last needing you,
-    // so its list keeps the same height and offset.
-    let (harness, mut vcx) = tabs_and_agents(12, None, 0, cx);
-    let other = harness
+    // Thirty tabs here, the last needing you; twelve in another workspace,
+    // so the list keeps the same height and offset across the switch.
+    let (harness, mut vcx) = tabs_and_agents(30, Some(29), 0, cx);
+    let here = harness
         .window
         .update(&mut vcx, |browser, _, cx| {
             let model = browser.layout.as_mut().unwrap().model_mut();
             let here = model.workspace().unwrap().id.clone();
-            model.add_workspace("More".into());
-            for index in 0..30 {
-                assert!(model.add_tab(Some(format!("More {index}")), "/work".into(), true));
+            model.add_workspace("Other".into());
+            for index in 0..12 {
+                assert!(model.add_tab(Some(format!("Other {index}")), "/work".into(), true));
             }
-            assert!(model.attach(Some(agent_interface_model::Attachment {
-                remote_profile: None,
-                session: "helper".into(),
-                source_socket: None,
-            })));
-            let space = model.workspace().unwrap();
-            let (other, first) = (space.id.clone(), space.tabs[0].id.clone());
+            let first = model.workspace().unwrap().tabs[0].id.clone();
             assert!(model.choose_tab(&first));
-            assert!(model.choose_workspace(&here));
             browser.save(cx);
-            other
+            here
         })
         .unwrap();
     harness.wait_for_save(&mut vcx);
@@ -735,7 +728,7 @@ fn a_tab_that_needs_you_is_pointed_to_as_soon_as_its_workspace_is_shown(
         .window
         .update(&mut vcx, |browser, _, cx| {
             let model = browser.layout.as_mut().unwrap().model_mut();
-            assert!(model.choose_workspace(&other));
+            assert!(model.choose_workspace(&here));
             cx.notify();
         })
         .unwrap();
@@ -791,7 +784,11 @@ fn seven_agents_are_in_sight_then_the_list_scrolls(cx: &mut gpui::TestAppContext
     harness
         .window
         .update(&mut vcx, |browser, _, cx| {
-            browser.agents_list.as_ref().unwrap().scroll_to_reveal_item(11);
+            browser
+                .agents_list
+                .as_ref()
+                .unwrap()
+                .scroll_to_reveal_item(11);
             cx.notify();
         })
         .unwrap();
@@ -845,7 +842,7 @@ fn tabs_dragged_into_the_pinned_well_are_pinned_and_dragged_out_unpinned(
     cx: &mut gpui::TestAppContext,
 ) {
     use gpui::{Modifiers, MouseButton, point, px};
-    let (harness, mut vcx) = many_tabs(4, None, cx);
+    let (harness, mut vcx) = tabs_and_agents(4, None, 0, cx);
     let center = |vcx: &mut gpui::VisualTestContext, index: usize| {
         harness
             .window

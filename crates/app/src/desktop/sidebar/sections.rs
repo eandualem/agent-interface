@@ -77,6 +77,7 @@ impl Browser {
                 cx.notify();
             }));
         let edges = t.space.s28 + t.space.s8;
+        let error = self.peer_name_error_height();
         let section = |rows: Vec<AnyElement>| {
             let count = rows.len() as f32;
             (
@@ -99,7 +100,7 @@ impl Browser {
                             .children(rows),
                     )
                     .into_any_element(),
-                edges + count * t.size.row,
+                edges + count * t.size.row + error,
                 edges + count.min(1.0) * t.size.row,
             )
         };
