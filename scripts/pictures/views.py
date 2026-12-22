@@ -627,8 +627,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 mark = len(requests)
                 if not click(label(view), last=True, tries=30, min_x=ui.size[0] // 2, min_y=ui.size[1] - 40):
                     return False
-                if view == "reviews":
-                    click("Try", tries=3)
+                if view == "reviews":  # shown only after a failed read
+                    again = ui.find("Try", min_x=280, max_y=ui.size[1] - 40)
+                    if again:
+                        ui.click_on(again)
                 if not ui.poll(lambda: any(r.partition("?")[0] == FAIL[view][0] for r in requests[mark:]), 45):
                     print("no fresh read for", view)
                 time.sleep(3)
@@ -683,16 +685,33 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     shot(v, "browsers-tab")
                     click("Agents", tries=3)
 
+            def tabs(*names):
+                """Where a view's tabs are, read while it shows its data: beside an
+                empty or an open list the same small words are often not read."""
+                found = {}
+
+                def read():
+                    for word in ui.words(min_x=280, max_y=ui.size[1] - 40):
+                        found.update({name: word for name in names if name not in found and ui.matches(word, name)})
+                    return len(found) == len(names)
+                ui.poll(read, 20)
+                for name in names:
+                    if name not in found:
+                        print("missing", name)
+                return found
+
             def skills(v):
+                at = tabs("Shared", "Repository", "User-level", "Runtime")
                 if click("agent-interface-documents"):
                     shot(v, "long-body")
                     scroll(12)
                     shot(v, "long-body-scrolled")
-                bar = dict(min_x=ui.size[0] // 2, max_y=ui.size[1] // 2)
                 for seg in ("Repository", "User-level", "Runtime"):
-                    if click(seg, tries=6, **bar):
+                    if seg in at:
+                        ui.click_on(at[seg])
                         shot(v, seg.lower())
-                click("Shared", tries=6, **bar)
+                if "Shared" in at:
+                    ui.click_on(at["Shared"])
 
             def policies(v):
                 if click("Edit", tries=3):  # the editor on the open policy; Cancel leaves it, nothing is saved
@@ -722,12 +741,15 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         shot(v, "step")
 
             def usage(v):
-                if click("CLI", tries=5):
+                at = tabs("Accounts", "Agents")
+                if click("CLI"):
                     shot(v, "account-open")
-                    click("CLI", tries=3)
-                if click("Agents", tries=3):
+                    click("CLI")
+                if "Agents" in at:
+                    ui.click_on(at["Agents"])
                     shot(v, "agents")
-                    click("Accounts", tries=3)
+                if "Accounts" in at:
+                    ui.click_on(at["Accounts"])
 
             def team(v):
                 for seg in ("Tag", "Swarm", "Machine"):
