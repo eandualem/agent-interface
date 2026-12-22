@@ -104,7 +104,11 @@ pub(super) fn control(
             list = list.child(
                 reader_bar::menu_row(
                     "document-more-archive",
-                    if archived { "archive-restore" } else { "archive" },
+                    if archived {
+                        "archive-restore"
+                    } else {
+                        "archive"
+                    },
                     if archived { "Restore" } else { "Archive" },
                     None,
                 )
@@ -140,12 +144,7 @@ pub(super) fn control(
 }
 
 /// The list of what `author_name` wrote, instead of the document.
-fn more_from(
-    pane: &mut ViewPane,
-    author_id: &str,
-    author_name: &str,
-    cx: &mut Context<ViewPane>,
-) {
+fn more_from(pane: &mut ViewPane, author_id: &str, author_name: &str, cx: &mut Context<ViewPane>) {
     use super::super::listing;
     pane.documents.clear();
     pane.reports.open = None;

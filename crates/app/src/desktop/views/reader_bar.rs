@@ -299,12 +299,18 @@ pub(super) fn menu_row(
 ) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
     let id = id.into();
-    ui::menu_item(id.clone(), Some(ui::icon(icon, t.size.icon, c.muted)), words, None)
-        .debug_selector(move || id.to_string())
-        .children(end.map(|end| {
-            ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status)
-                .child(end)
-        }))
+    ui::menu_item(
+        id.clone(),
+        Some(ui::icon(icon, t.size.icon, c.muted)),
+        words,
+        None,
+    )
+    .debug_selector(move || id.to_string())
+    .children(
+        end.map(|end| {
+            ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status).child(end)
+        }),
+    )
 }
 
 /// The frame of a menu opened from the bar, under its button and at its

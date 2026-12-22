@@ -30,7 +30,10 @@ fn know_newest(open: Option<&mut Open>, sheet: &Id, page: &[Record]) {
         return;
     };
     let known = &open.record.current_revision_id;
-    let below = page.iter().skip(1).any(|record| record.revision_id == *known);
+    let below = page
+        .iter()
+        .skip(1)
+        .any(|record| record.revision_id == *known);
     if open.record.sheet_id == *sheet && below {
         open.record.current_revision_id = page[0].revision_id.clone();
     }

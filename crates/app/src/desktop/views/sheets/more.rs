@@ -17,8 +17,8 @@ impl Sheets {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let button = reader_bar::more_button("sheet-more")
-            .on_click(cx.listener(|s, _, window, cx| {
+        let button =
+            reader_bar::more_button("sheet-more").on_click(cx.listener(|s, _, window, cx| {
                 window.focus(&s.focus, cx);
                 s.toggle_more(cx);
             }));
@@ -99,7 +99,11 @@ impl Sheets {
             list = list.child(self.more_row(
                 reader_bar::menu_row(
                     "sheet-more-archive",
-                    if archived { "archive-restore" } else { "archive" },
+                    if archived {
+                        "archive-restore"
+                    } else {
+                        "archive"
+                    },
                     if archived { "Restore" } else { "Archive" },
                     None,
                 ),

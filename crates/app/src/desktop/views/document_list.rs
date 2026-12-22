@@ -548,7 +548,11 @@ fn actions(
 }
 
 /// Archive a document at once, and offer to undo it.
-pub(super) fn archive_now(pane: &mut ViewPane, metadata: &DocumentMetadata, cx: &mut Context<ViewPane>) {
+pub(super) fn archive_now(
+    pane: &mut ViewPane,
+    metadata: &DocumentMetadata,
+    cx: &mut Context<ViewPane>,
+) {
     if let Some(connection) = &pane.connection {
         archive::archive_document(connection.identity(), metadata, cx);
         pane.reports.undo = Some((metadata.document_id.clone(), metadata.title.clone()));
