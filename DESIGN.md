@@ -110,17 +110,17 @@ extending an existing component to drawing a similar one in a view.
   behind the panel, the panes and the status row.
 - **Panel** (`sidebar.rs`): straight on the window, with no card, shadow or
   lines, the full height of the window from its left edge (the rail is
-  inset `window_inset`), its sections `s8` in from its sides. Its hover
+  inset `window_inset` from the window's left and foot), its sections `s8` in from its sides. Its hover
   and selection fills, and the status row's, are the text colour at `wash`
-  and `wash_strong`, so they read on any theme's window. A strip for macOS's window controls (`controls_row`; `s8` in full
-  screen and on Linux), the workspace block (icon tile, name, tab count and
+  and `wash_strong`, so they read on any theme's window. A strip for macOS's window controls (`controls_row`, the controls
+  centred in it at `controls_row_y`; `s8` in full screen and on Linux), the workspace block (icon tile, name, tab count and
   profile, the collapse button; Command-K opens Jump under it), the tab list,
   the agents and connections
   sections (when the active workspace's profile has them) and the workspace
   switcher: a strip (`slot_row`) in a `well`, `s8` from the panel's foot and
   left edge, as wide as its slots up to the panel's width. Its workspaces
   scroll inside it, `slot_gap` apart, a `slot_dot` on each that needs the
-  person; New workspace and Settings stay at its end. Its right edge drags
+  person; New workspace and Settings (a gear) stay at its end. Its right edge drags
   to resize.
 - **Tabs** (`sidebar.rs`): each row is a picture of its tab's layout
   (`tab_mark_width` by `tab_mark_height`, cells `tab_cell_gap` apart and at
@@ -564,7 +564,7 @@ shows the same screens across the content area.
   workspace; Up and Down move, Enter goes, Escape closes.
 - Drag the panel's right edge or the gap between panes to resize; sizes are
   saved when the drag ends.
-- Settings (Command-comma or the switcher's sliders) apply at once to every
+- Settings (Command-comma or the switcher's gear) apply at once to every
   window and are saved in `~/.config/agent-interface/settings.toml`.
   The page list and grouped cards use the panel colour on the lifted surface.
   A rule separates the page title from its scrolling content. Appearance shows

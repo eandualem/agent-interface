@@ -2424,9 +2424,10 @@ mod tests {
             // What Core starts ends, and the roster says so before Core answers.
             terminal.set_stopped_detail(Some(200.0), None, cx);
         });
+        // The start is sent once the executor runs it.
+        vcx.run_until_parked();
         core.wait_for_request(0, "POST", "/api/agents/worker/start");
         let deadline = Instant::now() + Duration::from_secs(5);
-        vcx.run_until_parked();
         while terminal.read_with(vcx, |terminal, _| terminal.launching || terminal.connecting) {
             assert!(
                 Instant::now() < deadline,

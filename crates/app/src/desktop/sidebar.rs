@@ -1223,8 +1223,7 @@ impl Browser {
         ];
         // Too short for even each part's least: the column scrolls, so
         // nothing is out of reach.
-        let cramped =
-            parts.iter().map(|(_, least)| least).sum::<f32>() > room.height - fixed + 0.5;
+        let cramped = parts.iter().map(|(_, least)| least).sum::<f32>() > room.height - fixed + 0.5;
         let [loose_height, agents_height, connections_height, well_height] =
             share(room.height - fixed, parts);
         let column = div()

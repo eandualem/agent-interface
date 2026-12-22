@@ -380,17 +380,23 @@ impl Browser {
                 browser.begin_workspace(window, cx)
             }));
         let new = self.layout.is_some().then_some(new);
+        // With no workspace the strip holds New workspace and Settings
+        // alone; the rail keeps its column, which spaces them.
+        let any = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| !layout.model().workspaces.is_empty());
         let (slots, new) = if rail {
-            (slots.children(new), None)
+            (Some(slots.children(new)), None)
         } else {
-            (slots, new)
+            (any.then_some(slots), new)
         };
-        row.child(slots)
+        row.children(slots)
             .children(new)
             .child(
                 slot("open-settings".into())
                     .hover(|el| el.bg(ui::wash(false)))
-                    .child(ui::icon("sliders-horizontal", t.size.icon_large, c.muted))
+                    .child(ui::icon("settings", t.size.icon_large, c.muted))
                     .on_click(cx.listener(|browser, _, _, cx| {
                         browser.close_menus();
                         cx.defer(super::super::settings_window::show);

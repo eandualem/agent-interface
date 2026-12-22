@@ -781,17 +781,16 @@ fn seven_agents_are_in_sight_then_the_list_scrolls(cx: &mut gpui::TestAppContext
             .unwrap()
     };
     assert_eq!(in_sight(&mut vcx), (0..7).collect::<Vec<_>>());
-    harness
+    // The wheel over the list takes it to its end, as far as a person can.
+    let list = harness
         .window
-        .update(&mut vcx, |browser, _, cx| {
-            browser
-                .agents_list
-                .as_ref()
-                .unwrap()
-                .scroll_to_reveal_item(11);
-            cx.notify();
-        })
+        .read_with(&vcx, |browser, _| browser.agents_viewport_bounds())
         .unwrap();
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-1000.0))),
+        ..Default::default()
+    });
     settle(&mut vcx);
     assert_eq!(in_sight(&mut vcx), (5..12).collect::<Vec<_>>());
     harness.close(&mut vcx);

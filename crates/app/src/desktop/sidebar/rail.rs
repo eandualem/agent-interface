@@ -70,9 +70,11 @@ impl Browser {
             .mb(px(t.space.s8))
             .tooltip(tip("Expand navigation"))
             .on_click(cx.listener(|browser, _, _, cx| browser.toggle_sidebar(cx)));
+        // Flush with the window's top, as the panel is, so the window
+        // controls sit in the same row either way.
         self.panel_card(width, window)
-            .m(px(t.size.window_inset))
-            .mr_0()
+            .ml(px(t.size.window_inset))
+            .mb(px(t.size.window_inset))
             .items_center()
             .child(tile)
             .child(expand)

@@ -1323,7 +1323,11 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
         Some(browser.held_browser_rows(&held))
     };
     // Its rows are listed under its agent, open from the start, and its
-    // pages are read while they are.
+    // pages are read while they are: again on the next turn, two seconds
+    // on, as they were read before the service listed them.
+    vcx.run_until_parked();
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
     wait_until(&mut vcx, window, |browser, cx| {
         rows(browser, cx).is_some_and(|rows| rows.len() == 2)
     });
