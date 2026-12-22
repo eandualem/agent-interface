@@ -31,7 +31,8 @@ pub use documents::{
     AssetReference, DOCUMENT_ASSET_OFFLINE, DOCUMENT_ASSET_UNAVAILABLE, DOCUMENT_CORRUPT,
     DOCUMENT_DISK_FULL, DOCUMENT_HTML_LIMIT, DOCUMENT_INCOMPLETE, DOCUMENT_MISSING,
     DOCUMENT_NOT_FOUND, DOCUMENT_TEMP_FAILED, DocumentBody, DocumentHead, DocumentMetadata,
-    DocumentRevision, MediaReference, StagedAsset, StagedDocument,
+    DocumentRevision, DocumentVersion, DocumentVersions, MediaReference, StagedAsset,
+    StagedDocument,
 };
 
 pub use activity::{

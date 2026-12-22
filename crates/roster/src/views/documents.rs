@@ -602,6 +602,94 @@ fn decode_newest(body: &[u8]) -> Result<Option<Newest>, &'static str> {
     }
 }
 
+/// One revision in a document's history, newest first: when it was kept,
+/// and by whom.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentVersion {
+    pub id: u64,
+    pub created_at: String,
+    /// Display author name when it was kept.
+    pub author_name: String,
+    /// Current registered agent name, or `None` when forgotten.
+    pub agent_name: Option<String>,
+}
+
+/// A page of a document's history, newest first, and the revision ID the
+/// next, older page is read before, when there is one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocumentVersions {
+    pub items: Vec<DocumentVersion>,
+    pub older: Option<u64>,
+}
+
+/// The most revisions one page of a document's history carries.
+const VERSIONS: usize = 50;
+
+/// A page of document `document_id`'s history, without HTML, from its
+/// newest revision or from before revision `before`; `None` when Core has no
+/// such document. One revision more than a page is asked for, so whether
+/// there are older ones is known without a cursor of Core's.
+pub(super) fn versions(
+    api: &Api<'_>,
+    document_id: &str,
+    before: Option<u64>,
+) -> Result<Option<DocumentVersions>, &'static str> {
+    if !crate::is_uuid(document_id) || before.is_some_and(|id| !valid_id(id)) {
+        return Err(UNREADABLE);
+    }
+    if !api.live() {
+        return Err(UNAVAILABLE);
+    }
+    let mut path = format!("/api/documents/{document_id}/revisions?limit={}", VERSIONS + 1);
+    if let Some(id) = before {
+        path.push_str(&format!("&before={id}"));
+    }
+    match api.fetch(&path, METADATA_LIMIT * (VERSIONS + 1)) {
+        Ok(body) => decode_versions(&body, before).map(Some),
+        Err(Some(404)) => Ok(None),
+        Err(_) => Err(UNAVAILABLE),
+    }
+}
+
+/// Every revision must have a valid ID, older than `before` and than the
+/// one listed above it: one repeated or out of order would list a version
+/// twice or step back through the wrong ones.
+fn decode_versions(body: &[u8], before: Option<u64>) -> Result<DocumentVersions, &'static str> {
+    if body.len() > METADATA_LIMIT * (VERSIONS + 1)
+        || !super::is_json_object(body)
+        || !crate::within_depth(body)
+    {
+        return Err(UNREADABLE);
+    }
+    #[derive(Deserialize)]
+    struct Page {
+        items: Vec<Newest>,
+    }
+    let page: Page = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+    if page.items.len() > VERSIONS + 1 {
+        return Err(UNREADABLE);
+    }
+    let mut items = Vec::with_capacity(page.items.len());
+    let mut above = before.unwrap_or(u64::MAX);
+    for newest in page.items {
+        let id = newest.id().filter(|id| *id < above).ok_or(UNREADABLE)?;
+        above = id;
+        items.push(DocumentVersion {
+            id,
+            created_at: newest.created_at,
+            author_name: newest.author_name,
+            agent_name: newest.agent_name,
+        });
+    }
+    let older = if items.len() > VERSIONS {
+        items.truncate(VERSIONS);
+        items.last().map(|version| version.id)
+    } else {
+        None
+    };
+    Ok(DocumentVersions { items, older })
+}
+
 /// `known` brought up to `newest`: its revision, time and author names. The
 /// title, size and digest stay as last read, since the history lists none,
 /// except a size too large to open: the new revision's own is read when it
@@ -934,6 +1022,43 @@ mod tests {
             "created_at":"2026-10-25T10:00:00Z","content_bytes":html.len(),
             "content_sha256":format!("{:x}",Sha256::digest(html.as_bytes())),
             "supersedes_id":3,"superseded_by":9,"html":html})
+    }
+
+    #[test]
+    fn a_page_of_versions_reads_newest_first_and_knows_if_older_ones_remain() {
+        let page = |ids: &[u64]| {
+            let items: Vec<_> = ids
+                .iter()
+                .map(|id| {
+                    serde_json::json!({
+                        "revision_id": id.to_string(),
+                        "created_at": "2026-12-22T09:00:00Z",
+                        "author_name": "writer",
+                        "agent_name": null,
+                    })
+                })
+                .collect();
+            serde_json::to_vec(&serde_json::json!({ "items": items })).unwrap()
+        };
+        // One more than a page: the page ends a revision early, and the next
+        // is read before its last.
+        let full: Vec<u64> = (0..=VERSIONS as u64).map(|i| 500 - i).collect();
+        let versions = decode_versions(&page(&full), Some(501)).unwrap();
+        assert_eq!(versions.items.len(), VERSIONS);
+        assert_eq!(versions.items[0].id, 500);
+        assert_eq!(versions.items[0].author_name, "writer");
+        assert_eq!(versions.older, Some(500 - VERSIONS as u64 + 1));
+        assert_eq!(decode_versions(&page(&[3, 2]), None).unwrap().older, None);
+        // Out of order, repeated, at or after the cursor, or no valid ID.
+        for (ids, before) in [
+            (&[2, 3][..], None),
+            (&[3, 3], None),
+            (&[7, 6], Some(7)),
+            (&[0], None),
+        ] {
+            assert_eq!(decode_versions(&page(ids), before), Err(UNREADABLE));
+        }
+        assert_eq!(decode_versions(b"[[]]", None), Err(UNREADABLE));
     }
 
     #[test]

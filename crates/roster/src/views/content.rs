@@ -181,6 +181,19 @@ pub fn newest_document(
     finish(&api, result)
 }
 
+/// A page of document `document_id`'s metadata-only history, newest first,
+/// from before revision `before` when given; `None` when Core has no such
+/// document.
+pub fn document_versions(
+    connection: &Connection,
+    document_id: &str,
+    before: Option<u64>,
+) -> Result<Option<super::DocumentVersions>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = documents::versions(&api, document_id, before);
+    finish(&api, result)
+}
+
 /// Document `document_id`'s newest revision, to open by a link titled
 /// `title`, read from its metadata-only history; `None` when Core has no
 /// such document. The reader reads and checks the revision itself.
