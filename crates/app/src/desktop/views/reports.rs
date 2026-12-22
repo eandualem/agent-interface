@@ -713,7 +713,7 @@ pub(super) fn controls_saying(
                     .child(agent.to_owned());
                 toolbar.child(
                     ui::chip("reports-agent", "", chosen.is_some())
-                        .flex_shrink()
+                        .flex_shrink(1.)
                         .min_w_0()
                         .gap(px(t.space.s6))
                         .child(icon("user"))
