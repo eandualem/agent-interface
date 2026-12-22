@@ -31,8 +31,12 @@ impl Local {
         Self(Zone::now())
     }
 
+    pub fn day(&self) -> chrono::NaiveDate {
+        self.0.date_naive()
+    }
+
     pub fn same_day(&self, other: &Self) -> bool {
-        self.0.date_naive() == other.0.date_naive()
+        self.day() == other.day()
     }
 
     /// "Mon 27 Oct".

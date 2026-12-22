@@ -46,8 +46,9 @@ Component-level microbenchmarks for terminal screen extraction and key encoding
 command capture and cold attach (`perf_r2_load4_capture_limited`), Document
 decoding (`perf_r2_load2_doc_decode`), local UDS transport and SSE
 cancellation (`perf_r2_load1_uds_transport`), grid painting
-(`perf_r2_grid_paint`) and accessibility tree generation
-(`perf_r2_a11y_terminal`) are kept as ignored `perf_r2_*`
+(`perf_r2_grid_paint`), accessibility tree generation
+(`perf_r2_a11y_terminal`) and redrawing an open chat of 50 to 2,000 messages
+(`perf_r2_chat_redraw`) are kept as ignored `perf_r2_*`
 unit tests so they run in release mode without opening a display window:
 
 ```sh
