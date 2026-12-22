@@ -13,6 +13,7 @@ use super::super::{
     notes::NoteDrag,
 };
 use super::section_toggle;
+use agent_interface_roster::swarm_integration::Stage;
 use ui::AgentState;
 
 /// The agents in sight before the list scrolls.
@@ -383,6 +384,9 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, c) = (tokens(), colors());
+        // A fold's target, a little smaller than an icon button, and
+        // nearer the row's end than its text.
+        let fold_target = t.size.icon_button - t.space.s2;
         // An agent row; `swarm` marks a member under its swarm, shown by `label`.
         #[allow(clippy::too_many_arguments)]
         let agent = |browser: &Self,
@@ -484,12 +488,11 @@ impl Browser {
             });
             // On hover the row's options cover the end of what is left of the
             // chevron, so they reserve no width.
-            let options_right = t.space.s10
-                + if chevron.is_some() {
-                    t.size.icon_button + t.space.s10
-                } else {
-                    0.0
-                };
+            let options_right = if chevron.is_some() {
+                t.space.s6 + fold_target + t.space.s4
+            } else {
+                t.space.s10
+            };
             let options = div()
                 .absolute()
                 .top_0()
@@ -611,6 +614,8 @@ impl Browser {
                 },
                 false,
             )
+            .size(px(fold_target))
+            .mr(px(t.space.s6 - t.space.s10))
         };
         let depth = row.depth();
         // A review's, browser's or swarm's symbol, and its label taking the room left.
@@ -799,6 +804,16 @@ impl Browser {
                 let stage = self
                     .active_agents()
                     .and_then(|agents| agents.swarm_label(name));
+                let merging = self.active_agents().is_some_and(|agents| {
+                    agents.swarms().iter().any(|swarm| {
+                        swarm.name == *name
+                            && swarm.initiator == *initiator
+                            && swarm
+                                .integration
+                                .as_ref()
+                                .is_some_and(|integration| integration.stage == Stage::Merging)
+                    })
+                });
                 let row_el = ui::nav_row(
                     SharedString::from(format!("swarm-{initiator}/{name}")),
                     false,
@@ -815,10 +830,22 @@ impl Browser {
                 let initiator = initiator.clone();
                 let name = name.clone();
                 let members = members.clone();
+                // While it merges, a merge glyph before its count.
                 row_el
-                    .children((*listed > 0).then(|| {
-                        ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                            .child(listed.to_string())
+                    .children((merging || *listed > 0).then(|| {
+                        ui::text(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(t.space.s4))
+                                .text_color(c.muted),
+                            &t.text.status,
+                        )
+                        .children(
+                            merging.then(|| ui::icon("git-merge", t.size.glance_icon, c.muted)),
+                        )
+                        .children((*listed > 0).then(|| listed.to_string()))
                     }))
                     .children(fold)
                     .on_click(cx.listener(move |browser, _, window, cx| {

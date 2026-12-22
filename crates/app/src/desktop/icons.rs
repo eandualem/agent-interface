@@ -94,6 +94,7 @@ icons!(
     "wrench",
     "bug",
     "git-branch",
+    "git-merge",
     "package",
     "layers",
     "chevrons-up-down",
