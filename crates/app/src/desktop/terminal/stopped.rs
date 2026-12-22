@@ -20,16 +20,16 @@ pub(super) const BEHIND: f32 = 0.7;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Launch {
     Resume,
-    /// A new conversation in the CLI named `cli`; `runtime` when that is
-    /// not the agent's own, which Core then saves on the agent.
+    /// A new conversation in the CLI named `cli`, when its name is known;
+    /// `runtime` when that is not the agent's own, which Core then saves on
+    /// the agent.
     Fresh {
-        cli: String,
+        cli: Option<String>,
         runtime: Option<String>,
     },
 }
 
 /// What the card says.
-#[derive(Debug, PartialEq)]
 enum Over {
     /// Stopped, with why its restart failed when it did.
     Stopped(Option<String>),
@@ -39,6 +39,8 @@ enum Over {
         resume: bool,
         reason: String,
     },
+    /// Core started it, but its remote pane could not open, saying why.
+    Unopened(String),
 }
 
 /// The stopped card's own state.
@@ -52,9 +54,16 @@ pub(super) struct Card {
     /// The CLI the agent runs in, as Core names it.
     runtime: Option<String>,
     /// What the last launch asked for.
-    pub(super) launch: Option<Launch>,
+    launch: Option<Launch>,
+    /// When it was asked for, in epoch seconds, and since when the roster
+    /// listed the agent stopped then.
+    asked: Option<(f64, Option<f64>)>,
     /// When the age next reads otherwise, and the redraw then.
     turn: Option<(u64, Task<()>)>,
+    /// The CLIs the agent's machine can start it in, `(runtime, name)`,
+    /// once read; read once while the card offers its buttons.
+    clis: Option<Vec<(String, String)>>,
+    reading: Option<Task<()>>,
     menu: Option<Menu>,
     /// When a press outside closed the menu, so that press, reaching
     /// Start new, does not open it again.
@@ -62,13 +71,35 @@ pub(super) struct Card {
 }
 
 /// The Start new menu: the agent's own CLI, then the others its machine
-/// can start it in once they are read.
+/// can start it in.
 struct Menu {
-    own: Option<String>,
-    /// `(runtime, name)`.
-    others: Vec<(String, String)>,
     focus: FocusHandle,
-    _read: Option<Task<()>>,
+}
+
+impl Card {
+    /// A launch asked for now.
+    pub(super) fn ask(&mut self, launch: Launch) {
+        self.launch = Some(launch);
+        self.asked = Some((epoch_now(), self.since));
+    }
+
+    /// The agent's own CLI by name, when known, and the others its machine
+    /// can start it in.
+    fn clis(&self) -> (Option<String>, Vec<(String, String)>) {
+        let own = self.runtime.as_deref();
+        let listed = self.clis.as_deref().unwrap_or_default();
+        let name = listed
+            .iter()
+            .find(|(runtime, _)| Some(runtime.as_str()) == own)
+            .map(|(_, name)| name.clone())
+            .or_else(|| own.map(|own| runtime_name(own).to_owned()));
+        let others = listed
+            .iter()
+            .filter(|(runtime, _)| Some(runtime.as_str()) != own)
+            .cloned()
+            .collect();
+        (name, others)
+    }
 }
 
 fn epoch_now() -> f64 {
@@ -93,27 +124,57 @@ impl LiveTerminal {
         runtime: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.card.since != since || self.card.runtime != runtime {
-            self.card.since = since;
-            self.card.runtime = runtime;
-            cx.notify();
+        if self.card.since == since && self.card.runtime == runtime {
+            return;
         }
+        // Stopped again since its launch was asked for: what Core started
+        // ended before the roster listed it running.
+        if let (Some(now), Some((at, before))) = (since, self.card.asked)
+            && now > before.unwrap_or(at)
+            && matches!(
+                self.launch_result,
+                Some(Outcome::Accepted(_) | Outcome::AlreadyRunning)
+            )
+        {
+            self.launch_result = None;
+            self.launch_result_agent = None;
+            self.launched = false;
+        }
+        self.card.since = since;
+        self.card.runtime = runtime;
+        cx.notify();
     }
 
-    fn over(&self, ended: &Ended) -> Option<Over> {
+    /// `agent` is the stopped agent the pane may start now.
+    fn over(&self, ended: &Ended, agent: Option<&str>) -> Option<Over> {
         let launch = self.card.launch.clone();
         if self.launching {
             return launch.map(Over::Starting);
         }
+        let started = matches!(
+            self.launch_result,
+            Some(Outcome::Accepted(_) | Outcome::AlreadyRunning)
+        );
+        // A remote agent the roster lists running, whose pane failed to open.
+        let reopens = agent.is_none() && self.target.remote_bound() && ended.error.is_some();
         match (&self.launch_result, launch) {
+            // Its remote pane stopped trying to open: say why.
+            (_, Some(_))
+                if started
+                    && self.agent.is_some()
+                    && self.target.remote().is_some()
+                    && !self.launched
+                    && !self.connecting =>
+            {
+                self.error.clone().map(Over::Unopened)
+            }
             // Once the roster lists it running, the pane's own end says what
             // is wrong, with Open again for a remote one.
-            (Some(Outcome::Accepted(_) | Outcome::AlreadyRunning), Some(launch))
-                if self.agent.is_some() =>
+            (_, Some(launch)) if started && self.agent.is_some() => Some(Over::Starting(launch)),
+            // While the pane offers a launch, or Open again.
+            (Some(result @ (Outcome::Refused(_) | Outcome::Unknown)), launch)
+                if ended.launch || reopens =>
             {
-                Some(Over::Starting(launch))
-            }
-            (Some(result @ (Outcome::Refused(_) | Outcome::Unknown)), launch) => {
                 Some(Over::Refused {
                     resume: launch == Some(Launch::Resume),
                     reason: result.message(),
@@ -157,48 +218,41 @@ impl LiveTerminal {
         if self.card.menu.take().is_none() {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            self.card.menu = Some(Menu {
-                own: self
-                    .card
-                    .runtime
-                    .as_deref()
-                    .map(|runtime| runtime_name(runtime).to_owned()),
-                others: Vec::new(),
-                focus,
-                _read: self.read_clis(cx),
-            });
+            self.card.menu = Some(Menu { focus });
         }
         cx.notify();
     }
 
-    /// Read the CLIs the agent's machine can start it in. Until they are
-    /// read, or when they cannot be, the menu offers its own CLI alone.
-    fn read_clis(&self, cx: &mut Context<Self>) -> Option<Task<()>> {
+    /// Read the CLIs `agent`'s machine can start it in. Until they are
+    /// read, or when they cannot be, Start new starts its own CLI.
+    fn read_clis(&self, agent: &str, cx: &mut Context<Self>) -> Option<Task<()>> {
         let connection = self.target.connection.clone()?;
-        let machine = self.roster.as_ref()?.machine(self.agent.as_deref()?)?.id;
+        let roster = self.roster.as_ref()?;
+        // The roster names no machine for an agent of the connected one.
+        let machine = match roster.machine(agent) {
+            Some(machine) => machine.id,
+            None => roster
+                .runs_here(agent)
+                .then(|| roster.local_machine_id())
+                .flatten()?,
+        };
         let work = cx
             .background_executor()
             .spawn(async move { connection.machine_tools(&machine) });
         Some(cx.spawn(async move |this, cx| {
-            let Ok(Tools::Listed { catalog, .. }) = work.await else {
-                return;
+            let clis = match work.await {
+                Ok(Tools::Listed { catalog, .. }) => catalog
+                    .items()
+                    .iter()
+                    .filter(|runtime| {
+                        runtime.available && runtime.launch_supported && runtime.id != "shell"
+                    })
+                    .map(|runtime| (runtime.id.clone(), runtime.display_name.clone()))
+                    .collect(),
+                _ => Vec::new(),
             };
             let _ = this.update(cx, |terminal, cx| {
-                let own = terminal.card.runtime.clone();
-                let Some(menu) = &mut terminal.card.menu else {
-                    return;
-                };
-                for runtime in catalog.items() {
-                    if !runtime.available || !runtime.launch_supported || runtime.id == "shell" {
-                        continue;
-                    }
-                    if own.as_deref() == Some(runtime.id.as_str()) {
-                        menu.own = Some(runtime.display_name.clone());
-                    } else {
-                        menu.others
-                            .push((runtime.id.clone(), runtime.display_name.clone()));
-                    }
-                }
+                terminal.card.clis = Some(clis);
                 cx.notify();
             });
         }))
@@ -206,41 +260,64 @@ impl LiveTerminal {
 
     /// Start a new conversation in `cli`: the agent's own when `runtime`
     /// is none.
-    pub(super) fn pick(&mut self, runtime: Option<String>, cli: String, cx: &mut Context<Self>) {
+    pub(super) fn pick(
+        &mut self,
+        runtime: Option<String>,
+        cli: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.card.menu = None;
         self.launch(Launch::Fresh { cli, runtime }, cx);
     }
 
     /// The card over a stopped agent's last output, when the pane shows one.
+    /// `agent` is the stopped agent the pane may start now.
     pub(super) fn stopped_card(
         &mut self,
         ended: Option<&Ended>,
+        agent: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let over = ended.and_then(|ended| self.over(ended));
+        let over = ended.and_then(|ended| self.over(ended, agent));
         if !matches!(over, Some(Over::Stopped(_))) {
             self.card.turn = None;
         }
         if matches!(over, None | Some(Over::Starting(_))) {
             self.card.menu = None;
         }
+        if over.is_none() {
+            self.card.clis = None;
+            self.card.reading = None;
+        }
         let over = over?;
+        // While it starts, the card only says so.
+        let starting = matches!(over, Over::Starting(_));
+        if !starting
+            && self.card.clis.is_none()
+            && self.card.reading.is_none()
+            && let Some(agent) = agent
+        {
+            self.card.reading = self.read_clis(agent, cx);
+        }
+        let buttons = (!starting).then(|| self.card_buttons(&over, agent, window, cx));
         let (t, c) = (tokens(), colors());
         let (label, color) = match &over {
             Over::Stopped(_) => (self.stopped_for(cx), c.text_2),
             Over::Starting(Launch::Resume) => ("Resuming".into(), c.text_2),
-            Over::Starting(Launch::Fresh { cli, .. }) => (format!("Starting in {cli}"), c.text_2),
+            Over::Starting(Launch::Fresh { cli: Some(cli), .. }) => {
+                (format!("Starting in {cli}"), c.text_2)
+            }
+            Over::Starting(Launch::Fresh { cli: None, .. }) => ("Starting".into(), c.text_2),
             Over::Refused { resume: true, .. } => ("Could not resume".into(), c.attention_text),
             Over::Refused { .. } => ("Could not start".into(), c.attention_text),
+            Over::Unopened(_) => ("Could not open".into(), c.attention_text),
         };
-        // While it starts, the card only says so.
-        let (reason, buttons) = match over {
-            Over::Stopped(reason) => (reason, Some(false)),
-            Over::Refused { reason, .. } => (Some(reason), Some(true)),
-            Over::Starting(_) => (None, None),
+        let reason = match over {
+            Over::Stopped(reason) => reason,
+            Over::Refused { reason, .. } | Over::Unopened(reason) => Some(reason),
+            Over::Starting(_) => None,
         };
-        let buttons = buttons.map(|refused| self.card_buttons(refused, window, cx));
         // As tall with its buttons as without.
         let least = t.size.button - t.space.s4 + 2.0 * (t.space.s8 + t.size.hairline);
         let card = ui::text(
@@ -302,12 +379,26 @@ impl LiveTerminal {
 
     /// Resume, Start new and Detach. The focused pane fills Resume with the
     /// accent, or Start new once a launch was refused. A remote agent the
-    /// roster lists running, whose start was refused, offers Open again.
-    fn card_buttons(&self, refused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    /// roster lists running, whose start was refused, or one started whose
+    /// pane could not open, offers Open again instead. Start new offers its
+    /// menu only when the machine can start the agent in another CLI.
+    fn card_buttons(
+        &self,
+        over: &Over,
+        agent: Option<&str>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let name = self.agent.clone();
+        let refused = matches!(over, Over::Refused { .. });
+        let unopened = matches!(over, Over::Unopened(_));
+        let name = agent.filter(|_| !unopened).map(str::to_owned);
+        let reopen = unopened || (refused && agent.is_none() && self.target.remote_bound());
+        let (own, others) = self.card.clis();
+        let choose = !others.is_empty();
         let button = |id: &'static str, say: String, main: bool| {
             ui::button_frame(id, ui::Button::Quiet)
+                .debug_selector(move || id.into())
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .role(gpui::accesskit::Role::Button)
                 .aria_label(say)
@@ -318,7 +409,6 @@ impl LiveTerminal {
                 })
         };
         let focused = self.card.focused;
-        let reopen = name.is_none() && self.target.remote_bound();
         let menu = self.start_menu(window, cx);
         div()
             .flex()
@@ -344,21 +434,27 @@ impl LiveTerminal {
                             format!("Start {name} new"),
                             focused && refused,
                         )
-                        .pr(px(t.space.s8))
                         .gap(px(t.space.s4))
                         .child("Start new")
-                        .child(div().flex().opacity(BEHIND).child(ui::icon(
-                            "chevron-down",
-                            t.space.s12,
-                            if focused && refused {
-                                c.on_accent
+                        .when(choose, |el| {
+                            el.pr(px(t.space.s8))
+                                .child(div().flex().opacity(BEHIND).child(ui::icon(
+                                    "chevron-down",
+                                    t.space.s12,
+                                    if focused && refused {
+                                        c.on_accent
+                                    } else {
+                                        c.text
+                                    },
+                                )))
+                        })
+                        .on_click(cx.listener(move |terminal, _, window, cx| {
+                            if choose {
+                                terminal.toggle_menu(window, cx)
                             } else {
-                                c.text
-                            },
-                        )))
-                        .on_click(
-                            cx.listener(|terminal, _, window, cx| terminal.toggle_menu(window, cx)),
-                        ),
+                                terminal.pick(None, own.clone(), cx)
+                            }
+                        })),
                     ),
                 )
             })
@@ -386,6 +482,7 @@ impl LiveTerminal {
     /// The menu over Start new: its CLIs, the agent's own first and ticked.
     fn start_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.card.menu.as_ref()?;
+        let (own, others) = self.card.clis();
         let (t, c) = (tokens(), colors());
         let scale = window.scale_factor();
         let row = |id: SharedString, runtime: Option<String>, mark: &str, cli: String| {
@@ -419,19 +516,19 @@ impl LiveTerminal {
                 )
                 .when(own, |el| el.child(ui::icon("check", t.size.icon, c.accent)))
                 .on_click(cx.listener(move |terminal, _, _, cx| {
-                    terminal.pick(runtime.clone(), cli.clone(), cx)
+                    terminal.pick(runtime.clone(), Some(cli.clone()), cx)
                 }))
         };
-        let own = menu.own.clone().map(|cli| {
+        let own = own.map(|cli| {
             let mark = self.card.runtime.clone().unwrap_or_default();
             row("start-in-own".into(), None, &mark, cli)
         });
-        let others = menu.others.iter().map(|(runtime, cli)| {
+        let others = others.into_iter().map(|(runtime, cli)| {
             row(
                 SharedString::from(format!("start-in-{runtime}")),
                 Some(runtime.clone()),
                 runtime.as_str(),
-                cli.clone(),
+                cli,
             )
         });
         let body = ui::menu()
