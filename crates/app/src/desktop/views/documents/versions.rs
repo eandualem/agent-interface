@@ -5,7 +5,7 @@
 use agent_interface_roster::views::{DocumentMetadata, DocumentVersion, content};
 use gpui::{Context, SharedString, Task, div, prelude::*};
 
-use super::{ViewPane, open, revision_of};
+use super::{ViewPane, open, revision_at};
 use crate::desktop::{components as ui, design::tokens};
 
 /// The menu while it is open: the history read so far and where the next,
@@ -44,11 +44,7 @@ pub(super) fn control(
             pane.documents.versions_dismissed = Some(((), std::time::Instant::now()));
         }));
         for version in &menu.items {
-            // Shown with its own date and writer while it is read.
-            let mut to = revision_of(metadata, version.id);
-            to.created_at = version.created_at.clone();
-            to.author_name = version.author_name.clone();
-            to.agent_name = version.agent_name.clone();
+            let to = revision_at(metadata, version);
             let shown = version.id == metadata.id;
             list = list.child(
                 reader_bar::version_row(
@@ -162,7 +158,7 @@ fn read(pane: &mut ViewPane, before: Option<u64>, cx: &mut Context<ViewPane>) {
             menu.reading = None;
             match read {
                 Ok(Some(page)) => {
-                    let head = page.items.first().map(|version| version.id);
+                    let head = page.items.first().cloned();
                     menu.items.extend(page.items);
                     menu.older = page.older;
                     if let Some(head) = head.filter(|_| before.is_none()) {

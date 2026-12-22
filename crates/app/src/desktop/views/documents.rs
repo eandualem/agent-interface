@@ -16,8 +16,8 @@ use std::{
 };
 
 use agent_interface_roster::views::{
-    DocumentBody, DocumentHead, DocumentMetadata, DocumentRevision, ReportContent, ReportItem,
-    ReportQuery, content,
+    DocumentBody, DocumentHead, DocumentMetadata, DocumentRevision, DocumentVersion, ReportContent,
+    ReportItem, ReportQuery, content,
 };
 use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 
@@ -92,10 +92,11 @@ pub(super) struct State {
     /// its bar keeps the older and newer arrows until it is opened again or
     /// read again.
     unversioned: Option<String>,
-    /// The newest revision known of a document, by its ID, from the check
-    /// for a newer one or from its history. Kept across its revisions, so
-    /// "Show the newest" goes straight to it.
-    head: Option<(String, u64)>,
+    /// The newest revision known of a document, by its ID: from the check
+    /// for a newer one, its history, or the newest read. Kept across its
+    /// revisions, so "Show the newest" goes straight to it, shown with its
+    /// own date and writer while it is read.
+    head: Option<(String, DocumentVersion)>,
     /// The height under the reader's bar, for the bar's menus.
     pub(super) room: super::reader_bar::Room,
 }
@@ -403,6 +404,22 @@ impl State {
     fn load(&mut self, metadata: &DocumentMetadata) -> bool {
         let key = revision(metadata);
         self.loaded = Some(metadata.clone());
+        // A revision read is at least as new as the newest known.
+        let newer = match &self.head {
+            Some((document, head)) => *document != metadata.document_id || head.id < metadata.id,
+            None => true,
+        };
+        if newer {
+            self.head = Some((
+                metadata.document_id.clone(),
+                DocumentVersion {
+                    id: metadata.id,
+                    created_at: metadata.created_at.clone(),
+                    author_name: metadata.author_name.clone(),
+                    agent_name: metadata.agent_name.clone(),
+                },
+            ));
+        }
         let known = |entry: Option<&Revision>| entry == Some(&key);
         if known(self.served.as_ref().map(|(served, _)| served))
             || known(self.serving.as_ref().map(|serving| &serving.revision))
@@ -1130,7 +1147,13 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                     return;
                 }
                 if let Ok(Some(head)) = &read {
-                    pane.documents.head = Some((watched.clone(), head.id));
+                    let version = DocumentVersion {
+                        id: head.id,
+                        created_at: head.created_at.clone(),
+                        author_name: head.author_name.clone(),
+                        agent_name: head.agent_name.clone(),
+                    };
+                    pane.documents.head = Some((watched.clone(), version));
                 }
                 let validating_reveal = pane.documents.pending_reveal_validation;
                 let outcome = reconcile_history(&shown, read, validating_reveal, streamed(pane));
@@ -1673,6 +1696,16 @@ fn revision_of(metadata: &DocumentMetadata, to: u64) -> DocumentMetadata {
     revision
 }
 
+/// Revision `version` of `metadata`'s Document, to open, shown with its own
+/// date and writer while it is read.
+fn revision_at(metadata: &DocumentMetadata, version: &DocumentVersion) -> DocumentMetadata {
+    let mut revision = revision_of(metadata, version.id);
+    revision.created_at = version.created_at.clone();
+    revision.author_name = version.author_name.clone();
+    revision.agent_name = version.agent_name.clone();
+    revision
+}
+
 /// Why a Document larger than this app opens is not shown.
 fn too_large(bytes: usize) -> String {
     const MB: usize = 1024 * 1024;
@@ -1695,18 +1728,18 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
     let author_name = metadata.author().to_owned();
-    // The pill goes to the newest known, not one step on as the arrow does.
-    let head = pane
+    // Only a newest revision that is known, straight to it: the arrows
+    // step one at a time.
+    let newest = pane
         .documents
         .head
         .as_ref()
-        .filter(|(document, head)| *document == metadata.document_id && *head > id)
-        .map(|(_, head)| *head);
-    let newest = head.or(next).map(|next| {
-        let newest = revision_of(metadata, next);
-        super::reader_bar::newest_pill("document-newest")
-            .on_click(cx.listener(move |pane, _, _, cx| open(pane, newest.clone(), cx)))
-    });
+        .filter(|(document, head)| *document == metadata.document_id && head.id > id)
+        .map(|(_, head)| {
+            let newest = revision_at(metadata, head);
+            super::reader_bar::newest_pill("document-newest")
+                .on_click(cx.listener(move |pane, _, _, cx| open(pane, newest.clone(), cx)))
+        });
     let chat = pane
         .conversation
         .clone()
@@ -2043,6 +2076,7 @@ mod tests {
     fn head(id: u64, author_name: &str, agent_name: Option<&str>) -> DocumentHead {
         DocumentHead {
             id,
+            created_at: "2026-12-22T09:00:00Z".into(),
             author_name: author_name.into(),
             agent_name: agent_name.map(str::to_owned),
         }

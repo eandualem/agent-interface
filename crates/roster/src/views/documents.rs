@@ -516,6 +516,8 @@ pub(super) fn read_legacy(api: &Api<'_>, id: u64) -> Result<DocumentRevision, &'
 pub struct DocumentHead {
     /// Revision ID of the document's newest revision.
     pub id: u64,
+    /// When it was kept.
+    pub created_at: String,
     /// Display author name at the time of the history check.
     pub author_name: String,
     /// Current registered agent name, or `None` when forgotten.
@@ -562,6 +564,7 @@ impl Newest {
     pub(super) fn into_head(self) -> Option<DocumentHead> {
         Some(DocumentHead {
             id: self.id()?,
+            created_at: self.created_at,
             author_name: self.author_name,
             agent_name: self.agent_name,
         })
