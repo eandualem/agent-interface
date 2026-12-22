@@ -1329,7 +1329,9 @@ chose from a row while it is open, since every pane of one browser shows
 the same page. The view's header
 says since when the browser has been open. You can watch and use the page as
 above, but the view doesn't resize it and has no **Open in Chrome**; when the
-pane is smaller than the page, the whole page is scaled down to fit.
+pane is smaller than the page, the whole page is scaled down to fit. A larger
+pane doesn't enlarge a page that is already sharp on a Retina display; it
+leaves space beside it.
 
 A page you chose stays the page you watch: if it closes, the view says
 **This page was closed.** rather than showing another page. A page behind the

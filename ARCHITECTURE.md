@@ -3440,10 +3440,17 @@ never queue, and a view that is not painting pauses Chrome after a few frames
 instead of decoding a full-rate stream. Chrome
 sends each frame at the page's own pixel size, 2x on a Retina display or
 with `--force-device-scale-factor=2`, together with the page's size in CSS
-pixels. The view draws the whole frame from its full-resolution image, at
-the largest size that fits the pane below its header, pinned to the pane's
-top left corner: a band left by a different shape falls to the right or
-below, and a 1x frame is scaled up to fill a larger pane. agent-browser's own stream is not
+pixels. The view draws the whole frame at the largest size that fits the
+pane below its header, pinned to the pane's top left corner: a band left by a
+different shape falls to the right or below, in the pane's own surface.
+`browser_view::room` limits that size. A page whose browser draws above 1x is
+never enlarged beyond its own pixels, nor drawn above one point per CSS
+pixel, as a browser at 100%, so a wider pane leaves a band beside it. A 1x
+page still fills a larger pane. The stream takes the browser's scale from its
+first live frame, the pixels it holds for each CSS pixel, and limits only the
+frames after it (below); a screenshot, which does not say the page's
+size, is sized by it too, so a page keeps its size on screen when it goes
+hidden. Until a live frame came, a screenshot counts as 1x. agent-browser's own stream is not
 used: it caps frames at its recorded viewport and reports that, rather than
 the page's real size. Every two seconds the client reads the tab's address
 and title from Chrome's target list (`GET /json/list`). The header names the
@@ -3479,15 +3486,19 @@ but a release, since a picture up to a second old is no safe target for a
 click; this holds across reconnections, and only the view drawing a
 screencast frame of the page ends it.
 
-Core runs the browsers it watches through its endpoint at a desktop size (a 1440x900 page), so a
-pane drawing a page smaller than its pixel size asks for smaller frames: 300
-ms after the pane settles, the view asks for `maxWidth`/`maxHeight` of the
-size it draws in device pixels, and the stream restarts the screencast with
-them, so Chrome scales frames down before it encodes them. A pane at least
-the page's size asks for no limit. The screencast restarts only when the
-drawn scale moves by more than a tenth, so dragging a split does not restart
-it on every frame. The view still draws the whole page scaled into the pane,
-keeping the desktop layout rather than a narrow one.
+Core runs the browsers it watches through its endpoint at a desktop size (a
+1440x900 page), which the view never changes: it draws the whole page scaled
+into the pane, keeping the desktop layout rather than a narrow one. 300 ms
+after the pane settles, or the page has another size, the view asks for
+`maxWidth`/`maxHeight` of the size it draws in the screen's pixels, and the
+stream restarts the screencast with them when they differ from the last.
+Chrome fits the page in them before it encodes a frame, and never enlarges
+it, so the request is the same at any browser scale: a 2880x1800 page in a
+2026 pixel wide pane comes 2026 pixels wide. The limit is the room the page
+has, not the drawn frame's rounded size, whose rounding could cost a pixel on
+the other side. While the screencast restarts, the view keeps the last frame
+and the page keeps taking input. If Chrome refuses the restart, the picture
+stays, but input is dropped until the first frame of the new connection.
 
 Frame quality stays at JPEG 80. Measured on 14 Dec 2026 against headless
 Chrome on an Apple silicon Mac at Core's size (`--window-size=1440,987`,
@@ -3514,8 +3525,7 @@ pixel per device pixel, while 90 costs about a quarter more bytes and Chrome
 CPU, and key-to-frame times stay within one frame interval at every
 quality. Limiting the frame to what the pane draws is the larger saving: a
 pane drawing 960x600 device pixels gets about half the bytes, half the
-decode time and nearly half of Chrome's CPU, at no visible cost, since the
-view would scale the full frame down to that size anyway.
+decode time and nearly half of Chrome's CPU.
 
 The agent's browser takes the pane's size, as a terminal does, so the agent
 works on the same page the person watches, at one CSS pixel per point. When

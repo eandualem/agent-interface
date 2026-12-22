@@ -76,9 +76,6 @@ pub(super) struct BrowserView {
     attached: bool,
     /// Whether a failed resize has been logged.
     fit_failed: bool,
-    /// The largest frame asked of a browser Core runs, in pixels; none for
-    /// the page's own size.
-    limited: Option<(u32, u32)>,
     /// Tells this view from others in `shapes`.
     id: u64,
     /// Holds the keyboard while the person uses the page.
@@ -141,7 +138,6 @@ impl BrowserView {
             fitting: None,
             attached: false,
             fit_failed: false,
-            limited: None,
             id: {
                 static VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 VIEWS.fetch_add(1, Ordering::Relaxed)
@@ -346,24 +342,18 @@ impl BrowserView {
         .detach();
     }
 
-    /// Ask a browser Core runs for frames no larger than the pane draws
-    /// them, in pixels, when that differs enough from what was asked.
-    fn limit_frames(&mut self) {
+    /// Ask a browser Core runs for frames of the size the pane draws them
+    /// at, in the screen's pixels. The stream restarts only for another size.
+    fn limit_frames(&self) {
         let (Some((across, down, scale)), Some(frame), Some(stream)) =
             (self.area.get(), &self.frame, &self.stream)
         else {
             return;
         };
-        let page = (frame.width, frame.height);
-        let drawn = ((across * scale).ceil() as u32, (down * scale).ceil() as u32);
-        if drawn.0 == 0 || drawn.1 == 0 {
-            // Folded away: frames of no size are not worth asking for.
-            return;
-        }
-        let wanted = Some(drawn).filter(|drawn| shrink(Some(*drawn), page) < 1.);
-        if resized(self.limited, wanted, page) {
-            self.limited = wanted;
-            stream.limit(wanted);
+        let (width, height) = room((across, down), scale, frame.page(), frame.scale);
+        // Folded away: frames of no size are not worth asking for.
+        if width > 0 && height > 0 {
+            stream.limit((width, height));
         }
     }
 
@@ -672,10 +662,15 @@ impl Render for BrowserView {
         for old in self.retired.drain(..) {
             let _ = window.drop_image(old.image);
         }
-        if let Some(frame) = self.stream.as_ref().and_then(Stream::take_frame)
-            && let Some(old) = self.frame.replace(frame)
-        {
-            let _ = window.drop_image(old.image);
+        if let Some(frame) = self.stream.as_ref().and_then(Stream::take_frame) {
+            let page = frame.page();
+            if let Some(old) = self.frame.replace(frame) {
+                // A page that changed size may be drawn at another.
+                if self.watched.is_some() && old.page() != page {
+                    self.claim(false, cx);
+                }
+                let _ = window.drop_image(old.image);
+            }
         }
         // A closed page's picture is never drawn again.
         if self.page_closed()
@@ -789,16 +784,15 @@ impl Render for BrowserView {
             (_, None, _) if stale => {
                 quiet("Couldn't refresh the picture. Trying again…").into_any_element()
             }
-            // The whole page, as large as the pane holds it, drawn from the
-            // full-resolution frame.
+            // The whole page, as large as `room` lets it be.
             (_, Some(frame), _) => {
-                let (image, shape) = (frame.image.clone(), (frame.width, frame.height));
+                let (image, page, browser) = (frame.image.clone(), frame.page(), frame.scale);
                 let (drawn, entity) = (self.area.clone(), cx.entity());
                 let (view, focus) = (entity.downgrade(), self.focus.clone());
                 let ring = focused.then_some(c.focus);
                 canvas(
                     move |area, window, _| {
-                        let shown = fit(shape, area);
+                        let shown = fit(page, browser, area, window.scale_factor());
                         let band = window.insert_hitbox(area, HitboxBehavior::Normal);
                         (
                             shown,
@@ -830,7 +824,7 @@ impl Render for BrowserView {
                             super::zoom::repeating_input(ElementInputHandler::new(shown, entity)),
                             cx,
                         );
-                        listen(window, view, &focus, band, shown, shape, hitbox);
+                        listen(window, view, &focus, band, shown, page, hitbox);
                     },
                 )
                 .size_full()
@@ -1464,9 +1458,6 @@ fn physical(key: &str) -> Option<(&'static str, u32)> {
 
 /// How long a pane's size holds before the agent's browser takes it.
 const SETTLE: Duration = Duration::from_millis(300);
-/// How far apart, as a share, the scale of frames asked of a browser Core
-/// runs has to move before its screencast restarts.
-const RESIZE: f32 = 0.1;
 
 /// The viewport that shows a page at one CSS pixel per point in `area`, the
 /// width and height in points it is drawn in, at the window's `scale`.
@@ -1598,32 +1589,32 @@ impl Settle {
     }
 }
 
-/// How far a page of `page` CSS pixels is scaled down in frames no larger
-/// than `limit` pixels: Chrome fits it whole, and never scales it up.
-fn shrink(limit: Option<(u32, u32)>, page: (f32, f32)) -> f32 {
-    limit.map_or(1., |(width, height)| {
-        (width as f32 / page.0).min(height as f32 / page.1).min(1.)
-    })
+/// The most `page` is drawn at in `area`, a width and height in points, on a
+/// screen of `scale`: in the screen's pixels, and the size its frames are
+/// asked at. A page whose `browser` draws above 1x is sharp at its own size and
+/// is never enlarged beyond it, nor drawn above one point per CSS pixel, as a
+/// browser at 100%. A 1x page fills the area.
+fn room(area: (f32, f32), scale: f32, page: (f32, f32), browser: f32) -> (u32, u32) {
+    let side = |points: f32, css: f32| {
+        let own = if browser > 1. {
+            css * browser.min(scale)
+        } else {
+            f32::INFINITY
+        };
+        (points * scale).min(own).round() as u32
+    };
+    (side(area.0, page.0), side(area.1, page.1))
 }
 
-/// Whether frames limited to `wanted` are scaled by more than a tenth
-/// apart from those limited to `asked`, so the screencast restarts. A pane
-/// resized a little keeps its frames, drawn a little scaled.
-fn resized(asked: Option<(u32, u32)>, wanted: Option<(u32, u32)>, page: (f32, f32)) -> bool {
-    let (asked, wanted) = (shrink(asked, page), shrink(wanted, page));
-    (asked - wanted).abs() > asked.max(wanted) * RESIZE
-}
-
-/// Where a frame of `shape`, its width and height, is drawn in `area`: whole,
-/// in its own proportions and as large as fits, from the area's top left
-/// corner, so any band left over falls to the right or below it.
-fn fit(shape: (f32, f32), area: Bounds<Pixels>) -> Bounds<Pixels> {
-    let (width, height) = shape;
-    let scale = (f32::from(area.size.width) / width).min(f32::from(area.size.height) / height);
-    Bounds::new(
-        area.origin,
-        gpui::size(px(width * scale), px(height * scale)),
-    )
+/// Where a frame of `page` is drawn in `area`: whole, in its own proportions
+/// and as large as [`room`] lets it be, from the area's top left corner, so
+/// any band left over falls to the right or below it.
+fn fit(page: (f32, f32), browser: f32, area: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let points = (f32::from(area.size.width), f32::from(area.size.height));
+    let (across, down) = room(points, scale, page, browser);
+    let (width, height) = page;
+    let by = (across as f32 / width).min(down as f32 / height) / scale;
+    Bounds::new(area.origin, gpui::size(px(width * by), px(height * by)))
 }
 
 /// What the header names the page by: its title, else its address's host.
@@ -2879,19 +2870,33 @@ mod tests {
     }
 
     #[test]
-    fn frames_are_asked_at_the_drawn_size_and_restart_only_on_a_real_change() {
+    fn frames_are_asked_at_the_size_they_are_drawn() {
         let page = (1440., 900.);
-        // A pane holding the whole page asks for nothing smaller.
-        assert_eq!(shrink(Some((2000, 1200)), page), 1.);
-        assert!(!resized(None, None, page));
-        // Half the page's width: frames at half scale.
-        assert_eq!(shrink(Some((720, 900)), page), 0.5);
-        assert!(resized(None, Some((720, 900)), page));
-        // A few percent apart keeps the screencast; more restarts it.
-        assert!(!resized(Some((720, 900)), Some((760, 900)), page));
-        assert!(resized(Some((720, 900)), Some((820, 900)), page));
-        // Only the side that binds counts.
-        assert!(!resized(Some((720, 900)), Some((720, 600)), page));
+        let drawn = |browser, across, down, scale| {
+            let area = Bounds::new(
+                gpui::point(px(10.), px(20.)),
+                gpui::size(px(across), px(down)),
+            );
+            let shown = fit(page, browser, area, scale).size;
+            let side = |points: Pixels| (f32::from(points) * scale).round() as u32;
+            (side(shown.width), side(shown.height))
+        };
+        // Halves of a 2x screen: every pixel drawn is asked for, whichever
+        // side binds, and a pane a little wider asks again.
+        assert_eq!(room((1013., 700.), 2., page, 2.), (2026, 1400));
+        assert_eq!(drawn(2., 1013., 700., 2.), (2026, 1266));
+        assert_eq!(room((1020., 700.), 2., page, 2.), (2040, 1400));
+        assert_eq!(drawn(2., 1013., 500., 2.), (1600, 1000));
+        // Grown past the page, a 2x page stays at 100%, on a 1x screen too.
+        assert_eq!(room((1800., 1200.), 2., page, 2.), (2880, 1800));
+        assert_eq!(drawn(2., 1800., 1200., 2.), (2880, 1800));
+        assert_eq!(drawn(2., 1800., 1200., 1.), (1440, 900));
+        // Nor is it enlarged where a point is three pixels.
+        assert_eq!(drawn(2., 1800., 1200., 3.), (2880, 1800));
+        // A 1x page fills the pane.
+        assert_eq!(drawn(1., 1800., 1200., 2.), (3600, 2250));
+        // A folded pane has no room.
+        assert_eq!(room((1013., 0.), 2., page, 2.).1, 0);
     }
 
     #[test]

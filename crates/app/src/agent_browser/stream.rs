@@ -354,6 +354,16 @@ pub struct Frame {
     /// The page's size in CSS pixels, which the frame shows.
     pub width: f32,
     pub height: f32,
+    /// How many pixels its browser draws for a CSS pixel, however few a
+    /// limited frame holds.
+    pub scale: f32,
+}
+
+impl Frame {
+    /// The page's size in CSS pixels.
+    pub fn page(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
 }
 
 /// What the client last heard from the page.
@@ -376,8 +386,11 @@ struct Latest {
     /// When the view last gave input.
     input_at: Option<Instant>,
     /// The largest frame the view asks for, in pixels; none for the page's
-    /// own size.
+    /// own size. See [`Latest::asked`].
     limit: Option<(u32, u32)>,
+    /// How many pixels the browser draws for a CSS pixel, read from the first
+    /// live frame, which is never limited.
+    scale: Option<f32>,
     /// Set once the page is hidden, while screenshots stand in for frames,
     /// until the view takes a screencast frame again.
     still: bool,
@@ -386,6 +399,15 @@ struct Latest {
     hidden: bool,
     /// Consecutive unusable captures since the view last took a picture.
     shot_failures: u8,
+}
+
+impl Latest {
+    /// The limit to start the screencast with: none before the first live
+    /// frame, whose whole size gives the browser's scale. The view may draw a
+    /// hidden page's screenshot, and ask for its limit, before that.
+    fn asked(&self) -> Option<(u32, u32)> {
+        self.limit.filter(|_| self.scale.is_some())
+    }
 }
 
 #[derive(Default)]
@@ -549,10 +571,11 @@ impl Stream {
         latest.input_at = Some(Instant::now());
     }
 
-    /// Ask for frames no larger than `limit` in pixels, none for the page's
-    /// own size. The screencast restarts with it.
-    pub fn limit(&self, limit: Option<(u32, u32)>) {
-        self.latest().limit = limit;
+    /// Ask for frames no larger than `limit` in pixels: Chrome fits the page
+    /// in it, and never enlarges it. The screencast restarts for a new one,
+    /// and the view keeps its frame until the next comes.
+    pub fn limit(&self, limit: (u32, u32)) {
+        self.latest().limit = Some(limit);
     }
 
     /// Whether the page is hidden behind another, so the view shows a
@@ -830,7 +853,7 @@ fn watch(
     // endpoint.
     let mut listing: Option<u64> = None;
     // A view that went while this connected asks for nothing.
-    let mut limit = lock(shared).limit;
+    let mut limit = lock(shared).asked();
     if shared.stop.load(Ordering::Relaxed) || send(socket, Outgoing::Start(limit)).is_none() {
         return Ended::Lost;
     }
@@ -851,7 +874,7 @@ fn watch(
         }
         let (wanted, idle) = {
             let latest = lock(shared);
-            (latest.limit, latest.frame.is_none())
+            (latest.asked(), latest.frame.is_none())
         };
         let now = Instant::now();
         if refresh.due(now) || wanted != limit {
@@ -1169,7 +1192,14 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
         return match taken {
             // A screenshot answered once the page shows would replace the
             // live frame that follows.
-            Some(taken) if latest.hidden => {
+            Some(mut taken) if latest.hidden => {
+                // A screenshot does not say the page's size: it holds every
+                // pixel the browser draws.
+                if let Some(scale) = latest.scale {
+                    taken.scale = scale;
+                    taken.width /= scale;
+                    taken.height /= scale;
+                }
                 if let Some(replaced) = latest.frame.replace(taken).and_then(|frame| frame.id) {
                     latest.replaced.push(replaced);
                 }
@@ -1216,6 +1246,10 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
         .and_then(|data| decode(Some(id), data, &params["metadata"]));
     let mut latest = lock(shared);
     latest.state = State::Live;
+    let frame = frame.map(|frame| Frame {
+        scale: *latest.scale.get_or_insert(frame.scale),
+        ..frame
+    });
     if latest.hidden {
         // Sent before Chrome hid the page: it may be the last one to show.
         latest.acks.push(id);
@@ -1260,11 +1294,13 @@ fn decode(id: Option<i64>, data: &str, metadata: &Value) -> Option<Frame> {
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
+    let scale = pixels.width() as f32 / width;
     Some(Frame {
         id,
         image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
         width,
         height,
+        scale,
     })
 }
 
@@ -1381,8 +1417,12 @@ mod tests {
     use std::{net::TcpListener, sync::mpsc};
 
     fn jpeg() -> String {
+        sized(4, 2)
+    }
+
+    fn sized(width: u32, height: u32) -> String {
         let mut bytes = Vec::new();
-        image::RgbImage::new(4, 2)
+        image::RgbImage::new(width, height)
             .write_to(
                 &mut std::io::Cursor::new(&mut bytes),
                 image::ImageFormat::Jpeg,
@@ -1602,6 +1642,34 @@ mod tests {
         );
         assert!(stream.take_frame().is_some());
         assert!(stream.still() && !stream.stale_picture());
+    }
+
+    #[test]
+    fn a_page_keeps_its_size_and_scale_in_limited_frames_and_screenshots() {
+        let stream = Stream {
+            shared: Arc::new(Shared::default()),
+        };
+        let heard = |message: &str, awaited| {
+            let mut shots = Shots { awaited };
+            receive(message, &stream.shared, &mut Inputs::default(), &mut shots);
+            let taken = stream.take_frame().unwrap();
+            (taken.page(), taken.scale)
+        };
+        let shot = serde_json::json!({"id": 1, "result": {"data": jpeg()}}).to_string();
+        let awaited = Some((1, Instant::now()));
+        // Hidden at first, a 2x page of 2x1 CSS pixels counts as 1x, and the
+        // limit the view asks for waits for the live frame that tells.
+        hide(&mut lock(&stream.shared));
+        assert_eq!(heard(&shot, awaited), ((4., 2.), 1.));
+        stream.limit((2, 1));
+        assert_eq!(lock(&stream.shared).asked(), None);
+        lock(&stream.shared).hidden = false;
+        assert_eq!(heard(&frame(1, &jpeg()), None), ((2., 1.), 2.));
+        assert_eq!(lock(&stream.shared).asked(), Some((2, 1)));
+        // Limited to half, then hidden, it stays the same page.
+        assert_eq!(heard(&frame(2, &sized(2, 1)), None), ((2., 1.), 2.));
+        hide(&mut lock(&stream.shared));
+        assert_eq!(heard(&shot, awaited), ((2., 1.), 2.));
     }
 
     #[test]
