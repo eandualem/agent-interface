@@ -200,6 +200,17 @@ impl AccessHarness {
         draw_window(&mut self.visual);
     }
 
+    /// Wait until the pane neither reads nor sends.
+    fn settle(&mut self) {
+        wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
+            !pane.reading
+                && !pane.again
+                && pane.sending.is_none()
+                && pane.records_reading.is_empty()
+        });
+        draw_window(&mut self.visual);
+    }
+
     /// Open the chosen agent's row `fold`, so its controls are drawn.
     fn open_fold(&mut self, fold: agents::Fold) {
         self.window
