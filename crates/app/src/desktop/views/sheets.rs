@@ -421,8 +421,10 @@ impl Sheets {
         } else if let Some((open, selection)) = self.open.as_ref().zip(self.selection) {
             let (mut row, mut col) = selection.end;
             match key.key.as_str() {
-                "up" => row = row.saturating_sub(1),
-                "down" => row = (row + 1).min(open.grid.rows.len().saturating_sub(1)),
+                "up" | "down" => {
+                    let rows = open.grid.rows.len();
+                    row = grid::step(row, key.key == "up", rows, grid::heading(open));
+                }
                 "left" => col = col.saturating_sub(1),
                 "right" | "tab" if !key.modifiers.shift => {
                     col = (col + 1).min(open.grid.columns.len().saturating_sub(1))

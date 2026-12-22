@@ -66,6 +66,23 @@ pub(super) fn heading(open: &Open) -> Option<usize> {
         .position(|row| is_heading_row(open, row))
 }
 
+/// The row a key moves to from `row`, up or down among `rows`: over the
+/// heading row, which names the columns rather than being drawn, and
+/// nowhere past the first or last.
+pub(super) fn step(row: usize, up: bool, rows: usize, heading: Option<usize>) -> usize {
+    let next = |at: usize| if up { at.checked_sub(1) } else { Some(at + 1) };
+    next(row)
+        .and_then(|at| {
+            if Some(at) == heading {
+                next(at)
+            } else {
+                Some(at)
+            }
+        })
+        .filter(|at| *at < rows)
+        .unwrap_or(row)
+}
+
 /// Each column's name: the heading row's value, or `None` to show the
 /// column's letter alone.
 fn names(open: &Open, heading: Option<usize>) -> Vec<Option<String>> {
@@ -765,5 +782,13 @@ mod tests {
         let name = short_width(2, 12).unwrap();
         assert!(name > t.size.sheet_column, "a long name widens it: {name}");
         assert_eq!(short_width(23, 4), None, "a sentence shares the room left");
+    }
+
+    #[test]
+    fn arrows_step_over_the_heading_row_and_stop_at_the_ends() {
+        assert_eq!(step(1, true, 5, Some(0)), 1, "up from the first row stays");
+        assert_eq!(step(1, false, 5, Some(2)), 3, "down steps over the heading");
+        assert_eq!(step(3, true, 5, Some(2)), 1, "up steps over it too");
+        assert_eq!(step(4, false, 5, None), 4, "down from the last row stays");
     }
 }
