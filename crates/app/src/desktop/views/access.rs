@@ -3,6 +3,7 @@
 //! Core, and the pane shows what Core returns, a refusal and its
 //! reason included.
 use super::{NameEvent, NameField, colors, tokens, ui};
+use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::{
     MachineState,
     profiles::{
@@ -2807,7 +2808,7 @@ impl Pane {
                 .flex_col()
                 .flex_shrink_0()
                 .max_h(gpui::relative(0.3))
-                .overflow_y_scroll()
+                .scrolls_y()
                 .children(bands),
         )
     }

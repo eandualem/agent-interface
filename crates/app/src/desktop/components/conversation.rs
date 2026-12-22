@@ -130,6 +130,7 @@ pub fn conversation_panel(pane: f32) -> Div {
 pub fn conversation_card() -> Div {
     let (t, c) = (tokens(), colors());
     div()
+        .debug_selector(|| "conversation-card".into())
         .w_full()
         .flex_1()
         .min_h_0()
@@ -617,8 +618,7 @@ pub fn composer_choice(
 /// and the send button, on one line. Once the message takes more than a line
 /// (`tall`) the field spans the box with the buttons under it. A note goes
 /// last. `focused` rings it in the accent; `held` dims it while nothing can be sent.
-/// `docked`, before the first message, it stands alone at the reader's foot,
-/// raised on the card's surface. Short of room, the field gives up height
+/// Short of room, the field gives up height
 /// down to a line, and the rest of the box none.
 #[allow(
     clippy::too_many_arguments,
@@ -633,7 +633,6 @@ pub fn composer(
     tall: bool,
     focused: bool,
     held: bool,
-    docked: bool,
 ) -> Div {
     let (t, c) = (tokens(), colors());
     let field = div()
@@ -650,22 +649,13 @@ pub fn composer(
         })
         .child(field);
     let row = div().flex().items_center().gap(px(t.space.s4));
-    let (fill, edge) = if docked {
-        (c.field, c.line_strong)
-    } else {
-        (c.panel, c.line)
-    };
-    let mut shadow = if docked {
-        super::popover_shadow()
-    } else {
-        Vec::new()
-    };
     div()
         .w_full()
         .min_h_0()
         .flex()
         .flex_col()
-        .when(!docked, |el| el.px(px(t.space.s10)).pb(px(t.space.s10)))
+        .px(px(t.space.s10))
+        .pb(px(t.space.s10))
         .child(
             div()
                 .w_full()
@@ -677,18 +667,18 @@ pub fn composer(
                 .rounded(px(t.radius.composer))
                 .border(px(t.size.hairline))
                 .map(|el| match (held, focused) {
-                    (true, _) => el.bg(c.surface).border_color(edge).shadow(shadow),
+                    (true, _) => el.bg(c.surface).border_color(c.line),
                     (false, true) => {
-                        shadow.push(BoxShadow {
+                        let ring = BoxShadow {
                             color: c.focus_halo.into(),
                             offset: point(px(0.0), px(0.0)),
                             blur_radius: px(0.0),
                             spread_radius: px(t.size.focus_halo),
                             inset: false,
-                        });
-                        el.bg(fill).border_color(c.accent).shadow(shadow)
+                        };
+                        el.bg(c.panel).border_color(c.accent).shadow(vec![ring])
                     }
-                    (false, false) => el.bg(fill).border_color(edge).shadow(shadow),
+                    (false, false) => el.bg(c.panel).border_color(c.line),
                 })
                 .children(above)
                 .map(|el| {

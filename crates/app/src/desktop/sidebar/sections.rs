@@ -1,5 +1,6 @@
 //! Connections and workspace switcher sections of the navigation panel.
 
+use crate::desktop::components::Scrolling as _;
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
 use super::super::{
@@ -95,7 +96,7 @@ impl Browser {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .overflow_y_scroll()
+                            .scrolls_y()
                             .children(rows),
                     )
                     .into_any_element(),

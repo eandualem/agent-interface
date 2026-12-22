@@ -4,6 +4,7 @@
 //! archive are this app's own and follow the chain, and a correction is read
 //! again. Nothing leaves the list but by the person's hand.
 
+use crate::desktop::components::Scrolling as _;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -1053,6 +1054,7 @@ fn list(
     let items = Rc::new(items);
     let item_count = items.len();
     let pane_entity = cx.entity();
+    let thumb = list_state.clone();
     let rows = gpui::list(list_state, move |ix, _window, cx| {
         let items = Rc::clone(&items);
         pane_entity.update(cx, |pane, cx| {
@@ -1119,10 +1121,15 @@ fn list(
             }
         })
     })
-    .flex_1()
-    .min_h_0()
-    .w_full()
+    .size_full()
     .pr(px(t.space.s8));
+    let rows = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(rows)
+        .child(ui::list_thumb(thumb));
     div()
         .id("responses-list")
         .when(alone, |el| el.flex_1().min_w_0())
@@ -1313,7 +1320,7 @@ fn reader(
     item: &ReportItem,
     alone: bool,
     cx: &mut Context<ViewPane>,
-) -> gpui::Stateful<Div> {
+) -> crate::desktop::components::Scrolls {
     let (t, c) = (tokens(), colors());
     let id = SharedString::from(format!("response-reader-{}", item.id));
     let ReportContent::Response {
@@ -1325,7 +1332,7 @@ fn reader(
         ..
     } = &item.content
     else {
-        return div().id(id);
+        return div().id(id).scrolls_when(false);
     };
     let (pinned, archived) = marks(pane, key);
     let mut meta = div()
@@ -1515,7 +1522,7 @@ fn reader(
         .flex_1()
         .min_w_0()
         .h_full()
-        .overflow_y_scroll()
+        .scrolls_y()
         .flex()
         .items_start()
         .pt(px(t.space.s14))

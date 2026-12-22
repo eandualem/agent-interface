@@ -18,12 +18,14 @@ pub(super) mod cards;
 mod conversation;
 mod interactions;
 mod reveal;
+mod scrolls;
 mod views;
 pub use cards::*;
 use cards::{card_selected, review_pulse_mark, script_cursor_mark, turning_arc};
 pub use conversation::*;
 pub use interactions::*;
 pub use reveal::Reveal;
+pub use scrolls::*;
 pub use views::*;
 
 /// Apply a type style.
@@ -849,7 +851,9 @@ impl Tip {
 
 impl Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        // As wide as its words, not as a menu is at least.
         menu()
+            .min_w_0()
             .when_some(self.max_width, |el, width| el.max_w(px(width)))
             .child(self.text.clone())
     }

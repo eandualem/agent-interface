@@ -1,5 +1,6 @@
 //! Agents section of the navigation panel.
 
+use crate::desktop::components::Scrolling as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -155,7 +156,7 @@ impl Browser {
             .gap(px(t.size.hairline))
             // The right edge takes in the board's 4px scrollbar gutter.
             .px(px(t.space.s8))
-            .overflow_y_scroll()
+            .scrolls_y()
             .track_scroll(&self.agents_scroll)
             .on_scroll_wheel(cx.listener(|browser, _, _, cx| browser.close_peek(cx)));
         let mut virtual_rows: Option<AnyElement> = None;
@@ -288,6 +289,7 @@ impl Browser {
                         });
                         let drag_tree = Rc::clone(&tree);
                         let drag_list = list_state.clone();
+                        let thumb_list = list_state.clone();
                         let list = gpui::list(list_state, move |ix, _window, cx| {
                             let tree = Rc::clone(&tree);
                             let creation = creation.clone();
@@ -336,7 +338,9 @@ impl Browser {
                                         }
                                     },
                                 ))
+                                .relative()
                                 .child(list)
+                                .child(ui::list_thumb(thumb_list))
                                 .into_any_element(),
                         );
                     } else {

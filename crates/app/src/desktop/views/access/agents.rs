@@ -4,6 +4,7 @@ use super::super::selection;
 use super::{
     Adding, Change, Menu, Pane, Placing, Shown, Switching, fold_card, fold_note, line, model,
 };
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
@@ -255,7 +256,11 @@ impl Pane {
             .child(self.agent_groups(model, cx))
     }
 
-    fn agent_groups(&self, model: &model::Model, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn agent_groups(
+        &self,
+        model: &model::Model,
+        cx: &mut Context<Self>,
+    ) -> crate::desktop::components::Scrolls {
         let (t, c) = (tokens(), colors());
         let listing = self.listing(model, cx);
         let (groups, finding) = (&listing.groups, listing.finding);
@@ -274,7 +279,7 @@ impl Pane {
             .flex_col()
             .px(px(t.space.s12))
             .pb(px(t.space.s20))
-            .overflow_y_scroll();
+            .scrolls_y();
         let mut first = true;
         if !groups.orchestrators.is_empty() {
             list = list.child(heading(if groups.orchestrators.len() == 1 {
@@ -698,7 +703,7 @@ impl Pane {
                     .id(SharedString::from(format!("access-detail-{}", agent.name)))
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scrolls_y()
                     .flex()
                     .flex_col()
                     .px(px(t.space.s24))
@@ -894,7 +899,7 @@ impl Pane {
                             .top(px(t.size.icon_button + t.space.s4))
                             .left_0()
                             .max_h(px(t.size.access_menu))
-                            .overflow_y_scroll()
+                            .scrolls_y()
                             .on_mouse_down_out(cx.listener(move |pane, _, _, cx| {
                                 pane.menu = None;
                                 pane.dismissed = Some((menu, std::time::Instant::now()));

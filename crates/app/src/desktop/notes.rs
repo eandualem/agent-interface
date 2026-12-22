@@ -3,6 +3,7 @@
 //! as it is typed. Dragged onto an agent in the Agents list, it is sent to
 //! that agent through Agent Interface Core, and stays here.
 
+use crate::desktop::components::Scrolling as _;
 use std::{
     sync::{
         LazyLock, Mutex,
@@ -1824,7 +1825,7 @@ impl Render for NotesPad {
                         .id("notes-rows")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .scrolls_y()
                         .track_scroll(&self.list_scroll)
                         .flex()
                         .flex_col()
@@ -1851,7 +1852,7 @@ impl Render for NotesPad {
                 .id("note-images")
                 // Two rows show; more scroll, leaving the text its room.
                 .max_h(side * 2.0 + gap + px(t.space.s8))
-                .overflow_y_scroll()
+                .scrolls_y()
                 .flex()
                 .flex_wrap()
                 .flex_shrink_0()

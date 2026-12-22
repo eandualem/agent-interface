@@ -4,6 +4,7 @@
 //! summary card and the rendered text. Esc and `[` `]` do the same from the
 //! keyboard.
 
+use crate::desktop::components::Scrolling as _;
 use gpui::{AnyElement, Context, Div, div, prelude::*, px};
 
 use super::{ViewPane, markdown, selection};
@@ -205,7 +206,7 @@ pub(super) fn render(
         .flex()
         .flex_col()
         .gap(px(t.space.s16))
-        .overflow_y_scroll()
+        .scrolls_y()
         .px(px(t.space.s24))
         .py(px(t.space.s20))
         .child(page.card)
@@ -306,7 +307,7 @@ pub(super) fn list_column(id: &'static str, top: Div, rows: Div) -> Div {
                 .id(id)
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scrolls_y()
                 .px(px(t.space.s12))
                 .pb(px(t.space.s20))
                 .child(rows.flex().flex_col()),
@@ -495,7 +496,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
                     .id("reader-given")
                     .mt(px(t.space.s6))
                     .max_h(px(3. * t.size.chip + 2. * t.space.s6))
-                    .overflow_y_scroll()
+                    .scrolls_y()
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -511,7 +512,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .min_h_0()
         .flex()
         .flex_col()
-        .when(!fills, |body| body.overflow_y_scroll())
+        .scrolls_when(!fills)
         .px(px(t.space.s28))
         .pt(px(t.space.s18))
         .pb(px(t.space.s28))

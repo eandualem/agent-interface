@@ -4,6 +4,7 @@ use super::{
     components as ui,
     design::{colors, tokens},
 };
+use crate::desktop::components::Scrolling as _;
 use crate::profiles::{
     Client,
     controller::{self, Controller, Phase, Snapshot},
@@ -1384,6 +1385,7 @@ impl Render for Management {
             return div()
                 .id("profile-management-setup")
                 .size_full()
+                .scrolls_when(false)
                 .child(setup.clone());
         }
         let (t, c) = (tokens(), colors());
@@ -1699,7 +1701,7 @@ impl Render for Management {
         div()
             .id("profile-management-body")
             .size_full()
-            .overflow_y_scroll()
+            .scrolls_y()
             .pb(px(t.space.s24))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {

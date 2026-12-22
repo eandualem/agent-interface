@@ -1,5 +1,6 @@
 //! Authored-record cards, plan step marks, readers, notices, and first-run setup primitives.
 
+use crate::desktop::components::Scrolling as _;
 use std::{
     cell::RefCell,
     collections::HashSet,
@@ -768,12 +769,12 @@ pub fn setup_stage(
     title: impl IntoElement,
     line: impl IntoElement,
     body: impl IntoElement,
-) -> Stateful<Div> {
+) -> crate::desktop::components::Scrolls {
     let t = tokens();
     div()
         .id(id.into())
         .size_full()
-        .overflow_y_scroll()
+        .scrolls_y()
         // A stage narrower than the column keeps a margin at each side.
         .px(px(t.space.s16))
         .flex()

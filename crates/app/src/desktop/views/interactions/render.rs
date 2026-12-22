@@ -1,6 +1,7 @@
 //! Native composition of the agent list, ledger and its aligned rail.
 
 use super::*;
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::views::clock::Local;
 use crate::desktop::{
     components as ui,
@@ -553,7 +554,7 @@ fn menus(
                     menus
                         .id("interaction-menu")
                         .max_h(window.viewport_size().height - px(t.space.s16))
-                        .overflow_y_scroll()
+                        .scrolls_y()
                         .occlude()
                         .on_mouse_down_out(cx.listener(|v, _, _, cx| {
                             v.custom = false;
@@ -801,7 +802,7 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .overflow_y_scroll()
+        .scrolls_y()
         .track_scroll(&view.scroll)
         .child(column)
         .into_any_element()
@@ -1721,7 +1722,7 @@ fn ledger(view: &mut Interactions, window: &Window, cx: &mut Context<Interaction
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .overflow_y_scroll()
+        .scrolls_y()
         .track_scroll(&view.scroll)
         .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
         .px(px(t.space.s14))

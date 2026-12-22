@@ -13,6 +13,7 @@
 //! at offered, and sent only once the owner confirms it.
 use super::super::selection;
 use super::words;
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
     components::{self as ui, Button},
     design::{colors, tokens},
@@ -2089,7 +2090,7 @@ impl Render for Dialog {
 }
 
 impl Dialog {
-    fn card(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn card(&self, cx: &mut Context<Self>) -> crate::desktop::components::Scrolls {
         let (t, c) = (tokens(), colors());
         let runtime = self
             .runtime
@@ -2203,7 +2204,7 @@ impl Dialog {
             .occlude()
             .absolute()
             .inset_0()
-            .overflow_y_scroll()
+            .scrolls_y()
             .pt(px(t.space.s24))
             .pb(px(t.space.s24))
             .px(px(t.space.s16))

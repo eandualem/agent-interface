@@ -6,6 +6,7 @@
 //! shown under a request key kept for a retry; the service refuses with a
 //! reason written for the person, which its row shows as given. Saving is
 //! the reader's: the menu says which format was chosen.
+use crate::desktop::components::Scrolling as _;
 use std::time::Instant;
 
 use agent_interface_roster::origin::Origin;
@@ -596,7 +597,7 @@ impl ShareMenu {
         peers: Option<Vec<(String, String)>>,
         shown: &Shown,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> crate::desktop::components::Scrolls {
         let (t, c) = (tokens(), colors());
         let saving = self.saving(shown, cx);
         // The width fitted, not the popovers' least.
@@ -606,7 +607,7 @@ impl ShareMenu {
             .debug_selector(|| "share-menu".into())
             .w(px(self.room.fit("share-menu", t.size.share_menu).0))
             .max_h(px(self.room.menu_height()))
-            .overflow_y_scroll();
+            .scrolls_y();
         if gated {
             menu = menu
                 .child(self.pro_entry(cx).flex_shrink_0())

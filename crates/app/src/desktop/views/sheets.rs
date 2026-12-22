@@ -1800,15 +1800,11 @@ impl Sheets {
                         .clone()
                         .map(|(id, title)| self.question(id, title, cx)),
                 );
-            // Before the first message the chat is a strip under the
-            // workbook, not a panel beside it.
-            let strip = self.conversation.read(cx).strip();
             div()
                 .relative()
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .when(strip, |el| el.flex_col())
                 .child(centered)
                 .child(Conversation::measure_pane(&self.conversation, cx))
                 .child(self.conversation.clone())
@@ -3522,13 +3518,27 @@ mod tests {
 
             harness
                 .visual
-                .simulate_resize(gpui::size(px(640.0), px(720.0)));
+                .simulate_resize(gpui::size(px(1280.0), px(720.0)));
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
                     s.conversation.update(cx, |c, cx| c.request_toggle(cx));
                 });
             });
+            harness.draw();
+            harness.draw();
+            // Nothing said yet: the chat still opens beside the sheet.
+            let sheet = harness.visual.debug_bounds("sheet-column").unwrap();
+            let chat = harness.visual.debug_bounds("conversation-card").unwrap();
+            assert!(
+                chat.left() >= sheet.right() - px(1.0)
+                    && chat.size.height > sheet.size.height * 0.9,
+                "the chat is not beside the sheet: chat={chat:?} sheet={sheet:?}"
+            );
+
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(640.0), px(720.0)));
             harness.draw();
             harness.draw();
 

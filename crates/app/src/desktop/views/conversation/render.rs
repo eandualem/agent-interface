@@ -1,5 +1,6 @@
 //! Rendering, resize handle, thread, composer, and overlay drawing for a conversation.
 
+use crate::desktop::components::Scrolling as _;
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use agent_interface_roster::conversations::{self as stored, Author, Body, Kind};
@@ -191,7 +192,10 @@ impl Conversation {
     }
 
     /// With nobody responsible, the agents the person can ask, one chosen.
-    pub(super) fn chooser(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    pub(super) fn chooser(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::desktop::components::Scrolls> {
         if !self.needs_recipient() {
             return None;
         }
@@ -202,7 +206,7 @@ impl Conversation {
             .role(gpui::accesskit::Role::RadioGroup)
             .aria_label("Who to ask")
             .max_h(px(t.size.chooser_height))
-            .overflow_y_scroll()
+            .scrolls_y()
             .flex()
             .flex_wrap()
             .gap(px(t.space.s6));
@@ -403,14 +407,6 @@ impl Conversation {
                     })),
                 &t.text.body,
             ))
-    }
-
-    /// Whether the open panel is only a message box at the foot of its
-    /// reader: before the first message, where it does not fill its place.
-    /// A toggle asked for counts already: the panel applies it as it draws,
-    /// after its reader's container has read this.
-    pub fn strip(&self) -> bool {
-        (self.open != self.toggle_requested) && !self.fills && !self.has_thread()
     }
 
     /// Whether a message sent from here is drawn after Core's entries.
@@ -796,8 +792,8 @@ impl Conversation {
         let now = Local::now();
         let mut day: Option<Local> = None;
         if !self.has_thread() {
-            // Before the first message only the message box shows, or why
-            // Core could not be read.
+            // Before the first message the thread is empty, or says why Core
+            // could not be read.
             return div()
                 .flex_1()
                 .min_h_0()
@@ -805,7 +801,7 @@ impl Conversation {
                 .items_center()
                 .justify_center()
                 .px(px(t.space.s28))
-                .children(self.read_error.map(|error| {
+                .children(self.read_error.filter(|_| self.fills).map(|error| {
                     ui::text(
                         div()
                             .max_w(px(t.size.empty_width))
@@ -832,11 +828,11 @@ impl Conversation {
         }
         let mut thread = div()
             .id("conversation-thread")
-            .track_scroll(&self.scroll)
             .w_full()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scrolls_y()
+            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .pt(px(t.space.s4))
@@ -1231,13 +1227,12 @@ impl Conversation {
         } else {
             format!("Message {agent}")
         };
-        // Before the first message there is no thread to show: the message
-        // box sits alone at the foot of the reader, which keeps its width.
-        let docked = self.strip();
-        let failed = if docked {
-            self.read_error.map(|error| (error, false))
-        } else {
+        // Beside a reader, an empty thread says a failed read at its foot,
+        // where Try again is; one that fills its place says it in the middle.
+        let failed = if self.has_thread() || self.fills {
             self.failed_read()
+        } else {
+            self.read_error.map(|error| (error, false))
         };
         let note = if self.blocked {
             Some("Waiting to send".to_owned())
@@ -1254,8 +1249,8 @@ impl Conversation {
         // again while a part that changed clears the selection.
         let (header, thread, alert, note) = loop {
             self.selection.borrow_mut().begin();
-            let header = (!docked && !self.unchosen()).then(|| selection::text(&*self, &agent, cx));
-            let thread = (!docked).then(|| self.thread(cx));
+            let header = (!self.unchosen()).then(|| selection::text(&*self, &agent, cx));
+            let thread = self.thread(cx);
             let alert = failed.map(|(error, earlier)| {
                 ui::thread_alert(
                     selection::text(&*self, error.message(), cx),
@@ -1322,42 +1317,8 @@ impl Conversation {
             self.tall,
             focused,
             self.blocked,
-            docked,
         );
         let viewer = self.viewer(window, cx);
-        if docked {
-            // A strip at the foot of its reader, which ends above it.
-            return div()
-                .w_full()
-                // Grown past the reader's height, its field gives way.
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .px(px(t.space.s24))
-                .pt(px(t.space.s8))
-                .pb(px(t.space.s20))
-                .child(
-                    Self::takes_drops(div(), cx)
-                        .w_full()
-                        .min_h_0()
-                        .max_w(px(t.size.composer_dock))
-                        .flex()
-                        .flex_col()
-                        .child(
-                            self.reading(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .children(alert.map(|alert| alert.mx_0())),
-                                cx,
-                            ),
-                        )
-                        .child(composer),
-                )
-                .children(viewer)
-                .into_any_element();
-        }
         // Bounded by the card, so the thread inside it scrolls.
         let said = div()
             .w_full()
@@ -1374,7 +1335,7 @@ impl Conversation {
                         cx.listener(|conversation, _, window, cx| conversation.close(window, cx)),
                     ),
             ))
-            .children(thread)
+            .child(thread)
             .children(alert);
         let card = ui::conversation_card()
             .child(self.reading(said, cx))

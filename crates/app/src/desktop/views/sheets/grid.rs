@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::components::Scrolling as _;
 use gpui::{ClipboardItem, MouseButton, MouseDownEvent, MouseMoveEvent};
 
 pub(super) fn is_heading_row(open: &Open, row: &Row) -> bool {
@@ -289,8 +290,8 @@ impl Sheets {
         }
         let rows = div()
             .id("sheet-grid-rows")
-            .track_scroll(&self.rows_scroll)
             .overflow_y_scroll()
+            .track_scroll(&self.rows_scroll)
             .flex_1()
             .min_h_0()
             .children((0..open.grid.rows.len()).map(|row| {
@@ -305,7 +306,6 @@ impl Sheets {
         let table = div()
             .id("sheet-grid-horizontal")
             .debug_selector(|| "sheet-grid".into())
-            .track_scroll(&self.columns_scroll)
             // Every press ends an earlier drag, even one whose release never
             // arrived (outside the window); a cell's own press starts anew.
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.dragging = false))
@@ -321,7 +321,8 @@ impl Sheets {
             .flex_1()
             .min_h_0()
             .bg(c.raised)
-            .overflow_x_scroll()
+            .scrolls_x()
+            .track_scroll(&self.columns_scroll)
             .child(
                 div()
                     .w(px(least))
@@ -348,6 +349,7 @@ impl Sheets {
                     .flex()
                     .flex_col()
                     .child(table)
+                    .child(ui::edge_thumb(self.rows_scroll.clone()))
                     .children(self.range_pill(open, cx)),
             )
             .child(self.page_controls(cx))

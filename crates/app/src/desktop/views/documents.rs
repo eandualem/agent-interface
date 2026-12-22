@@ -1979,17 +1979,10 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .conversation
         .as_ref()
         .map(|conversation| super::conversation::Conversation::measure_pane(conversation, cx));
-    // Before the first message the chat is a strip under the page, not a
-    // panel beside it.
-    let strip = pane
-        .conversation
-        .as_ref()
-        .is_some_and(|conversation| conversation.read(cx).strip());
     let page = div()
         .relative()
         .size_full()
         .flex()
-        .when(strip, |page| page.flex_col())
         .children(measure)
         .child(
             div()

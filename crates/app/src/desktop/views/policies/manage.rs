@@ -4,6 +4,7 @@
 //! while a changed draft is open asks to discard it first.
 
 use super::*;
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::name::{NameEvent, NameField};
 use agent_interface_roster::library_snapshots::{self, SaveError, Snapshot, Versions};
 use gpui::{Entity, Subscription, Window};
@@ -594,7 +595,7 @@ pub(super) fn content(pane: &ViewPane, mode: &Mode, cx: &mut Context<ViewPane>) 
                                         .id("policy-compare")
                                         .flex_1()
                                         .min_h_0()
-                                        .overflow_y_scroll()
+                                        .scrolls_y()
                                         .child(selection::text(
                                             pane,
                                             current.content.as_deref().unwrap_or_default(),
@@ -654,7 +655,7 @@ pub(super) fn content(pane: &ViewPane, mode: &Mode, cx: &mut Context<ViewPane>) 
             .id("policy-history")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scrolls_y()
             .child(versions(pane, history, cx))
             .into_any_element(),
     }

@@ -7,6 +7,7 @@
 //! again while the view is shown, which also follows a pending sign-in.
 use super::super::{connections::hinted, selection};
 use super::{inline_error, section};
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
@@ -1550,14 +1551,14 @@ impl Render for GitHub {
 type Fold = (gpui::Stateful<Div>, Option<Div>);
 
 impl GitHub {
-    fn body(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn body(&self, cx: &mut Context<Self>) -> crate::desktop::components::Scrolls {
         let t = tokens();
         let body = div()
             .id("access-github")
             .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scrolls_y()
             .flex()
             .flex_col()
             .gap(px(t.space.s14))

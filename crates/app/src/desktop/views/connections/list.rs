@@ -4,6 +4,7 @@ use super::live::{self, Change, Form};
 use super::peers::{self, Badge};
 use super::rules;
 use super::*;
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::peer_inbox::{Selection, Summary};
 use agent_interface_roster::profiles::peers as api;
 use api::{Direction, Policy};
@@ -698,7 +699,7 @@ impl Pane {
             div()
                 .id("no-connections")
                 .size_full()
-                .overflow_y_scroll()
+                .scrolls_y()
                 .child(ui::empty_state(
             ui::empty_tile("link-2", c.selected, c.muted),
             "No profile connections yet",

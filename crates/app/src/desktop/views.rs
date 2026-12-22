@@ -10,6 +10,7 @@
 //! pieces in `components`, following the design boards. Core supplies
 //! record reads; a separate native composer sends explicit feedback.
 
+use crate::desktop::components::Scrolling as _;
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -3269,7 +3270,7 @@ pub(super) fn header(
 }
 
 /// A scrolling list area under a view's toolbar.
-fn list(id: &'static str) -> gpui::Stateful<gpui::Div> {
+fn list(id: &'static str) -> crate::desktop::components::Scrolls {
     let t = tokens();
     div()
         .id(id)
@@ -3277,7 +3278,7 @@ fn list(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .min_h_0()
         .flex()
         .flex_col()
-        .overflow_y_scroll()
+        .scrolls_y()
         .px(px(t.space.s8))
         .py(px(t.space.s6))
 }
