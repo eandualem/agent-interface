@@ -123,7 +123,7 @@ impl Browser {
                     ui::empty_state(
                         ui::empty_tile("square-plus", c.accent_soft, c.accent),
                         format!("{name} has no tabs"),
-                        "A tab holds a split layout of terminals. New tabs start in the launch directory.",
+                        gpui::Empty,
                     )
                     .child(
                         ui::button("first-tab", "New tab", ui::Button::Primary)

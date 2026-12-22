@@ -371,19 +371,16 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> Ve
 /// A view a pane opens: the documents or the sheets.
 pub(super) struct SectionChoice {
     pub(super) label: &'static str,
-    pub(super) description: &'static str,
     pub(super) section: Section,
 }
 
 pub(super) const SECTIONS: [SectionChoice; 2] = [
     SectionChoice {
         label: "Documents",
-        description: "Authored documents with their revisions and a conversation beside each",
         section: Section::Documents,
     },
     SectionChoice {
         label: "Sheets",
-        description: "Tables agents keep up to date, with a conversation about the cells",
         section: Section::Sheets,
     },
 ];
@@ -571,9 +568,10 @@ pub(super) fn connection_rows(entries: &[peer_rows::Entry], query: &str) -> Vec<
             ))
         })
         .collect();
+    // What it holds still finds it, though the row no longer says so.
     if let Some(score) = score(
         ALL_CONNECTIONS,
-        &["connections", ALL_CONNECTIONS_DESCRIPTION],
+        &["connections", "requests", "review gates", "connection id"],
         query,
     ) {
         rows.push((score, Row::Connection(None)));
@@ -583,8 +581,6 @@ pub(super) fn connection_rows(entries: &[peer_rows::Entry], query: &str) -> Vec<
 }
 
 pub(super) const ALL_CONNECTIONS: &str = "All connections";
-pub(super) const ALL_CONNECTIONS_DESCRIPTION: &str =
-    "Requests, review gates and this profile's connection ID";
 
 /// What a row's folder text shows: its repository, else its tags. Its
 /// machine is a tag of its own.
