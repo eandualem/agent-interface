@@ -56,21 +56,18 @@ pub(super) struct Lead<'a> {
 /// The agents as [`ordered`], a running swarm's members under the agent
 /// that started it rather than among them.
 pub(super) fn led(view: &Interactions) -> Vec<Lead<'_>> {
+    type Led<'a> = (agent_interface_roster::Swarm, Vec<&'a api::AgentSummary>);
+    fn inside(swarms: &[Led<'_>], name: &str) -> bool {
+        swarms
+            .iter()
+            .any(|(s, _)| s.members.iter().any(|m| m == name))
+    }
     let agents = ordered(view);
     let listed = |name: &str| {
         agents
             .iter()
             .any(|a| !a.agent.retired && a.agent.name == name)
     };
-    let inside = |swarms: &[agent_interface_roster::Swarm], name: &str| {
-        swarms.iter().any(|s| s.members.iter().any(|m| m == name))
-    };
-    let mut swarms = view.agents.swarms();
-    swarms.retain(|s| listed(&s.initiator));
-    // A swarm started inside another one stays with its members.
-    let nested: Vec<bool> = swarms.iter().map(|s| inside(&swarms, &s.initiator)).collect();
-    let mut nested = nested.into_iter();
-    swarms.retain(|_| !nested.next().unwrap_or(false));
     let members = |swarm: &agent_interface_roster::Swarm| {
         agents
             .iter()
@@ -78,16 +75,36 @@ pub(super) fn led(view: &Interactions) -> Vec<Lead<'_>> {
             .filter(|a| !a.agent.retired && swarm.members.contains(&a.agent.name))
             .collect::<Vec<_>>()
     };
+    // Only a swarm whose members spoke in the window is listed; a quiet one
+    // leaves its members among the agents.
+    let mut swarms: Vec<Led<'_>> = view
+        .agents
+        .swarms()
+        .into_iter()
+        .filter(|s| listed(&s.initiator))
+        .map(|s| {
+            let shown = members(&s);
+            (s, shown)
+        })
+        .filter(|(_, shown)| shown.iter().any(|m| m.latest.is_some()))
+        .collect();
+    // A swarm started inside another one stays with its members.
+    let nested: Vec<bool> = swarms
+        .iter()
+        .map(|(s, _)| inside(&swarms, &s.initiator))
+        .collect();
+    let mut nested = nested.into_iter();
+    swarms.retain(|_| !nested.next().unwrap_or(false));
     agents
         .iter()
         .filter(|a| a.agent.retired || !inside(&swarms, &a.agent.name))
         .map(|&agent| Lead {
             agent,
+            // A retired line of the same name did not start it.
             swarms: swarms
                 .iter()
-                .filter(|s| s.initiator == agent.agent.name)
-                .map(|s| (s.clone(), members(s)))
-                .filter(|(_, members)| members.iter().any(|m| m.latest.is_some()))
+                .filter(|(s, _)| !agent.agent.retired && s.initiator == agent.agent.name)
+                .cloned()
                 .collect(),
         })
         .collect()

@@ -2728,16 +2728,16 @@ mod tests {
     fn a_running_swarm_sits_under_the_agent_that_started_it(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-swarm-rows", |_| {}, cx);
         let identity = harness.core.connection().identity().clone();
-        let swarm = agent_interface_roster::Swarm {
-            name: "fix-7".into(),
+        let swarm = |name: &str, member: &str| agent_interface_roster::Swarm {
+            name: name.into(),
             initiator: "writer".into(),
-            members: vec!["coordinator".into()],
+            members: vec![member.into()],
             integration: None,
         };
         let agents = crate::desktop::agent_status::LiveAgents::for_identity(
             identity,
             agent_interface_roster::Snapshot {
-                swarms: vec![swarm],
+                swarms: vec![swarm("fix-7", "coordinator"), swarm("quiet-8", "scout")],
                 swarms_read: true,
                 ..Default::default()
             },
@@ -2745,6 +2745,17 @@ mod tests {
         harness.update(|pane, _, cx| {
             pane.interactions.clone().unwrap().update(cx, |v, _| {
                 v.agents = agents;
+                // A member that has not spoken yet, and an earlier writer
+                // that was retired.
+                let items = &mut v.snapshot.as_mut().unwrap().summary.items;
+                let writer = items.iter().find(|a| a.agent.name == "writer").unwrap();
+                let mut scout = writer.clone();
+                scout.agent.name = "scout".into();
+                scout.agent.id = Some("d".repeat(32));
+                let mut retired = writer.clone();
+                retired.agent.id = Some("e".repeat(32));
+                retired.agent.retired = true;
+                items.extend([scout, retired]);
                 let led: Vec<_> = render::led(v)
                     .iter()
                     .map(|lead| {
@@ -2761,13 +2772,18 @@ mod tests {
                     })
                     .collect();
                 // The member is listed under its swarm, not beside the agent
-                // that started it.
+                // that started it; a quiet swarm leaves its member listed, and
+                // only the live writer has the swarm.
                 assert_eq!(
                     led,
-                    vec![(
-                        "writer".to_owned(),
-                        vec![("fix-7".to_owned(), "coordinator".to_owned())]
-                    )]
+                    vec![
+                        ("scout".to_owned(), vec![]),
+                        (
+                            "writer".to_owned(),
+                            vec![("fix-7".to_owned(), "coordinator".to_owned())]
+                        ),
+                        ("writer".to_owned(), vec![]),
+                    ]
                 );
             });
         });
