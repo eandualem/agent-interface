@@ -14,8 +14,10 @@ set -euo pipefail
 host=$1 folder=$2; shift 2
 cd "$(dirname "$0")/.."
 ssh "$host" "mkdir -p $(printf %q "$folder")"
-# By content and without times, so what changed is newer than its build.
-rsync -rlpc --delete --exclude .git --exclude .tmux/ --filter=':- .gitignore' ./ "$host:$folder/"
+# By content and without times, so what changed is newer than its build. What
+# Git ignores is excluded by name: macOS's rsync would take a `:-` filter for
+# what it sends alone, and delete the host's build and native sources.
+rsync -rlpc --delete --exclude .git --exclude .tmux/ --exclude-from .gitignore ./ "$host:$folder/"
 printf -v command '%q ' "$@"
 ssh "$host" bash -l <<REMOTE
 exec 9>$(printf %q "$folder.lock"); cd $(printf %q "$folder") || exit 9
