@@ -2461,4 +2461,29 @@ mod tests {
             assert!(terminal.launch_result_agent.is_none());
         });
     }
+
+    /// The focused pane's card fills its main button, as tall as the quiet
+    /// buttons beside it: Resume while stopped, Start new once a launch was
+    /// refused.
+    #[gpui::test]
+    fn a_focused_panes_card_fills_its_main_button(cx: &mut gpui::TestAppContext) {
+        let (_core, terminal, vcx) = stopped_worker("focused-card", cx);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_stopped_detail(Some(100.0), None, cx);
+            terminal.set_focused(true, cx);
+        });
+        vcx.refresh().unwrap();
+        let height = |vcx: &mut gpui::VisualTestContext, id: &'static str| {
+            vcx.debug_bounds(id).expect(id).size.height
+        };
+        let detach = height(vcx, "detach-agent");
+        assert_eq!(height(vcx, "resume-agent"), detach, "Resume");
+
+        // Refused, Start new is the main button.
+        terminal.update(vcx, |terminal, cx| terminal.launch(Launch::Resume, cx));
+        launch_settles(&terminal, vcx);
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("terminal-launch-result").is_some());
+        assert_eq!(height(vcx, "start-agent"), detach, "Start new");
+    }
 }

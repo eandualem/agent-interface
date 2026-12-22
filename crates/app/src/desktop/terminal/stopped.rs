@@ -403,16 +403,22 @@ impl LiveTerminal {
         let (own, others) = self.card.clis();
         let choose = !others.is_empty();
         let button = |id: &'static str, say: String, main: bool| {
-            ui::button_frame(id, ui::Button::Quiet)
+            // The main button is the accent's, which has no hover, at the
+            // quiet buttons' size; a quiet one's hover is set once, by it.
+            let frame = if main {
+                ui::button_frame(id, ui::Button::Primary)
+                    .h(px(t.size.button - t.space.s4))
+                    .px(px(t.space.s10))
+                    .gap(px(t.space.s6))
+                    .text_size(t.text.body.size())
+            } else {
+                ui::button_frame(id, ui::Button::Quiet)
+            };
+            frame
                 .debug_selector(move || id.into())
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .role(gpui::accesskit::Role::Button)
                 .aria_label(say)
-                .when(main, |el| {
-                    el.bg(c.accent)
-                        .text_color(c.on_accent)
-                        .hover(|el| el.bg(colors().accent))
-                })
         };
         let focused = self.card.focused;
         let menu = self.start_menu(window, cx);
