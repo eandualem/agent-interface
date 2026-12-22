@@ -369,8 +369,8 @@ a script's cursor blinks and a review's dot pulses; other indicators stay still.
 
 Interactions opens from the status row as a quick view, and only there. The agent list
 shows logical sent/received counts, failed handoffs and retained activity. Its
-native ledger groups one agent's messages by local hour. A shaped direction mark,
-written arrow and actor name communicate direction without relying on colour;
+native ledger groups one agent's messages by local hour. One shaped direction
+arrow and the actor name communicate direction without relying on colour;
 “You” uses the interface font while agent names use mono. The original has its
 own selectable frame, separate from a later conversation.
 
@@ -420,10 +420,16 @@ message; the first opens by itself. The messages narrow to `quick_messages`
 while a message is open, and the agents step aside when the frame cannot also
 give the message `quick_reader`; narrower than the messages and
 `quick_reader`, the open message takes the view alone. A recorded conversation takes the open message's place,
-its column or the whole view, and closing it brings the message back. Under
-`interaction_compact` of ledger width, rows keep the time, the other party and
-the state, groups keep their newest time and count, and the rail narrows to
-`interaction_rail_compact` without hour labels.
+its column or the whole view, and closing it brings the message back. A
+message row holds the arrow, the time, the other party (with its running
+swarm muted), the preview with its tags (preview only, sender not recorded,
+the wait and the kind Core recorded, when not a plain message) wherever at
+least `interaction_preview` is left for it, and the state: a check once
+delivered, two once acknowledged, both only from recorded steps, a warning
+with not delivered (only the icon when compact, the words on hover), and any
+other state in words. Under `interaction_compact` of ledger width, groups keep
+their newest time and count, and the rail narrows to `interaction_rail_compact`
+without hour labels.
 
 Sizes live in the `interaction_*` tokens. Drawing primitives are in
 `desktop/components/interactions.rs`; timeline geometry, row construction and

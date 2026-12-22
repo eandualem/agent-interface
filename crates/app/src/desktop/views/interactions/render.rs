@@ -748,6 +748,7 @@ fn message_row(
     member: bool,
     same: bool,
     compact: bool,
+    width: f32,
     cx: &mut Context<Interactions>,
 ) -> AnyElement {
     let item = &view.items()[index];
@@ -757,6 +758,57 @@ fn message_row(
     let peer = counterparty(item, agent);
     let selected = view.selected.as_ref().is_some_and(|s| s.id == item.id);
     let (t, c) = (tokens(), colors());
+    // The preview shows wherever the row leaves it `interaction_preview`.
+    let (pad, gap) = if compact {
+        (t.space.s8, t.space.s6)
+    } else {
+        (t.space.s14, t.space.s10)
+    };
+    // Compact padding takes the place of a member's indent.
+    let lead = if member && !compact {
+        t.size.interaction_burst_row
+    } else {
+        pad
+    };
+    let room = width
+        - lead
+        - pad
+        - t.size.icon
+        - t.size.interaction_time
+        - t.size.interaction_who
+        - t.size.interaction_status
+        - 4. * gap;
+    let preview = width <= 0. || room >= t.size.interaction_preview;
+    // The running swarm the other party is a member of.
+    let team = peer
+        .id
+        .as_deref()
+        .filter(|_| peer.kind == "agent" && !peer.retired)
+        .and_then(|name| {
+            view
+                .agents
+                .swarms()
+                .into_iter()
+                .find(|s| s.members.iter().any(|m| m == name))
+        })
+        .map(|s| s.name);
+    // Checks only for steps Core recorded; no read receipt is inferred.
+    let failed = item.status.value == "failed";
+    let acknowledged = item.status.value == "acknowledged"
+        || item
+            .lifecycle
+            .items
+            .iter()
+            .any(|e| e.kind == "acknowledged" || e.outcome.as_deref() == Some("acknowledged"));
+    let state = if failed {
+        Some(("triangle-alert", "Not delivered"))
+    } else if acknowledged {
+        Some(("check-check", "Acknowledged"))
+    } else if item.status.value == "delivered" {
+        Some(("check", "Delivered"))
+    } else {
+        None
+    };
     let id = item.id.clone();
     let hover_id = id.clone();
     let linked = view
@@ -810,19 +862,16 @@ fn message_row(
                 .bg(c.line_strong),
         )
     })
-    // Compact, the arrow before the other party says the direction alone.
     .when(compact, |el| el.px(px(t.space.s8)).gap(px(t.space.s6)))
-    .when(!compact, |el| {
-        el.child(ui::icon(
-            if sent {
-                "arrow-up-right"
-            } else {
-                "arrow-down-left"
-            },
-            t.size.icon,
-            if sent { c.text_2 } else { c.info },
-        ))
-    })
+    .child(ui::icon(
+        if sent {
+            "arrow-up-right"
+        } else {
+            "arrow-down-left"
+        },
+        t.size.icon,
+        if sent { c.text_2 } else { c.info },
+    ))
     .child(ui::text(
         div()
             .w(px(t.size.interaction_time))
@@ -835,18 +884,32 @@ fn message_row(
     .child(
         div()
             .map(|el| {
-                if compact {
-                    el.flex_1().min_w_0()
-                } else {
+                if preview {
                     el.w(px(t.size.interaction_who)).flex_shrink_0()
+                } else {
+                    el.flex_1()
                 }
             })
+            .min_w_0()
             .flex()
+            .items_center()
             .gap(px(t.space.s4))
-            .child(if sent { "→" } else { "←" })
-            .child(actor(peer)),
+            .child(
+                actor(peer)
+                    .when(peer.kind == "agent", |el| el.font_weight(gpui::FontWeight::MEDIUM)),
+            )
+            .children(team.map(|team| {
+                ui::text(
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .text_color(c.muted)
+                        .child(team),
+                    &t.text.status,
+                )
+            })),
     )
-    .when(!compact, |el| {
+    .when(preview, |el| {
         el.child(
             div()
                 .flex_1()
@@ -861,31 +924,38 @@ fn message_row(
             el.child(ui::tag("sender not recorded", ui::Tone::Quiet).border_dashed())
         })
         .children(wait_label(item).map(|label| ui::tag(label, ui::Tone::Quiet)))
+        .when(item.kind != "message", |el| {
+            el.child(ui::tag(item.kind.replace('_', " "), ui::Tone::Quiet))
+        })
     })
     .child(ui::text(
         div()
-            .map(|el| {
-                if compact {
-                    el.max_w(px(t.size.interaction_status))
-                } else {
-                    el.w(px(t.size.interaction_status))
-                }
-            })
+            .id(SharedString::from(format!("interaction-status-{}", item.id)))
+            .w(px(t.size.interaction_status))
             .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .items_center()
+            .gap(px(t.space.s4))
             .overflow_hidden()
-            .text_ellipsis()
-            .text_right()
-            .text_color(if item.status.value == "failed" {
-                c.attention_text
-            } else {
-                c.muted
-            })
-            .child(status),
+            .text_color(if failed { c.attention_text } else { c.muted })
+            .map(|el| match state {
+                Some((icon, tip)) => el
+                    .child(ui::icon(
+                        icon,
+                        t.size.icon,
+                        if failed { c.attention } else { c.muted },
+                    ))
+                    // Wide, a failure is also said in words.
+                    .when(failed && !compact, |el| {
+                        el.child(div().min_w_0().text_ellipsis().child("not delivered"))
+                    })
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip)).into()),
+                // Pending, queued or uncertain stay in words, each distinct.
+                None => el.child(div().min_w_0().text_ellipsis().child(status)),
+            }),
         &t.text.meta,
     ))
-    .when(!compact, |el| {
-        el.child(ui::icon("chevron-right", t.size.icon, c.faint))
-    })
     .on_click(cx.listener(move |view, _, _, cx| view.choose(id.clone(), cx)));
     row.into_any_element()
 }
@@ -926,6 +996,12 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
         t.size.interaction_rail_compact
     } else {
         t.size.interaction_rail
+    };
+    // What the rows have beside the rail; unmeasured, none is assumed.
+    let row_w = if width > 0. {
+        width - rail_w - t.size.interaction_gutter
+    } else {
+        0.
     };
     let top = -f32::from(view.scroll.offset().y);
     let viewport = f32::from(view.scroll.bounds().size.height).max(t.size.window_height);
@@ -1017,8 +1093,8 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                     > 1
             };
             let body = match &line.value {
-                Row::Message(i) => message_row(view, *i, false, same(*i), compact, cx),
-                Row::Member(i) => message_row(view, *i, true, same(*i), compact, cx),
+                Row::Message(i) => message_row(view, *i, false, same(*i), compact, row_w, cx),
+                Row::Member(i) => message_row(view, *i, true, same(*i), compact, row_w, cx),
                 Row::Group {
                     label,
                     count,

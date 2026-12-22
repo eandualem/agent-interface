@@ -414,7 +414,8 @@ plan_track = 200.0          # its work along the line, around Now
 # Interactions: row-aligned timeline and message reader.
 interaction_rail = 84.0
 interaction_rail_compact = 40.0   # the rail without its hour labels, beside compact rows
-interaction_compact = 600.0       # under this width the ledger's rows leave out the text and its tags
+interaction_compact = 600.0       # under this width the rail drops its hours and rows tighten
+interaction_preview = 100.0       # the least room a message row shows its preview in
 interaction_gutter = 12.0
 interaction_gap_unit = 6.0
 interaction_gap_max = 160.0

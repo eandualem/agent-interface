@@ -309,6 +309,7 @@ group!(
         interaction_rail: f32 = number,
         interaction_rail_compact: f32 = number,
         interaction_compact: f32 = number,
+        interaction_preview: f32 = number,
         interaction_gutter: f32 = number,
         interaction_gap_unit: f32 = number,
         interaction_gap_max: f32 = number,
