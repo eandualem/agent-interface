@@ -650,6 +650,7 @@ fn new_workspace_opens_above_the_strip_or_at_the_top_left(cx: &mut TestAppContex
     );
     wait_for_browser_loaded(window, &mut vcx);
     let t = crate::desktop::design::tokens();
+    let top_left = gpui::point(px(t.space.s8), px(t.size.titlebar));
     let picker = |vcx: &mut VisualTestContext| {
         wait_until(vcx, window, |browser, _| browser.profile_picker.is_some());
         vcx.refresh().expect("draw the picker");
@@ -667,6 +668,18 @@ fn new_workspace_opens_above_the_strip_or_at_the_top_left(cx: &mut TestAppContex
     assert!(above.bottom() <= strip.top(), "it covers the strip");
     assert!(above.top() >= px(0.0), "the picker runs past the top");
 
+    // Cancelled, it leaves no point for the next to open at.
+    vcx.simulate_keystrokes("escape");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            assert!(browser.profile_picker.is_none(), "Escape kept the picker");
+            browser.begin_workspace(window, cx);
+        })
+        .expect("New workspace again");
+    let (placed, upward) = picker(&mut vcx);
+    assert!(!upward, "after a cancel the picker opens upward");
+    assert_eq!(placed.origin, top_left, "it opens at the strip again");
+
     // A menu opened elsewhere leaves the point it opened at.
     window
         .update(&mut vcx, |browser, window, cx| {
@@ -678,10 +691,19 @@ fn new_workspace_opens_above_the_strip_or_at_the_top_left(cx: &mut TestAppContex
         .expect("open a menu, then New workspace");
     let (placed, upward) = picker(&mut vcx);
     assert!(!upward, "by command the picker opens upward");
-    assert_eq!(
-        placed.origin,
-        gpui::point(px(t.space.s8), px(t.size.titlebar)),
-        "by command the picker opens where the last menu did"
-    );
+    assert_eq!(placed.origin, top_left, "it opens at the last menu");
+
+    // So does the workspace's own profile, chosen anew.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.close_menus();
+            let at = gpui::point(px(600.0), px(400.0));
+            browser.open_workspace_menu(at, window, cx);
+            let origin = browser.selected_navigation_origin();
+            browser.request_profile_change(origin.as_ref(), cx);
+        })
+        .expect("open a menu, then Change profile");
+    let (placed, _) = picker(&mut vcx);
+    assert_eq!(placed.origin, top_left, "the change opens at the menu");
     close_browser(window, &mut vcx);
 }

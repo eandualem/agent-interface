@@ -386,6 +386,8 @@ impl Browser {
         self.presence_menu = None;
         self.workspace_menu = false;
         self.icon_picker = false;
+        // Where a menu opened belongs to it.
+        self.menu_at = None;
         self.menu_upward = false;
     }
 

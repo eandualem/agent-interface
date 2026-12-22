@@ -379,8 +379,8 @@ impl Browser {
                 browser.close_menus();
                 browser.begin_workspace(window, cx);
                 // From the strip at the panel's foot it opens upward, just
-                // above the strip.
-                if !rail {
+                // above the strip; named in place, nothing opens.
+                if !rail && browser.profile_picker_requested {
                     let t = tokens();
                     let above = t.size.window_inset + t.size.slot_row + t.space.s6;
                     let foot = window.viewport_size().height - px(above);
