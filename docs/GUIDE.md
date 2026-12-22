@@ -1883,15 +1883,25 @@ account, and where you set the Git author of agents' commits. All of it is
 changed only on the profile's home machine; on another machine the tab shows
 the same state without its buttons and names the machine to open instead.
 
-**Agents act as**, shown to the profile's owner, sets the profile's default:
-**Automatic**, **Bot** or **You**. With **Automatic** the row says which one
-it comes to now. An agent set apart in its own **Acts as** row keeps its own.
+The tab has two cards. **ON GITHUB** holds **Agents act as**, **GitHub
+App** and **Your account**; **GIT AUTHOR** holds **Name** and **Email**.
+Each row says what it holds; choose it to open it in place. While a step is
+under way, a form is open or the App has a problem, its row stays open.
 
-**GITHUB APP** shows the App's bot, what GitHub last said of it (**Connected**,
-**Suspended**, **Uninstalled** and so on) and any problem. Without an App,
-choose **Set up a new App** or **Connect an existing App**. A new App asks
-GitHub for the permissions listed with it; two switches let it also write
-Actions or change workflow files, each with its risk. Setup opens Agent Interface
+**Agents act as**, shown to the profile's owner, sets the profile's default:
+**Automatic**, **Bot** or **You**. The row says who agents act as now,
+marked automatic when **Automatic** chose it. An agent set apart in its own
+**Acts as** row keeps its own.
+
+**GitHub App** shows the App's bot, what GitHub last said of it (**Connected**,
+**Suspended**, **Uninstalled** and so on) and how many repositories it
+reaches; opened, it shows any problem, each installation with its
+repositories and what GitHub granted. Repositories and permissions are
+changed on GitHub: use the gear on an installation to open its settings.
+Without an App, choose **Set up a new App** or **Connect an existing App**. A
+new App asks GitHub for the permissions listed with it; the **Actions** and
+**Workflow files** rows say whether it may also change them, and open to a
+switch with its risk. Setup opens Agent Interface
 Core's own page in your browser to register the App on GitHub, then walks
 through three steps, shown as a card with the step and the one thing to do
 next: install the App on your account or an organization (**Install on
@@ -1902,17 +1912,17 @@ confirming changes: who each agent acts as before and after, and repositories
 granted to it that the App still doesn't reach. If that changed after it was shown, the
 tab shows it again and asks you to confirm once more. **Cancel setup** stops
 an attempt at any step; a connected App stays. With an App, **Verify again**
-checks it. If verification fails, the App card shows the reason Core gives.
-Use the gear on an installation to open its settings on GitHub.
+checks it. If verification fails, the App's row shows the reason Core gives.
 **Replace with a new App** asks first. The old App stays in
-use until the new one is confirmed, and the same two switches say what the new
+use until the new one is confirmed, and the same two rows say what the new
 one may write. The App's private key never passes
 through Agent Interface.
 
-**YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Paste a
-token** is the primary option and opens the form to store a personal access
-token. Agents using a personal token act as you with that token's permissions.
-The GitHub App above acts as a separate bot with per-repository tokens. When
+**Your account** says whether your `GITHUB_TOKEN` is stored, and since when.
+Opened, **Paste a token** is the primary option and opens the form to store a
+personal access token. Agents using a personal token act as you with that
+token's permissions. The GitHub App acts as a separate bot with
+per-repository tokens. When
 Agent Interface Core reports supported token kinds, the token form lists
 classic token scopes and fine-grained permissions separately as Core sends
 them, and shows any unfamiliar token kind by name alone. Fine-grained
@@ -1933,8 +1943,8 @@ its scopes, or why the sign-in didn't finish, until you leave the tab. When the
 profile already has a GitHub credential, signing in asks first and says what
 Agent Interface Core changes.
 
-**GIT AUTHOR** is the name and email agents' commits carry. **Set the Git
-author** or **Change** takes both; **Remove** clears it.
+**GIT AUTHOR** is the name and email agents' commits carry. Open either row:
+**Set the Git author** or **Change** takes both; **Remove** clears it.
 
 ## Pro
 

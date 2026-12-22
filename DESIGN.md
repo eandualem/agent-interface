@@ -494,7 +494,10 @@ any added writable folders. The restart summary names pending changes. The
 Browsers tab draws as the detail does: `group_card`s under uppercase
 headings (**NEEDS YOU**, then **BROWSERS** with this machine's name), each
 open card's parts labelled in the `access_label` column, and a quiet **New
-browser** after the cards.
+browser** after the cards. The GitHub tab is two such cards, **ON GITHUB**
+and **GIT AUTHOR**, of rows drawn as the agent's: a label in the
+`access_label` column, what it holds and a muted note, opening in place
+one at a time. A step under way, a form, or a problem holds its row open.
 
 ## Independent reviews
 

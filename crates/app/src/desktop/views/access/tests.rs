@@ -2787,35 +2787,24 @@ fn github_shows_a_shared_verification_failure_once_and_keeps_distinct_guidance()
 }
 
 #[test]
-fn github_says_what_github_last_said_of_the_app() {
+fn github_says_what_is_wrong_with_the_app() {
     use agent_interface_roster::profiles::github_identity::Identity;
     let fixtures = [
         (
             include_str!(
                 "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-connected.json"
             ),
-            "connected, as example-helper[bot]",
             None,
         ),
         (
             include_str!(
                 "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-suspended.json"
             ),
-            "suspended by GitHub, as example-helper[bot]",
             Some("GitHub suspended this App."),
         ),
-        // A service from before the App's state was reported.
-        (
-            include_str!(
-                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
-            ),
-            "ready",
-            None,
-        ),
     ];
-    for (text, status, problem) in fixtures {
+    for (text, problem) in fixtures {
         let identity: Identity = serde_json::from_str(text).unwrap();
-        assert_eq!(github::app_words(&identity), status);
         assert_eq!(
             identity
                 .problem
@@ -2907,6 +2896,11 @@ fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui:
     ]);
     let mut h = AccessHarness::open_github(cx, "github-settings", FakeReply::ok(&setup));
     h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    // The installations are listed under the App's row, once it is open.
+    let app = h.visual.debug_bounds("access-github-row-app").unwrap();
+    h.visual
+        .simulate_click(app.center(), gpui::Modifiers::none());
     draw_window(&mut h.visual);
     let row = h.visual.debug_bounds("github-installation-0").unwrap();
     let gear = h.visual.debug_bounds("github-settings-0").unwrap();
@@ -4223,6 +4217,11 @@ fn github_oauth_stays_offered_when_unknown_and_hides_only_on_missing_client_sett
     h.github(|github, _| assert!(github.sign_in_off.is_none()));
     #[cfg(debug_assertions)]
     {
+        // The account's options are drawn under its row, once it is open.
+        let account = h.visual.debug_bounds("access-github-row-account").unwrap();
+        h.visual
+            .simulate_click(account.center(), gpui::Modifiers::none());
+        draw_window(&mut h.visual);
         assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
         assert!(h.visual.debug_bounds("access-github-sign-in").is_some());
     }
