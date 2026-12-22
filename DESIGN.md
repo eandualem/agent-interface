@@ -386,7 +386,7 @@ complete message coverage and no active message filter. Neither a quiet stretch
 nor a state after a message is evidence of a cause or outcome.
 
 Narrower than `quick_split`, the open message replaces the list with a way
-back. Time-window and counterparty controls use the
+back, named for the agent it returns to, or Decisions when opened from there. Time-window and counterparty controls use the
 shared popover and segment components. New activity waits for an explicit click,
 and the selected original stays open when filters hide its row. Peer pivots retain
 the window and a stack of prior selections. A message has no Chat or Ask

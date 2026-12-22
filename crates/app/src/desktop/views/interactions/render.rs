@@ -266,7 +266,13 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
                     .find(|a| a.agent.id.as_ref() == Some(id))
             })
             .map(|a| a.agent.name.as_str())
-            .unwrap_or("All agents");
+            // Opened from Decisions, back with nothing to pivot back to
+            // returns there.
+            .unwrap_or(if view.return_on_back && view.back.is_empty() {
+                "Decisions"
+            } else {
+                "All agents"
+            });
         first.push(
             ui::interaction_back_button("interactions-back", SharedString::from(name.to_owned()))
                 .flex_shrink_0()
