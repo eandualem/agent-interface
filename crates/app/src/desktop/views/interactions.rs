@@ -2476,13 +2476,17 @@ mod tests {
         });
         harness.draw();
         harness.draw();
-        harness.click("interaction-peers");
-        harness.click("interaction-peer-all");
-        harness.read(|pane, cx| {
-            let v = pane.interactions.as_ref().unwrap().read(cx);
-            assert!(v.peer.is_none());
-            assert_eq!(v.with_ledger_cache(|cache| cache.filtered.len()), 1);
-        });
+        // Clicks need the debug build's element selectors.
+        #[cfg(debug_assertions)]
+        {
+            harness.click("interaction-peers");
+            harness.click("interaction-peer-all");
+            harness.read(|pane, cx| {
+                let v = pane.interactions.as_ref().unwrap().read(cx);
+                assert!(v.peer.is_none());
+                assert_eq!(v.with_ledger_cache(|cache| cache.filtered.len()), 1);
+            });
+        }
         harness.finish();
     }
 
