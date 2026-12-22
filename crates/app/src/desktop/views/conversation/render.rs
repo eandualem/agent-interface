@@ -150,9 +150,10 @@ impl Conversation {
         self.needs_recipient() && self.recipient.is_none()
     }
 
-    /// The word that opens and closes the conversation, which its reader
-    /// places at the end of its toolbar or header: floating over the reader
-    /// would cover the reader's own controls, or a document's system view.
+    /// The Chat pill that opens and closes the conversation, which its
+    /// reader places at the end of its toolbar or header: floating over the
+    /// reader would cover the reader's own controls, or a document's system
+    /// view. Closed, it counts new replies or shows the agent's state.
     pub fn toggle_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let agent = self.agent();
         let unread = self

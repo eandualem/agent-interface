@@ -1396,8 +1396,7 @@ fn reader(
                     .on_click(cx.listener(|pane, _, _, cx| archive_open(pane, cx))),
             );
     }
-    // A long question is clamped to three lines until asked for whole;
-    // whole, it can be selected.
+    // A long question is clamped to three lines until asked for whole.
     let long = question.chars().count() > 240 || question.lines().count() > 3;
     let full = pane.reports.inbox.full;
     let question_look = look(&t.text.doc_body, c.text, 1.55);
@@ -1455,14 +1454,15 @@ fn reader(
             corrected(page, key)
                 .then(|| correction_of(page, key, item))
                 .flatten()
-                .map(|to| correction_note(item, to, cx)),
+                .map(|to| correction_note(pane, item, to, cx)),
         )
         .child(asked)
         .child(self::answer(pane, answer, blocks, cx));
     // The plan item it belongs to, which opens in Plans.
     if let Some(link) = part_of {
         let title = format!("Part of {}", link.title);
-        let line = |tone: gpui::Rgba, cx: &mut Context<ViewPane>| {
+        // Its words select, or pass a click to the line when it opens.
+        let line = |tone: gpui::Rgba, opens: bool, cx: &mut Context<ViewPane>| {
             ui::text(
                 div()
                     .id(SharedString::from(format!("response-part-of-{}", item.id)))
@@ -1477,20 +1477,20 @@ fn reader(
                 &t.text.status,
             )
             .child(ui::icon("link-2", t.size.icon - 2.0, tone))
-            .child(
-                div()
-                    .min_w_0()
-                    .child(super::selection::row_text(pane, &title, cx)),
-            )
+            .child(div().min_w_0().child(if opens {
+                super::selection::row_text(pane, &title, cx)
+            } else {
+                super::selection::text(pane, &title, cx)
+            }))
         };
         use agent_interface_roster::views::decisions::{LinkState, Target};
         // Only a plan item opens: Plans is where its failures show.
         let plan_item = matches!(link.target, Target::PlanNode { .. });
         column = column.child(if link.state == LinkState::Missing || !plan_item {
-            line(c.muted, cx)
+            line(c.muted, false, cx)
         } else {
             let link = link.clone();
-            line(c.info, cx)
+            line(c.info, true, cx)
                 .cursor_pointer()
                 .hover(|el| el.text_color(colors().text))
                 .on_click(cx.listener(move |pane, event, window, cx| {
@@ -1567,7 +1567,7 @@ fn correction_of(page: &ReportPage, key: &str, item: &ReportItem) -> Option<u64>
 
 /// The note over a corrected answer, with the way to the correction: read
 /// by its number, whatever page or search it is on.
-fn correction_note(item: &ReportItem, to: u64, cx: &mut Context<ViewPane>) -> Div {
+fn correction_note(pane: &ViewPane, item: &ReportItem, to: u64, cx: &mut Context<ViewPane>) -> Div {
     let item = item.clone();
     let (t, c) = (tokens(), colors());
     ui::callout(
@@ -1577,7 +1577,11 @@ fn correction_note(item: &ReportItem, to: u64, cx: &mut Context<ViewPane>) -> Di
             .flex()
             .flex_col()
             .gap(px(t.space.s6))
-            .child("Its author has published a correction to this answer.")
+            .child(super::selection::text(
+                pane,
+                "Its author has published a correction to this answer.",
+                cx,
+            ))
             .child(
                 ui::text(
                     div()
