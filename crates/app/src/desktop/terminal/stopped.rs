@@ -217,6 +217,11 @@ impl LiveTerminal {
         format!("Stopped {} ago", views::ago(age))
     }
 
+    /// Whether the Start new menu is open, with the keys.
+    pub(in crate::desktop) fn menu_open(&self) -> bool {
+        self.card.menu.is_some()
+    }
+
     fn toggle_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if ui::just_dismissed(&mut self.card.dismissed, ()) {
             return;
@@ -331,11 +336,9 @@ impl LiveTerminal {
                 .id("stopped-card")
                 .debug_selector(|| "stopped-card".into())
                 .occlude()
-                .capture_any_mouse_down(cx.listener(|_, event: &gpui::MouseDownEvent, _, cx| {
-                    if event.button == gpui::MouseButton::Left {
-                        cx.emit(CardPressed);
-                    }
-                }))
+                // Once the click is done: choosing the pane may lay the panes
+                // out again, away from the pointer.
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(CardPressed)))
                 .w_full()
                 .max_w(px(t.size.over_width))
                 .min_h(px(least))
@@ -601,5 +604,177 @@ impl LiveTerminal {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::desktop::tests::BrowserHarness;
+    use agent_interface_model::{Attachment, Direction};
+    use agent_interface_roster::Snapshot;
+    use gpui::{
+        Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    };
+    use std::time::{Duration, Instant};
+
+    /// A tab whose one pane is that of the stopped agent `worker`, and the
+    /// pane's ID.
+    fn stopped(
+        name: &'static str,
+        cx: &mut TestAppContext,
+    ) -> (BrowserHarness, VisualTestContext, String) {
+        let snapshot = Snapshot {
+            states: [("worker".to_owned(), "offline".to_owned())].into(),
+            observed_at: Some(Instant::now()),
+            ..Default::default()
+        };
+        let (harness, mut vcx) = BrowserHarness::start(Some(name), false, snapshot, cx);
+        let profile = harness.server.as_ref().unwrap().profile_id().to_owned();
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                browser.layout.as_mut().unwrap().navigate_mut(|model| {
+                    model.attach(Some(Attachment {
+                        remote_profile: Some(profile),
+                        session: "worker".into(),
+                        source_socket: None,
+                    }))
+                });
+                cx.notify();
+            })
+            .unwrap();
+        let worker = chosen(&harness, &vcx);
+        (harness, vcx, worker)
+    }
+
+    fn chosen(harness: &BrowserHarness, vcx: &VisualTestContext) -> String {
+        harness
+            .window
+            .read_with(vcx, |browser, _| browser.selected_pane_id().unwrap())
+            .unwrap()
+    }
+
+    /// The pane whose terminal takes the keys as it connects.
+    fn waits(harness: &BrowserHarness, vcx: &VisualTestContext) -> Option<String> {
+        harness
+            .window
+            .read_with(vcx, |browser, _| browser.terminal_to_focus.clone())
+            .unwrap()
+    }
+
+    fn drawn(vcx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            if let Some(bounds) = vcx.debug_bounds(name) {
+                return bounds;
+            }
+            assert!(Instant::now() < deadline, "no {name}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// Press and let go in place, with a frame drawn between, as a person's
+    /// click has.
+    fn click(vcx: &mut VisualTestContext, name: &'static str) {
+        let at = drawn(vcx, name).center();
+        click_at(vcx, at);
+    }
+
+    fn click_at(vcx: &mut VisualTestContext, at: Point<Pixels>) {
+        vcx.simulate_mouse_move(at, None, Modifiers::none());
+        vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    fn started(harness: &BrowserHarness) {
+        let server = harness.server.as_ref().unwrap();
+        server.wait_for_request(0, "POST", "/api/agents/worker/start");
+    }
+
+    /// Resume chooses its pane and takes the keys from the pane beside it,
+    /// for its terminal to have once it connects.
+    #[gpui::test]
+    fn resume_beside_the_chosen_pane_chooses_its_own(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = stopped("resume-beside", cx);
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|model| model.split(Direction::Right, "/work".into(), false));
+                cx.notify();
+            })
+            .unwrap();
+        assert_ne!(chosen(&harness, &vcx), worker);
+        click(&mut vcx, "resume-agent");
+        let (chosen, waits) = (chosen(&harness, &vcx), waits(&harness, &vcx));
+        started(&harness);
+        harness.close(&mut vcx);
+        assert_eq!(chosen, worker);
+        assert_eq!(waits, Some(worker));
+    }
+
+    /// The card stays under the pointer until the click is done: leaving a
+    /// new pane begun beside it lays the panes out again.
+    #[gpui::test]
+    fn resume_beside_a_new_pane_starts_the_agent(cx: &mut TestAppContext) {
+        let (harness, mut vcx, _) = stopped("resume-draft", cx);
+        drawn(&mut vcx, "resume-agent");
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let target = browser.creation_target();
+                browser.begin_draft(Some(Direction::Below), target.as_ref(), window, cx);
+            })
+            .unwrap();
+        click(&mut vcx, "resume-agent");
+        let left = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.draft.is_none())
+            .unwrap();
+        started(&harness);
+        harness.close(&mut vcx);
+        assert!(left);
+    }
+
+    /// Only a start asks for the keys, and an open menu keeps those it has.
+    #[gpui::test]
+    fn a_press_that_starts_nothing_asks_for_no_keys(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = stopped("press-only", cx);
+        // On its words, beside the buttons.
+        let card = drawn(&mut vcx, "stopped-card");
+        click_at(&mut vcx, point(card.left() + px(20.), card.center().y));
+        let pressed = waits(&harness, &vcx);
+        let terminal = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.terminals[&worker].clone())
+            .unwrap();
+        terminal.update(&mut vcx, |terminal, cx| {
+            terminal.card.runtime = Some("codex".into());
+            terminal.card.clis = Some(vec![("claude".into(), "Claude Code".into())]);
+            cx.notify();
+        });
+        click(&mut vcx, "start-agent");
+        let menu = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                let menu = terminal.read(cx).card.menu.as_ref();
+                menu.map(|menu| menu.focus.is_focused(window))
+            })
+        };
+        let open = menu(&mut vcx);
+        vcx.simulate_keystrokes("escape");
+        let (closed, asked) = (menu(&mut vcx), waits(&harness, &vcx));
+        harness.close(&mut vcx);
+        assert_eq!(pressed, None);
+        assert_eq!(open, Some(true), "the menu is open with the keys");
+        assert_eq!(closed, None, "Escape closes it");
+        assert_eq!(asked, None);
     }
 }

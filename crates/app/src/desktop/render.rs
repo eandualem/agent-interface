@@ -416,14 +416,18 @@ impl Render for Browser {
                             let shown = !browser.profile_flow_here(cx)
                                 && browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
                             let focused = window.focused(cx);
-                            // Jump or an inline rename already holding the keys
-                            // keeps them across both Connected events.
-                            let typing =
-                                browser.jump.as_ref().is_some_and(|jump| {
-                                    jump.field.read(cx).focus.is_focused(window)
-                                }) || browser.editing.as_ref().is_some_and(|edit| {
-                                    edit.field.read(cx).focus.is_focused(window)
-                                });
+                            // Jump, an inline rename or the banner's code already
+                            // holding the keys keeps them across both Connected
+                            // events.
+                            let typing = [
+                                browser.jump.as_ref().map(|jump| &jump.field),
+                                browser.editing.as_ref().map(|edit| &edit.field),
+                                browser.peer_edit.as_ref().map(|edit| &edit.field),
+                                browser.pro_code.as_ref(),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .any(|field| field.read(cx).focus.is_focused(window));
                             // Keys put elsewhere since, as in a field, stay there.
                             let moved = waited_from.take().is_some_and(|before| {
                                 focused.is_some()
@@ -468,13 +472,20 @@ impl Render for Browser {
                     window,
                     |browser, terminal, _: &terminal::CardPressed, window, cx| {
                         let target = terminal.read(cx).target.clone();
-                        // The keys leave the pane they were in: this one has
-                        // them once it connects.
+                        // The keys leave the pane they were in, unless the
+                        // click opened the card's menu, which took them.
                         if browser.choose_terminal(&target, window, cx)
-                            && !browser.focus_selected(window, cx)
+                            && !terminal.read(cx).menu_open()
                         {
-                            browser.terminal_to_focus = Some(target.leaf.id);
+                            browser.focus_selected(window, cx);
                         }
+                    },
+                )
+                .detach();
+                cx.subscribe(
+                    &terminal,
+                    |browser, terminal, _: &terminal::Starting, cx| {
+                        browser.terminal_to_focus = Some(terminal.read(cx).target.leaf.id.clone());
                     },
                 )
                 .detach();
@@ -1911,79 +1922,5 @@ mod tests {
             !still_shown,
             "terminal must be hidden while profile_flow_here(cx) covers the workspace"
         );
-    }
-
-    /// A press on the stopped card chooses its pane and takes the keys from
-    /// the pane beside it, for its terminal to have once it connects.
-    #[gpui::test]
-    fn resume_beside_the_chosen_pane_chooses_its_own(cx: &mut TestAppContext) {
-        let snapshot = Snapshot {
-            states: [("worker".to_owned(), "offline".to_owned())].into(),
-            observed_at: Some(std::time::Instant::now()),
-            ..Default::default()
-        };
-        let (harness, mut vcx) = BrowserHarness::start(Some("resume-beside"), false, snapshot, cx);
-        let profile = harness.server.as_ref().unwrap().profile_id().to_owned();
-        let selected = |vcx: &gpui::VisualTestContext| {
-            harness
-                .window
-                .read_with(vcx, |browser, _| browser.selected_pane_id().unwrap())
-                .unwrap()
-        };
-        harness
-            .window
-            .update(&mut vcx, |browser, _, cx| {
-                browser.layout.as_mut().unwrap().navigate_mut(|model| {
-                    model.attach(Some(agent_interface_model::Attachment {
-                        remote_profile: Some(profile),
-                        session: "worker".into(),
-                        source_socket: None,
-                    }))
-                });
-                cx.notify();
-            })
-            .unwrap();
-        let worker = selected(&vcx);
-        harness
-            .window
-            .update(&mut vcx, |browser, _, cx| {
-                browser.layout.as_mut().unwrap().navigate_mut(|model| {
-                    model.split(
-                        agent_interface_model::Direction::Right,
-                        "/work".into(),
-                        false,
-                    )
-                });
-                cx.notify();
-            })
-            .unwrap();
-        assert_ne!(selected(&vcx), worker);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let resume = loop {
-            vcx.run_until_parked();
-            vcx.refresh().unwrap();
-            if let Some(resume) = vcx.debug_bounds("resume-agent") {
-                break resume;
-            }
-            assert!(std::time::Instant::now() < deadline, "no stopped card");
-            std::thread::yield_now();
-        };
-        vcx.simulate_click(resume.center(), gpui::Modifiers::none());
-        vcx.run_until_parked();
-        let (chosen, waits) = (
-            selected(&vcx),
-            harness
-                .window
-                .read_with(&vcx, |browser, _| browser.terminal_to_focus.clone())
-                .unwrap(),
-        );
-        harness
-            .server
-            .as_ref()
-            .unwrap()
-            .wait_for_request(0, "POST", "/api/agents/worker/start");
-        harness.close(&mut vcx);
-        assert_eq!(chosen, worker);
-        assert_eq!(waits, Some(worker));
     }
 }

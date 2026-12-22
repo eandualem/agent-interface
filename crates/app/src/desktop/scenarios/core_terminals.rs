@@ -319,6 +319,26 @@ fn a_connected_terminal_takes_the_keys_once_selected(cx: &mut TestAppContext) {
         "Jump keeps focus across Connected"
     );
 
+    // So does the banner's code, typed since the terminal was asked for.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.jump = None;
+            let code = gpui::AppContext::new(cx, |cx| {
+                crate::desktop::name::NameField::new("", window, cx)
+            });
+            browser.pro_code = Some(code.clone());
+            browser.terminal_to_focus = Some(pane.clone());
+            browser.terminals[&pane].update(cx, |_, cx| {
+                cx.emit(crate::desktop::terminal::Connected);
+            });
+            cx.defer_in(window, move |browser, window, cx| {
+                assert!(code.read(cx).focus.is_focused(window), "banner's code");
+                assert!(browser.terminal_to_focus.is_none());
+            });
+        })
+        .unwrap();
+    vcx.run_until_parked();
+
     // New profile hiding the pane keeps focus_selected and give_keys_back off
     // the underlying terminal.
     let client = crate::profiles::Client::for_test(

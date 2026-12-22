@@ -435,9 +435,12 @@ fn maintenance_tasks(
 }
 
 pub(super) struct Detach;
-/// The stopped card was pressed. It covers the pane from the pointer, so the
-/// pane does not see the press itself.
+/// The stopped card was clicked. It covers the pane from the pointer, so the
+/// pane does not see the click itself.
 pub(super) struct CardPressed;
+/// The pane was asked to start its agent or to open again: its terminal
+/// takes the keys once it connects.
+pub(super) struct Starting;
 pub(super) struct RefreshProfile;
 /// The sign-in session this pane showed is over.
 pub(super) struct SignInEnded;
@@ -449,6 +452,7 @@ pub(super) struct Connected;
 impl gpui::EventEmitter<RefreshProfile> for LiveTerminal {}
 impl gpui::EventEmitter<Detach> for LiveTerminal {}
 impl gpui::EventEmitter<CardPressed> for LiveTerminal {}
+impl gpui::EventEmitter<Starting> for LiveTerminal {}
 impl gpui::EventEmitter<SignInEnded> for LiveTerminal {}
 impl gpui::EventEmitter<OpenTerminal> for LiveTerminal {}
 impl gpui::EventEmitter<Connected> for LiveTerminal {}
@@ -638,6 +642,7 @@ impl LiveTerminal {
         let Some(connection) = self.target.connection.clone() else {
             return;
         };
+        cx.emit(Starting);
         self.launching = true;
         self.launch_result = None;
         self.launch_result_agent = None;
@@ -1043,6 +1048,7 @@ impl LiveTerminal {
     /// found the profile unavailable.
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
         use agent_interface_roster::lifecycle::Outcome;
+        cx.emit(Starting);
         // An earlier refusal is not this open's answer.
         if matches!(
             self.launch_result,
