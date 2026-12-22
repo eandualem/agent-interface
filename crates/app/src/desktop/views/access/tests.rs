@@ -3021,6 +3021,61 @@ fn a_narrow_access_view_shows_the_list_and_the_chosen_agent_in_turns(
         .unwrap();
     draw_window(&mut h.visual);
     assert_eq!(drawn(&mut h), (true, false));
+    // A confirmation open over the agent closes with it, and Escape on the
+    // list then leaves Access.
+    choose(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, _, _| pane.revoking = Some("grant".into()))
+        .unwrap();
+    let back = h.visual.debug_bounds("access-back").unwrap();
+    h.visual
+        .simulate_click(back.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.revoking.is_none());
+            assert!(!pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
+        })
+        .unwrap();
+    h.finish();
+}
+
+/// Choosing the agent already chosen on a narrow pane's list opens it, and
+/// the find field, gone with the list, gives up the keys.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn choosing_the_chosen_agent_on_a_narrow_list_leaves_the_find_field(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open(cx, "access-turns-field", r#"{"items":[]}"#);
+    h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    let outside = h
+        .window
+        .update(&mut h.visual, |pane, window, cx| {
+            let outside = cx.focus_handle();
+            window.focus(&outside, cx);
+            let field = pane.query.read(cx).focus.clone();
+            pane.enter_field(field, window, cx);
+            outside
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.in_field(window, cx));
+            let chosen = pane.selected.clone().unwrap();
+            pane.select_agent(chosen, window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(!pane.in_field(window, cx));
+            assert!(outside.is_focused(window));
+        })
+        .unwrap();
+    assert!(h.visual.debug_bounds("access-back").is_some());
     h.finish();
 }
 

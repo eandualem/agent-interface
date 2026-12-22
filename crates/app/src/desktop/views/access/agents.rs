@@ -64,12 +64,7 @@ impl Pane {
         // its list above the changes.
         let stacked = self.stacked();
         let narrow = stacked && self.bulk.is_none();
-        let alone = narrow
-            && self.narrow_detail
-            && self
-                .selected
-                .as_deref()
-                .is_some_and(|name| model.agent(name).is_some());
+        let alone = self.alone();
         let list = (!alone).then(|| {
             let list = self.list(model, cx);
             if narrow {
@@ -480,15 +475,42 @@ impl Pane {
             self.fold = self.draft_fold();
             self.sync_commands(cx);
             self.sync_ssh();
-            self.leave_field(window, cx);
         }
-        cx.notify();
+        // The find field may be gone with the list, so it gives up the keys
+        // even when the agent was already chosen.
+        self.leave_field(window, cx);
     }
 
     /// Whether the pane is too narrow for the list beside the detail.
     pub(super) fn stacked(&self) -> bool {
         let width = self.width.get();
         width > 0.0 && width < tokens().size.access_stacked
+    }
+
+    /// Whether a narrow pane shows the chosen agent alone, in place of the
+    /// list.
+    pub(super) fn alone(&self) -> bool {
+        self.stacked()
+            && self.bulk.is_none()
+            && self.narrow_detail
+            && self
+                .selected
+                .as_deref()
+                .and_then(|name| self.model.as_ref()?.agent(name))
+                .is_some()
+    }
+
+    /// From a narrow pane's chosen agent back to the list. What was open
+    /// over the agent closes, as it is no longer drawn; a form keeps its
+    /// draft, as a closed row does.
+    pub(super) fn back_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.narrow_detail = false;
+        self.menu = None;
+        self.revoking = None;
+        if self.restart.confirming.is_some() {
+            self.cancel_restart_now(window, cx);
+        }
+        self.leave_field(window, cx);
     }
 
     fn detail(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
@@ -540,10 +562,7 @@ impl Pane {
         let back = (self.stacked() && self.narrow_detail).then(|| {
             ui::back_button("access-back", "Agents")
                 .debug_selector(|| "access-back".into())
-                .on_click(cx.listener(|pane, _, _, cx| {
-                    pane.narrow_detail = false;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|pane, _, window, cx| pane.back_to_list(window, cx)))
         });
         let header = div()
             .flex()
@@ -3107,7 +3126,9 @@ pub(super) fn skip_prompts_state_note(
             "Still runs commands without asking until the next restart, when Skip prompts will \
              turn off.",
         ),
-        (None, _, Some(true)) => Some("Waits for a restart; the running launch is not known."),
+        (None, _, Some(true)) => {
+            Some("Waits for a restart; whether the running launch has it is not known.")
+        }
         (_, _, Some(true)) => Some("Waits for the agent to restart."),
         (None, _, _) | (_, _, None) => {
             Some("Whether the running launch has this setting is not known.")

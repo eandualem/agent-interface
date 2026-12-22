@@ -2679,34 +2679,39 @@ impl Pane {
             return true;
         }
         if key.key == "escape" {
-            if self.menu.take().is_some() {
+            // On a narrow pane's list, what is open over the agent isn't
+            // drawn, and Escape leaves Access as it would.
+            let hidden = self.shown == Shown::Agents
+                && self.stacked()
+                && self.bulk.is_none()
+                && !self.alone();
+            if !hidden && self.menu.take().is_some() {
                 cx.notify();
                 return true;
             }
-            if self.ssh_section_open() && self.ssh_field().is_some() {
+            if !hidden && self.ssh_section_open() && self.ssh_field().is_some() {
                 self.close_ssh(window, cx);
                 return true;
             }
-            if self.shown == Shown::Agents && self.restart.confirming.is_some() {
+            if !hidden && self.shown == Shown::Agents && self.restart.confirming.is_some() {
                 self.cancel_restart_now(window, cx);
                 return true;
             }
-            if self.revoking.take().is_some() {
+            if !hidden && self.revoking.take().is_some() {
                 cx.notify();
                 return true;
             }
             // Only a form that is drawn: one in a closed row stays kept.
-            if self
-                .adding
-                .is_some_and(|adding| self.fold == Some(agents::Fold::of(adding)))
+            if !hidden
+                && self
+                    .adding
+                    .is_some_and(|adding| self.fold == Some(agents::Fold::of(adding)))
             {
                 self.cancel_add(window, cx);
                 return true;
             }
             match self.shown {
-                Shown::Agents if self.narrow_detail && self.stacked() && self.bulk.is_none() => {
-                    self.narrow_detail = false;
-                }
+                Shown::Agents if self.alone() => self.back_to_list(window, cx),
                 Shown::Agents => return false,
                 Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
                 Shown::Browsers | Shown::GitHub => self.show(Shown::Agents, window, cx),
