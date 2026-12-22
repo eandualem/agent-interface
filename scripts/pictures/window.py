@@ -41,13 +41,19 @@ def open_window(root, env, library, out, size, *, log="app.txt", kind=None, **re
             terminate_processes(app, timeout=15)
 
 
+# Dark words on a white ground, whatever the theme and the button under them:
+# what differs from its surroundings. Tesseract misses whole rows without it.
+PLAIN = ("-colorspace", "Gray", "(", "+clone", "-blur", "0x20", ")", "-compose", "difference", "-composite",
+         "-negate", "-level", "40%,95%")
+
+
 class Window:
     """What a click or a picture cannot find is printed as "missing ..." and
     the script goes on, so one moved word costs one picture."""
 
-    def __init__(self, env, app, id, out, *, scale=2, gray=False):
+    def __init__(self, env, app, id, out, *, scale=3):
         self.env, self.app, self.id, self.out = env, app, id, out
-        self.scale, self.gray = scale, gray
+        self.scale = scale
         self.size = (0, 0)
 
     def command(self, *args, check=True):
@@ -64,7 +70,7 @@ class Window:
         current, part = self.out / "current.png", self.out / "part.png"
         self.grab(current)
         self.command("convert", str(current), "-crop", f"{w}x{h}+{min_x}+{min_y}", "+repage",
-                     *(["-colorspace", "Gray"] if self.gray else []), "-resize", f"{self.scale}00%", str(part))
+                     *PLAIN, "-resize", f"{self.scale}00%", str(part))
         tsv = self.command("tesseract", str(part), "stdout", "--psm", "11", "tsv")
         found = [word for word in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE) if (word.get("text") or "").strip()]
         for word in found:

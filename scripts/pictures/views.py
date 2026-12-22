@@ -599,7 +599,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
     library = write_library(root, model)
 
     try:
-        with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H), scale=3) as ui:
+        with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
             def click(word, last=False, tries=10, **part):
                 """By default right of the navigation panel, whose agent rows must never be clicked, and above the status row."""
                 part = part or dict(min_x=280, max_y=ui.size[1] - 40)

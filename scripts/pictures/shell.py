@@ -232,7 +232,7 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
     library = write_library(root, model)
 
     try:
-        with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H), gray=True) as ui:
+        with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
             # The stopped agents' sessions end once their panes have drawn them.
             for name in STOPPED:
                 tmux("kill-session", "-t", name, check=False)
