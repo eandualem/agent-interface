@@ -243,7 +243,7 @@ fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
     let tab_ids: Vec<String> = space.tabs.iter().map(|t| t.id.clone()).collect();
 
     // Pin "One" via pin_tab_proposal.
-    let (mut base, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0]).unwrap();
+    let (mut base, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0], true).unwrap();
     assert!(!lib.save(&mut base, &proposed).unwrap().conflict);
     let layout = crate::library::WindowLayout::new(lib.load().unwrap());
     let tabs = &layout.model().workspace().unwrap().tabs;
@@ -253,7 +253,9 @@ fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
     // workspace yields None.
     assert!(reorder_tab_proposal(&layout, &ws_id, &tab_ids[1], &tab_ids[1], false).is_none());
     assert!(reorder_tab_proposal(&layout, &other_ws, &tab_ids[1], &tab_ids[0], false).is_none());
-    assert!(pin_tab_proposal(&layout, &other_ws, &tab_ids[0]).is_none());
+    assert!(pin_tab_proposal(&layout, &other_ws, &tab_ids[0], false).is_none());
+    // Already pinned, as another window may have left it before a queued drop.
+    assert!(pin_tab_proposal(&layout, &ws_id, &tab_ids[0], true).is_none());
 
     let (mut base, proposed) =
         reorder_tab_proposal(&layout, &ws_id, &tab_ids[2], &tab_ids[0], true).unwrap();
@@ -275,16 +277,16 @@ fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
         .unwrap();
     assert!(!unpinned.pinned);
 
-    // Unpinning via pin_tab_proposal toggles pinned -> unpinned.
-    let (_, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0]).unwrap();
-    let toggled = proposed
+    // Unpinning via pin_tab_proposal.
+    let (_, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0], false).unwrap();
+    let unpinned = proposed
         .workspace()
         .unwrap()
         .tabs
         .iter()
         .find(|t| t.id == tab_ids[0])
         .unwrap();
-    assert!(!toggled.pinned);
+    assert!(!unpinned.pinned);
 }
 
 #[test]
@@ -395,6 +397,7 @@ fn discard_save_clears_retained_queued_reorder(cx: &mut gpui::TestAppContext) {
                 origin: browser.selected_navigation_origin(),
                 workspace: space.id.clone(),
                 tab: space.tabs[0].id.clone(),
+                pinned: true,
             };
             browser.saving = true;
             assert!(browser.reorder_proposal(reorder).is_none());
@@ -570,14 +573,112 @@ fn twelve_tabs_are_in_sight_and_one_that_needs_you_is_brought_back_from_below_or
         .unwrap();
     settle(&mut vcx);
     assert_eq!(in_sight(&mut vcx).len(), 9);
+    // Scrolled to the end of the rest, the pinned ones are still in sight.
+    harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            let end = browser.tabs_scroll.max_offset().y;
+            browser
+                .tabs_scroll
+                .set_offset(gpui::point(gpui::px(0.0), -end));
+            cx.notify();
+        })
+        .unwrap();
+    settle(&mut vcx);
     harness
         .window
         .read_with(&vcx, |browser, _| {
             let pins = &browser.pins_scroll;
-            assert!((0..3).all(|row| pins.bounds_for_item(row).is_some()));
-            assert!(pins.bounds_for_item(3).is_none());
+            let (well, list) = (pins.bounds(), browser.tabs_scroll.bounds());
+            assert!(well.bottom() <= list.top());
+            for row in 0..3 {
+                let row = pins.bounds_for_item(row).unwrap() + pins.offset();
+                assert!(row.top() >= well.top() && row.bottom() <= well.bottom());
+            }
         })
         .unwrap();
+    harness.close(&mut vcx);
+}
+
+#[gpui::test]
+fn in_a_short_window_the_tab_that_needs_you_is_still_brought_back_and_pins_scroll(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (harness, mut vcx) = many_tabs(30, Some(16), cx);
+    vcx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(480.0)));
+    // The list's new height is read the frame after it is drawn.
+    settle(&mut vcx);
+    settle(&mut vcx);
+    let in_sight = |vcx: &mut gpui::VisualTestContext| {
+        harness
+            .window
+            .read_with(vcx, |browser, _| loose_in_sight(browser))
+            .unwrap()
+    };
+    let show = |vcx: &mut gpui::VisualTestContext| {
+        let button = vcx
+            .debug_bounds("show-tab-needing-you")
+            .expect("the tab that needs you is pointed to");
+        vcx.simulate_click(button.center(), gpui::Modifiers::none());
+        settle(vcx);
+        assert!(vcx.debug_bounds("show-tab-needing-you").is_none());
+    };
+    // Scrolled `row` rows down.
+    let scroll_to = |vcx: &mut gpui::VisualTestContext, row: Option<usize>| {
+        harness
+            .window
+            .update(vcx, |browser, _, cx| {
+                let list = &browser.tabs_scroll;
+                let top = match row {
+                    Some(row) => {
+                        list.bounds_for_item(row).unwrap().top()
+                            - list.bounds_for_item(0).unwrap().top()
+                    }
+                    None => list.max_offset().y,
+                };
+                list.set_offset(gpui::point(gpui::px(0.0), -top));
+                cx.notify();
+            })
+            .unwrap();
+        settle(vcx);
+    };
+    let shown = in_sight(&mut vcx);
+    assert!(shown.len() < 10, "fewer rows than the panel's twelve: {shown:?}");
+    show(&mut vcx);
+    assert_eq!(in_sight(&mut vcx).last(), Some(&16));
+    // Within twelve rows of the top, yet below the short list's foot.
+    scroll_to(&mut vcx, Some(6));
+    assert!(!in_sight(&mut vcx).contains(&16));
+    show(&mut vcx);
+    assert_eq!(in_sight(&mut vcx).last(), Some(&16));
+    // Scrolled past it to the end: shown at the top.
+    scroll_to(&mut vcx, None);
+    show(&mut vcx);
+    assert_eq!(in_sight(&mut vcx).first(), Some(&16));
+    // Twelve pinned: their well shrinks and scrolls, above the rest.
+    harness
+        .window
+        .update(&mut vcx, |browser, _, _| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let tabs = &model.workspace().unwrap().tabs;
+            let ids: Vec<String> = tabs[1..13].iter().map(|tab| tab.id.clone()).collect();
+            for id in ids {
+                assert!(model.set_tab_pinned(&id, true));
+            }
+        })
+        .unwrap();
+    settle(&mut vcx);
+    settle(&mut vcx);
+    harness
+        .window
+        .read_with(&vcx, |browser, _| {
+            let (pins, list) = (&browser.pins_scroll, &browser.tabs_scroll);
+            assert!(pins.max_offset().y > gpui::px(0.0));
+            assert!(pins.bounds().bottom() <= list.bounds().top());
+            assert!(list.bounds().bottom() <= gpui::px(480.0));
+        })
+        .unwrap();
+    assert!(!in_sight(&mut vcx).is_empty());
     harness.close(&mut vcx);
 }
 
@@ -612,14 +713,12 @@ fn tabs_dragged_into_the_pinned_well_are_pinned_and_dragged_out_unpinned(
         harness.wait_for_save(vcx);
         settle(vcx);
     };
-    let pinned = || {
+    // The saved tabs, in order, and which are pinned.
+    let saved = |expected: [(&str, bool); 4]| {
         let model = harness.reload_model();
-        let space = model.workspace().unwrap();
-        space
-            .tabs
-            .iter()
-            .map(|tab| (tab.name.clone(), tab.pinned))
-            .collect::<Vec<_>>()
+        let tabs = &model.workspace().unwrap().tabs;
+        let tabs: Vec<_> = tabs.iter().map(|tab| (tab.name.as_str(), tab.pinned)).collect();
+        assert_eq!(tabs, expected);
     };
     // With none pinned, an empty well takes the first.
     let from = center(&mut vcx, 2);
@@ -628,38 +727,14 @@ fn tabs_dragged_into_the_pinned_well_are_pinned_and_dragged_out_unpinned(
             .expect("an empty well while a tab is dragged")
             .center()
     });
-    assert_eq!(
-        pinned(),
-        [
-            ("Tab 2".to_owned(), true),
-            ("First".to_owned(), false),
-            ("Tab 1".to_owned(), false),
-            ("Tab 3".to_owned(), false),
-        ]
-    );
+    saved([("Tab 2", true), ("First", false), ("Tab 1", false), ("Tab 3", false)]);
     // Onto a pinned tab: pinned beside it.
     let (from, to) = (center(&mut vcx, 3), center(&mut vcx, 0));
     drag(&mut vcx, from, &|_| to + point(px(0.0), px(8.0)));
-    assert_eq!(
-        pinned(),
-        [
-            ("Tab 2".to_owned(), true),
-            ("Tab 3".to_owned(), true),
-            ("First".to_owned(), false),
-            ("Tab 1".to_owned(), false),
-        ]
-    );
+    saved([("Tab 2", true), ("Tab 3", true), ("First", false), ("Tab 1", false)]);
     // A pinned tab dropped among the rest: unpinned there.
     let (from, to) = (center(&mut vcx, 0), center(&mut vcx, 3));
     drag(&mut vcx, from, &|_| to + point(px(0.0), px(8.0)));
-    assert_eq!(
-        pinned(),
-        [
-            ("Tab 3".to_owned(), true),
-            ("First".to_owned(), false),
-            ("Tab 1".to_owned(), false),
-            ("Tab 2".to_owned(), false),
-        ]
-    );
+    saved([("Tab 3", true), ("First", false), ("Tab 1", false), ("Tab 2", false)]);
     harness.close(&mut vcx);
 }

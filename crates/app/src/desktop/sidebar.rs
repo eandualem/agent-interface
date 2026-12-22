@@ -19,7 +19,7 @@ mod sections;
 mod tests;
 
 #[derive(Clone)]
-struct TabDrag {
+pub(super) struct TabDrag {
     origin: Option<super::navigation_origin::Origin>,
     browser: EntityId,
     workspace: String,
@@ -79,12 +79,13 @@ pub(super) enum Reorder {
         destination: String,
         after: bool,
     },
-    /// A tab dropped where no tab is to drop it on: pin it into the empty
-    /// pinned well, or unpin it into the empty list under a full one.
+    /// A tab dropped where no tab is to drop it on: pinned into the empty
+    /// pinned well, or unpinned into the empty list under a full one.
     Pin {
         origin: Option<super::navigation_origin::Origin>,
         workspace: String,
         tab: String,
+        pinned: bool,
     },
 }
 
@@ -108,27 +109,6 @@ fn loose_room(pinned: usize) -> usize {
 enum Beyond {
     Above,
     Below,
-}
-
-/// Where unpinned tab `index` lies when it is out of sight, with `seen`
-/// rows scrolled past and `room` in sight.
-fn beyond_sight(index: usize, seen: usize, room: usize) -> Option<Beyond> {
-    if index < seen {
-        Some(Beyond::Above)
-    } else if index >= seen + room {
-        Some(Beyond::Below)
-    } else {
-        None
-    }
-}
-
-/// How many rows to scroll past to bring unpinned tab `index` into sight
-/// from `beyond`: to the top from above, to the foot from below.
-fn rows_to_show(index: usize, beyond: Beyond, room: usize) -> usize {
-    match beyond {
-        Beyond::Above => index,
-        Beyond::Below => (index + 1).saturating_sub(room),
-    }
 }
 
 /// Whether `modifiers` are the ones that pick a tab by its number
@@ -268,22 +248,17 @@ fn pin_tab_proposal(
     layout: &crate::library::WindowLayout,
     workspace: &str,
     tab: &str,
+    pinned: bool,
 ) -> Option<(
     agent_interface_store::Document,
     agent_interface_model::Layout,
 )> {
     let (base, mut proposed) = layout.save_snapshot();
-    // Onto the pin row, an unpinned tab joins the pinned ones above it and a
-    // pinned tab leaves them for the first place below it.
-    let pinned = proposed
-        .workspace()
-        .filter(|space| space.id == workspace)?
-        .tabs
-        .iter()
-        .find(|candidate| candidate.id == tab)?
-        .pinned;
+    proposed.workspace().filter(|space| space.id == workspace)?;
+    // Pinned, it joins the pinned ones; unpinned, it leaves them for the
+    // first place below. Already so, nothing changes.
     proposed
-        .set_tab_pinned(tab, !pinned)
+        .set_tab_pinned(tab, pinned)
         .then_some((base, proposed))
 }
 
@@ -433,9 +408,10 @@ impl Browser {
                 origin,
                 workspace,
                 tab,
+                pinned,
             } => self
                 .selected_origin_is_current(origin.as_ref())
-                .then(|| pin_tab_proposal(layout, workspace, tab))
+                .then(|| pin_tab_proposal(layout, workspace, tab, *pinned))
                 .flatten(),
         }
     }
@@ -630,6 +606,7 @@ impl Browser {
     pub(super) fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // The agents block lists them again when it shows.
         self.page_rows.clear();
+        self.reveal_after_frame(window, cx);
         if self.railed() {
             return self.rail(window, cx);
         }
@@ -927,10 +904,7 @@ impl Browser {
                 },
             ))
             .on_drop(cx.listener(move |browser, dragged: &TabDrag, _, cx| {
-                if dragged.browser != cx.entity_id()
-                    || dragged.workspace != workspace
-                    || browser.tab_pinned(&dragged.tab) != Some(!pins)
-                {
+                if dragged.browser != cx.entity_id() || dragged.workspace != workspace {
                     return;
                 }
                 browser.drop_reorder(
@@ -938,6 +912,7 @@ impl Browser {
                         origin: dragged.origin.clone(),
                         workspace: dragged.workspace.clone(),
                         tab: dragged.tab.clone(),
+                        pinned: pins,
                     },
                     cx,
                 );
@@ -976,29 +951,134 @@ impl Browser {
         }
     }
 
+    /// The current workspace's tab whose row is under `position`, in its
+    /// lists as last drawn; a list's rows out of its sight are not under it.
+    pub(super) fn tab_at(
+        &self,
+        position: gpui::Point<gpui::Pixels>,
+    ) -> Option<&agent_interface_model::Tab> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        let pinned = space.tabs.iter().take_while(|tab| tab.pinned).count();
+        let railed = self.railed();
+        // Each list drawn, with the tab its first row shows.
+        let lists = [
+            (!railed && pinned > 0).then_some((&self.pins_scroll, 0)),
+            (railed || pinned < space.tabs.len()).then_some((&self.tabs_scroll, pinned)),
+        ];
+        let (list, first) = lists
+            .into_iter()
+            .flatten()
+            .find(|(list, _)| list.bounds().contains(&position))?;
+        // Rows are measured before the list's scroll is applied.
+        let row = (0..)
+            .map_while(|row| list.bounds_for_item(row))
+            .position(|row| (row + list.offset()).contains(&position))?;
+        let index = if railed {
+            match row.cmp(&pinned) {
+                std::cmp::Ordering::Less => row,
+                // The rail's child where the pinned tabs end is no tab.
+                std::cmp::Ordering::Equal => return None,
+                std::cmp::Ordering::Greater => row - 1,
+            }
+        } else {
+            first + row
+        };
+        space.tabs.get(index)
+    }
+
     /// Scroll the selected tab into sight, as little as that takes, once an
-    /// agent's tab is gone to or a tab is made; the pinned ones never leave
-    /// it.
-    pub(super) fn reveal_selected_tab(&self) {
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
+    /// agent's tab is gone to or a tab is made: after the next frame lays
+    /// out its workspace's lists, as GPUI measures the scroll against the
+    /// list drawn before.
+    pub(super) fn reveal_selected_tab(&mut self) {
+        self.tab_reveal = true;
+    }
+
+    /// The reveal [`Self::reveal_selected_tab`] asked for, once this frame
+    /// is drawn.
+    fn reveal_after_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.tab_reveal) {
             return;
-        };
-        let Some(index) = space.tabs.iter().position(|tab| tab.id == space.selected) else {
-            return;
-        };
-        if self.railed() || !space.tabs[index].pinned {
-            self.tabs_scroll
-                .scroll_to_item(self.tab_row(&space.tabs, index).1);
+        }
+        cx.on_next_frame(window, |browser, _, cx| {
+            let Some(space) = browser
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.model().workspace())
+            else {
+                return;
+            };
+            if let Some(index) = space.tabs.iter().position(|tab| tab.id == space.selected) {
+                let (list, row) = browser.tab_row(&space.tabs, index);
+                list.scroll_to_item(row);
+                cx.notify();
+            }
+        });
+    }
+
+    /// Whether a tab of this window is being dragged.
+    fn dragging_tab(&self, cx: &gpui::App) -> bool {
+        cx.has_active_drag()
+            && self
+                .tab_drag
+                .as_ref()
+                .is_some_and(|preview| preview.upgrade().is_some())
+    }
+
+    /// The first unpinned tab of `loose` that needs the person, while it is
+    /// not wholly in sight in its list as last drawn: its place among them
+    /// and where it lies. GPUI applies a scroll to a row, and a new height,
+    /// only after this is read, so the panel is drawn again once either
+    /// has changed.
+    fn loose_need_hidden(
+        &self,
+        loose: &[agent_interface_model::Tab],
+        rows: &TabRows,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<(usize, Beyond)> {
+        let (states, connection) = rows.attention.as_ref()?;
+        let index = loose
+            .iter()
+            .position(|tab| tab_needs_you_in(tab, states, connection))?;
+        let list = self.tabs_scroll.clone();
+        let drawn = (list.offset().y, list.bounds().size.height);
+        let browser = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            if (list.offset().y, list.bounds().size.height) != drawn {
+                let _ = browser.update(cx, |_, cx| cx.notify());
+            }
+        });
+        self.loose_beyond(index).map(|(beyond, _)| (index, beyond))
+    }
+
+    /// Where unpinned tab `index` lies while not wholly in sight in its list
+    /// as last drawn, and how far down to scroll the list to bring it back:
+    /// to the top from above, to the foot from below.
+    fn loose_beyond(&self, index: usize) -> Option<(Beyond, f32)> {
+        let t = tokens();
+        let list = &self.tabs_scroll;
+        let top = -f32::from(list.offset().y);
+        let height = f32::from(list.bounds().size.height);
+        // Not drawn yet.
+        if height <= 0.0 {
+            return None;
+        }
+        let start = index as f32 * (t.size.row + t.size.hairline);
+        let end = start + t.size.row;
+        // Within half a pixel, as a scroll may leave it.
+        if start < top - 0.5 {
+            Some((Beyond::Above, start))
+        } else if end > top + height + 0.5 {
+            Some((Beyond::Below, end - height))
+        } else {
+            None
         }
     }
 
-    /// The current workspace's tabs: the pinned ones in a well that stays,
-    /// the rest under it scrolling once twelve tabs are in sight, then the
-    /// row that makes a new one.
+    /// The current workspace's tabs: the pinned ones in a well that stays
+    /// unless the panel is too short for it, the rest under it scrolling
+    /// once twelve tabs are in sight, then the row that makes a new one.
     fn tab_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens();
         let block = div()
@@ -1049,10 +1129,15 @@ impl Browser {
                 .gap(px(t.size.hairline))
         };
         // While a tab is dragged, an empty well or list still takes it.
-        let dragging = cx.has_active_drag() && !self.save_failed;
+        let dragging = self.dragging_tab(cx) && !self.save_failed;
         let block = if pinned > 0 {
             block.child(
+                // It stays whole unless the panel is too short for it: then
+                // it shrinks, to a row at least, and scrolls.
                 well("pinned-tabs")
+                    .flex_shrink(1.)
+                    .min_h(px(t.size.row + 2.0 * t.space.s4))
+                    .overflow_y_scroll()
                     .track_scroll(&self.pins_scroll)
                     .children(
                         space.tabs[..pinned]
@@ -1070,16 +1155,7 @@ impl Browser {
             block
         };
         let room = loose_room(pinned);
-        let seen = (-f32::from(self.tabs_scroll.offset().y) / pitch).round() as usize;
-        let first_need = space.tabs[pinned..].iter().position(|tab| {
-            rows.attention
-                .as_ref()
-                .is_some_and(|(states, connection)| tab_needs_you_in(tab, states, connection))
-        });
-        let hidden = first_need.and_then(|index| {
-            let beyond = beyond_sight(index, seen, room)?;
-            Some((beyond, rows_to_show(index, beyond, room)))
-        });
+        let hidden = self.loose_need_hidden(&space.tabs[pinned..], &rows, window, cx);
         let block = if loose > 0 {
             block.child(
                 div()
@@ -1113,13 +1189,13 @@ impl Browser {
     }
 
     /// The row that makes a new tab, dashed while its first pane is chosen.
-    /// While the first unpinned tab that needs the person is scrolled out of
-    /// sight, a button at its end scrolls `rows` down to bring it back, from
-    /// above or below, without choosing it.
+    /// While the first unpinned tab that needs the person is out of sight,
+    /// `hidden` by its place among them, a button at the row's end scrolls
+    /// it back, from above or below, without choosing it.
     fn new_tab_row(
         &self,
         drafting: bool,
-        hidden: Option<(Beyond, usize)>,
+        hidden: Option<(usize, Beyond)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let creation = self.creation_target();
@@ -1153,55 +1229,45 @@ impl Browser {
                     browser.begin_draft(None, creation.as_ref(), window, cx)
                 }))
         };
-        let pitch = t.size.row + t.size.hairline;
+        // Last in the row, so the row makes room for it beside "choosing".
+        let show = hidden.map(|(index, beyond)| {
+            div()
+                .id("show-tab-needing-you")
+                .debug_selector(|| "show-tab-needing-you".into())
+                .flex_shrink_0()
+                .h(px(t.size.chip))
+                .px(px(t.space.s4 + t.size.hairline))
+                .rounded(px(t.radius.icon_button))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s4))
+                .cursor_pointer()
+                .hover(|el| el.bg(ui::wash(true)))
+                .child(ui::icon(
+                    match beyond {
+                        Beyond::Above => "chevron-up",
+                        Beyond::Below => "chevron-down",
+                    },
+                    t.size.glance_icon,
+                    c.muted,
+                ))
+                .child(needs_you_mark())
+                .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Show the tab that needs you")).into())
+                .on_click(cx.listener(move |browser, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some((_, top)) = browser.loose_beyond(index) {
+                        browser
+                            .tabs_scroll
+                            .set_offset(gpui::point(px(0.), px(-top)));
+                        cx.notify();
+                    }
+                }))
+        });
         div()
-            .relative()
             .flex_shrink_0()
             .pt(px(t.size.hairline))
             .px(px(t.space.s4))
-            .child(row)
-            .children(hidden.map(|(beyond, rows)| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(px(t.space.s8))
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .id("show-tab-needing-you")
-                            .debug_selector(|| "show-tab-needing-you".into())
-                            .h(px(t.size.chip))
-                            .px(px(t.space.s4 + t.size.hairline))
-                            .rounded(px(t.radius.icon_button))
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s4))
-                            .cursor_pointer()
-                            .hover(|el| el.bg(ui::wash(true)))
-                            .child(ui::icon(
-                                match beyond {
-                                    Beyond::Above => "chevron-up",
-                                    Beyond::Below => "chevron-down",
-                                },
-                                t.size.glance_icon,
-                                c.muted,
-                            ))
-                            .child(needs_you_mark())
-                            .tooltip(|_, cx| {
-                                cx.new(|_| ui::Tip::new("Show the tab that needs you"))
-                                    .into()
-                            })
-                            .on_click(cx.listener(move |browser, _, _, cx| {
-                                cx.stop_propagation();
-                                browser
-                                    .tabs_scroll
-                                    .set_offset(gpui::point(px(0.), px(-(rows as f32) * pitch)));
-                                cx.notify();
-                            })),
-                    )
-            }))
+            .child(row.children(show))
             .into_any_element()
     }
 
@@ -1317,7 +1383,16 @@ impl Browser {
             .relative()
             .group(group.clone())
             .when(tab_row_draggable(editing, self.save_failed), |el| {
-                el.on_drag(dragged, start_drag(cx))
+                let (start, this) = (start_drag::<TabDrag>(cx), cx.entity().downgrade());
+                // Its preview lives only while the drag does.
+                let start = move |drag: &TabDrag, at, window: &mut Window, cx: &mut gpui::App| {
+                    let preview = start(drag, at, window, cx);
+                    let _ = this.update(cx, |browser, _| {
+                        browser.tab_drag = Some(preview.downgrade());
+                    });
+                    preview
+                };
+                el.on_drag(dragged, start)
                     .on_drag_move(cx.listener(
                         move |browser, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
                             let drag = event.drag(cx);
@@ -1588,13 +1663,13 @@ fn needs_you_mark() -> gpui::Div {
 
 /// The keys that pick tab `number`, as the panel shows them.
 fn tab_key(number: usize) -> String {
-    let keys = format!(
-        "{}-{number}",
-        if cfg!(target_os = "macos") {
-            "cmd"
-        } else {
-            "alt"
-        }
-    );
-    super::shortcuts::Chord::parse(&keys).map_or(keys, |chord| chord.label())
+    let macos = cfg!(target_os = "macos");
+    super::shortcuts::Chord {
+        cmd: macos,
+        ctrl: false,
+        alt: !macos,
+        shift: false,
+        key: number.to_string(),
+    }
+    .label()
 }

@@ -465,23 +465,7 @@ impl Browser {
     /// The pointer carries a pane over a tab's row: show that tab, so the
     /// pane can be placed in it.
     fn pane_drag_enter_tab(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        // Rows are their list's children, in tab order; a list's rows out of
-        // its sight are not under the pointer.
-        let tab = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-            .and_then(|space| {
-                space.tabs.iter().enumerate().find(|(index, _)| {
-                    let (list, row) = self.tab_row(&space.tabs, *index);
-                    // Rows are measured before the list's scroll is applied.
-                    list.bounds().contains(&position)
-                        && list
-                            .bounds_for_item(row)
-                            .is_some_and(|row| (row + list.offset()).contains(&position))
-                })
-            })
-            .map(|(_, tab)| tab.id.clone());
+        let tab = self.tab_at(position).map(|tab| tab.id.clone());
         let (Some(tab), Some(drag), Some(layout)) = (tab, &mut self.pane_drag, &mut self.layout)
         else {
             return;

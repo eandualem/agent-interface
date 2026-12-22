@@ -126,13 +126,15 @@ extending an existing component to drawing a similar one in a view.
   while its agent needs the person, `accent` while it works, and otherwise
   the text at `layout_agent` for an agent's pane, stopped or not, or
   `layout_pane` for any other, all from the profile's roster. Pinned tabs sit
-  in a `well` that stays; the rest scroll under it once twelve tabs are in
+  in a `well` that stays, shrinking to one row and scrolling only when the
+  panel is too short for it; the rest scroll under it once twelve tabs are in
   sight, leaving at least three unpinned ones. **New tab** stays under them,
   dashed while its first pane is chosen; while the first unpinned tab that
   needs the person is scrolled away, a chevron and the needs-you mark at its
   end scroll it back into sight without choosing it. Dragging a tab among the
   pinned ones pins it, among the rest unpins it; while none is pinned, an
-  empty well takes it, and while all are, an empty place under the well.
+  empty well takes it, and while all are, an empty place under the well;
+  neither shows for any other drag.
 - **Rail** (`sidebar/rail.rs`): the panel collapsed to `rail` (where the window
   controls end), kept as `sidebar_collapsed` in the settings file: the
   workspace tile, the expand button, tab numbers with a pin where the pinned

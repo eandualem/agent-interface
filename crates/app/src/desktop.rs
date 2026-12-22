@@ -676,6 +676,11 @@ struct Browser {
     pins_scroll: gpui::ScrollHandle,
     /// Whether the keys that pick a tab by its number are held, as last seen.
     numbers_held: bool,
+    /// Whether the selected tab is to be scrolled into sight once its
+    /// workspace's tabs are drawn.
+    tab_reveal: bool,
+    /// The preview of the last tab drag begun here, alive while it is.
+    tab_drag: Option<gpui::WeakEntity<sidebar::TabDrag>>,
     workspaces_scroll: gpui::ScrollHandle,
     agents_scroll: gpui::ScrollHandle,
     /// Virtualized list state for `#agents` when the tree exceeds the visible
