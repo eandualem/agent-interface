@@ -19,7 +19,7 @@ use agent_interface_roster::{
         AddError, Connection, Profile,
         runtime_catalog::{Authentication, Catalog, Runtime},
         setup::{
-            Agent, Brief, Prepared,
+            Agent, Brief, Mode, Prepared,
             start::{Start, Tools, place, repository},
         },
     },
@@ -153,6 +153,9 @@ pub(super) struct Form {
     changed: bool,
     /// What is open under a refused sandbox.
     help: Option<Help>,
+    /// The person switched on Run without a sandbox under a refusal. It holds
+    /// for one request, and only as [`Self::mode`] reads it.
+    without_sandbox: bool,
     /// The command under How to fix it that was copied last.
     copied: Option<&'static str>,
     /// The person picked a tool. Unlike `changed`, a start never clears it,
@@ -235,6 +238,7 @@ impl Form {
             refreshed: None,
             changed: false,
             help: None,
+            without_sandbox: false,
             copied: None,
             picked: false,
             focus: cx.focus_handle(),
@@ -444,25 +448,27 @@ impl Form {
                                     .iter()
                                     .any(|r| &r.id == id && eligible(r, setup))
                             };
-                            let before = form.runtime.clone();
-                            let kept = before.clone().filter(ready);
+                            let before = (form.runtime.clone(), form.model.clone());
+                            let kept = before.0.clone().filter(ready);
                             form.runtime = form
                                 .select
                                 .take()
                                 .filter(ready)
                                 .or(kept)
                                 .or_else(|| first_choice(catalog, setup));
-                            // After a start, another tool is another request:
-                            // Try again sends what the screen now shows.
-                            if form.start.is_some() && form.runtime != before {
-                                form.changed = true;
-                            }
                             if form.model.as_ref().is_some_and(|model| {
                                 !catalog.items().iter().any(|r| {
                                     Some(&r.id) == form.runtime.as_ref() && r.models.contains(model)
                                 })
                             }) {
                                 form.model = None;
+                            }
+                            // After a start, another tool or model is another
+                            // request: Try again sends what the screen now shows.
+                            if form.start.is_some()
+                                && (&form.runtime, &form.model) != (&before.0, &before.1)
+                            {
+                                form.changed = true;
                             }
                         }
                         form.state = state;
@@ -768,6 +774,7 @@ impl Form {
         self.start = Some((pane, subscriptions));
         self.changed = false;
         self.help = None;
+        self.without_sandbox = false;
         self.copied = None;
         self.error = None;
         cx.notify();
@@ -784,6 +791,26 @@ impl Form {
     /// new start again.
     fn shown_refusal(&self, cx: &gpui::App) -> Option<String> {
         self.sandbox_refused(cx).filter(|_| !self.changed)
+    }
+
+    /// Whether a refused sandbox may be answered with a start without one:
+    /// only where Core takes that choice.
+    fn offers_unsandboxed(&self, cx: &gpui::App) -> bool {
+        self.shown_refusal(cx).is_some()
+            && self
+                .connection
+                .as_ref()
+                .is_some_and(Connection::setup_agent_mode_listed)
+    }
+
+    /// How the next start asks for the agent: in a sandbox, unless the person
+    /// chose otherwise under the refusal the screen still shows.
+    fn mode(&self, cx: &gpui::App) -> Mode {
+        if self.without_sandbox && self.offers_unsandboxed(cx) {
+            Mode::Unsandboxed
+        } else {
+            Mode::Sandboxed
+        }
     }
 
     /// Where the agent works, and whether setup makes that folder: the one
@@ -826,6 +853,7 @@ impl Form {
                     .then(|| self.brief.read(cx).value().trim()),
                 greeting: self.greeting,
                 orchestrator: self.orchestrator,
+                mode: self.mode(cx),
             },
         )
     }
@@ -1055,6 +1083,7 @@ struct Selection<'a> {
     brief: Option<&'a str>,
     greeting: bool,
     orchestrator: bool,
+    mode: Mode,
 }
 fn freeze(
     request_id: &str,
@@ -1091,6 +1120,7 @@ fn freeze(
                 },
             },
             orchestrator: choice.orchestrator,
+            mode: choice.mode,
         },
         // A tool that takes the default brief as its first turn already
         // greets, since that brief asks it to; custom instructions may not.

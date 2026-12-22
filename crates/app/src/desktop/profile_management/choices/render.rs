@@ -844,7 +844,11 @@ impl Form {
                     .and_then(|(pane, _)| pane.read(cx).again_label())
             })
         };
-        let start = start_label(busy, again, tool, valid, &name);
+        let start = if self.mode(cx) == Mode::Unsandboxed {
+            Some(format!("Start {name} without a sandbox"))
+        } else {
+            start_label(busy, again, tool, valid, &name)
+        };
         let status = self
             .start
             .as_ref()
@@ -935,7 +939,8 @@ impl Form {
     }
 
     /// Under Try again: that this computer can't sandbox the agent, then how
-    /// to fix it and setup's own `reason`, each opened in place.
+    /// to fix it and setup's own `reason`, each opened in place. Where Core
+    /// takes it, the switch to go without one comes last.
     fn sandbox_help(&self, name: &str, reason: String, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let toggle = |id: &'static str, label: &'static str, help: Help, cx: &mut Context<Self>| {
@@ -1010,6 +1015,30 @@ impl Form {
                     }),
                 ),
             });
+        let expected = self.ticket.0.clone();
+        let without = self.offers_unsandboxed(cx).then(|| {
+            div()
+                .mt(px(t.space.s12))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s12))
+                .child(
+                    ui::text(div().flex_1().min_w_0(), &t.text.meta)
+                        .child(div().text_color(c.text).child("Run without a sandbox"))
+                        .child(div().text_color(c.muted).child(UNSANDBOXED)),
+                )
+                .child(
+                    ui::switch("without-sandbox", self.without_sandbox).on_click(cx.listener(
+                        move |form, _, _, cx| {
+                            if form.finished || !form.ticket.accepts(&expected) {
+                                return;
+                            }
+                            form.without_sandbox = !form.without_sandbox;
+                            cx.notify();
+                        },
+                    )),
+                )
+        });
         div()
             .pt(px(t.space.s10))
             .flex()
@@ -1023,6 +1052,7 @@ impl Form {
             )
             .child(actions)
             .children(panel)
+            .children(without)
     }
 
     /// Folder, instructions, model, greeting and orchestrator, in one group: what setup
@@ -1198,6 +1228,9 @@ impl Form {
         group
     }
 }
+
+/// What running the first agent without a sandbox allows, under its switch.
+const UNSANDBOXED: &str = "It can reach every file and sign-in you can. Only its tool\u{2019}s own permission prompts limit it.";
 
 /// The Start button's words, or none: after a start stopped, `again` is
 /// the button its saved request offers, none while it is open with

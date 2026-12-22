@@ -610,6 +610,7 @@ fn setup_prepared_fixture(dir: &std::path::Path, profile_id: &str, request_id: &
                 template: "orchestrator-v1".into(),
             },
             orchestrator: false,
+            mode: agent_interface_roster::profiles::setup::Mode::Sandboxed,
         },
         false,
     )

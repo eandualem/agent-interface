@@ -41,6 +41,11 @@ so and no agent is added. **How to fix it** lists the commands to run in a
 terminal, and **Details** shows Agent Interface Core's reason. Fix it, then
 choose **Try again**.
 
+With an Agent Interface Core that supports it, the step then also offers
+**Run without a sandbox**. Such an agent runs as you: it can reach every file
+and sign-in you can, and only its tool's own permission prompts limit it. The
+switch is off until you turn it on, and it counts for that one start.
+
 The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.

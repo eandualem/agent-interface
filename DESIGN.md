@@ -664,10 +664,13 @@ Errors are `meta` in `attention_text` under the button. An orchestrator this
 computer can't sandbox is one sentence there, with Try again as the button and
 How to fix it and Details as text actions under the sentence. One of them opens
 at a time, as `meta` on `field`: the commands to run, each with Copy, or the
-reason in the mono font. Changing any choice clears the refusal. When something needs
-the person, the same shape holds the screen for it: under "Install tmux to
-continue" (or Git, or both) one button, Install tmux (Try again after a
-failed install), with Check again and, where terminals still work, Continue
+reason in the mono font. Where Agent Interface Core takes that choice, the switch
+Run without a sandbox comes last, always off at first, with what it allows under
+it; while it is on, the button says Start NAME without a sandbox. It holds for
+that one start. Changing any choice clears the refusal and the switch. When
+something needs the person, the same shape holds the screen for it: under
+"Install tmux to continue" (or Git, or both) one button, Install tmux (Try
+again after a failed install), with Check again and, where terminals still work, Continue
 with terminals as text actions; or
 "Agents can't start yet" with Try again, Continue with terminals and Details,
 whose reason is `meta` in the mono font on `field`. Without Agent Interface Core,
