@@ -2293,8 +2293,8 @@ and in view, the
 app checks every three seconds whether a newer revision is published, reading
 only revision metadata; over an earlier revision the bar shows **Show the
 newest**, which opens the newest revision known in one step. A document with
-more than one heading has **Headings** in its bar, listing them, each set in
-by its level; choose one to go to it in the page. The bar's
+more than one heading besides its title has **Headings** in its bar, listing
+them, each set in by its level; choose one to go to it in the page. The bar's
 **More** menu (**⋯**) pins or unpins the document, shows **More from** its
 author, archives it (back to the list, with **Undo**) or restores it once
 archived, and **Read it again** rereads the revision, its correction
