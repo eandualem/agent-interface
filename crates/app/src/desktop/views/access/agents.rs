@@ -59,19 +59,50 @@ impl Pane {
         let Some(model) = &self.model else {
             return div();
         };
+        // Too narrow for both side by side, the list and the chosen agent
+        // take turns, each with the pane's whole width. A bulk edit keeps
+        // its list above the changes.
+        let stacked = self.stacked();
+        let narrow = stacked && self.bulk.is_none();
+        let alone = narrow
+            && self.narrow_detail
+            && self
+                .selected
+                .as_deref()
+                .is_some_and(|name| model.agent(name).is_some());
+        let list = (!alone).then(|| {
+            let list = self.list(model, cx);
+            if narrow {
+                list.w_full().flex_1().min_h_0().border_r(px(0.0))
+            } else if stacked {
+                list.w_full()
+                    .max_h(gpui::relative(0.4))
+                    .border_r(px(0.0))
+                    .border_b(px(tokens().size.hairline))
+            } else {
+                list
+            }
+        });
+        // Under the list, the detail shrinks to the room left, so its own
+        // content scrolls.
+        let detail = (!narrow || alone).then(|| {
+            match &self.bulk {
+                Some(bulk) => self.bulk_view(bulk, cx),
+                None => self.detail(model, cx),
+            }
+            .min_h_0()
+        });
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .child(self.header("Access", cx))
-            .child(self.toolbar(model, cx))
+            .when(!alone, |el| el.child(self.toolbar(model, cx)))
             .children(self.cleanup_bands(cx))
-            .child({
-                // Too narrow for both side by side, the list goes above
-                // the detail, which then has the pane's whole width.
-                let stacked = self.stacked();
-                let list = self.list(model, cx);
+            // With the detail away, its notice is said over the list.
+            .when(narrow && !alone, |el| el.children(self.notice_band(cx)))
+            .child(
                 div()
                     .relative()
                     .flex_1()
@@ -79,24 +110,9 @@ impl Pane {
                     .flex()
                     .when(stacked, |el| el.flex_col())
                     .child(super::super::listing::measure(&self.width, &cx.entity()))
-                    .child(if stacked {
-                        list.w_full()
-                            .max_h(gpui::relative(0.4))
-                            .border_r(px(0.0))
-                            .border_b(px(tokens().size.hairline))
-                    } else {
-                        list
-                    })
-                    // Stacked, the detail shrinks to the room under the
-                    // list, so its own content scrolls.
-                    .child(
-                        match &self.bulk {
-                            Some(bulk) => self.bulk_view(bulk, cx),
-                            None => self.detail(model, cx),
-                        }
-                        .min_h_0(),
-                    )
-            })
+                    .children(list)
+                    .children(detail),
+            )
     }
 
     /// A header of the view: its title, and the tabs between the agents and
@@ -232,6 +248,7 @@ impl Pane {
             .flex_col()
             .border_r(px(t.size.hairline))
             .border_color(ui::rule())
+            .debug_selector(|| "access-list".into())
             .child(
                 div()
                     .flex_shrink_0()
@@ -441,6 +458,7 @@ impl Pane {
             self.toggle_bulk(&name, cx);
             return;
         }
+        self.narrow_detail = true;
         if self.selected.as_deref() != Some(name.as_str()) {
             self.save_add_draft(cx);
             self.selected = Some(name.clone());
@@ -468,7 +486,7 @@ impl Pane {
     }
 
     /// Whether the pane is too narrow for the list beside the detail.
-    fn stacked(&self) -> bool {
+    pub(super) fn stacked(&self) -> bool {
         let width = self.width.get();
         width > 0.0 && width < tokens().size.access_stacked
     }
@@ -518,12 +536,22 @@ impl Pane {
                     pane.open_restart_now(&name, Some(&registration), window, cx);
                 }))
         });
+        // In a narrow pane, the way back to the list it took the place of.
+        let back = (self.stacked() && self.narrow_detail).then(|| {
+            ui::back_button("access-back", "Agents")
+                .debug_selector(|| "access-back".into())
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.narrow_detail = false;
+                    cx.notify();
+                }))
+        });
         let header = div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s8))
             .min_h(px(t.size.row))
+            .children(back)
             .child(ui::text(
                 selection::text(self, &agent.name, cx)
                     .min_w_0()

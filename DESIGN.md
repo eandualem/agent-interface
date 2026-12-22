@@ -484,7 +484,9 @@ reviews and reviewer sessions.
 
 Access groups registered reviewers under **REVIEWERS**. For the selected
 agent, **Manages** separates authority over other agents from the agent's
-own access. **CLI extras** and **Development tools** appear independently
+own access. Too narrow for the list beside the agent, the two take turns,
+a `back_button` to **Agents** leading the agent's name; a bulk edit keeps
+its list above the changes. **CLI extras** and **Development tools** appear independently
 when Core advertises them. Switches show saved choices. The text below each
 extra describes the running session, with a badge for limited or unverified
 support. Development tools lists read-only tool folders separately from

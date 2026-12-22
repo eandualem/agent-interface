@@ -2979,6 +2979,51 @@ fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui
     h.finish();
 }
 
+/// Too narrow for the list beside the detail, the two take turns: choosing an
+/// agent opens it alone, and Agents or Escape returns to the list.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_narrow_access_view_shows_the_list_and_the_chosen_agent_in_turns(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open(cx, "access-turns", r#"{"items":[]}"#);
+    h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    let drawn = |h: &mut AccessHarness| {
+        let list = h.visual.debug_bounds("access-list").is_some();
+        let detail = h.visual.debug_bounds("access-fold-Folders").is_some();
+        let back = h.visual.debug_bounds("access-back").is_some();
+        assert_eq!(detail, back);
+        (list, detail)
+    };
+    let choose = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.select_agent_for_test("worker", window, cx);
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+    };
+    // The agent chosen on opening leaves the list showing.
+    assert_eq!(drawn(&mut h), (true, false));
+    choose(&mut h);
+    assert_eq!(drawn(&mut h), (false, true));
+    let back = h.visual.debug_bounds("access-back").unwrap();
+    h.visual
+        .simulate_click(back.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    assert_eq!(drawn(&mut h), (true, false));
+    choose(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert_eq!(drawn(&mut h), (true, false));
+    h.finish();
+}
+
 #[gpui::test]
 fn copying_a_github_notice_takes_precedence_over_the_child_selection(
     cx: &mut gpui::TestAppContext,

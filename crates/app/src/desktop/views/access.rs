@@ -261,6 +261,9 @@ pub(super) struct Pane {
     query: Entity<NameField>,
     /// The chosen agent, by name.
     selected: Option<String>,
+    /// Whether a pane too narrow for the list beside the detail shows the
+    /// chosen agent in place of the list.
+    narrow_detail: bool,
     /// Swarms shown with their members.
     open_swarms: HashSet<String>,
     /// The width the agents and their detail were last drawn at.
@@ -645,6 +648,7 @@ impl Pane {
             filter: model::Filter::All,
             query,
             selected: None,
+            narrow_detail: false,
             open_swarms: HashSet::new(),
             width: Default::default(),
             all_main: false,
@@ -1562,6 +1566,8 @@ impl Pane {
             .map(|(agent, _)| agent.name.clone());
         self.newest_due = true;
         self.selected = first;
+        // An agent the person didn't choose leaves a narrow pane on the list.
+        self.narrow_detail = false;
         self.restart.clear_draft();
         self.revoking = None;
         self.menu = None;
@@ -2643,8 +2649,8 @@ impl Pane {
     }
 
     /// Keys while the pane is selected: Escape closes what is open or returns
-    /// from the browsers to the agents. Returns whether the key was one of
-    /// them.
+    /// to the agents, from the browsers or a narrow pane's chosen agent.
+    /// Returns whether the key was one of them.
     pub(super) fn key(
         &mut self,
         key: &gpui::Keystroke,
@@ -2698,6 +2704,9 @@ impl Pane {
                 return true;
             }
             match self.shown {
+                Shown::Agents if self.narrow_detail && self.stacked() && self.bulk.is_none() => {
+                    self.narrow_detail = false;
+                }
                 Shown::Agents => return false,
                 Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
                 Shown::Browsers | Shown::GitHub => self.show(Shown::Agents, window, cx),
