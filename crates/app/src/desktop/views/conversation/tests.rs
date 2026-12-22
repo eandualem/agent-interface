@@ -648,9 +648,11 @@ mod view_tests {
             .window
             .update(&mut harness.visual, |c, window, cx| {
                 assert!(c.open && c.return_focus.is_none());
+                // Nothing said yet: only the message box, at the reader's foot.
+                assert!(c.strip());
                 window.focus(&reader, cx);
                 c.toggle(window, cx);
-                assert!(!c.open);
+                assert!(!c.open && !c.strip());
                 assert!(reader.is_focused(window), "the reader lost its keys");
             })
             .unwrap();

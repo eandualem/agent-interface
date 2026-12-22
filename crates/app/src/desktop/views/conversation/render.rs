@@ -379,6 +379,12 @@ impl Conversation {
             ))
     }
 
+    /// Whether the open panel is only a message box at the foot of its
+    /// reader: before the first message, where it does not fill its place.
+    pub fn strip(&self) -> bool {
+        self.open && !self.fills && !self.has_thread()
+    }
+
     /// Whether the thread has anything to show.
     pub(super) fn has_thread(&self) -> bool {
         self.stored
@@ -1082,8 +1088,8 @@ impl Conversation {
             format!("Message {agent}")
         };
         // Before the first message there is no thread to show: the message
-        // box floats alone over the foot of the reader, which keeps its width.
-        let docked = !self.fills && !self.has_thread();
+        // box sits alone at the foot of the reader, which keeps its width.
+        let docked = self.strip();
         let failed = if docked {
             self.read_error.map(|error| (error, false))
         } else {
