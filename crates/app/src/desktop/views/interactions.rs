@@ -183,6 +183,8 @@ struct LedgerCacheKey {
     window: TimeWindow,
     local_day: (i32, u32, u32, i32),
     design_ptr: usize,
+    // Runs with a swarm's members follow its live membership.
+    swarms: Vec<agent_interface_roster::Swarm>,
 }
 
 struct LedgerCache {
@@ -354,6 +356,16 @@ fn message_time(item: &Interaction) -> f64 {
 }
 fn outgoing(item: &Interaction, agent: &str) -> bool {
     item.sender.id.as_deref() == Some(agent)
+}
+/// The running swarm `actor` works in: a live agent named as its member.
+fn team<'a>(swarms: &'a [agent_interface_roster::Swarm], actor: &Actor) -> Option<&'a str> {
+    if actor.kind != "agent" || actor.retired {
+        return None;
+    }
+    swarms
+        .iter()
+        .find(|s| s.members.contains(&actor.name))
+        .map(|s| s.name.as_str())
 }
 fn counterparty<'a>(item: &'a Interaction, agent: &str) -> &'a Actor {
     if outgoing(item, agent) {
@@ -1480,6 +1492,7 @@ impl Interactions {
             window: self.window,
             local_day: super::clock::local_day_key(),
             design_ptr: crate::desktop::design::tokens() as *const _ as usize,
+            swarms: self.agents.swarms(),
         }
     }
 
@@ -1599,7 +1612,11 @@ impl Interactions {
                     at: message_epochs[i],
                     peer: {
                         let peer = counterparty(item, agent);
-                        if peer.kind == "owner" || (peer.kind == "agent" && peer.id.is_some()) {
+                        if let Some(team) = team(&key.swarms, peer) {
+                            format!("swarm:{team}")
+                        } else if peer.kind == "owner"
+                            || (peer.kind == "agent" && peer.id.is_some())
+                        {
                             actor_key(peer)
                         } else {
                             format!("unattributed-{}", item.id)
@@ -1741,6 +1758,10 @@ impl Interactions {
     }
 
     fn choose(&mut self, id: String, cx: &mut Context<Self>) {
+        // The run it belongs to opens with it.
+        if self.expanded.insert(id.clone()) {
+            self.expanded_rev = self.expanded_rev.wrapping_add(1);
+        }
         self.link_generation += 1;
         self.selected = self.items().iter().find(|i| i.id == id).cloned();
         self.ask_after_read = None;

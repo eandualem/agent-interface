@@ -744,6 +744,41 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         .into_any_element()
 }
 
+/// Whether a ledger row `width` wide leaves at least `interaction_preview`
+/// for the preview beside its arrow, time, other party (when shown) and
+/// state; unmeasured, it is assumed to.
+fn shows_preview(width: f32, member: bool, peer: bool, compact: bool) -> bool {
+    let t = tokens();
+    if width <= 0. {
+        return true;
+    }
+    let (pad, gap) = if compact {
+        (t.space.s8, t.space.s6)
+    } else {
+        (t.space.s14, t.space.s10)
+    };
+    // Compact padding takes the place of a member's indent.
+    let lead = if member && !compact {
+        t.size.interaction_burst_row
+    } else {
+        pad
+    };
+    let who = if peer {
+        t.size.interaction_who + gap
+    } else {
+        0.
+    };
+    let room = width
+        - lead
+        - pad
+        - t.size.icon
+        - t.size.interaction_time
+        - who
+        - t.size.interaction_status
+        - 3. * gap;
+    room >= t.size.interaction_preview
+}
+
 fn message_row(
     view: &Interactions,
     index: usize,
@@ -760,39 +795,12 @@ fn message_row(
     let peer = counterparty(item, agent);
     let selected = view.selected.as_ref().is_some_and(|s| s.id == item.id);
     let (t, c) = (tokens(), colors());
-    // The preview shows wherever the row leaves it `interaction_preview`.
-    let (pad, gap) = if compact {
-        (t.space.s8, t.space.s6)
-    } else {
-        (t.space.s14, t.space.s10)
-    };
-    // Compact padding takes the place of a member's indent.
-    let lead = if member && !compact {
-        t.size.interaction_burst_row
-    } else {
-        pad
-    };
-    let room = width
-        - lead
-        - pad
-        - t.size.icon
-        - t.size.interaction_time
-        - t.size.interaction_who
-        - t.size.interaction_status
-        - 4. * gap;
-    let preview = width <= 0. || room >= t.size.interaction_preview;
-    // The running swarm the other party is a member of.
-    let team = peer
-        .id
-        .as_deref()
-        .filter(|_| peer.kind == "agent" && !peer.retired)
-        .and_then(|name| {
-            view.agents
-                .swarms()
-                .into_iter()
-                .find(|s| s.members.iter().any(|m| m == name))
-        })
-        .map(|s| s.name);
+    let swarms = view.agents.swarms();
+    let team = super::team(&swarms, peer);
+    // Under a run with one counterparty, its messages leave it out.
+    let shows_peer = !member || team.is_some();
+    let agent_peer = peer.kind == "agent";
+    let preview = shows_preview(width, member, shows_peer, compact);
     // Checks only for steps Core recorded; no read receipt is inferred.
     let failed = item.status.value == "failed";
     let acknowledged = item.status.value == "acknowledged"
@@ -882,34 +890,38 @@ fn message_row(
             .child(time(epoch(&item.accepted_at))),
         &t.text.key,
     ))
-    .child(
-        div()
-            .map(|el| {
-                if preview {
-                    el.w(px(t.size.interaction_who)).flex_shrink_0()
-                } else {
-                    el.flex_1()
-                }
-            })
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s4))
-            .child(
-                actor(peer)
-                    .when(peer.kind == "agent", |el| el.font_weight(gpui::FontWeight::MEDIUM)),
-            )
-            .children(team.map(|team| {
-                ui::text(
-                    div()
-                        .min_w_0()
-                        .text_ellipsis()
-                        .text_color(c.muted)
-                        .child(team),
-                    &t.text.status,
+    .when(shows_peer, |el| {
+        el.child(
+            div()
+                .map(|el| {
+                    if preview {
+                        el.w(px(t.size.interaction_who)).flex_shrink_0()
+                    } else {
+                        el.flex_1()
+                    }
+                })
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s4))
+                .child(
+                    actor(peer)
+                        .when(agent_peer, |el| el.font_weight(gpui::FontWeight::MEDIUM)),
                 )
-            })),
-    )
+                // A swarm's run names it already.
+                .children(team.filter(|_| !member).map(|team| {
+                    ui::text(
+                        div()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .text_color(c.muted)
+                            .child(team.to_owned()),
+                        &t.text.status,
+                    )
+                })),
+        )
+    })
+    .when(!shows_peer && !preview, |el| el.child(div().flex_1()))
     .when(preview, |el| {
         el.child(
             div()
@@ -957,7 +969,14 @@ fn message_row(
             }),
         &t.text.meta,
     ))
-    .on_click(cx.listener(move |view, _, _, cx| view.choose(id.clone(), cx)));
+    // Pressed again, the open message closes.
+    .on_click(cx.listener(move |view, _, _, cx| {
+        if selected {
+            view.close_message(cx);
+        } else {
+            view.choose(id.clone(), cx);
+        }
+    }));
     row.into_any_element()
 }
 
@@ -1193,82 +1212,130 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                     expanded,
                 } => {
                     let key = key.clone();
-                    let peer = counterparty(&view.items()[members[0]], agent);
+                    let items = view.items();
+                    let latest = &items[members[0]];
+                    let peer = counterparty(latest, agent);
+                    let swarms = view.agents.swarms();
+                    let team = super::team(&swarms, peer);
                     let sent = members
                         .iter()
-                        .filter(|i| outgoing(&view.items()[**i], agent))
+                        .filter(|i| outgoing(&items[**i], agent))
                         .count();
-                    let newest = epoch(&view.items()[members[0]].accepted_at);
+                    let newest = epoch(&latest.accepted_at);
                     let oldest =
-                        epoch(&view.items()[*members.last().expect("burst members")].accepted_at);
-                    let member_ids: Vec<String> = members
-                        .iter()
-                        .map(|&idx| view.items()[idx].id.clone())
-                        .collect();
+                        epoch(&items[*members.last().expect("burst members")].accepted_at);
+                    let member_ids: Vec<String> =
+                        members.iter().map(|&idx| items[idx].id.clone()).collect();
                     let selected = selected_index.is_some_and(|idx| members.contains(&idx));
+                    let preview = shows_preview(row_w, false, true, compact);
+                    // A run one way has that way's arrow.
+                    let (arrow, tone) = if sent == members.len() {
+                        ("arrow-up-right", c.text_2)
+                    } else if sent == 0 {
+                        ("arrow-down-left", c.info)
+                    } else {
+                        ("arrow-left-right", c.muted)
+                    };
+                    let count = div()
+                        .flex_shrink_0()
+                        .text_color(c.muted)
+                        .child(format!("{} messages", members.len()));
                     ui::interaction_row(SharedString::from(format!("burst-{key}")), selected, false)
                         .h(px(t.size.interaction_burst_row))
                         .aria_expanded(*expanded)
                         .aria_label(format!(
-                            "{} {} messages with {} from {} to {}",
+                            "{} {} messages with {} from {} to {}, {} received, {} sent",
                             if *expanded { "Collapse" } else { "Expand" },
                             members.len(),
-                            actor_name(peer),
+                            team.unwrap_or(actor_name(peer)),
                             time(oldest),
-                            time(newest)
+                            time(newest),
+                            members.len() - sent,
+                            sent
                         ))
                         .when(compact, |el| el.px(px(t.space.s8)).gap(px(t.space.s6)))
-                        .child(ui::icon("arrow-left-right", t.size.icon, c.muted))
+                        .child(ui::icon(arrow, t.size.icon, tone))
+                        .child(ui::text(
+                            div()
+                                .w(px(t.size.interaction_time))
+                                .flex_shrink_0()
+                                .font_family(t.font.mono.clone())
+                                .text_color(c.muted)
+                                .child(time(newest)),
+                            &t.text.key,
+                        ))
+                        .child(
+                            div()
+                                .map(|el| {
+                                    if preview {
+                                        el.w(px(t.size.interaction_who)).flex_shrink_0()
+                                    } else {
+                                        el.flex_1()
+                                    }
+                                })
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(t.space.s4))
+                                .map(|el| match team {
+                                    // A swarm's run is the swarm's; its rows name each member.
+                                    Some(team) => el
+                                        .child(ui::icon("users", t.size.icon, c.muted))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .text_ellipsis()
+                                                .text_color(c.text)
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .child(team.to_owned()),
+                                        ),
+                                    None => el.child(actor(peer)),
+                                }),
+                        )
                         .map(|el| {
-                            // Compact, the newest time stands for the run, as a
-                            // message row's time does.
-                            if compact {
-                                el.child(ui::text(
+                            if preview {
+                                el.child(
                                     div()
-                                        .w(px(t.size.interaction_time))
-                                        .flex_shrink_0()
-                                        .font_family(t.font.mono.clone())
-                                        .text_color(c.muted)
-                                        .child(time(newest)),
-                                    &t.text.key,
-                                ))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .gap(px(t.space.s6))
+                                        .child(count)
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .text_ellipsis()
+                                                .child(latest.preview.clone()),
+                                        ),
+                                )
                             } else {
-                                el.child(div().flex_shrink_0().child(format!(
-                                    "{}–{}",
-                                    time(oldest),
-                                    time(newest)
-                                )))
+                                el.child(count)
                             }
                         })
-                        .child(actor(peer))
-                        .child(div().flex_shrink_0().child(if compact {
-                            format!("{} messages", members.len())
-                        } else {
-                            format!(
-                                "{} messages · {} received · {} sent",
-                                members.len(),
-                                members.len() - sent,
-                                sent
-                            )
-                        }))
-                        .child(div().flex_1())
-                        .child(if compact {
-                            ui::icon(
-                                if *expanded {
-                                    "chevron-up"
-                                } else {
-                                    "chevron-down"
-                                },
-                                t.size.icon,
-                                c.muted,
-                            )
-                            .into_any_element()
-                        } else {
+                        .child(
                             div()
+                                .w(px(t.size.interaction_status))
                                 .flex_shrink_0()
-                                .child(if *expanded { "Collapse" } else { "Expand" })
-                                .into_any_element()
-                        })
+                                .flex()
+                                .justify_end()
+                                .text_color(c.muted)
+                                .child(if compact {
+                                    ui::icon(
+                                        if *expanded {
+                                            "chevron-up"
+                                        } else {
+                                            "chevron-down"
+                                        },
+                                        t.size.icon,
+                                        c.muted,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    div()
+                                        .child(if *expanded { "Collapse" } else { "Expand" })
+                                        .into_any_element()
+                                }),
+                        )
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.toggle_expanded(key.clone(), member_ids.clone(), cx);
                         }))

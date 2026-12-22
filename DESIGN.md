@@ -378,8 +378,13 @@ The rail scrolls with the rows and uses their geometry. A message mark sits at
 its row centre; collapsed runs contain each actual message mark and a bracket.
 Labels hold time still. Gaps use `6 × √minutes`, capped at 160 px, with a threshold
 of 2, 5 or 10 minutes for the hour, seven-hour/custom and day windows. Busy stretches
-of at least two contiguous messages with one counterparty, at most 15 minutes
-apart, expand inline. Explicit conversation entries form contiguous runs around
+of at least two contiguous messages with one counterparty, or with members of
+one running swarm, at most 15 minutes apart, form one run row: the arrow of its
+direction (both ways when mixed), its newest time, the counterparty or the
+swarm, how many messages with the newest preview, and Expand or Collapse. Its
+messages show indented under it, without repeating a lone counterparty but
+naming each member of a swarm. Moving to a message opens its run, and pressing
+the open message's row again closes it. Explicit conversation entries form contiguous runs around
 their recorded anchor; interleaved messages remain separate chronological rows.
 
 State is observed context. Working, idle, blocked, offline and missing coverage
