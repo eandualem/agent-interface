@@ -125,7 +125,7 @@ pub(super) fn note(pane: &ViewPane, kind: Kind) -> Option<Div> {
     )
 }
 
-fn choose(pane: &mut ViewPane, kind: Kind, cx: &mut Context<ViewPane>) {
+pub(super) fn choose(pane: &mut ViewPane, kind: Kind, cx: &mut Context<ViewPane>) {
     if pane.additions.running {
         return;
     }

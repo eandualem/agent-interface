@@ -1657,6 +1657,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     }
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
+    let author_name = metadata.author().to_owned();
     let chat = pane
         .conversation
         .clone()
@@ -1695,10 +1696,12 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 pane.documents.clear();
                 pane.reports.open = None;
                 pane.reports.agent = None;
-                // The list then shows one author: no agent chip narrows it.
-                pane.reports.list.agent = None;
-                pane.reports.list.cursor = None;
-                pane.reports.list.archived = false;
+                // The list then shows that author, chosen among its writers.
+                pane.reports.list.pick(super::listing::Pick::Shelf(super::listing::Shelf::All));
+                pane.reports.list.agent = Some(super::listing::Agent {
+                    name: author_name.clone(),
+                    id: author_id.clone(),
+                });
                 pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
                 pane.reports.previous.clear();
                 pane.refetch(true, cx);

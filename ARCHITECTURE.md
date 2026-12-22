@@ -1907,8 +1907,9 @@ reads is still listed under Archived and can be restored. Archiving is
 only ever the person's act, never age; it changes nothing in Agent Interface Core and
 leaves the pin as it was, so a restored item returns where it was. The shared
 list model (`desktop::views::listing`) filters and sorts entries from both
-lists the same way: pinned cards are never filtered by the search, agent counts
-come from the unpinned table, and the archived view shows no cards.
+lists the same way: pinned items take part in the search, the shelf and the
+writer, and show as cards only on every item with nothing searched; writers
+come from every item not archived, and the archived shelf shows no cards.
 Each entry carries its author's one-line text, a document revision's `summary`
 or a workbook's `description`, with its whitespace collapsed; both are
 optional, absent from an older service, and kept with a pinned or archived

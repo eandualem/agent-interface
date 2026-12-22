@@ -3,13 +3,19 @@ use gpui::ClipboardItem;
 
 impl Sheets {
     /// An open workbook's controls elevated into the shared top bar: revision
-    /// stepper, origin, Copy values, Share, Export, and Chat. On the shelf this
-    /// clears the Share menu and returns `None`.
+    /// stepper, origin, Copy values, Share, Export, and Chat. On the shelf,
+    /// the list's sort, with the Share menu cleared.
     pub fn header_controls(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let Some(open) = self.open.as_ref() else {
             // The shelf shares nothing.
             self.share.update(cx, |share, cx| share.show(None, cx));
-            return None;
+            return Some(ui::toolbar_end().child(super::super::listing::sort_button(
+                "sheets-sort",
+                &self.list,
+                true,
+                list,
+                cx,
+            )));
         };
         let (t, c) = (tokens(), colors());
         let latest = open.record.current_revision_id == open.record.revision_id;
@@ -175,8 +181,9 @@ impl Sheets {
             .iter()
             .zip(flags)
             .zip(seen)
-            .map(
-                |((record, (pinned, archived)), (seen_revision, known))| listing::Entry {
+            .map(|((record, (pinned, archived)), (seen_revision, known))| {
+                let rows: usize = record.tabs.iter().map(|tab| tab.row_count).sum();
+                listing::Entry {
                     key: record.sheet_id.to_string(),
                     title: record.title.clone(),
                     who: who(record).to_owned(),
@@ -187,11 +194,16 @@ impl Sheets {
                     tag: (!seen_revision).then_some(if known { "updated" } else { "new" }),
                     pinned,
                     archived,
-                    rows: Some(record.tabs.iter().map(|tab| tab.row_count).sum()),
+                    rows: Some(rows),
                     about: tab_names(record),
                     line: listing::one_line(record.description.as_deref()),
-                },
-            )
+                    detail: format!(
+                        "{rows} {} · {}",
+                        if rows == 1 { "row" } else { "rows" },
+                        tab_names(record)
+                    ),
+                }
+            })
             .collect()
     }
 
@@ -200,73 +212,129 @@ impl Sheets {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        use super::super::listing;
+        use super::super::listing::{self, Shelf};
+        let t = tokens();
+        let today = listing::today();
         let entries = self.entries();
-        let shown = listing::show(&entries, &self.list);
-        self.read_previews(&shown.pinned, cx);
-        let mut page = div();
+        let shown = listing::show(&entries, &self.list, today);
+        self.read_previews(&entries, cx);
+        let slim = self.width.slim();
+        let mut scroll = listing::page("sheet-catalog", &self.reveal, slim);
         if !shown.pinned.is_empty() {
             let cards = shown
                 .pinned
                 .iter()
                 .map(|&i| {
                     let focused = self.list.cursor.as_deref() == Some(entries[i].key.as_str());
-                    self.card(&self.catalog[i], &entries[i], focused, cx)
+                    self.card(&self.catalog[i], &entries[i], focused, slim, today, cx)
                         .into_any_element()
                 })
                 .collect();
-            page = page
-                .child(listing::label(
-                    "Pinned",
-                    "kept at the top until you unpin them",
-                ))
-                .child(listing::grid(&self.width, cards));
+            scroll = scroll
+                .child(listing::head("Pinned"))
+                .child(listing::grid(&self.width, t.size.list_sheet_card, cards));
         }
-        let (name, note) = if self.list.archived {
-            (
-                "Archived by you",
-                "every row is kept; restore any of them".to_owned(),
-            )
-        } else if shown.filtered {
-            (
-                "All sheets",
-                format!("{} of {} shown", shown.rows.len(), shown.total),
-            )
-        } else {
-            (
-                "All sheets",
-                format!(
-                    "{} {}, newest writing first",
-                    shown.total,
-                    if shown.total == 1 { "sheet" } else { "sheets" }
-                ),
-            )
-        };
-        page = page.child(listing::label(name, note)).child(self.table(
-            &entries,
-            &shown,
+        // A writer's own sheets need no writer on each line.
+        let writer = !slim && self.list.agent.is_none();
+        for (heading, rows) in &shown.groups {
+            let rows = rows
+                .iter()
+                .enumerate()
+                .map(|(n, &i)| {
+                    let focused = self.list.cursor.as_deref() == Some(entries[i].key.as_str());
+                    self.list_row(&self.catalog[i], &entries[i], n == 0, focused, writer, today, cx)
+                        .into_any_element()
+                })
+                .collect();
+            scroll = scroll
+                .child(listing::head(heading.clone()))
+                .child(listing::rows(rows));
+        }
+        if shown.is_empty() {
+            scroll = scroll.child(listing::nothing(shown.nothing(&self.list, "No sheets yet.")));
+        }
+        let find = listing::find(
+            &self.search,
+            "Find a sheet",
             self.search.read(cx).focus.is_focused(window),
             cx,
-        ));
-        let list = listing::page("sheet-catalog", page, &self.reveal).relative();
+        );
+        let choices = self.choices(&shown, today, cx);
+        let (side, strip) = if slim {
+            let label = match (&self.list.agent, self.list.shelf) {
+                (Some(agent), _) => agent.name.clone(),
+                (None, Shelf::All) => "All sheets".into(),
+                (None, Shelf::Changed) => "New and updated".into(),
+                (None, Shelf::Archived) => "Archived".into(),
+            };
+            let button =
+                listing::choices_button("sheets-choices", label, &self.list, choices, list, cx);
+            (None, Some(listing::strip(find, button)))
+        } else {
+            (Some(listing::side(find, choices)), None)
+        };
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .relative()
-            .child(list)
-            .child(ui::column_footer(
-                &[
-                    ("↵", "open"),
-                    ("P", "pin or unpin"),
-                    ("/", "find"),
-                    ("esc", "sessions and all views"),
-                ],
-                "A sheet is never hidden or archived because of its age. Archiving always asks first.",
-            ))
+            .children(strip)
+            .child(listing::body(&self.width, &cx.entity(), side, scroll))
             .children(self.asking.clone().map(|(id, title)| self.question(id, title, cx)))
             .into_any_element()
+    }
+
+    /// The shelves, then the writers.
+    fn choices(
+        &self,
+        shown: &super::super::listing::Shown,
+        today: chrono::NaiveDate,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        use super::super::listing::{self, Pick, Shelf};
+        let filter = &self.list;
+        let shelf = |shelf: Shelf| filter.agent.is_none() && filter.shelf == shelf;
+        let mut choices: Vec<gpui::AnyElement> = [
+            ("sheets-all", "layers", "All sheets", Shelf::All),
+            ("sheets-changed", "sparkles", "New and updated", Shelf::Changed),
+            ("sheets-archived", "archive", "Archived", Shelf::Archived),
+        ]
+        .into_iter()
+        .map(|(id, glyph, label, choice)| {
+            listing::choice(id, Some(glyph), label, shelf(choice))
+                .when(choice == Shelf::Changed && shown.changed, |el| {
+                    el.child(ui::dot(colors().accent))
+                })
+                .on_click(cx.listener(move |s, _, _, cx| s.pick(Pick::Shelf(choice), cx)))
+                .into_any_element()
+        })
+        .collect();
+        if !shown.writers.is_empty() {
+            choices.push(listing::side_label("Written by").into_any_element());
+        }
+        for (agent, at) in &shown.writers {
+            let chosen = agent.clone();
+            choices.push(
+                listing::writer(
+                    SharedString::from(format!("sheets-writer-{}", agent.id)),
+                    agent,
+                    *at,
+                    today,
+                    filter.chose(agent),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| s.pick(Pick::Writer(chosen.clone()), cx)))
+                .into_any_element(),
+            );
+        }
+        choices
+    }
+
+    fn pick(&mut self, pick: super::super::listing::Pick, cx: &mut Context<Self>) {
+        self.list.pick(pick);
+        self.asking = None;
+        self.reveal.to_top();
+        cx.notify();
     }
 
     /// The list's keys: arrows move over cards then rows, Enter opens,
@@ -288,12 +356,11 @@ impl Sheets {
         if key.key == "/" {
             let focus = self.search.read(cx).focus.clone();
             window.focus(&focus, cx);
-            self.reveal.request_search();
             cx.notify();
             return true;
         }
         let entries = self.entries();
-        let shown = listing::show(&entries, &self.list);
+        let shown = listing::show(&entries, &self.list, listing::today());
         let order: Vec<&str> = shown.order().map(|i| entries[i].key.as_str()).collect();
         let cursor = self.list.cursor.clone();
         // Only an item the list shows takes a key: one filtered or archived
@@ -331,188 +398,35 @@ impl Sheets {
         true
     }
 
-    /// The table under its toolbar: search, a chip per agent, new or
-    /// updated, and the archived ones.
-    fn table(
-        &self,
-        entries: &[super::super::listing::Entry],
-        shown: &super::super::listing::Shown,
-        focused: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        use super::super::listing::{self, Column, Part};
-        let toolbar = listing::toolbar().child(listing::toolbar_search(
-            &self.search,
-            "Find a sheet",
-            focused,
-            &self.reveal,
-            cx,
-        ));
-        let mut chips = listing::chips().child(
-            listing::filter_chip(
-                "sheets-all-agents",
-                "All agents",
-                shown.total,
-                self.list.agent.is_none(),
-            )
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.list.agent = None;
-                cx.notify();
-            })),
-        );
-        let (agents, folded) = shown.chips(&self.list);
-        for (agent, count) in agents {
-            let pick = agent.clone();
-            chips = chips.child(
-                listing::filter_chip(
-                    SharedString::from(format!("sheets-agent-chip-{}", agent.id)),
-                    agent.name.clone(),
-                    *count,
-                    self.list.agent.as_ref() == Some(agent),
-                )
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.list.agent = Some(pick.clone());
-                    cx.notify();
-                })),
-            );
-        }
-        if folded > 0 || self.list.every_agent {
-            chips = chips.child(listing::fold_chip("sheets-more-agents", folded).on_click(
-                cx.listener(|s, _, _, cx| {
-                    s.list.every_agent = !s.list.every_agent;
-                    cx.notify();
-                }),
-            ));
-        }
-        chips = chips.child(
-            listing::filter_chip(
-                "sheets-changed",
-                "New or updated",
-                shown.changed,
-                self.list.changed,
-            )
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.list.changed = !s.list.changed;
-                cx.notify();
-            })),
-        );
-        let buttons = ui::toolbar_end().child(
-            listing::archived_button("sheets-archived", shown.archived, self.list.archived)
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.list.archived = !s.list.archived;
-                    s.asking = None;
-                    cx.notify();
-                })),
-        );
-        let compact = self.width.compact();
-        let toolbar = listing::filters(toolbar, chips, buttons, compact);
-        let mut table = listing::table(&self.width, &cx.entity()).child(toolbar);
-        if shown.rows.is_empty() {
-            let (title, line) = listing::empty_reason(
-                shown,
-                self.list.archived,
-                "sheet",
-                "Ask an agent to publish a workbook.",
-            );
-            return table.child(listing::empty(title, line));
-        }
-        let sort = self.list.sort;
-        let mut header = listing::header_row();
-        for (id, name, column, part) in [
-            ("sheets-sort-title", "SHEET", Column::Title, Part::Name),
-            ("sheets-sort-who", "KEPT BY", Column::Who, Part::Who),
-            ("sheets-sort-rows", "ROWS", Column::Rows, Part::Rows),
-            ("sheets-sort-at", "LAST WRITTEN", Column::At, Part::When),
-        ] {
-            if compact && matches!(part, Part::Who | Part::Rows) {
-                continue;
-            }
-            header = header.child(part.frame().child(
-                listing::header(id, name, column, sort).on_click(cx.listener(
-                    move |s, _, _, cx| {
-                        s.list.cycle(column);
-                        cx.notify();
-                    },
-                )),
-            ));
-        }
-        table = table.child(header.child(Part::Actions.frame()));
-        for &i in &shown.rows {
-            let focused = self.list.cursor.as_deref() == Some(entries[i].key.as_str());
-            table = table.child(self.list_row(&self.catalog[i], &entries[i], focused, compact, cx));
-        }
-        table
-    }
-
-    /// A workbook's row: its title, its tag and its tabs, who keeps it, its
-    /// rows and when it was last written; pin and archive, or Restore.
+    /// A workbook's line: what `listing::line` shows, its actions over its
+    /// end, and a click that opens it.
+    #[allow(clippy::too_many_arguments)]
     fn list_row(
         &self,
         record: &Record,
         entry: &super::super::listing::Entry,
+        first: bool,
         focused: bool,
-        compact: bool,
+        writer: bool,
+        today: chrono::NaiveDate,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        use super::super::listing::{self, Part};
-        let (t, c) = (tokens(), colors());
-        let id = entry.key.clone();
-        let group = SharedString::from(format!("sheet-row-{id}"));
+        use super::super::listing;
+        let group = SharedString::from(format!("sheet-row-{}", entry.key));
         let open = record.clone();
-        let actions = if entry.archived {
-            let restore = id.clone();
-            Part::Actions.frame().child(
-                listing::restore(SharedString::from(format!("sheet-restore-{id}"))).on_click(
-                    cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        super::super::archive::set(
-                            s.source.identity(),
-                            super::super::archive::Kind::Sheet,
-                            &restore,
-                            false,
-                            cx,
-                        );
-                    }),
-                ),
-            )
-        } else {
-            Part::Actions.frame().child(listing::row_actions(
-                group.clone(),
+        listing::row(group.clone(), focused, first)
+            .children(focused.then(|| self.reveal.mark()))
+            .children(listing::line(entry, today, writer))
+            .child(listing::overlay(
+                group,
                 focused,
                 self.actions(record, entry, "row", cx),
+                false,
             ))
-        };
-        listing::row(group.clone(), focused)
-            .children(focused.then(|| self.reveal.mark()))
-            .child(
-                Part::Name
-                    .frame()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(listing::row_title(entry.title.clone()))
-                    .children(entry.tag.map(listing::tag))
-                    // What it holds, else its tabs.
-                    .child(listing::quiet(
-                        entry.line.clone().unwrap_or_else(|| entry.about.clone()),
-                    )),
-            )
-            .when(!compact, |row| {
-                row.child(listing::who_cell(entry.who.clone())).child(
-                    Part::Rows.frame().child(
-                        ui::text(
-                            div().font_family(t.font.mono.clone()).text_color(c.text),
-                            &t.text.status,
-                        )
-                        .child(entry.rows.unwrap_or(0).to_string()),
-                    ),
-                )
-            })
-            .child(listing::when_cell(entry.at))
-            .child(actions)
             .on_click(cx.listener(move |s, _, _, cx| s.open_record(open.clone(), None, 0, 0, cx)))
     }
 
-    /// Pin or unpin, and archive (which asks first).
+    /// Pin or unpin, and archive (which asks first); Restore once archived.
     fn actions(
         &self,
         record: &Record,
@@ -522,6 +436,20 @@ impl Sheets {
     ) -> Vec<gpui::Stateful<gpui::Div>> {
         use super::super::listing;
         let id = entry.key.clone();
+        if entry.archived {
+            return vec![listing::restore_action("sheet", place, &id).on_click(
+                cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    super::super::archive::set(
+                        s.source.identity(),
+                        super::super::archive::Kind::Sheet,
+                        &id,
+                        false,
+                        cx,
+                    );
+                }),
+            )];
+        }
         let (pin, ask) = (id.clone(), (id.clone(), record.title.clone()));
         vec![
             listing::pin_action("sheet", place, &id, entry.pinned).on_click(cx.listener(
@@ -533,7 +461,7 @@ impl Sheets {
             listing::action(
                 SharedString::from(format!("sheet-{place}-archive-{id}")),
                 "archive",
-                "Archive. It asks first",
+                "Archive",
             )
             .on_click(cx.listener(move |s, _, _, cx| {
                 cx.stop_propagation();
@@ -543,134 +471,78 @@ impl Sheets {
         ]
     }
 
-    /// A pinned workbook's card: its title and tag, a preview of its first
-    /// tab with every tab's name drawn as a tab, then who keeps it, when it
-    /// was written and how many rows it has.
+    /// A pinned workbook's card: its title and tag, its first rows, then
+    /// who keeps it and when it was written. In a slim list, on its side
+    /// without the rows.
     fn card(
         &self,
         record: &Record,
         entry: &super::super::listing::Entry,
         focused: bool,
+        slim: bool,
+        today: chrono::NaiveDate,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         use super::super::listing;
         let (t, c) = (tokens(), colors());
         let id = SharedString::from(format!("sheet-card-{}", entry.key));
         let open = record.clone();
-        let rows = entry.rows.unwrap_or(0);
         listing::card(id.clone(), focused)
+            .when(slim, |el| el.h(px(t.size.list_slim_card)).justify_between())
             .children(focused.then(|| self.reveal.mark()))
             .child(
                 div()
-                    .flex_1()
                     .flex()
-                    .flex_col()
+                    .items_center()
                     .gap(px(t.space.s8))
-                    .pt(px(t.space.s14))
+                    .pt(px(t.space.s12))
                     .px(px(t.space.s14))
-                    .pb(px(t.space.s12))
-                    .child(listing::card_head(entry.title.clone(), entry.tag))
-                    .children(listing::card_line(entry))
-                    .child(self.preview(record, cx))
-                    .child(listing::byline(
-                        entry.who.clone(),
-                        format!("written {}", listing::age(entry.at)),
-                        [div()
-                            .child(format!("{rows} {}", if rows == 1 { "row" } else { "rows" }))
-                            .into_any_element()],
-                    )),
+                    .pb(px(t.space.s10))
+                    .child(
+                        ui::text(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_color(c.text),
+                            &t.text.workspace,
+                        )
+                        .child(entry.title.clone()),
+                    )
+                    .children(entry.tag.map(listing::tag)),
             )
-            .child(listing::card_actions(
+            .when(!slim, |el| el.child(self.preview(record, cx)))
+            .child(
+                listing::footer(entry, today)
+                    .h(px(if slim { t.size.list_row } else { t.size.list_group }))
+                    .px(px(t.space.s14)),
+            )
+            .child(listing::overlay(
                 id,
                 focused,
                 self.actions(record, entry, "card", cx),
+                true,
             ))
             .on_click(cx.listener(move |s, _, _, cx| s.open_record(open.clone(), None, 0, 0, cx)))
-            .text_color(c.text_2)
     }
 
-    /// The tabs drawn as tabs, the first one chosen, over its header row and
-    /// first three rows, once they are read.
+    /// The first tab's header and first rows, once they are read: the first
+    /// column in the text colour, a column of numbers to the right.
     fn preview(&self, record: &Record, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let mut tabs = div()
-            .flex()
-            .overflow_hidden()
-            .bg(c.panel)
-            .border_b(px(t.size.hairline))
-            .border_color(ui::rule());
-        for (index, tab) in record.tabs.iter().enumerate() {
-            tabs = tabs.child(
-                ui::text(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(t.space.s10))
-                        .py(px(t.space.s4))
-                        .border_r(px(t.size.hairline))
-                        .border_color(ui::rule())
-                        .whitespace_nowrap()
-                        .when(index == 0, |el| {
-                            el.bg(c.surface)
-                                .text_color(c.text)
-                                .font_weight(t.text.row_selected.weight())
-                        })
-                        .when(index > 0, |el| el.text_color(c.muted)),
-                    &t.text.meta,
-                )
-                .child(tab.name.clone()),
-            );
-        }
         let key = (record.sheet_id.to_string(), record.revision_id.to_string());
-        let line = |cells: &[String], head: bool| {
-            let mut line = div()
-                .flex()
-                .gap(px(t.space.s10))
-                .px(px(t.space.s10))
-                .py(px(t.space.s4))
-                .when(!head, |el| {
-                    el.border_t(px(t.size.hairline)).border_color(ui::rule())
-                });
-            for (index, cell) in cells.iter().enumerate() {
-                line = line.child(
-                    ui::text(
-                        div()
-                            .flex_1()
-                            .when(index == 0, |el| el.flex_grow(1.8))
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_color(if index == 0 && !head {
-                                c.text_2
-                            } else {
-                                c.muted
-                            }),
-                        if head { &t.text.label } else { &t.text.key },
-                    )
-                    .when(!head, |el| el.font_family(t.font.mono.clone()))
-                    .child(if head {
-                        cell.to_uppercase()
-                    } else {
-                        cell.clone()
-                    }),
-                );
-            }
-            line
-        };
         let mut frame = div()
             .flex()
             .flex_col()
-            .rounded(px(t.radius.row))
-            .border(px(t.size.hairline))
-            .border_color(ui::rule())
-            .bg(c.surface)
-            .overflow_hidden()
-            .child(tabs);
+            .h(px((t.size.list_preview_row + t.size.hairline) * PREVIEW_ROWS as f32));
         let note = |text: &'static str| {
             ui::text(
                 div()
-                    .px(px(t.space.s10))
-                    .py(px(t.space.s8))
+                    .flex()
+                    .items_center()
+                    .h(px(t.size.list_preview_row))
+                    .px(px(t.space.s14))
                     .text_color(c.faint),
                 &t.text.meta,
             )
@@ -678,6 +550,45 @@ impl Sheets {
         };
         match self.previews.get(&key) {
             Some(super::PreviewRead::Shown(preview)) => {
+                let line = |cells: &[String], head: bool| {
+                    let mut line = ui::text(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s12))
+                            .h(px(t.size.list_preview_row))
+                            .px(px(t.space.s14))
+                            .border_t(px(t.size.hairline))
+                            .border_color(ui::rule())
+                            .whitespace_nowrap(),
+                        &t.text.meta,
+                    );
+                    for (index, cell) in cells.iter().enumerate() {
+                        let number = index > 0 && preview.numeric.get(index) == Some(&true);
+                        line = line.child(
+                            div()
+                                .flex_1()
+                                .when(index == 0, |el| el.flex_grow(1.8))
+                                .min_w_0()
+                                .flex()
+                                .when(number, |el| el.justify_end())
+                                .text_color(match (head, index) {
+                                    (true, _) => c.muted,
+                                    (false, 0) => c.text,
+                                    (false, _) => c.text_2,
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(cell.clone()),
+                                ),
+                        );
+                    }
+                    line
+                };
                 if let Some(header) = &preview.header {
                     frame = frame.child(line(header, true));
                 }
@@ -705,13 +616,17 @@ impl Sheets {
         frame
     }
 
-    /// Read the first rows of each pinned workbook whose revision has none
-    /// yet, once. Only the pinned workbooks' current revisions are kept.
-    fn read_previews(&mut self, pinned: &[usize], cx: &mut Context<Self>) {
-        // The archived view shows no cards: what was read is kept for them.
-        if self.list.archived {
-            return;
-        }
+    /// Read the first rows of each pinned workbook not archived whose
+    /// revision has none yet, once, whether or not its card shows now: a
+    /// search cleared shows it again without reading it again. Only those
+    /// workbooks' current revisions are kept.
+    fn read_previews(&mut self, entries: &[super::super::listing::Entry], cx: &mut Context<Self>) {
+        let pinned: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.pinned && !entry.archived)
+            .map(|(i, _)| i)
+            .collect();
         let current: std::collections::HashSet<(String, String)> = pinned
             .iter()
             .map(|&i| {
@@ -724,7 +639,7 @@ impl Sheets {
             return;
         };
         let mut jobs = Vec::new();
-        for &i in pinned {
+        for i in pinned {
             let record = &self.catalog[i];
             let key = (record.sheet_id.to_string(), record.revision_id.to_string());
             if self.previews.contains_key(&key) {
@@ -732,13 +647,8 @@ impl Sheets {
             }
             // A workbook with no tab has no rows to show.
             let Some(tab) = record.tabs.first() else {
-                self.previews.insert(
-                    key,
-                    super::PreviewRead::Shown(Preview {
-                        header: None,
-                        rows: Vec::new(),
-                    }),
-                );
+                self.previews
+                    .insert(key, super::PreviewRead::Shown(Preview::default()));
                 continue;
             };
             self.previews
@@ -748,7 +658,7 @@ impl Sheets {
                 revision_id: record.revision_id.clone(),
                 tab_id: tab.tab_id.clone(),
                 row_offset: 0,
-                row_limit: 4,
+                row_limit: PREVIEW_ROWS,
                 column_offset: 0,
                 column_limit: 4,
                 order: Order::View,
@@ -788,12 +698,26 @@ impl Sheets {
                                 grid.rows.first().is_some_and(|row| &row.row_id == header)
                             });
                             let header = headed.then(|| line(&grid.rows[0]));
-                            let rows = grid.rows[usize::from(headed)..]
+                            let body = &grid.rows[usize::from(headed)..];
+                            let body = &body[..body.len().min(PREVIEW_ROWS - 1)];
+                            // A column is numbers when each of its cells shown is one.
+                            let numeric = grid
+                                .columns
                                 .iter()
-                                .take(3)
-                                .map(line)
+                                .map(|column| {
+                                    !body.is_empty()
+                                        && body.iter().all(|row| {
+                                            grid.cell(&row.row_id, &column.column_id).is_some_and(
+                                                |cell| matches!(cell.value, Value::Number(_)),
+                                            )
+                                        })
+                                })
                                 .collect();
-                            super::PreviewRead::Shown(Preview { header, rows })
+                            super::PreviewRead::Shown(Preview {
+                                header,
+                                rows: body.iter().map(line).collect(),
+                                numeric,
+                            })
                         }
                         Err(_) => super::PreviewRead::Failed,
                     };
@@ -1124,12 +1048,20 @@ impl Sheets {
     }
 }
 
+/// How many lines a pinned workbook's card reads: its header and five rows.
+const PREVIEW_ROWS: usize = 6;
+
+/// The Sheets list's filter, for the list's shared controls.
+fn list(sheets: &mut Sheets) -> &mut super::super::listing::Filter {
+    &mut sheets.list
+}
+
 /// Who keeps a workbook: its owner's current name, or the one it had.
 fn who(record: &Record) -> &str {
     record.agent_name.as_deref().unwrap_or(&record.author_name)
 }
 
-/// A workbook's tab names, as its row's quiet line.
+/// A workbook's tab names, which its search matches and its time's tip says.
 fn tab_names(record: &Record) -> String {
     record
         .tabs

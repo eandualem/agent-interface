@@ -233,7 +233,8 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
 /// How far the bar reaches across its pane.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reach {
-    /// The views' centred column, over a list, a plan, or an opened document or sheet.
+    /// The pane's two edges at the lists' margins, over a list or an opened
+    /// document or sheet.
     Column,
     /// The pane's two edges, over a reader whose own toolbar is the second row
     /// (such as a response reader).
@@ -241,9 +242,9 @@ enum Reach {
 }
 
 /// The frame of the bar: one row with a rule under it across the pane. The
-/// leave button's glyph and the last control stand on the two edges of what
-/// is under the bar: the views' centred column, or the second row's own
-/// margins when what is open fills the pane.
+/// leave button and the last control stand at the lists' margins, or the
+/// leave button's glyph on the second row's own margins when what is open
+/// fills the pane.
 fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     // A quick view's bar is its header, across the whole view and clear of
@@ -270,9 +271,9 @@ fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
     }
     // The leave button overhangs the edge by its own inset.
     let inset = (t.size.icon_button - t.size.icon) / 2.0;
-    let (width, margin) = match reach {
-        Reach::Column => (Some(t.size.list_width), t.space.s24),
-        Reach::Pane => (None, t.space.s12),
+    let (left, right) = match reach {
+        Reach::Column => (t.space.s10, t.space.s14),
+        Reach::Pane => (t.space.s12 - inset, t.space.s12),
     };
     div()
         .flex()
@@ -288,11 +289,10 @@ fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
                 .gap_x(px(t.space.s8))
                 .gap_y(px(t.space.s6))
                 .w_full()
-                .when_some(width, |row, width| row.max_w(px(width)))
                 .min_h(px(t.size.view_bar))
                 .py(px(t.space.s6))
-                .pl(px(margin - inset))
-                .pr(px(margin))
+                .pl(px(left))
+                .pr(px(right))
                 .text_color(c.muted),
             &t.text.status,
         ))

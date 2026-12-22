@@ -32,6 +32,8 @@ struct Preview {
     /// The tab's header row, when the tab has one and it is the first row.
     header: Option<Vec<String>>,
     rows: Vec<Vec<String>>,
+    /// Whether each column's cells shown are all numbers.
+    numeric: Vec<bool>,
 }
 
 /// A pinned workbook's first rows, for one revision.
@@ -1862,7 +1864,7 @@ mod tests {
 
         fn preview_range_from_fixture(fixture: &Value) -> Value {
             let mut range = view_range_from_fixture(fixture);
-            let rows = range["rows"].as_array().unwrap()[..4].to_vec();
+            let rows = range["rows"].as_array().unwrap()[..5].to_vec();
             let cols = range["columns"].as_array().unwrap()[..4].to_vec();
             let row_ids: std::collections::HashSet<&str> =
                 rows.iter().map(|r| r["row_id"].as_str().unwrap()).collect();
@@ -1883,7 +1885,7 @@ mod tests {
             range["rows"] = Value::Array(rows);
             range["columns"] = Value::Array(cols);
             range["cells"] = Value::Array(cells);
-            range["next_row_offset"] = json!(4);
+            range["next_row_offset"] = Value::Null;
             range
         }
 
@@ -1959,7 +1961,7 @@ mod tests {
             let rev_id = "c861dbc9e9d246db8da8c36058eee229";
             let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
             let preview_path = format!(
-                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=4&column_offset=0&column_limit=4&order=view"
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=6&column_offset=0&column_limit=4&order=view"
             );
             let expected_path = preview_path.clone();
 
@@ -2023,7 +2025,7 @@ mod tests {
                     "Initial response".into(),
                 ])
             );
-            assert_eq!(rows.len(), 3);
+            assert_eq!(rows.len(), 4);
             assert_eq!(rows[0][0], "Community demo");
 
             harness.finish();
