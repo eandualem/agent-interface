@@ -531,12 +531,12 @@ pub(super) fn stamp(mode: &Mode) -> Option<String> {
     }
 }
 
-/// A version's time as the person reads it, such as "Mon 27 Oct, 14:30";
-/// as Core wrote it when it is not a time.
+/// A version's time as the person reads it, such as "27 Oct, 14:30"; as
+/// Core wrote it when it is not a time.
 fn written(at: &str) -> String {
     super::super::clock::epoch(at)
         .and_then(super::super::clock::Local::at)
-        .map_or_else(|| at.to_owned(), |at| format!("{}, {}", at.date(), at.time()))
+        .map_or_else(|| at.to_owned(), |at| at.stamp())
 }
 
 /// The editor in its well, with what stopped a save over it; or the
@@ -708,6 +708,7 @@ fn versions(pane: &ViewPane, history: &History, cx: &mut Context<ViewPane>) -> D
                 div()
                     .w(px(t.size.version_when))
                     .flex_shrink_0()
+                    .whitespace_nowrap()
                     .child(selection::text(pane, &written(&version.created_at), cx)),
             )
             .child(

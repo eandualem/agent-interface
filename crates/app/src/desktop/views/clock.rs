@@ -40,6 +40,11 @@ impl Local {
         self.0.format("%a %-d %b").to_string()
     }
 
+    /// "27 Oct, 14:30".
+    pub fn stamp(&self) -> String {
+        self.0.format("%-d %b, %H:%M").to_string()
+    }
+
     /// "14:30".
     pub fn time(&self) -> String {
         format!("{:02}:{:02}", self.0.hour(), self.0.minute())
