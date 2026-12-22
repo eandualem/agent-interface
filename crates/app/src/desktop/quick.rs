@@ -99,9 +99,9 @@ impl Quick {
         Self::Plans,
         Self::Activity,
         Self::Interactions,
-        Self::Reviews,
         Self::Usage,
         Self::Team,
+        Self::Reviews,
         Self::Access,
         Self::Skills,
         Self::Policies,
@@ -1551,7 +1551,7 @@ impl Browser {
         let actions = div()
             .absolute()
             .top_0()
-            .right(px(t.space.s10))
+            .right(px(t.space.s12))
             .h(px(t.size.quick_header))
             .flex()
             .items_center()
@@ -1680,7 +1680,7 @@ impl Browser {
             .items_center()
             .pt(px(t.space.s24))
             .px(px(t.space.s24))
-            .pb(px(t.space.s16))
+            .pb(px(t.space.s12))
             .child(measure)
             .child(watch)
             .child(panel)
@@ -1774,7 +1774,7 @@ impl Browser {
                     .h(placed.size.height)
                     .max_h(placed.size.height)
             })
-            .rounded(px(t.radius.popover))
+            .rounded(px(t.radius.pane))
             .overflow_hidden()
             .border(hairline)
             .border_color(c.line)

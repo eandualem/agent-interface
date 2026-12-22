@@ -203,10 +203,10 @@ fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap_x(px(t.space.s8))
+            .gap_x(px(t.space.s12))
             .w_full()
             .h(px(t.size.quick_header))
-            .pl(px(t.space.s16))
+            .pl(px(t.space.s20))
             .pr(px(t.size.quick_actions))
             .overflow_hidden()
             .whitespace_nowrap()
@@ -230,7 +230,7 @@ fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
     .child(
         ui::text(
             div().flex_shrink_0().text_color(c.text),
-            &t.text.row_selected,
+            &t.text.quick_title,
         )
         .child("Interactions"),
     )

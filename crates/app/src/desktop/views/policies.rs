@@ -249,16 +249,11 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
     let mut first = None;
     let groups = listed(pane, library);
     for (label, sources) in &groups {
-        rows = rows.child(
-            super::reader::list_heading(
-                div()
-                    .flex_1()
-                    .font_weight(t.text.label.weight())
-                    .child(*label),
-                sources.len().to_string(),
-            )
-            .text_size(px(t.text.label.size)),
-        );
+        rows = rows.child(super::reader::list_heading(
+            SharedString::from(format!("policy-group-{label}")),
+            label,
+            None,
+        ));
         for source in sources {
             first.get_or_insert_with(|| Target::Policy(source.path.to_string()));
             let chosen = open == Some(source.path.as_ref());
@@ -278,12 +273,16 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
         rows = rows.child(
             ui::text(
                 div()
-                    .px(px(t.space.s8))
-                    .py(px(t.space.s14))
+                    .px(px(t.space.s10))
+                    .py(px(t.space.s24))
                     .text_color(c.muted),
-                &t.text.status,
+                &t.text.row,
             )
-            .child("No policy matches."),
+            .child(if pane.query.trim().is_empty() {
+                "No policy matches."
+            } else {
+                "Nothing by that name."
+            }),
         );
     }
     // Amendments that could not be read say so, as the pane does.
@@ -292,18 +291,9 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
         .filter(|_| pane.audience.is_none())
     {
         rows = rows
+            .child(super::reader::list_heading("policy-amendments", "Amendments", None))
             .child(
-                super::reader::list_heading(
-                    div()
-                        .flex_1()
-                        .font_weight(t.text.label.weight())
-                        .child("AMENDMENTS"),
-                    String::new(),
-                )
-                .text_size(px(t.text.label.size)),
-            )
-            .child(
-                ui::text(div().px(px(t.space.s8)).text_color(c.muted), &t.text.status)
+                ui::text(div().px(px(t.space.s10)).text_color(c.muted), &t.text.status)
                     .child(unread),
             );
     }
@@ -479,10 +469,10 @@ fn menu(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) ->
         .child(list);
     div()
         .absolute()
-        .left(px(t.space.s8))
-        .right(px(t.space.s8))
-        .top(px(t.space.s10
-            + t.size.filter
+        .left(px(t.space.s12))
+        .right(px(t.space.s12))
+        .top(px(t.space.s12
+            + t.size.row
             + t.space.s6
             + t.size.quick_list_row
             + t.space.s4))

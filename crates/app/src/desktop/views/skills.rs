@@ -359,8 +359,11 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .flat_map(|section| section.groups)
         .enumerate()
     {
-        let label = ui::tag(group.label.clone(), group.tone.unwrap_or(Tone::Plain));
-        rows = rows.child(super::reader::list_heading(label, group.note));
+        rows = rows.child(super::reader::list_heading(
+            SharedString::from(format!("skill-group-{at}")),
+            &group.label,
+            Some(group.note.into()),
+        ));
         for (index, row) in group.rows.iter().enumerate() {
             shown += 1;
             let (name, failed) = match row {
@@ -390,15 +393,15 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         rows = rows.child(
             ui::text(
                 div()
-                    .px(px(t.space.s8))
-                    .py(px(t.space.s14))
+                    .px(px(t.space.s10))
+                    .py(px(t.space.s24))
                     .text_color(c.muted),
-                &t.text.status,
+                &t.text.row,
             )
             .child(if pane.query.trim().is_empty() {
                 "None found."
             } else {
-                "No skill matches this search."
+                "Nothing by that name."
             }),
         );
     }
@@ -432,7 +435,7 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .flex_col()
         .child(header)
         .children(super::additions::note(pane, Kind::Skill).map(ui::grouped_strip))
-        .child(super::reader::split(list, t.size.notes_list, side))
+        .child(super::reader::split(list, t.size.quick_list, side))
         .into_any_element()
 }
 

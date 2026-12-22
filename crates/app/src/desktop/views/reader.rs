@@ -308,9 +308,9 @@ pub(super) fn list_column(id: &'static str, top: Div, rows: Div) -> Div {
                 .flex_col()
                 .flex_shrink_0()
                 .gap(px(t.space.s6))
-                .px(px(t.space.s8))
-                .pt(px(t.space.s10))
-                .pb(px(t.space.s2)),
+                .px(px(t.space.s12))
+                .pt(px(t.space.s12))
+                .pb(px(t.space.s4)),
         )
         .child(
             div()
@@ -318,13 +318,13 @@ pub(super) fn list_column(id: &'static str, top: Div, rows: Div) -> Div {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px(px(t.space.s8))
-                .pb(px(t.space.s10))
+                .px(px(t.space.s12))
+                .pb(px(t.space.s20))
                 .child(rows.flex().flex_col()),
         )
 }
 
-/// A quick view's search frame around `field`, with `hint` while it is empty.
+/// A quick view's search well around `field`, with `hint` while it is empty.
 pub(super) fn search(
     field: &gpui::Entity<crate::desktop::name::NameField>,
     hint: &'static str,
@@ -332,38 +332,40 @@ pub(super) fn search(
 ) -> Div {
     ui::filter_frame()
         .w_full()
+        .h(px(tokens().size.row))
         .child(super::connections::hinted(field, hint, cx))
 }
 
-/// The heading of a group in a quick view's list.
-pub(super) fn list_heading(label: impl IntoElement, note: impl IntoElement) -> Div {
+/// The heading of a group in a quick view's list: its name in capitals,
+/// and what more there is to say of it, such as where its skills are kept,
+/// under the pointer.
+pub(super) fn list_heading(
+    id: impl Into<gpui::SharedString>,
+    label: &str,
+    note: Option<gpui::SharedString>,
+) -> gpui::Stateful<Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
-            .flex()
+            .id(id.into())
             .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s8))
-            .px(px(t.space.s8))
-            .pt(px(t.space.s10))
-            .pb(px(t.space.s4))
-            .text_color(c.muted),
-        &t.text.meta,
-    )
-    .overflow_hidden()
-    .child(label)
-    .child(
-        div()
-            .min_w_0()
+            .h(px(t.size.row))
+            .px(px(t.space.s10))
+            .pt(px(t.space.s8))
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .child(note),
+            .text_color(c.muted),
+        &t.text.label,
     )
+    .child(label.to_uppercase())
+    .when_some(note, |el, note| {
+        el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(note.clone())).into())
+    })
 }
 
-/// A row of a quick view's list: a name in mono, the chosen one on the
-/// selected ground.
+/// A row of a quick view's list: a name, the chosen one on the selected
+/// ground.
 pub(super) fn list_row(
     id: impl Into<gpui::SharedString>,
     name: impl Into<gpui::SharedString>,
@@ -377,22 +379,32 @@ pub(super) fn list_row(
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(t.size.quick_list_row))
-            .px(px(t.space.s8))
+            .gap(px(t.space.s8))
+            .h(px(t.size.row))
+            .px(px(t.space.s10))
             .rounded(px(t.radius.row))
             .cursor_pointer()
-            .when(chosen, |el| el.bg(c.selected))
-            .when(!chosen, |el| el.hover(|el| el.bg(colors().hover))),
-        &t.text.row,
+            .when(chosen, |el| el.bg(ui::wash(true)))
+            .when(!chosen, |el| el.hover(|el| el.bg(ui::wash(false)))),
+        if chosen {
+            &t.text.row_selected
+        } else {
+            &t.text.row
+        },
     )
+    .text_color(match (failed, chosen) {
+        (true, _) => c.attention_text,
+        (false, true) => c.text,
+        (false, false) => c.text_2,
+    })
     .child(
-        mono(name.into())
+        div()
+            .flex_1()
             .min_w_0()
-            .text_color(match (failed, chosen) {
-                (true, _) => c.attention_text,
-                (false, true) => c.text,
-                (false, false) => c.text_2,
-            }),
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(name.into()),
     )
 }
 
@@ -435,10 +447,11 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .items_center()
         .gap_x(px(t.space.s12))
         .gap_y(px(t.space.s6))
-        .child(ui::text(
-            mono(side.name).max_w_full().text_color(c.text),
-            &t.text.group_title,
-        ))
+        .min_h(px(t.size.row))
+        .child(
+            ui::text(div().max_w_full().text_color(c.text), &t.text.group_title)
+                .child(side.name),
+        )
         .child(controls);
     let content: AnyElement = match side.text {
         Text::Loading => ui::text(div().text_color(c.muted), &t.text.body)
@@ -461,33 +474,41 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
                 .into_any_element(),
         },
     };
-    let column = div()
-        .id("reader-side")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .flex()
-        .flex_col()
-        .overflow_y_scroll()
-        .px(px(t.space.s24))
-        .pt(px(t.space.s16))
-        .pb(px(t.space.s18))
+    // The name and whom it reaches stay put while the text scrolls.
+    let head = div()
+        .flex_shrink_0()
+        .pl(px(t.space.s28))
+        .pr(px(t.space.s20))
+        .pt(px(t.space.s12))
+        .pb(px(t.space.s14))
+        .border_b(px(t.size.hairline))
+        .border_color(ui::rule())
         .child(top)
         .child(
             ui::text(
                 div()
-                    .mt(px(t.space.s10))
+                    .mt(px(t.space.s6))
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(px(t.space.s6))
                     .text_color(c.muted),
-                &t.text.meta,
+                &t.text.body,
             )
             .child(side.given),
-        )
-        .children(side.card.map(|card| div().mt(px(t.space.s16)).child(card)))
-        .child(div().mt(px(t.space.s20)).child(content))
+        );
+    let body = div()
+        .id("reader-side")
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .overflow_y_scroll()
+        .px(px(t.space.s28))
+        .pt(px(t.space.s18))
+        .pb(px(t.space.s28))
+        .children(side.card.map(|card| div().mb(px(t.space.s18)).child(card)))
+        .child(content)
         .children(side.foot.map(|foot| {
             ui::text(
                 div()
@@ -505,6 +526,8 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .min_w_0()
         .h_full()
         .flex()
-        .child(column)
+        .flex_col()
+        .child(head)
+        .child(body)
         .into_any_element()
 }

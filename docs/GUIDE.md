@@ -192,9 +192,8 @@ In a workspace with a profile, the status row also opens quick views over the
 panes, in groups. After your presence at the left, **For you** holds
 **Decisions**, **Responses** and **Notes** (which shows without a profile
 too); at the right, **Fleet** holds
-**Plans**, **Activity**, **Interactions**, **Reviews** (where Agent Interface
-Core keeps them) and **Usage** (and **Team** once you
-switch it on), and **Setup** holds **Access**, **Skills** and **Policies**. A group starts at a divider: click it to fold the group to its
+**Plans**, **Activity**, **Interactions**, **Usage** (and **Team** once you
+switch it on) and **Reviews** (where Agent Interface Core keeps them), and **Setup** holds **Access**, **Skills** and **Policies**. A group starts at a divider: click it to fold the group to its
 name, with the sum of its counts, and click the divider or the name to unfold
 it; drag a divider toward its group to fold it, or away to unfold it. While a
 view of a folded group is open, the name says which, such as **Fleet ·

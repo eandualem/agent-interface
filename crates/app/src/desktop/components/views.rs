@@ -3,7 +3,7 @@
 use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
 
 use super::super::design::{colors, tokens};
-use super::{icon, keycap, text};
+use super::{icon, keycap, text, wash};
 
 // ---------------------------------------------------------------- views
 //
@@ -26,9 +26,9 @@ pub fn quick_header(title: impl Into<SharedString>) -> Div {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(t.space.s10))
+            .gap(px(t.space.s12))
             .h(px(t.size.quick_header))
-            .pl(px(t.space.s16))
+            .pl(px(t.space.s20))
             .pr(px(t.size.quick_actions))
             .border_b(px(t.size.hairline))
             .border_color(rule())
@@ -37,7 +37,7 @@ pub fn quick_header(title: impl Into<SharedString>) -> Div {
             .whitespace_nowrap(),
         &t.text.status,
     )
-    .child(text(div().text_color(c.text), &t.text.row_selected).child(title.into()))
+    .child(text(div().text_color(c.text), &t.text.quick_title).child(title.into()))
 }
 
 /// [`view_header`] with `lead`, such as the button that leaves the view,
@@ -581,15 +581,20 @@ pub fn chip(
     .child(label.into())
 }
 
-/// The frame of a segmented control; its children are [`segment`]s.
+/// The frame of a segmented control, a well with its ring; its children
+/// are [`segment`]s.
 pub fn segments() -> Div {
     let (t, c) = (tokens(), colors());
     div()
         .flex()
         .flex_shrink_0()
-        .gap(px(t.size.hairline))
-        .p(px(t.space.s2))
-        .rounded(px(t.radius.icon_button))
+        .gap(px(t.space.s2))
+        // The ring is drawn inside the well's edge: the choices sit as far
+        // in from the edge as from each other.
+        .p(px(t.space.s2 - t.size.hairline))
+        .rounded(px(t.radius.row))
+        .border(px(t.size.hairline))
+        .border_color(c.line_strong)
         .bg(c.panel)
 }
 
@@ -688,16 +693,21 @@ pub fn segment(
             .id(id.into())
             .flex()
             .items_center()
-            .h(px(t.size.chip - t.space.s4))
+            .h(px(t.size.chip))
             .px(px(t.space.s10))
-            .rounded(px(t.radius.key))
+            .rounded(px(t.radius.icon_button))
+            .whitespace_nowrap()
             .cursor_pointer(),
-        &t.text.meta,
+        &t.text.status,
     )
-    .when(on, |el| el.bg(c.selected).text_color(c.text))
+    .when(on, |el| {
+        el.bg(wash(true))
+            .text_color(c.text)
+            .font_weight(t.text.row_selected.weight())
+    })
     .when(!on, |el| el.text_color(c.muted))
     // As in `choice_pill`: always registered, so the hover stays tracked.
-    .hover(|el| el.text_color(colors().text))
+    .hover(move |el| if on { el } else { el.bg(wash(false)) })
     .child(label.into())
 }
 

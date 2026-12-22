@@ -75,13 +75,6 @@ pub(super) struct SwarmGroup<'a> {
     pub members: Vec<&'a Agent>,
 }
 
-impl Groups<'_> {
-    /// How many agents the swarms hold.
-    pub fn swarm_agents(&self) -> usize {
-        self.swarms.iter().map(|swarm| swarm.members.len()).sum()
-    }
-}
-
 /// The list's filters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Filter {
@@ -1485,7 +1478,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["s-tag", "s-list"]
         );
-        assert_eq!(all.swarm_agents(), 2);
 
         // Filters and case-insensitive query.
         assert_eq!(Filter::AboveOthers.count(&model), 2);

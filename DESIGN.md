@@ -137,7 +137,7 @@ extending an existing component to drawing a similar one in a view.
   On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
   `muted` moon for Quiet) that opens a picker of the three with a line on
   each, then the For you group (Decisions, Responses, Notes). On the right
-  are Fleet (Plans, Activity, Interactions, Reviews, Usage, Team), Setup
+  are Fleet (Plans, Activity, Interactions, Usage, Team, Reviews), Setup
   (Access, Skills, Policies), a hairline and the edit control (a sliders icon).
   Decisions counts open decisions, machine joins, site sign-ins and command
   requests. Responses counts unread answers on the newest page. Usage shows
@@ -154,11 +154,15 @@ extending an existing component to drawing a similar one in a view.
   with its keys, which give way whole, the last first. A failed save shows its
   error on the left with Retry saving and Discard on the right.
 - **Quick views** (`quick.rs`): a view opened from the row lifts over the
-  panes in one frame (`quick_header` high, title, close) and lays its
-  content out for that frame. Skills and Policies put their list
-  (`reader::list_column`, `quick_list` or `notes_list` wide) beside the open
-  item once the frame is `quick_split` wide, the first item open; narrower,
-  list and reader take turns. Plans groups the agents by how they are, a card
+  panes in one frame (`pane` corners, its foot `s12` above the status row; a
+  `quick_header` high header with the title in `quick_title`, its controls,
+  and close at the end) and lays its content out for that frame. A choice
+  among a few is `segments`: a well with its ring, the chosen one washed.
+  Access, Skills and Policies put their list (`reader::list_column`,
+  `quick_list` wide: a search well, plain capital headings and `row` high
+  rows in the interface font) beside the open item once the frame is
+  `quick_split` wide, the first item open; the open item's name and whom it
+  reaches stay above its scrolling text. Narrower, list and reader take turns. Plans groups the agents by how they are, a card
   a group and one row each, and opens an agent in its place. Notes lists its
   notes by name alone, the bin beside the name (there on the open note, under
   the pointer on the others); the open note's name stays put while its text

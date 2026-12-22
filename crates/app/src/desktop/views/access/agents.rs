@@ -7,7 +7,7 @@ use super::{
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
-    views::connections::hinted,
+    views::{connections::hinted, reader},
 };
 use agent_interface_roster::profiles::{
     access::{
@@ -137,25 +137,21 @@ impl Pane {
 
     /// The agents by role, under the field that finds one.
     fn list(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
+        let t = tokens();
         div()
-            .w(px(t.size.access_list))
+            .w(px(t.size.quick_list))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .border_r(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(ui::rule())
             .child(
                 div()
                     .flex_shrink_0()
-                    .px(px(t.space.s10))
-                    .pt(px(t.space.s10))
-                    .child(
-                        ui::field_frame(false)
-                            .h(px(t.size.chip + t.space.s4))
-                            .child(ui::icon("search", t.size.icon - 1.0, c.muted))
-                            .child(hinted(&self.query, "Find an agent", cx)),
-                    ),
+                    .px(px(t.space.s12))
+                    .pt(px(t.space.s12))
+                    .pb(px(t.space.s4))
+                    .child(reader::search(&self.query, "Find an agent", cx)),
             )
             .child(self.agent_groups(model, cx))
     }
@@ -164,21 +160,12 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let query = self.query.read(cx).value().to_owned();
         let groups = model::matching(model, self.filter, &query);
-        let heading = |label: &'static str, note: String, first: bool| {
-            ui::text(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(t.space.s6))
-                    .h(px(t.size.row))
-                    .px(px(t.space.s8))
-                    .when(!first, |el| el.mt(px(t.space.s4)))
-                    .text_color(c.muted),
-                &t.text.label,
+        let heading = |label: &'static str| {
+            reader::list_heading(
+                SharedString::from(format!("access-group-{label}")),
+                label,
+                None,
             )
-            .child(label)
-            .child(ui::text(div(), &t.text.meta).child(note))
         };
         let mut list = div()
             .id("access-agents")
@@ -186,31 +173,22 @@ impl Pane {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(t.size.hairline))
-            .px(px(t.space.s6))
-            .py(px(t.space.s6))
+            .px(px(t.space.s12))
+            .pb(px(t.space.s20))
             .overflow_y_scroll();
         let mut first = true;
         if !groups.orchestrators.is_empty() {
-            list = list.child(heading(
-                "ORCHESTRATORS",
-                groups.orchestrators.len().to_string(),
-                first,
-            ));
+            list = list.child(heading("Orchestrators"));
             first = false;
             list = list.children(groups.orchestrators.iter().map(|a| self.agent_row(a, cx)));
         }
         if !groups.coordinators.is_empty() {
-            list = list.child(heading(
-                "COORDINATORS",
-                groups.coordinators.len().to_string(),
-                first,
-            ));
+            list = list.child(heading("Coordinators"));
             first = false;
             list = list.children(groups.coordinators.iter().map(|a| self.agent_row(a, cx)));
         }
         if !groups.main.is_empty() {
-            list = list.child(heading("MAIN AGENTS", groups.main.len().to_string(), first));
+            list = list.child(heading("Main agents"));
             first = false;
             let (main, running) =
                 model::by_attention(&groups.main, |name| self.agents.get(name).online);
@@ -246,25 +224,12 @@ impl Pane {
             }
         }
         if !groups.reviewers.is_empty() {
-            list = list.child(heading(
-                "REVIEWERS",
-                groups.reviewers.len().to_string(),
-                first,
-            ));
+            list = list.child(heading("Reviewers"));
             first = false;
             list = list.children(groups.reviewers.iter().map(|a| self.agent_row(a, cx)));
         }
         if !groups.swarms.is_empty() {
-            let agents = groups.swarm_agents();
-            list = list.child(heading(
-                "SWARMS",
-                format!(
-                    "{} · {agents} agent{}",
-                    groups.swarms.len(),
-                    if agents == 1 { "" } else { "s" }
-                ),
-                first,
-            ));
+            list = list.child(heading("Swarms"));
             for swarm in &groups.swarms {
                 let open = self.open_swarms.contains(&swarm.name);
                 let name = swarm.name.clone();
@@ -330,24 +295,11 @@ impl Pane {
         };
         let unchoosable = self.bulk.is_some() && !agent.access.writable();
         let name = agent.name.clone();
-        ui::row(
+        reader::list_row(
             SharedString::from(format!("access-agent-{}", agent.name)),
+            agent.name.clone(),
             selected,
-        )
-        .h(px(t.size.row))
-        .px(px(t.space.s10))
-        .gap(px(t.space.s8))
-        .child(
-            ui::text(
-                ui::mono(agent.name.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis(),
-                &t.text.status,
-            )
-            .text_color(if selected { c.text } else { c.text_2 })
-            .when(selected, |el| el.font_weight(t.text.row_selected.weight())),
+            false,
         )
         .when_some(row_mode(agent.access.confinement()), |row, mode| {
             row.child(ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(mode))

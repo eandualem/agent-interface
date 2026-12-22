@@ -195,6 +195,7 @@ group!(
         key: TextStyle = style, empty_title: TextStyle = style, body: TextStyle = style,
         figure: TextStyle = style, group_title: TextStyle = style, doc_title: TextStyle = style,
         doc_heading: TextStyle = style, doc_body: TextStyle = style, quote: TextStyle = style,
+        quick_title: TextStyle = style,
         card_title: TextStyle = style, step_mark: TextStyle = style,
         scene_title: TextStyle = style, setup_title: TextStyle = style, scene_line: TextStyle = style,
     }
@@ -227,7 +228,7 @@ group!(
         connection_facts: f32 = number, connection_name: f32 = number,
         message_avatar: f32 = number,
         review_strip: f32 = number, connect_popover: f32 = number, request_card: f32 = number,
-        access_list: f32 = number, access_row: f32 = number, access_header: f32 = number,
+        access_row: f32 = number, access_header: f32 = number,
         access_label: f32 = number, access_filter: f32 = number, access_mark: f32 = number,
         access_mark_large: f32 = number, access_menu: f32 = number, accounts_share: f32 = number, accounts_starts: f32 = number, accounts_cell: f32 = number,
         accounts_narrow: f32 = number,
