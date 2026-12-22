@@ -1084,7 +1084,7 @@ impl Browser {
             block.child(
                 div()
                     .id("loose-tabs")
-                    .flex_shrink()
+                    .flex_shrink(1.)
                     .flex_basis(px(room.min(loose) as f32 * pitch - t.size.hairline))
                     .min_h(px(t.size.row * 2.0))
                     .flex()
