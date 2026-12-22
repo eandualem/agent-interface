@@ -2586,6 +2586,8 @@ mod tests {
             let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
             let rev_id = "c861dbc9e9d246db8da8c36058eee229";
             let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let row_id = "754a529cad9b5ddcbf68287f2fc35f14";
+            let column_id = "91bd155629085c8a8ea32b37068ecfdd";
             let range_path = format!(
                 "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
             );
@@ -2624,7 +2626,11 @@ mod tests {
                         sheet_id: sheet_id.into(),
                         observed_revision_id: rev_id.into(),
                         text: "Uncertain feedback".into(),
-                        anchor: None,
+                        anchor: Some(drafts::PersistedSheetAnchor {
+                            tab_id: tab_id.into(),
+                            row_ids: vec![row_id.into()],
+                            column_ids: vec![column_id.into()],
+                        }),
                         anchor_label: None,
                     },
                 },
@@ -2699,6 +2705,11 @@ mod tests {
             assert_eq!(
                 req.header("x-agent-interface-request-id"),
                 Some(req_id.as_str())
+            );
+            // The cells it was written about, as the earlier version saved them.
+            assert_eq!(
+                req.json()["anchor"],
+                json!({"tab_id": tab_id, "row_ids": [row_id], "column_ids": [column_id]})
             );
             harness.wait_until(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
