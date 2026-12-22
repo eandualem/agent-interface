@@ -70,7 +70,7 @@ impl Row<'_> {
 /// A subgroup: its label, a note after it, and its skills on one card.
 struct Group<'a> {
     label: String,
-    /// Shown as a pill in this tone, or as plain mono text.
+    /// Shown as a pill in this tone, or as plain text.
     tone: Option<Tone>,
     note: String,
     rows: Vec<Row<'a>>,
@@ -79,6 +79,8 @@ struct Group<'a> {
 /// A major section: what it is, and its subgroups.
 struct Section<'a> {
     title: &'static str,
+    /// Where its skills are kept, when Core says: the store's folder.
+    kept: Option<SharedString>,
     groups: Vec<Group<'a>>,
 }
 
@@ -123,7 +125,8 @@ fn sections<'a>(pane: &ViewPane, library: &'a SkillLibrary) -> Vec<Section<'a>> 
     let mut shared = vec![Group {
         label: "all".into(),
         tone: Some(Tone::Plain),
-        note: "every agent".into(),
+        // Its heading says so.
+        note: String::new(),
         rows: tagged("all"),
     }];
     let mut tags: Vec<&str> = store
@@ -182,14 +185,17 @@ fn sections<'a>(pane: &ViewPane, library: &'a SkillLibrary) -> Vec<Section<'a>> 
     let mut sections = vec![
         Section {
             title: "Shared skills",
+            kept: library.store.store.as_deref().map(|store| home(store).into()),
             groups: shared,
         },
         Section {
             title: "Repository skills",
+            kept: None,
             groups: places(&library.repositories),
         },
         Section {
             title: "User-level skills",
+            kept: None,
             groups: places(&library.user),
         },
     ];
@@ -419,7 +425,19 @@ fn nothing(pane: &ViewPane) -> Div {
     })
 }
 
-/// What a skill is for over its text, and why it could not be read.
+/// The column a skill's description and what is said of it stand in, no
+/// wider than reads well.
+fn lead_column() -> Div {
+    let t = tokens();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s10))
+        .max_w(px(t.size.reader_width))
+}
+
+/// What a skill is for over its text, as a paragraph whatever lines its
+/// front matter broke it into, and why it could not be read.
 fn lead(
     pane: &ViewPane,
     description: &str,
@@ -428,15 +446,14 @@ fn lead(
 ) -> Option<Div> {
     let (t, c) = (tokens(), colors());
     let said = |text: &str, color: gpui::Rgba| {
-        ui::text(div().text_color(color), &t.text.doc_body).child(selection::text(pane, text, cx))
+        ui::text(div().text_color(color), &t.text.doc_body)
+            .line_height(gpui::relative(1.6))
+            .child(selection::text(pane, text, cx))
     };
+    let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
     (!description.is_empty() || error.is_some()).then(|| {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s10))
-            .max_w(px(t.size.reader_width))
-            .children((!description.is_empty()).then(|| said(description, c.text)))
+        lead_column()
+            .children((!description.is_empty()).then(|| said(&description, c.text)))
             .children(error.map(|error| said(error, c.attention_text)))
     })
 }
@@ -460,12 +477,9 @@ fn side(
         (None, None) => (folder, &String::new(), None),
     };
     let carriers = agent_interface_roster::views::tag_carriers(&library.agents);
-    let given = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(t.space.s6))
-        .child("Loaded by");
+    let said = |words: &str| selection::text(pane, words, cx);
+    let given = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
+    let loaded = given.child("Loaded by");
     let given = match (store, local) {
         (Some(skill), _) => {
             let direct = skill
@@ -481,36 +495,34 @@ fn side(
                 .filter(|tag| !tag.starts_with("agent:"))
                 .partition(|tag| tag.contains(':'));
             let every = skill.tags.iter().any(|tag| tag == "all");
-            given
+            // How many agents it reaches, only where the pills do not say:
+            // beside more than one, or a scoped word that has no count.
+            let pills = tags.len() + scoped.len() + usize::from(direct > 0);
+            let reach = !every && (pills > 1 || !scoped.is_empty());
+            loaded
                 .children(tags.into_iter().map(|tag| {
                     if tag == "all" {
-                        ui::reach_pill("Every agent", None)
+                        ui::reach_pill(said("Every agent"), None)
                     } else {
                         let count = carriers.get(tag.as_str()).copied().unwrap_or(0);
-                        ui::reach_pill(tag.clone(), Some(count.to_string()))
+                        ui::reach_pill(said(tag), Some(count.to_string()))
                     }
                 }))
-                .children(
-                    scoped
-                        .into_iter()
-                        .map(|tag| ui::reach_pill(tag.clone(), None)),
-                )
+                .children(scoped.into_iter().map(|tag| ui::reach_pill(said(tag), None)))
                 .when(direct > 0, |el| {
-                    el.child(ui::reach_pill("by name", Some(direct.to_string())))
+                    el.child(ui::reach_pill(said("by name"), Some(direct.to_string())))
                 })
                 .when(skill.tags.is_empty(), |el| {
-                    el.child(ui::reach_pill("no one", None))
+                    el.child(ui::reach_pill(said("no one"), None))
                 })
-                .when(!every && !skill.tags.is_empty(), |el| {
-                    el.child(reaches(skill, library.agents.len()))
-                })
+                .when(reach, |el| el.child(reaches(skill, library.agents.len())))
         }
-        (None, Some((_, place))) if library.repositories.contains(place) => given
+        (None, Some((_, place))) if library.repositories.contains(place) => loaded
             .child("every agent working in")
-            .child(ui::reach_pill(place.label.clone(), None)),
-        (None, Some((_, place))) => given
+            .child(ui::reach_pill(said(&place.label), None)),
+        (None, Some((_, place))) => loaded
             .child("every agent on")
-            .child(ui::reach_pill(place.label.clone(), None)),
+            .child(ui::reach_pill(said(&place.label), None)),
         (None, None) => given,
     };
     super::reader::side(
@@ -598,7 +610,13 @@ fn runtime_split(
             .map(|field| super::reader::search(field, "Find a skill", cx)),
     );
     let list = super::reader::list_column("skill-rows", top, rows);
-    let notices = runtime_notices(library, runtime);
+    let notices = {
+        let c = colors();
+        runtime_notices(library, runtime, &|note| {
+            ui::text(div().text_color(c.muted), &t.text.status)
+                .child(selection::text(pane, note, cx))
+        })
+    };
     let side = match chosen {
         Some((_, (origin, cli, name), description)) => {
             let given = div()
@@ -606,11 +624,11 @@ fn runtime_split(
                 .flex_wrap()
                 .items_center()
                 .gap(px(t.space.s6))
-                .child(ui::reach_pill(cli.to_string(), None))
+                .child(ui::reach_pill(selection::text(pane, cli, cx), None))
                 .child(runtime_source(*origin));
             let lead = lead(pane, description, None, cx)
-                .unwrap_or_else(div)
-                .child(notices);
+                .unwrap_or_else(lead_column)
+                .children(notices);
             super::reader::side(
                 pane,
                 super::reader::Side {
@@ -626,11 +644,16 @@ fn runtime_split(
             )
         }
         None => div()
+            .id("runtime-side")
             .flex_1()
             .min_w_0()
+            .h_full()
+            .min_h_0()
+            .overflow_y_scroll()
             .px(px(t.space.s28))
             .pt(px(t.space.s18))
-            .child(notices)
+            .pb(px(t.space.s28))
+            .child(lead_column().children(notices))
             .into_any_element(),
     };
     div()
@@ -638,6 +661,7 @@ fn runtime_split(
         .flex()
         .flex_col()
         .child(header)
+        .children(super::additions::note(pane, Kind::Skill).map(ui::grouped_strip))
         .child(super::reader::split(list, t.size.quick_list, side))
         .into_any_element()
 }
@@ -713,32 +737,34 @@ pub(super) fn preview_notice(note: &str) -> Div {
 
 /// What the runtime skills cannot say for every agent: how many agents'
 /// previews they were read from, whether any preview left them out, and
-/// the previews' own notices.
-fn runtime_notices(library: &SkillLibrary, runtime: &RuntimeLibrary) -> Div {
-    div()
-        .when(library.previewed < library.agents.len(), |notices| {
-            notices.child(
-                ui::group_note(format!(
-                    "Skills sampled from {} of {} agents’ previews (at most {PREVIEW_LIMIT}).",
-                    library.previewed,
-                    library.agents.len()
-                ))
-                .debug_selector(|| "runtime-coverage".into()),
-            )
-        })
-        .when(runtime.incomplete, |notices| {
-            notices.child(
-                ui::group_note("Runtime skills are not known for one or more previews.")
-                    .debug_selector(|| "runtime-unknown".into()),
-            )
-        })
-        .children(
-            runtime
-                .notices
-                .iter()
-                .map(String::as_str)
-                .map(preview_notice),
-        )
+/// the previews' own notices, each as `say` words it.
+fn runtime_notices(
+    library: &SkillLibrary,
+    runtime: &RuntimeLibrary,
+    say: &dyn Fn(&str) -> Div,
+) -> Vec<Div> {
+    let mut notices = Vec::new();
+    if library.previewed < library.agents.len() {
+        let coverage = format!(
+            "Skills sampled from {} of {} agents’ previews (at most {PREVIEW_LIMIT}).",
+            library.previewed,
+            library.agents.len()
+        );
+        notices.push(say(&coverage).debug_selector(|| "runtime-coverage".into()));
+    }
+    if runtime.incomplete {
+        notices.push(
+            say("Runtime skills are not known for one or more previews.")
+                .debug_selector(|| "runtime-unknown".into()),
+        );
+    }
+    notices.extend(
+        runtime
+            .notices
+            .iter()
+            .map(|note| say(note).debug_selector(|| "skill-preview-notice".into())),
+    );
+    notices
 }
 
 fn runtime_column(
@@ -749,7 +775,7 @@ fn runtime_column(
     let query = pane.query.trim().to_lowercase();
     let mut column = div()
         .child(ui::group_title("Runtime skills", ""))
-        .child(runtime_notices(library, runtime));
+        .children(runtime_notices(library, runtime, &|note| ui::group_note(note.to_owned())));
     let mut shown = 0;
     for ((origin, cli), skills) in &runtime.groups {
         let source = runtime_source(*origin);
@@ -788,7 +814,7 @@ fn index_page(pane: &ViewPane, header: Div, mut column: Div, shown: usize) -> An
                 .child(div().flex_1().min_w_0().child(field))
         }));
     if shown == 0 && !pane.query.trim().is_empty() {
-        column = column.child(ui::group_note("No skill matches this search."));
+        column = column.child(ui::group_note("Nothing by that name."));
     }
     div()
         .size_full()
@@ -809,15 +835,30 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
     let mut column = div();
     let mut shown = 0;
     for section in sections(pane, library) {
-        column = column.child(ui::group_title(section.title, ""));
+        // Where the section's skills are kept is under the pointer.
+        let title = ui::group_title(section.title, "")
+            .id(SharedString::from(format!("skills-section-{}", section.title)));
+        column = column.child(match section.kept {
+            Some(kept) => title
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(kept.clone())).into())
+                .into_any_element(),
+            None => title.into_any_element(),
+        });
         if section.groups.is_empty() {
             column = column.child(ui::group_note("None found."));
         }
         for (at, group) in section.groups.into_iter().enumerate() {
+            // Skills shared with every agent are headed so.
+            let name = if group.label == "all" {
+                "Every agent".to_owned()
+            } else {
+                group.label.clone()
+            };
             let label = match group.tone {
-                Some(tone) => ui::tag(group.label.clone(), tone).into_any_element(),
-                None => mono(group.label.clone())
+                Some(tone) => ui::tag(name, tone).into_any_element(),
+                None => div()
                     .text_color(c.text_2)
+                    .child(name)
                     .into_any_element(),
             };
             column = column.child(ui::group_label(label, group.note));
@@ -896,10 +937,10 @@ fn detail(
     let targets = targets(pane, library);
     let at = targets.iter().position(|target| *target == open.target);
     let (store, local) = found(library, open, folder);
-    let (name, description) = match (store, local) {
-        (Some(skill), _) => (skill.name.clone(), skill.description.clone()),
-        (None, Some((skill, _))) => (skill.name.clone(), skill.description.clone()),
-        (None, None) => (String::new(), String::new()),
+    let (name, description, error) = match (store, local) {
+        (Some(skill), _) => (&skill.name, &skill.description, skill.error.as_deref()),
+        (None, Some((skill, _))) => (&skill.name, &skill.description, skill.error.as_deref()),
+        (None, None) => (&String::new(), &String::new(), None),
     };
     let facts = div()
         .flex()
@@ -926,18 +967,22 @@ fn detail(
         (None, None) => facts,
     }
     // A skill kept without a folder has only its name.
-    .when(folder != &name, |el| {
+    .when(folder != name, |el| {
         el.child(mono(folder.clone()).text_color(c.muted))
     });
-    let card = ui::info_card()
-        .child(div().text_color(c.text_2).child(line(&description)))
-        .child(facts);
+    // What it is for leads, as beside the list, over what reaches it.
+    let card = div()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s16))
+        .children(lead(pane, description, error, cx))
+        .child(ui::info_card().child(facts));
     reader::render(
         pane,
         header,
         reader::Page {
             back: "Skills".into(),
-            name,
+            name: name.clone(),
             at,
             count: targets.len(),
             card,

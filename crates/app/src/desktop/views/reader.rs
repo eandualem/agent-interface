@@ -464,9 +464,14 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .border_color(ui::rule())
         .child(top)
         .child(
+            // Many pills take at most three lines, then scroll, so the
+            // text under them stays in reach.
             ui::text(
                 div()
+                    .id("reader-given")
                     .mt(px(t.space.s6))
+                    .max_h(px(3. * t.size.chip + 2. * t.space.s6))
+                    .overflow_y_scroll()
                     .flex()
                     .flex_wrap()
                     .items_center()
