@@ -448,6 +448,7 @@ mod tests {
             requested: None,
             contributes_size: false,
             hold_size: false,
+            ended: false,
             clear_foot: px(0.),
             text_rows: None,
             lifted: px(0.),
