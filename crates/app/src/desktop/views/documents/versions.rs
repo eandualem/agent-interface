@@ -62,19 +62,18 @@ pub(super) fn menu(
         for version in &menu.items {
             let to = revision_at(metadata, version);
             let shown = version.id == metadata.id;
+            let at = agent_interface_roster::views::epoch_seconds(&version.created_at)
+                .filter(|at| at.is_finite())
+                .unwrap_or(0.0);
             list = list.child(
                 reader_bar::version_row(
                     SharedString::from(format!("document-version-{}", version.id)),
-                    listing::version_stamp(
-                        agent_interface_roster::views::epoch_seconds(&version.created_at)
-                            .filter(|at| at.is_finite())
-                            .unwrap_or(0.0),
-                        listing::today(),
-                    ),
+                    listing::version_stamp(at, listing::today()),
                     version
                         .agent_name
                         .clone()
                         .unwrap_or_else(|| version.author_name.clone()),
+                    format!("{} · rev #{}", listing::exact(at), version.id),
                     shown,
                 )
                 .on_click(cx.listener(move |pane, _, _, cx| {

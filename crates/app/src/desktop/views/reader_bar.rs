@@ -324,16 +324,19 @@ pub(super) fn bar_menu(id: &'static str, width: f32, height: f32) -> gpui::State
 }
 
 /// A version in the Versions menu: when it was kept and by whom, checked
-/// when it is the one shown.
+/// when it is the one shown; `tip` tells it apart from others alike.
 pub(super) fn version_row(
     id: SharedString,
     stamp: String,
     writer: String,
+    tip: String,
     shown: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
+    let tip = SharedString::from(tip);
     div()
         .id(id)
+        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
         .flex()
         .flex_shrink_0()
         .items_center()

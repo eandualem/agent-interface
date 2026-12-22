@@ -407,7 +407,11 @@ impl Sheets {
                 return;
             }
         } else if self.versions.is_some() || self.more || self.asking.is_some() {
-            // An open menu or question holds the sheet's keys until it closes.
+            // An open menu or question holds the sheet's plain keys until it
+            // closes; the rest pass, as over a document.
+            if key.modifiers.modified() {
+                return;
+            }
         } else if command && key.key == "c" {
             self.copy(cx);
         } else if let Some((open, selection)) = self.open.as_ref().zip(self.selection) {
@@ -515,6 +519,8 @@ impl Sheets {
     /// Back from a workbook to the shelf, as clicking Sheets in the top bar goes.
     pub fn back(&mut self, cx: &mut Context<Self>) {
         self.export_open = false;
+        self.versions = None;
+        self.more = false;
         self.share.update(cx, |share, cx| {
             share.dismiss(cx);
         });
@@ -560,6 +566,9 @@ impl Sheets {
         self.error = None;
         self.shelf_failed = false;
         self.notice = None;
+        // A bar menu goes with the workbook or revision it was over.
+        self.versions = None;
+        self.more = false;
         if self.shown && self.visible.get() {
             cx.notify();
         }
@@ -829,6 +838,10 @@ impl Sheets {
         self.asking = None;
         self.export_open = false;
         self.feedback_receipt = None;
+        // Another workbook reads its own history again.
+        if self.open.as_ref().map(|open| &open.record.sheet_id) != Some(&record.sheet_id) {
+            self.unversioned = None;
+        }
         super::seen::mark_keys(&seen_keys(&record, self.source.identity()), cx);
         self.read_grid(record, tab, row, column, cx);
     }

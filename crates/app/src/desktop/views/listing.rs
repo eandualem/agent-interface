@@ -423,7 +423,7 @@ pub(super) fn version_stamp(at: f64, today: NaiveDate) -> String {
 }
 
 /// The exact time of `at`, for a time's tip.
-fn exact(at: f64) -> String {
+pub(super) fn exact(at: f64) -> String {
     local(at).map_or_else(String::new, |when| {
         when.format("%-d %B %Y, %H:%M").to_string()
     })

@@ -14,6 +14,28 @@ pub(super) struct Menu {
     reading: Option<gpui::Task<()>>,
 }
 
+/// The exact time a revision was made, for its row's tip.
+fn exact(at: &str) -> String {
+    let at = agent_interface_roster::views::epoch_seconds(at)
+        .filter(|at| at.is_finite())
+        .unwrap_or(0.0);
+    listing::exact(at)
+}
+
+/// Know the first of the newest page of `sheet`'s history as the open
+/// workbook's newest revision when the one known so far is below it, so
+/// Show the newest appears; it is never lowered.
+fn know_newest(open: Option<&mut Open>, sheet: &Id, page: &[Record]) {
+    let Some(open) = open else {
+        return;
+    };
+    let known = &open.record.current_revision_id;
+    let below = page.iter().skip(1).any(|record| record.revision_id == *known);
+    if open.record.sheet_id == *sheet && below {
+        open.record.current_revision_id = page[0].revision_id.clone();
+    }
+}
+
 /// When a revision was made, as the bar and the menu say it.
 pub(super) fn stamp(at: &str) -> String {
     let at = agent_interface_roster::views::epoch_seconds(at)
@@ -59,17 +81,23 @@ impl Sheets {
                     }));
             for record in &menu.items {
                 let current = record.revision_id == shown.revision_id;
+                // Who made the revision, by kind when unnamed: not its owner.
                 let writer = record
                     .editor_name
                     .clone()
-                    .or_else(|| record.agent_name.clone())
-                    .unwrap_or_else(|| record.author_name.clone());
+                    .unwrap_or_else(|| record.editor_kind.clone());
+                let revision = record.revision_id.to_string();
                 let to = record.clone();
                 list = list.child(
                     reader_bar::version_row(
                         SharedString::from(format!("sheet-version-{}", record.revision_id)),
                         stamp(&record.updated_at),
                         writer,
+                        format!(
+                            "{} · rev {}",
+                            exact(&record.updated_at),
+                            &revision[..revision.len().min(8)]
+                        ),
                         current,
                     )
                     .on_click(cx.listener(move |s, _, window, cx| {
@@ -158,6 +186,9 @@ impl Sheets {
                 menu.reading = None;
                 match read {
                     Ok(page) => {
+                        if newest {
+                            know_newest(s.open.as_mut(), &sheet, &page.items);
+                        }
                         menu.items.extend(page.items);
                         menu.older = page.next_cursor;
                     }

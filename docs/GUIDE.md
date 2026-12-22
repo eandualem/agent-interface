@@ -2620,8 +2620,8 @@ The bar says when the revision being read was made; choose it for
 **Versions**, the workbook's revisions newest first, each with when it was
 made and who made it, the one shown checked, and **Older versions** for more.
 Choose one to read it at the same tab. When the workbook's history cannot be
-read, the bar shows older and newer arrows instead, stepping one revision at a
-time, until the workbook is opened again or read again. **Show the newest** on
+read, the bar shows arrows instead until the workbook is opened again or read
+again: the older one steps back one revision, the newer one opens the latest. **Show the newest** on
 an earlier revision, or **Read it again**, loads the latest revision.
 
 The bar's **More** menu (**⋯**) pins or unpins the workbook, copies the tab,
