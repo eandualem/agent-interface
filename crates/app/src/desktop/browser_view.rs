@@ -797,8 +797,7 @@ impl Render for BrowserView {
                         let band = window.insert_hitbox(area, HitboxBehavior::Normal);
                         let scale = window.scale_factor();
                         let area = snapped(area, scale);
-                        let most = room(points(area.size), scale, page, browser);
-                        let shown = Bounds::new(area.origin, fit(pixels, most, scale));
+                        let shown = placed(pixels, area, scale, page, browser);
                         (
                             area,
                             shown,
@@ -1637,6 +1636,24 @@ fn fit(pixels: Size<f32>, room: (u32, u32), scale: f32) -> Size<Pixels> {
         (across / pixels.width).min(down / pixels.height)
     };
     pixels.map(|side| px((side * by).round() / scale))
+}
+
+/// Where a frame of `pixels` is drawn in `area`, whose edges are on whole
+/// pixels of a screen of `scale`: at its top, and centred across it to the
+/// whole pixel, as between two pixels all of it would blur. A pixel left over
+/// falls to the right, so a frame that fills the area but for one stays at its
+/// edge.
+fn placed(
+    pixels: Size<f32>,
+    area: Bounds<Pixels>,
+    scale: f32,
+    page: (f32, f32),
+    browser: f32,
+) -> Bounds<Pixels> {
+    let size = fit(pixels, room(points(area.size), scale, page, browser), scale);
+    let free = (f32::from(area.size.width - size.width) * scale).round();
+    let left = px((free / 2.).floor().max(0.) / scale);
+    Bounds::new(area.origin + gpui::point(left, px(0.)), size)
 }
 
 /// `area` between the whole pixels of a screen of `scale` its edges are drawn
@@ -2987,8 +3004,39 @@ mod tests {
         assert_eq!(area.origin.x, px(101.));
         let most = room(points(area.size), 2., (1440., 900.), 2.);
         assert_eq!(most, (2027, 1400));
-        let shown = fit(gpui::size(2027., 1267.), most, 2.);
-        assert_eq!(area.origin.x + shown.width, px(2229. / 2.));
+        let shown = |width| placed(gpui::size(width, 1267.), area, 2., (1440., 900.), 2.);
+        assert_eq!(shown(2027.).right(), px(2229. / 2.));
+        // Rounded a pixel either way, it still starts at the pane's edge.
+        for width in [2026., 2027., 2028.] {
+            assert_eq!(shown(width).origin, area.origin);
+        }
+    }
+
+    #[test]
+    fn a_page_smaller_than_its_pane_is_centred_and_clicked_where_it_is_drawn() {
+        let page = (1440., 900.);
+        let clicked = |height, pixels, browser, x, y| {
+            // On a 2x screen, 3601 pixels wide from pixel 202.
+            let pane = Bounds::new(
+                gpui::point(px(101.25), px(40.)),
+                gpui::size(px(1800.25), px(height)),
+            );
+            let shown = placed(pixels, snapped(pane, 2.), 2., page, browser);
+            page_point(gpui::point(px(x), px(y)), shown, page, false)
+        };
+        // A 2x page at its own 2880 pixels: of the 721 left over, 360 are to
+        // its left.
+        let sharp = |x, y| clicked(1200., gpui::size(2880., 1800.), 2., x, y);
+        assert_eq!(sharp(280.5, 490.), None);
+        assert_eq!(sharp(281., 40.), Some((0., 0.)));
+        assert_eq!(sharp(1001., 490.), Some((720., 450.)));
+        assert_eq!(sharp(1721., 490.), None);
+        // A 1x page fills the pane's height, 2240 pixels wide, by the same rule.
+        let filled = |x, y| clicked(700., gpui::size(1440., 900.), 1., x, y);
+        assert_eq!(filled(440.5, 390.), None);
+        assert_eq!(filled(441., 40.), Some((0., 0.)));
+        assert_eq!(filled(1001., 390.), Some((720., 450.)));
+        assert_eq!(filled(1561., 390.), None);
     }
 
     #[test]

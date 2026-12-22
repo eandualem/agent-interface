@@ -3441,12 +3441,13 @@ instead of decoding a full-rate stream. Chrome
 sends each frame at the page's own pixel size, 2x on a Retina display or
 with `--force-device-scale-factor=2`, together with the page's size in CSS
 pixels. The view draws the whole frame at the largest size that fits the
-pane below its header, pinned to the pane's top left corner: a band left by a
-different shape falls to the right or below, in the pane's own surface.
+pane below its header, at the pane's top and centred across it (`placed`, to
+the whole pixel): a band left by a different shape falls to both sides or
+below, in the pane's own surface.
 `browser_view::room` limits that size. A page whose browser draws above 1x is
 never enlarged beyond its own pixels, nor drawn above one point per CSS
-pixel, as a browser at 100%, so a wider pane leaves a band beside it. With the
-interface size above 100% it stops at its own pixels too. A 1x
+pixel, as a browser at 100%, so a wider pane leaves a band on both sides.
+With the interface size above 100% it stops at its own pixels too. A 1x
 page still fills a larger pane. The stream takes the browser's scale from its
 first live frame, the pixels it holds for each CSS pixel, and limits only the
 frames after it (below); a screenshot, which does not say the page's
