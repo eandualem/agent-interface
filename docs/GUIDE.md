@@ -2717,8 +2717,10 @@ them out; click one to select those cells. Either opens their tab when another i
 at its first page, and finds only cells on the shown page; cells a sort has moved
 apart select only the first one named. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
-or page, or leaving the view. Feedback an earlier version of the app sent
-without learning its outcome holds them too, until it is retried.
+or page. Feedback an earlier version of the app sent without learning its
+outcome holds them too, and leaving the view, until it is retried.
+Leaving the view with a draft, or a message not yet delivered, in any
+workbook's conversation warns once; leave again to close the view.
 In a workbook, Escape closes an open **Share**, **Versions** or **More**
 menu, or the archive question, first, then goes back to the list.
 Feedback an earlier version of the app sent without learning its outcome
