@@ -38,7 +38,7 @@ pub(super) fn open_window<V: gpui::Render + 'static>(
 
 /// Draw the test window and settle any frame-scheduled tasks.
 pub(super) fn draw_window(visual: &mut VisualTestContext) {
-    visual.refresh().expect("refresh test window");
+    visual.update(|window, _| window.refresh());
     visual.run_until_parked();
 }
 

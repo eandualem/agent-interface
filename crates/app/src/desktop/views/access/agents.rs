@@ -7,7 +7,7 @@ use super::{
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
-    views::connections::hinted,
+    views::{connections::hinted, reader},
 };
 use agent_interface_roster::profiles::{
     access::{
@@ -21,24 +21,83 @@ use gpui::{AnyElement, Context, Div, SharedString, Stateful, Window, div, prelud
 /// How many main agents the list shows before "N more".
 const MAIN_SHOWN: usize = 8;
 
+/// The agent list as it is drawn: what the list shows and what the detail
+/// may open both come from it.
+pub(super) struct Listing<'a> {
+    pub groups: model::Groups<'a>,
+    /// Whether each of `groups.swarms` shows its members.
+    pub open: Vec<bool>,
+    /// The main agents in the list's order, those running first.
+    pub main: Vec<&'a Agent>,
+    /// How many of `main` are drawn before "N more".
+    pub main_shown: usize,
+    pub finding: bool,
+}
+
+impl<'a> Listing<'a> {
+    /// Every listed agent in the list's order, with the closed swarm its row
+    /// is folded under. "N more" never folds the chosen agent away, nor the
+    /// first one drawn.
+    pub(super) fn rows(&self) -> Vec<(&'a Agent, Option<&str>)> {
+        let groups = &self.groups;
+        let mut rows = Vec::new();
+        for agent in groups.orchestrators.iter().chain(&groups.coordinators) {
+            rows.push((*agent, None));
+        }
+        for (swarm, open) in groups.swarms.iter().zip(&self.open) {
+            let closed = (!open).then_some(swarm.name.as_str());
+            rows.extend(swarm.members.iter().map(|agent| (*agent, closed)));
+        }
+        rows.extend(self.main.iter().map(|agent| (*agent, None)));
+        rows.extend(groups.reviewers.iter().map(|agent| (*agent, None)));
+        rows
+    }
+}
+
 impl Pane {
     pub(super) fn agents_view(&self, cx: &mut Context<Self>) -> Div {
         let Some(model) = &self.model else {
             return div();
         };
+        // Too narrow for both side by side, the list and the chosen agent
+        // take turns, each with the pane's whole width. A bulk edit keeps
+        // its list above the changes.
+        let stacked = self.stacked();
+        let narrow = stacked && self.bulk.is_none();
+        let alone = self.alone();
+        let list = (!alone).then(|| {
+            let list = self.list(model, cx);
+            if narrow {
+                list.w_full().flex_1().min_h_0().border_r(px(0.0))
+            } else if stacked {
+                list.w_full()
+                    .max_h(gpui::relative(0.4))
+                    .border_r(px(0.0))
+                    .border_b(px(tokens().size.hairline))
+            } else {
+                list
+            }
+        });
+        // Under the list, the detail shrinks to the room left, so its own
+        // content scrolls.
+        let detail = (!narrow || alone).then(|| {
+            match &self.bulk {
+                Some(bulk) => self.bulk_view(bulk, cx),
+                None => self.detail(model, cx),
+            }
+            .min_h_0()
+        });
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .child(self.header("Access", cx))
-            .child(self.toolbar(model, cx))
+            .when(!alone, |el| el.child(self.toolbar(model, cx)))
             .children(self.cleanup_bands(cx))
-            .child({
-                // Too narrow for both side by side, the list goes above
-                // the detail, which then has the pane's whole width.
-                let stacked = self.stacked();
-                let list = self.list(model, cx);
+            // With the detail away, its notice is said over the list.
+            .when(narrow && !alone, |el| el.children(self.notice_band(cx)))
+            .child(
                 div()
                     .relative()
                     .flex_1()
@@ -46,24 +105,9 @@ impl Pane {
                     .flex()
                     .when(stacked, |el| el.flex_col())
                     .child(super::super::listing::measure(&self.width, &cx.entity()))
-                    .child(if stacked {
-                        list.w_full()
-                            .max_h(gpui::relative(0.4))
-                            .border_r(px(0.0))
-                            .border_b(px(tokens().size.hairline))
-                    } else {
-                        list
-                    })
-                    // Stacked, the detail shrinks to the room under the
-                    // list, so its own content scrolls.
-                    .child(
-                        match &self.bulk {
-                            Some(bulk) => self.bulk_view(bulk, cx),
-                            None => self.detail(model, cx),
-                        }
-                        .min_h_0(),
-                    )
-            })
+                    .children(list)
+                    .children(detail),
+            )
     }
 
     /// A header of the view: its title, and the tabs between the agents and
@@ -76,109 +120,151 @@ impl Pane {
             .when(!sheet, |el| el.child(self.tabs(cx)))
     }
 
-    /// The tabs between the agents and the browsers, with how many there
-    /// are.
+    /// The tabs between the agents, the browsers and GitHub.
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
-        let browsers = self
-            .model
-            .as_ref()
-            .map_or(0, |model| model.browsers.items.len());
-        let tab = |shown: Shown, label: &'static str, count: usize| {
-            let text = match count {
-                0 => label.to_owned(),
-                n => format!("{label} · {n}"),
-            };
+        let tab = |shown: Shown, label: &'static str| {
             ui::segment(
                 SharedString::from(format!("access-view-{label}")),
-                text,
+                label,
                 self.shown == shown,
             )
             .on_click(cx.listener(move |pane, _, window, cx| pane.show(shown, window, cx)))
         };
         ui::segments()
-            .child(tab(Shown::Agents, "Agents", 0))
-            .child(tab(Shown::Browsers, "Browsers", browsers))
-            .child(tab(Shown::GitHub, "GitHub", 0))
+            .child(tab(Shown::Agents, "Agents"))
+            .child(tab(Shown::Browsers, "Browsers"))
+            .child(tab(Shown::GitHub, "GitHub"))
     }
 
     fn toolbar(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
         let chips = model::Filter::ALL.into_iter().map(|filter| {
             let label = match filter {
                 model::Filter::All => "All",
-                model::Filter::AboveOthers => "Above others",
-                model::Filter::Browser => "Uses a browser",
+                model::Filter::ManageOthers => "Manage others",
                 model::Filter::Unsandboxed => "Unsandboxed",
+                model::Filter::Browser => "Uses a browser",
             };
+            let on = self.filter == filter;
+            // The count is quieter than the name, and part of its button.
             ui::chip(
                 SharedString::from(format!("access-filter-{label}")),
-                format!("{label} · {}", filter.count(model)),
-                self.filter == filter,
+                label,
+                on,
             )
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.filter = filter;
-                cx.notify();
-            }))
+            .gap(px(t.space.s6))
+            .aria_label(format!("{label}, {}", filter.count(model)))
+            .child(
+                div()
+                    .text_color(if on { c.text_2 } else { c.muted })
+                    .child(filter.count(model).to_string()),
+            )
+            .on_click(cx.listener(move |pane, _, _, cx| pane.set_filter(filter, cx)))
         });
+        let editing = self.bulk.is_some();
         ui::wrapping_view_toolbar()
+            .min_h(px(t.size.quick_header))
+            .pr(px(t.space.s16))
             .children(chips)
             .child(div().flex_1())
             .child(
-                ui::chip("access-bulk-open", "Bulk edit", self.bulk.is_some()).on_click(
-                    cx.listener(|pane, _, window, cx| {
-                        if pane.bulk.take().is_none() {
-                            pane.restart.clear_draft();
-                            pane.open_bulk(window, cx);
-                        }
-                        cx.notify();
-                    }),
-                ),
+                ui::button(
+                    "access-bulk-open",
+                    if editing { "Done" } else { "Bulk edit" },
+                    Button::Quiet,
+                )
+                .on_click(cx.listener(|pane, _, window, cx| pane.switch_bulk(window, cx))),
             )
+    }
+
+    /// Narrow the list to `filter`. The detail shows an agent the list
+    /// draws, once a bulk edit is done.
+    pub(super) fn set_filter(&mut self, filter: model::Filter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        if self.bulk.is_none() {
+            self.keep_listed(cx);
+        }
+        cx.notify();
+    }
+
+    /// Open a bulk edit, or leave the one open.
+    pub(super) fn switch_bulk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bulk.take().is_none() {
+            self.restart.clear_draft();
+            self.open_bulk(window, cx);
+        } else {
+            // A filter chosen during it applies to the detail now.
+            self.keep_listed(cx);
+        }
+        cx.notify();
+    }
+
+    /// The list as it is drawn for the pane's filter and query.
+    pub(super) fn listing<'a>(&self, model: &'a model::Model, cx: &gpui::App) -> Listing<'a> {
+        let query = self.query.read(cx).value().to_owned();
+        let finding = !query.trim().is_empty();
+        let groups = model::matching(model, self.filter, &query);
+        // Found by name, a swarm shows the members that matched.
+        let open = groups
+            .swarms
+            .iter()
+            .map(|swarm| finding || self.open_swarms.contains(&swarm.name))
+            .collect();
+        let (main, running) =
+            model::by_attention(&groups.main, |name| self.agents.get(name).online);
+        // Only agents that don't run are folded away, and never while
+        // finding or the chosen one.
+        let chosen = self
+            .selected
+            .as_deref()
+            .and_then(|name| main.iter().position(|a| a.name == name))
+            .map_or(0, |at| at + 1);
+        let main_shown = if self.all_main || finding {
+            main.len()
+        } else {
+            MAIN_SHOWN.max(running).max(chosen)
+        };
+        Listing {
+            groups,
+            open,
+            main,
+            main_shown,
+            finding,
+        }
     }
 
     /// The agents by role, under the field that finds one.
     fn list(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
+        let t = tokens();
         div()
-            .w(px(t.size.access_list))
+            .w(px(t.size.quick_list))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .border_r(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(ui::rule())
+            .debug_selector(|| "access-list".into())
             .child(
                 div()
                     .flex_shrink_0()
-                    .px(px(t.space.s10))
-                    .pt(px(t.space.s10))
-                    .child(
-                        ui::field_frame(false)
-                            .h(px(t.size.chip + t.space.s4))
-                            .child(ui::icon("search", t.size.icon - 1.0, c.muted))
-                            .child(hinted(&self.query, "Find an agent", cx)),
-                    ),
+                    .px(px(t.space.s12))
+                    .pt(px(t.space.s12))
+                    .pb(px(t.space.s4))
+                    .child(reader::search(&self.query, "Find an agent", cx)),
             )
             .child(self.agent_groups(model, cx))
     }
 
     fn agent_groups(&self, model: &model::Model, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        let query = self.query.read(cx).value().to_owned();
-        let groups = model::matching(model, self.filter, &query);
-        let heading = |label: &'static str, note: String, first: bool| {
-            ui::text(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(t.space.s6))
-                    .h(px(t.size.row))
-                    .px(px(t.space.s8))
-                    .when(!first, |el| el.mt(px(t.space.s4)))
-                    .text_color(c.muted),
-                &t.text.label,
+        let listing = self.listing(model, cx);
+        let (groups, finding) = (&listing.groups, listing.finding);
+        let heading = |label: &'static str| {
+            reader::list_heading(
+                SharedString::from(format!("access-group-{label}")),
+                label,
+                None,
             )
-            .child(label)
-            .child(ui::text(div(), &t.text.meta).child(note))
         };
         let mut list = div()
             .id("access-agents")
@@ -186,58 +272,98 @@ impl Pane {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(t.size.hairline))
-            .px(px(t.space.s6))
-            .py(px(t.space.s6))
+            .px(px(t.space.s12))
+            .pb(px(t.space.s20))
             .overflow_y_scroll();
         let mut first = true;
         if !groups.orchestrators.is_empty() {
-            list = list.child(heading(
-                "ORCHESTRATORS",
-                groups.orchestrators.len().to_string(),
-                first,
-            ));
+            list = list.child(heading(if groups.orchestrators.len() == 1 {
+                "Orchestrator"
+            } else {
+                "Orchestrators"
+            }));
             first = false;
-            list = list.children(groups.orchestrators.iter().map(|a| self.agent_row(a, cx)));
+            list = list.children(
+                groups
+                    .orchestrators
+                    .iter()
+                    .map(|a| self.agent_row(a, false, cx)),
+            );
         }
         if !groups.coordinators.is_empty() {
-            list = list.child(heading(
-                "COORDINATORS",
-                groups.coordinators.len().to_string(),
-                first,
-            ));
+            list = list.child(heading("Coordinators"));
             first = false;
-            list = list.children(groups.coordinators.iter().map(|a| self.agent_row(a, cx)));
+            list = list.children(
+                groups
+                    .coordinators
+                    .iter()
+                    .map(|a| self.agent_row(a, false, cx)),
+            );
         }
-        if !groups.main.is_empty() {
-            list = list.child(heading("MAIN AGENTS", groups.main.len().to_string(), first));
+        if !groups.swarms.is_empty() {
+            list = list.child(heading("Swarms"));
             first = false;
-            let (main, running) =
-                model::by_attention(&groups.main, |name| self.agents.get(name).online);
-            // Only agents that don't run are folded away, and never while
-            // filtering or the chosen one.
-            let chosen = self
-                .selected
-                .as_deref()
-                .and_then(|name| main.iter().position(|a| a.name == name))
-                .map_or(0, |at| at + 1);
-            let shown = if self.all_main || !query.trim().is_empty() {
-                main.len()
-            } else {
-                MAIN_SHOWN.max(running).max(chosen)
-            };
-            list = list.children(main.iter().take(shown).map(|a| self.agent_row(a, cx)));
-            let more = main.len().saturating_sub(shown);
+            for (swarm, &open) in groups.swarms.iter().zip(&listing.open) {
+                let name = swarm.name.clone();
+                let members = swarm.members.len();
+                let count = format!("{members} agent{}", if members == 1 { "" } else { "s" });
+                let note = SharedString::from(match &swarm.initiator {
+                    Some(by) => format!("{count} · started by {by}"),
+                    None => count,
+                });
+                list = list.child(
+                    reader::list_row_led(
+                        SharedString::from(format!("access-swarm-{name}")),
+                        ui::icon("users", t.size.icon, c.muted),
+                        swarm.name.clone(),
+                        false,
+                    )
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_expanded(open)
+                    .child(ui::icon(
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        t.size.icon,
+                        c.muted,
+                    ))
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(note.clone())).into())
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        // While finding, every swarm is open to its matches.
+                        if finding {
+                            return;
+                        }
+                        if !pane.open_swarms.remove(&name) {
+                            pane.open_swarms.insert(name.clone());
+                        }
+                        cx.notify();
+                    })),
+                );
+                if open {
+                    list = list.children(swarm.members.iter().map(|a| self.agent_row(a, true, cx)));
+                }
+            }
+        }
+        if !listing.main.is_empty() {
+            list = list.child(heading("Main agents"));
+            first = false;
+            list = list.children(
+                listing
+                    .main
+                    .iter()
+                    .take(listing.main_shown)
+                    .map(|a| self.agent_row(a, false, cx)),
+            );
+            let more = listing.main.len().saturating_sub(listing.main_shown);
             if more > 0 {
                 list = list.child(
-                    ui::row("access-more-main", false)
+                    ui::text(ui::row("access-more-main", false), &t.text.row)
                         .h(px(t.size.row))
                         .px(px(t.space.s10))
                         .text_color(c.muted)
-                        .child(
-                            ui::text(div().flex_1(), &t.text.meta)
-                                .child(format!("and {more} more")),
-                        )
+                        .child(format!("{more} more"))
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.all_main = true;
                             cx.notify();
@@ -246,82 +372,32 @@ impl Pane {
             }
         }
         if !groups.reviewers.is_empty() {
-            list = list.child(heading(
-                "REVIEWERS",
-                groups.reviewers.len().to_string(),
-                first,
-            ));
+            list = list.child(heading("Reviewers"));
             first = false;
-            list = list.children(groups.reviewers.iter().map(|a| self.agent_row(a, cx)));
-        }
-        if !groups.swarms.is_empty() {
-            let agents = groups.swarm_agents();
-            list = list.child(heading(
-                "SWARMS",
-                format!(
-                    "{} · {agents} agent{}",
-                    groups.swarms.len(),
-                    if agents == 1 { "" } else { "s" }
-                ),
-                first,
-            ));
-            for swarm in &groups.swarms {
-                let open = self.open_swarms.contains(&swarm.name);
-                let name = swarm.name.clone();
-                let members = swarm.members.len();
-                let count = format!("{members} agent{}", if members == 1 { "" } else { "s" });
-                let note = match &swarm.initiator {
-                    Some(by) => format!("{count} · started by {by}"),
-                    None => count,
-                };
-                list = list.child(
-                    self.row_frame(SharedString::from(format!("access-swarm-{name}")), false)
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .size(px(t.size.access_mark))
-                                .rounded(px(t.radius.icon_button))
-                                .bg(c.selected)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(ui::icon("users", t.size.icon - 1.0, c.muted)),
-                        )
-                        .child(two_lines(&swarm.name, note, false))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            if !pane.open_swarms.remove(&name) {
-                                pane.open_swarms.insert(name.clone());
-                            }
-                            cx.notify();
-                        })),
-                );
-                if open {
-                    list = list.children(swarm.members.iter().map(|a| self.agent_row(a, cx)));
-                }
-            }
-            first = false;
+            list = list.children(
+                groups
+                    .reviewers
+                    .iter()
+                    .map(|a| self.agent_row(a, false, cx)),
+            );
         }
         if first {
             // An empty column would read as still loading.
-            list = list.child(div().px(px(t.space.s8)).py(px(t.space.s6)).child(meta(
-                if query.trim().is_empty() && self.filter == model::Filter::All {
-                    "No agents in this profile yet.".to_owned()
-                } else {
-                    "No agent matches.".to_owned()
-                },
-            )));
+            let note = if finding {
+                "Nothing by that name."
+            } else if self.filter == model::Filter::All {
+                "No agents in this profile yet."
+            } else {
+                "None found."
+            };
+            list = list.child(ui::group_note(selection::text(self, note, cx)));
         }
         list
     }
 
-    fn row_frame(&self, id: SharedString, selected: bool) -> Stateful<Div> {
-        let t = tokens();
-        ui::row(id, selected)
-            .h(px(t.size.access_row))
-            .px(px(t.space.s8))
-    }
-
-    fn agent_row(&self, agent: &Agent, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// An agent's row: in a bulk edit, its box ticked when it is chosen
+    /// for it; a swarm's `member` sits under the swarm's name.
+    fn agent_row(&self, agent: &Agent, member: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         // While a bulk edit is open, a row is chosen for it instead.
         let selected = match &self.bulk {
@@ -330,27 +406,36 @@ impl Pane {
         };
         let unchoosable = self.bulk.is_some() && !agent.access.writable();
         let name = agent.name.clone();
-        ui::row(
-            SharedString::from(format!("access-agent-{}", agent.name)),
-            selected,
-        )
-        .h(px(t.size.row))
-        .px(px(t.space.s10))
-        .gap(px(t.space.s8))
-        .child(
-            ui::text(
-                ui::mono(agent.name.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis(),
-                &t.text.status,
-            )
-            .text_color(if selected { c.text } else { c.text_2 })
-            .when(selected, |el| el.font_weight(t.text.row_selected.weight())),
-        )
+        let id = SharedString::from(format!("access-agent-{}", agent.name));
+        let row = match &self.bulk {
+            Some(_) => reader::list_row_led(id, tick(selected), agent.name.clone(), selected)
+                .role(gpui::accesskit::Role::CheckBox)
+                .aria_toggled(if selected {
+                    gpui::accesskit::Toggled::True
+                } else {
+                    gpui::accesskit::Toggled::False
+                }),
+            None => reader::list_row(id, agent.name.clone(), selected, false),
+        };
+        row.when(member, |row| {
+            row.pl(px(t.space.s10 + t.size.icon + t.space.s8))
+        })
+        // Words for how it runs are on hover; the mark says it is not
+        // sandboxed now or from its next start.
         .when_some(row_mode(agent.access.confinement()), |row, mode| {
-            row.child(ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(mode))
+            let tip = SharedString::from(capitalized(mode));
+            row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "access-unsandboxed-{}",
+                        agent.name
+                    )))
+                    .flex_shrink_0()
+                    .flex()
+                    .aria_label(tip.clone())
+                    .child(ui::icon("shield-x", t.size.icon, c.muted))
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
+            )
         })
         .when(unchoosable, |row| row.opacity(c.pane_dim))
         .on_click(cx.listener(move |pane, _, window, cx| {
@@ -368,6 +453,7 @@ impl Pane {
             self.toggle_bulk(&name, cx);
             return;
         }
+        self.narrow_detail = true;
         if self.selected.as_deref() != Some(name.as_str()) {
             self.save_add_draft(cx);
             self.selected = Some(name.clone());
@@ -389,15 +475,42 @@ impl Pane {
             self.fold = self.draft_fold();
             self.sync_commands(cx);
             self.sync_ssh();
-            self.leave_field(window, cx);
         }
-        cx.notify();
+        // The find field may be gone with the list, so it gives up the keys
+        // even when the agent was already chosen.
+        self.leave_field(window, cx);
     }
 
     /// Whether the pane is too narrow for the list beside the detail.
-    fn stacked(&self) -> bool {
+    pub(super) fn stacked(&self) -> bool {
         let width = self.width.get();
         width > 0.0 && width < tokens().size.access_stacked
+    }
+
+    /// Whether a narrow pane shows the chosen agent alone, in place of the
+    /// list.
+    pub(super) fn alone(&self) -> bool {
+        self.stacked()
+            && self.bulk.is_none()
+            && self.narrow_detail
+            && self
+                .selected
+                .as_deref()
+                .and_then(|name| self.model.as_ref()?.agent(name))
+                .is_some()
+    }
+
+    /// From a narrow pane's chosen agent back to the list. What was open
+    /// over the agent closes, as it is no longer drawn; a form keeps its
+    /// draft, as a closed row does.
+    pub(super) fn back_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.narrow_detail = false;
+        self.menu = None;
+        self.revoking = None;
+        if self.restart.confirming.is_some() {
+            self.cancel_restart_now(window, cx);
+        }
+        self.leave_field(window, cx);
     }
 
     fn detail(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
@@ -422,45 +535,68 @@ impl Pane {
                         }),
                 );
         };
-        let chain = model::chain(&model.overview.agents, &agent.name);
-        // In a narrow pane the chain is cut at its end; the name keeps its
-        // width.
-        let mut above = div()
+        // The machine it runs on: this one by its name for the person.
+        let here = agent
+            .machine
+            .as_ref()
+            .is_some_and(|machine| self.on_this_machine(Some(&machine.id)));
+        let machine = if !here {
+            model::agent_machine_label(agent)
+        } else if cfg!(target_os = "macos") {
+            Some("This Mac".to_owned())
+        } else {
+            Some("This machine".to_owned())
+        };
+        let mark = if here { "laptop" } else { "server" };
+        // Saved changes a restart would apply, through the restart card's
+        // own confirmation.
+        let restart = self.restart_offer(agent).map(|registration| {
+            let name = agent.name.clone();
+            ui::button("access-restart-apply", "Restart to apply", Button::Primary)
+                .debug_selector(|| "access-restart-apply".into())
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    pane.open_restart_now(&name, Some(&registration), window, cx);
+                }))
+        });
+        // In a narrow pane, the way back to the list it took the place of.
+        let back = (self.stacked() && self.narrow_detail).then(|| {
+            ui::back_button("access-back", "Agents")
+                .debug_selector(|| "access-back".into())
+                .on_click(cx.listener(|pane, _, window, cx| pane.back_to_list(window, cx)))
+        });
+        let header = div()
             .flex()
-            .min_w_0()
-            .overflow_hidden()
+            .flex_shrink_0()
             .items_center()
-            .gap(px(t.space.s4 + 1.0))
-            .text_color(c.muted)
-            .child(format!(
-                "{} · answers to",
-                agent.role.map_or("No role", model::role_label)
-            ));
-        for name in &chain {
-            above = above
-                .child(div().text_color(c.text_2).child(name.clone()))
-                .child(ui::icon("chevron-right", t.size.icon - 3.0, c.muted));
-        }
-        above = above.child(div().text_color(c.text_2).child("you"));
-        let header = ui::text(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s10))
-                .h(px(t.size.access_header))
-                .overflow_hidden()
-                .whitespace_nowrap(),
-            &t.text.meta,
-        )
-        .child(ui::text(
-            ui::mono_with(selection::text(self, &agent.name, cx))
-                .flex_shrink_0()
-                .text_color(c.text),
-            &t.text.empty_title,
-        ))
-        .child(above)
-        .children(model::agent_machine_label(agent).map(ui::machine_chip));
+            .gap(px(t.space.s8))
+            .min_h(px(t.size.row))
+            .children(back)
+            .child(ui::text(
+                selection::text(self, &agent.name, cx)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(c.text),
+                &t.text.group_title,
+            ))
+            .child(div().flex_1())
+            .children(restart)
+            .children(machine.map(|machine| {
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s6))
+                        .ml(px(t.space.s4))
+                        .text_color(c.muted)
+                        .whitespace_nowrap(),
+                    &t.text.status,
+                )
+                .child(ui::icon(mark, t.size.icon, c.muted))
+                .child(selection::text(self, &machine, cx))
+            }));
         let open = self.fold;
         let stacked = self.stacked();
         // A failed read leaves missing settings unknown even during a retry.
@@ -469,61 +605,86 @@ impl Pane {
                 .record_retry
                 .as_ref()
                 .is_some_and(|(name, reg)| agent.name == *name && agent.registration_id == *reg);
-        let mut folds = div().flex().flex_shrink_0().flex_col();
-        for fold in Fold::ALL {
-            if (fold == Fold::Extras && !self.connection.runtime_extras_listed())
-                || (fold == Fold::Development && !self.connection.development_access_listed())
-            {
-                continue;
-            }
-            let refreshing = self.restart.is_refreshing(agent);
-            let Some((mut summary, tone)) = fold_summary(fold, agent, model, refreshing) else {
-                continue;
-            };
-            let reading = first_read
-                && match fold {
-                    Fold::Extras => agent.access.extras.is_empty(),
-                    Fold::Development => agent.access.development_access.is_none(),
-                    _ => false,
+        let mut cards = div().flex().flex_shrink_0().flex_col();
+        for (heading, folds) in Fold::CARDS {
+            let mut card = ui::group_card();
+            let mut first = true;
+            for &fold in folds {
+                if (fold == Fold::Extras && !self.connection.runtime_extras_listed())
+                    || (fold == Fold::Development && !self.connection.development_access_listed())
+                {
+                    continue;
+                }
+                let refreshing = self.restart.is_refreshing(agent);
+                let Some(mut said) = fold_summary(fold, agent, model, refreshing) else {
+                    continue;
                 };
-            if reading {
-                summary = "Reading…".into();
+                let reading = first_read
+                    && match fold {
+                        Fold::Extras => agent.access.extras.is_empty(),
+                        Fold::Development => agent.access.development_access.is_none(),
+                        _ => false,
+                    };
+                if reading {
+                    said = Said::new("Reading…", Summary::Quiet);
+                }
+                let is_open = open == Some(fold);
+                let body = is_open.then(|| match fold {
+                    Fold::Runs => self.confinement(agent, cx),
+                    Fold::GitHub => self.github(agent, cx),
+                    Fold::Folders => self.folders(agent, cx),
+                    Fold::Browsers => self.browsers_section(agent, model, cx),
+                    Fold::Docker => self.docker(agent, cx).child(self.ssh_section(agent, cx)),
+                    Fold::Commands => self.approved_commands(agent, cx),
+                    Fold::Development => self.development_access(agent, reading, cx),
+                    Fold::Extras => self.extras(agent, reading, cx),
+                    Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
+                    Fold::Manages => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s16))
+                        .child(self.scope(agent, model, cx))
+                        .child(self.capabilities(agent, cx)),
+                    Fold::Role => self.role_and_place(agent, model, cx),
+                });
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .flex_col()
+                        .when(!first, |el| {
+                            el.border_t(px(t.size.hairline)).border_color(c.line)
+                        })
+                        .child(self.fold_head(fold, said, is_open, cx))
+                        .children(body.map(|body| {
+                            // Under the labels too where the pane is too narrow
+                            // to spare their column.
+                            let lead = if stacked {
+                                t.space.s16
+                            } else {
+                                t.space.s16 + t.size.access_label + t.space.s12
+                            };
+                            div()
+                                .pl(px(lead))
+                                .pr(px(t.space.s14))
+                                .pt(px(t.space.s2))
+                                .pb(px(t.space.s12))
+                                .child(body)
+                        })),
+                );
+                first = false;
             }
-            let is_open = open == Some(fold);
-            let body = is_open.then(|| match fold {
-                Fold::Runs => self.confinement(agent, cx),
-                Fold::GitHub => self.github(agent, cx),
-                Fold::Folders => self.folders(agent, cx),
-                Fold::Browsers => self.browsers_section(agent, model, cx),
-                Fold::Docker => self.docker(agent, cx).child(self.ssh_section(agent, cx)),
-                Fold::Commands => self.approved_commands(agent, cx),
-                Fold::Development => self.development_access(agent, reading, cx),
-                Fold::Extras => self.extras(agent, reading, cx),
-                Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
-                Fold::Manages => div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s16))
-                    .child(self.scope(agent, model, cx))
-                    .child(self.capabilities(agent, cx)),
-                Fold::Role => self.role_and_place(agent, model, cx),
-            });
-            folds = folds.child(
+            cards = cards.child(
                 div()
                     .flex()
                     .flex_shrink_0()
                     .flex_col()
-                    .border_b(px(t.size.hairline))
-                    .border_color(c.line)
-                    .child(self.fold_head(fold, summary, tone, is_open, cx))
-                    .children(body.map(|body| {
-                        div()
-                            // Under the labels too where the pane is too
-                            // narrow to spare their column.
-                            .when(!stacked, |el| el.pl(px(t.size.access_label - t.space.s12)))
-                            .pb(px(t.space.s14))
-                            .child(body)
-                    })),
+                    .pt(px(t.space.s14))
+                    .child(
+                        ui::text(div().pb(px(t.space.s8)).text_color(c.muted), &t.text.label)
+                            .child(heading),
+                    )
+                    .child(card),
             );
         }
         div()
@@ -544,9 +705,8 @@ impl Pane {
                     .pt(px(t.space.s8))
                     .pb(px(t.space.s20))
                     .child(header)
-                    .child(div().border_t(px(t.size.hairline)).border_color(c.line))
                     .children(self.restart_card(agent, cx))
-                    .child(folds)
+                    .child(cards)
                     .when(!agent.access.writable(), |el| {
                         el.child(
                             ui::text(div().pt(px(t.space.s12)).text_color(c.muted), &t.text.meta)
@@ -556,17 +716,21 @@ impl Pane {
             )
     }
 
-    /// An agent's row as it is closed: its label, what it holds in one
-    /// line, and the chevron that opens it in place, closing any other.
+    /// An agent's row as it is closed: its label, what it holds and a note
+    /// on it, and the chevron that opens it in place, closing any other.
     fn fold_head(
         &self,
         fold: Fold,
-        summary: String,
-        tone: Summary,
+        said: Said,
         open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
+        let color = |tone: Summary| match tone {
+            Summary::Plain => c.text_2,
+            Summary::Quiet => c.muted,
+            Summary::Warm => c.accent_text,
+        };
         ui::text(
             div()
                 .id(SharedString::from(format!("access-fold-{}", fold.label())))
@@ -577,34 +741,44 @@ impl Pane {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(t.space.s10))
-                .h(px(t.size.group_row + t.space.s2))
-                .px(px(t.space.s8))
+                .gap(px(t.space.s12))
+                .min_h(px(t.size.card_row))
+                .pl(px(t.space.s16))
+                .pr(px(t.space.s14))
                 .cursor_pointer()
                 .hover(|el| el.bg(colors().hover))
                 .whitespace_nowrap(),
             &t.text.row,
         )
         .child(
-            div()
-                .w(px(t.size.access_label - t.space.s20))
+            ui::text(div().w(px(t.size.access_label)), &t.text.row_selected)
                 .flex_shrink_0()
-                .text_color(c.text_2)
+                .text_color(c.text)
                 .child(fold.label()),
         )
         .child(
             div()
-                .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
-                .text_color(match tone {
-                    Summary::Plain => c.text,
-                    Summary::Quiet => c.muted,
-                    Summary::Warm => c.accent_text,
-                })
-                .child(summary),
+                .when(said.mono, |el| el.font_family(t.font.mono.clone()))
+                .text_color(color(said.tone))
+                .child(said.value),
         )
+        // A note gives way to what it notes.
+        .children(said.note.map(|(note, tone)| {
+            ui::text(
+                div()
+                    .min_w_0()
+                    .flex_shrink(100.)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(color(tone)),
+                &t.text.status,
+            )
+            .child(note)
+        }))
+        .child(div().flex_1())
         .child(ui::icon(
             if open {
                 "chevron-down"
@@ -1103,15 +1277,13 @@ impl Pane {
             && access.mode_pending_until_restart.is_none()
         {
             card = card.child(attention(
-                "Whether the running launch matches this execution mode is not known.",
+                "Whether the running launch has this mode is not known.",
             ));
         }
         if let Some(warning) = &access.warning {
             card = card.child(attention(selection::text(self, warning, cx)));
         }
-        card.child(fold_note(
-            "A switch takes effect when the agent next starts, in a fresh CLI session: a session that runs keeps its mode until then.",
-        ))
+        card.child(fold_note("A switch applies from the agent's next start."))
     }
 
     /// Weigh switching the agent `name` to `mode`: ask Core what the
@@ -1831,8 +2003,7 @@ impl Pane {
             );
         }
         card.child(fold_note(
-            "Lets this agent use these signed-in Chrome profiles. An agent holding a browser \
-             can act in its signed-in sessions.",
+            "An agent holding a browser can act in its signed-in sessions.",
         ))
     }
 
@@ -2088,29 +2259,6 @@ pub(super) fn other_access_entries<'a>(
         .collect()
 }
 
-/// A row's name in mono over its note.
-fn two_lines(name: &str, note: String, selected: bool) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(t.space.s2 + 1.0))
-        .child(
-            ui::text(ui::mono(name.to_owned()), &t.text.status)
-                .text_color(if selected { c.text } else { c.text_2 })
-                .when(selected, |el| el.font_weight(t.text.row_selected.weight())),
-        )
-        .child(
-            ui::text(
-                div().overflow_hidden().text_ellipsis().text_color(c.muted),
-                &t.text.meta,
-            )
-            .child(note),
-        )
-}
-
 /// A labelled line, such as Role or Runs.
 pub(super) fn labelled(first: bool, label: &'static str) -> Div {
     let t = tokens();
@@ -2228,6 +2376,31 @@ fn unknown_access() -> Div {
             ui::text(div().text_color(c.muted), &t.text.meta)
                 .child("This version can't change this."),
         )
+}
+
+/// The box a bulk edit ticks on an agent's row.
+fn tick(on: bool) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex_shrink_0()
+        .size(px(t.size.icon))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(t.radius.key))
+        .border_1()
+        .border_color(if on { c.accent } else { c.line_strong })
+        .when(on, |el| el.bg(c.accent))
+        .children(on.then(|| ui::icon("check", t.size.icon - 4.0, c.on_accent)))
+}
+
+/// `words` with a capital first letter.
+fn capitalized(words: &str) -> String {
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// A row's last cell: quiet text at its end, cut short to fit.
@@ -2377,29 +2550,34 @@ pub(super) enum Fold {
 }
 
 impl Fold {
-    const ALL: [Self; 11] = [
-        Self::Runs,
-        Self::GitHub,
-        Self::Folders,
-        Self::Browsers,
-        Self::Docker,
-        Self::Commands,
-        Self::Development,
-        Self::Extras,
-        Self::Other,
-        Self::Manages,
-        Self::Role,
+    /// An agent's rows on their two cards: what it may do as itself and for
+    /// others, then what it can reach.
+    const CARDS: [(&'static str, &'static [Self]); 2] = [
+        ("AUTHORITY", &[Self::Role, Self::Manages, Self::Runs]),
+        (
+            "CAN REACH",
+            &[
+                Self::GitHub,
+                Self::Folders,
+                Self::Browsers,
+                Self::Docker,
+                Self::Commands,
+                Self::Development,
+                Self::Extras,
+                Self::Other,
+            ],
+        ),
     ];
 
     fn label(self) -> &'static str {
         match self {
-            Self::Runs => "Runs",
+            Self::Runs => "Sandbox",
             Self::GitHub => "GitHub",
-            Self::Folders => "Folders and files",
+            Self::Folders => "Folders",
             Self::Browsers => "Browsers",
             Self::Docker => "Docker and SSH",
             Self::Commands => "Approved commands",
-            Self::Development => "Development access",
+            Self::Development => "Development tools",
             Self::Extras => "CLI extras",
             Self::Other => "Other",
             Self::Manages => "Manages",
@@ -2423,6 +2601,39 @@ pub(super) enum Summary {
     Plain,
     Quiet,
     Warm,
+}
+
+/// What a closed row says: what the agent holds, in mono for a path, and
+/// apart from it a note on it, each in the tone it carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Said {
+    pub(super) value: String,
+    pub(super) tone: Summary,
+    pub(super) mono: bool,
+    pub(super) note: Option<(String, Summary)>,
+}
+
+impl Said {
+    pub(super) fn new(value: impl Into<String>, tone: Summary) -> Self {
+        Self {
+            value: value.into(),
+            tone,
+            mono: false,
+            note: None,
+        }
+    }
+
+    pub(super) fn noted(
+        value: impl Into<String>,
+        tone: Summary,
+        note: impl Into<String>,
+        note_tone: Summary,
+    ) -> Self {
+        Self {
+            note: Some((note.into(), note_tone)),
+            ..Self::new(value, tone)
+        }
+    }
 }
 
 /// The words an agent's row in the list gives its mode; none for one that is
@@ -2452,24 +2663,17 @@ pub(super) fn fold_summary(
     agent: &Agent,
     model: &model::Model,
     refreshing: bool,
-) -> Option<(String, Summary)> {
+) -> Option<Said> {
     let access = &agent.access;
     let grants = model::grants(agent);
-    let joined = |parts: Vec<String>, none: &str| {
-        if parts.is_empty() {
-            (none.to_owned(), Summary::Quiet)
-        } else {
-            (parts.join(", "), Summary::Plain)
-        }
-    };
     Some(match fold {
         Fold::Runs => runs_summary(agent, refreshing),
         Fold::GitHub => {
-            let (reach, tone) = match &access.execution_access.reach {
-                Reach::Profile { .. } => ("Every repository".to_owned(), Summary::Plain),
+            let mut said = match &access.execution_access.reach {
+                Reach::Profile { .. } => Said::new("Every repository", Summary::Plain),
                 // The grants its reach leaves out are counted too.
-                Reach::Repositories { .. } => joined(
-                    model::github_rows(agent)
+                Reach::Repositories { .. } => {
+                    let rows: Vec<String> = model::github_rows(agent)
                         .iter()
                         .map(|row| {
                             format!(
@@ -2478,20 +2682,24 @@ pub(super) fn fold_summary(
                                 repository_label(row.access).to_lowercase()
                             )
                         })
-                        .collect(),
-                    "No repository",
-                ),
-                Reach::Unknown => ("Not known".to_owned(), Summary::Quiet),
+                        .collect();
+                    if rows.is_empty() {
+                        Said::new("No repository", Summary::Quiet)
+                    } else {
+                        Said::new(rows.join(", "), Summary::Plain)
+                    }
+                }
+                Reach::Unknown => Said::new("Not known", Summary::Quiet),
             };
-            let acts = match agent.github.map(|github| github.mode) {
-                Some(identity::Mode::Bot) => " · acts as the bot",
-                Some(identity::Mode::Personal) => " · acts as you",
-                _ => "",
+            said.note = match agent.github.map(|github| github.mode) {
+                Some(identity::Mode::Bot) => Some(("as the bot".into(), Summary::Quiet)),
+                Some(identity::Mode::Personal) => Some(("as you".into(), Summary::Quiet)),
+                _ => None,
             };
-            (format!("{reach}{acts}"), tone)
+            said
         }
-        Fold::Folders => joined(
-            grants
+        Fold::Folders => {
+            let mut folders: Vec<(&str, Option<&str>, Option<&str>)> = grants
                 .iter()
                 .filter_map(|entry| match &entry.grant {
                     Grant::Folder { path, access, .. } => {
@@ -2515,33 +2723,51 @@ pub(super) fn fold_summary(
                             Access::Write => Some("write"),
                             Access::Unknown => None,
                         };
-                        let notes: Vec<&str> = access.into_iter().chain(unenforced).collect();
-                        Some(if notes.is_empty() {
-                            path.clone()
-                        } else {
-                            format!("{path} ({})", notes.join(" · "))
-                        })
+                        Some((path.as_str(), access, unenforced))
                     }
                     _ => None,
                 })
-                .collect(),
-            // Only a sandbox keeps an agent to its own folder. While what it
-            // runs as is not known, the Runs row warns and this claims nothing.
-            if access.live_mode == Some(Mode::Sandboxed)
-                || (access.live_mode.is_none()
-                    && access.mode == Mode::Sandboxed
-                    && runs_summary(agent, refreshing).1 == Summary::Plain)
-            {
-                "Only its own folder"
+                .collect();
+            // One that doesn't hold comes first, so that its note says why.
+            folders.sort_by_key(|(_, _, unenforced)| unenforced.is_none());
+            // The first folder by its path, its level and whether it holds
+            // in the note, with how many more there are.
+            if let Some(((path, access, unenforced), more)) = folders.split_first() {
+                let notes = [*access, *unenforced].into_iter().flatten();
+                let tone = if unenforced.is_some() {
+                    Summary::Warm
+                } else {
+                    Summary::Quiet
+                };
+                let mut said = Said::new(*path, Summary::Plain);
+                said.mono = true;
+                said.note =
+                    note_on_first(notes.map(str::to_owned), more.len()).map(|note| (note, tone));
+                said
             } else {
-                "No folder grants"
-            },
-        ),
-        Fold::Browsers if !model.browsers_read && model.browsers.items.is_empty() => {
-            ("Not read yet".into(), Summary::Quiet)
+                // Only a sandbox keeps an agent to its own folder. While what
+                // it runs as is not known, the Runs row warns and this claims
+                // nothing.
+                let runs = runs_summary(agent, refreshing);
+                let sure = runs.tone == Summary::Plain
+                    && runs.note.is_none_or(|(_, tone)| tone != Summary::Warm);
+                let own = access.live_mode == Some(Mode::Sandboxed)
+                    || (access.live_mode.is_none() && access.mode == Mode::Sandboxed && sure);
+                let none = if own {
+                    "Only its own folder"
+                } else {
+                    "No folder grants"
+                };
+                Said::new(none, Summary::Quiet)
+            }
         }
-        Fold::Browsers => joined(
-            grants
+        Fold::Browsers if !model.browsers_read && model.browsers.items.is_empty() => {
+            Said::new("Not read yet", Summary::Quiet)
+        }
+        Fold::Browsers => {
+            // Each browser it may use: one given whole by its name alone, one
+            // site by site with how many of its sites.
+            let browsers: Vec<(&str, Option<String>)> = grants
                 .iter()
                 .filter_map(|entry| match &entry.grant {
                     Grant::Browser { browser, .. } => model
@@ -2549,24 +2775,32 @@ pub(super) fn fold_summary(
                         .items
                         .iter()
                         .find(|b| &b.id == browser)
-                        .map(|b| b.name.clone()),
+                        .map(|b| (b.name.as_str(), None)),
                     _ => None,
                 })
                 .chain(model.browsers.items.iter().filter_map(|browser| {
+                    let name = browser.name.as_str();
                     // Sites not read yet are not known to be none.
                     let Some(hosts) = model::site_hosts(model, agent, browser) else {
                         return model::site_by_site(browser)
-                            .then(|| format!("{} · site by site", browser.name));
+                            .then(|| (name, Some("site by site".to_owned())));
                     };
                     match hosts.len() {
                         0 => None,
-                        1 => Some(format!("{} · 1 site", browser.name)),
-                        n => Some(format!("{} · {n} sites", browser.name)),
+                        1 => Some((name, Some("1 site".to_owned()))),
+                        n => Some((name, Some(format!("{n} sites")))),
                     }
                 }))
-                .collect(),
-            "None",
-        ),
+                .collect();
+            if let Some(((name, sites), more)) = browsers.split_first() {
+                let mut said = Said::new(*name, Summary::Plain);
+                said.note = note_on_first(sites.iter().cloned(), more.len())
+                    .map(|note| (note, Summary::Quiet));
+                said
+            } else {
+                Said::new("None", Summary::Quiet)
+            }
+        }
         Fold::Docker => {
             let docker = grants
                 .iter()
@@ -2585,15 +2819,15 @@ pub(super) fn fold_summary(
                 n => parts.push(format!("{n} SSH sign-ins")),
             }
             if parts.is_empty() {
-                ("None".into(), Summary::Quiet)
+                Said::new("None", Summary::Quiet)
             } else {
-                (parts.join(" · "), Summary::Warm)
+                Said::new(parts.join(", "), Summary::Plain)
             }
         }
         Fold::Commands => match grants.iter().filter(|g| g.grant.is_command()).count() {
-            0 => ("Recent runs".into(), Summary::Quiet),
-            1 => ("1 grant · Recent runs".into(), Summary::Warm),
-            count => (format!("{count} grants · Recent runs"), Summary::Warm),
+            0 => Said::new("None", Summary::Quiet),
+            1 => Said::new("1 grant", Summary::Plain),
+            count => Said::new(format!("{count} grants"), Summary::Plain),
         },
         Fold::Extras => super::extras::summary(access, refreshing),
         Fold::Development => super::development::summary(access, refreshing),
@@ -2613,37 +2847,44 @@ pub(super) fn fold_summary(
             } else {
                 "this version can't change"
             };
-            (
+            Said::new(
                 format!("{n} grant{} {what}", if n == 1 { "" } else { "s" }),
                 Summary::Quiet,
             )
         }
         Fold::Manages => {
+            let mut said = match access.target_scope.kind {
+                ScopeKind::None => Said::new("No one", Summary::Quiet),
+                ScopeKind::Team => Said::new("Its team", Summary::Plain),
+                ScopeKind::Profile => Said::new("Every agent", Summary::Plain),
+                ScopeKind::Unknown => return Some(Said::new("Not known", Summary::Quiet)),
+            };
             let on = access.capabilities.values().filter(|on| **on).count();
-            let capabilities = format!("{on} capabilit{}", if on == 1 { "y" } else { "ies" });
-            match access.target_scope.kind {
-                ScopeKind::None if on == 0 => ("No other agent".into(), Summary::Quiet),
-                ScopeKind::None => (format!("No other agent · {capabilities}"), Summary::Plain),
-                ScopeKind::Team => (
-                    format!("The agents of its team · {capabilities}"),
-                    Summary::Plain,
-                ),
-                ScopeKind::Profile => (
-                    format!("Every agent in the profile · {capabilities}"),
-                    Summary::Plain,
-                ),
-                ScopeKind::Unknown => ("Not known".into(), Summary::Quiet),
+            if on > 0 {
+                let ending = if on == 1 { "y" } else { "ies" };
+                said.note = Some((format!("{on} capabilit{ending}"), Summary::Quiet));
             }
+            said
         }
-        Fold::Role => (
-            format!(
-                "{} · answers to {}",
-                agent.role.map_or("No role", model::role_label),
-                agent.superior.as_deref().unwrap_or("you")
-            ),
-            Summary::Plain,
-        ),
+        Fold::Role => {
+            let mut said = match agent.role {
+                Some(role) => Said::new(model::role_label(role), Summary::Plain),
+                None => Said::new("No role", Summary::Quiet),
+            };
+            let superior = agent.superior.as_deref().unwrap_or("you");
+            said.note = Some((format!("answers to {superior}"), Summary::Quiet));
+            said
+        }
     })
+}
+
+/// A row's note on the first of its items: that item's own notes, then how
+/// many more there are; none when there is nothing to say.
+fn note_on_first(notes: impl Iterator<Item = String>, more: usize) -> Option<String> {
+    let notes: Vec<String> = notes
+        .chain((more > 0).then(|| format!("{more} more")))
+        .collect();
+    (!notes.is_empty()).then(|| notes.join(", "))
 }
 
 /// Label and description for the execution-mode row inside the Runs fold.
@@ -2703,41 +2944,28 @@ pub(super) fn confinement_mode_copy(agent: &Agent, refreshing: bool) -> (&'stati
 
 fn live_skip_prompts_summary(
     access: &agent_interface_roster::profiles::access::AgentAccess,
-) -> (String, Summary) {
-    match (
+) -> Said {
+    let (live, saved, pending) = (
         access.live_unsandboxed_skip_prompts,
         access.unsandboxed_skip_prompts,
         access.skip_prompts_pending_until_restart,
-    ) {
-        (Some(false), true, Some(true)) => (
-            "Unsandboxed · asks now, skips prompts on next start".into(),
-            Summary::Warm,
-        ),
-        (Some(true), false, Some(true)) => (
-            "Unsandboxed · runs commands without asking now, asks on next start".into(),
-            Summary::Warm,
-        ),
-        (Some(true), true, Some(false)) => (
-            "Unsandboxed · runs commands without asking".into(),
-            Summary::Warm,
-        ),
-        (Some(false), false, Some(false)) => (
-            "Unsandboxed · asks before running commands".into(),
-            Summary::Warm,
-        ),
-        (Some(false), false, Some(true)) => (
-            "Unsandboxed · asks now, change pending".into(),
-            Summary::Warm,
-        ),
-        (Some(true), true, Some(true)) => (
-            "Unsandboxed · runs commands without asking, change pending".into(),
-            Summary::Warm,
-        ),
-        _ => (
-            "Unsandboxed · live skip-prompts state unknown".into(),
-            Summary::Warm,
-        ),
-    }
+    );
+    let note = match (live, saved, pending) {
+        (Some(false), true, Some(true)) => "asks now, skips prompts on next start",
+        (Some(true), false, Some(true)) => "runs commands without asking now, asks on next start",
+        (Some(true), true, Some(false)) => "runs commands without asking",
+        (Some(false), false, Some(false)) => "asks before running commands",
+        (Some(false), false, Some(true)) => "asks now, change pending",
+        (Some(true), true, Some(true)) => "runs commands without asking, change pending",
+        _ => "live skip-prompts state unknown",
+    };
+    // Only a launch known to run as saved has nothing waiting or unknown.
+    let tone = if pending == Some(false) && live == Some(saved) {
+        Summary::Quiet
+    } else {
+        Summary::Warm
+    };
+    Said::noted("Unsandboxed", Summary::Plain, note, tone)
 }
 
 /// Summary line for the Runs row. Displays live state only from `live_mode`
@@ -2745,32 +2973,36 @@ fn live_skip_prompts_summary(
 /// top-level `mode` and `unsandboxed_skip_prompts` (never from
 /// `restart_context.mode`). Keeps legacy wording only when neither
 /// `restart_context`, live skip-prompts fields, nor a refresh hold is active.
-fn live_unknown_summary(
-    access: &agent_interface_roster::profiles::access::AgentAccess,
-) -> (String, Summary) {
+fn live_unknown_summary(access: &agent_interface_roster::profiles::access::AgentAccess) -> Said {
     match access.mode {
-        Mode::Sandboxed => (
-            "Sandboxed on next start · live state unknown".into(),
+        Mode::Sandboxed => Said::noted(
+            "Sandboxed on next start",
+            Summary::Plain,
+            "live state unknown",
             Summary::Warm,
         ),
-        Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
-            "Unsandboxed · skips prompts on next start (live state unknown)".into(),
+        Mode::Unsandboxed if access.unsandboxed_skip_prompts => Said::noted(
+            "Unsandboxed",
+            Summary::Plain,
+            "skips prompts on next start, live state unknown",
             Summary::Warm,
         ),
-        Mode::Unsandboxed => (
-            "Unsandboxed · asks on next start (live state unknown)".into(),
+        Mode::Unsandboxed => Said::noted(
+            "Unsandboxed",
+            Summary::Plain,
+            "asks on next start, live state unknown",
             Summary::Warm,
         ),
-        Mode::Unknown => ("Live state unknown".into(), Summary::Quiet),
+        Mode::Unknown => Said::new("Live state unknown", Summary::Warm),
     }
 }
 
-pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary) {
+pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> Said {
     use agent_interface_roster::profiles::access::LaunchState;
 
     let access = &agent.access;
     if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
-        return (waiting.into(), Summary::Warm);
+        return Said::new(waiting, Summary::Warm);
     }
     let has_live_skip = access.live_unsandboxed_skip_prompts.is_some()
         || access.skip_prompts_pending_until_restart.is_some();
@@ -2782,16 +3014,20 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary)
             return live_unknown_summary(access);
         }
         return match access.mode {
-            Mode::Sandboxed => ("Sandboxed".into(), Summary::Plain),
-            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
-                "Unsandboxed · runs commands without asking".into(),
-                Summary::Warm,
+            Mode::Sandboxed => Said::new("Sandboxed", Summary::Plain),
+            Mode::Unsandboxed if access.unsandboxed_skip_prompts => Said::noted(
+                "Unsandboxed",
+                Summary::Plain,
+                "runs commands without asking",
+                Summary::Quiet,
             ),
-            Mode::Unsandboxed => (
-                "Unsandboxed · asks before running commands".into(),
-                Summary::Warm,
+            Mode::Unsandboxed => Said::noted(
+                "Unsandboxed",
+                Summary::Plain,
+                "asks before running commands",
+                Summary::Quiet,
             ),
-            Mode::Unknown => ("Not known".into(), Summary::Quiet),
+            Mode::Unknown => Said::new("Not known", Summary::Quiet),
         };
     };
     if ctx.launch_state == LaunchState::Unknown
@@ -2801,39 +3037,59 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary)
     }
     if ctx.launch_state == LaunchState::Stopped {
         return match access.mode {
-            Mode::Sandboxed => ("Sandboxed · next start".into(), Summary::Plain),
-            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
-                "Unsandboxed · skips prompts on next start".into(),
-                Summary::Warm,
+            Mode::Sandboxed => {
+                Said::noted("Sandboxed", Summary::Plain, "next start", Summary::Quiet)
+            }
+            Mode::Unsandboxed if access.unsandboxed_skip_prompts => Said::noted(
+                "Unsandboxed",
+                Summary::Plain,
+                "skips prompts on next start",
+                Summary::Quiet,
             ),
-            Mode::Unsandboxed => ("Unsandboxed · asks on next start".into(), Summary::Warm),
-            Mode::Unknown => ("Not known".into(), Summary::Quiet),
+            Mode::Unsandboxed => Said::noted(
+                "Unsandboxed",
+                Summary::Plain,
+                "asks on next start",
+                Summary::Quiet,
+            ),
+            Mode::Unknown => Said::new("Not known", Summary::Quiet),
         };
     }
     if access.mode_pending_until_restart.is_none() {
         return match access.mode {
-            Mode::Sandboxed => (
-                "Sandboxed on next start · live mode unknown".into(),
+            Mode::Sandboxed => Said::noted(
+                "Sandboxed on next start",
+                Summary::Plain,
+                "live mode unknown",
                 Summary::Warm,
             ),
-            Mode::Unsandboxed => (
-                "Unsandboxed on next start · live mode unknown".into(),
+            Mode::Unsandboxed => Said::noted(
+                "Unsandboxed on next start",
+                Summary::Plain,
+                "live mode unknown",
                 Summary::Warm,
             ),
-            Mode::Unknown => ("Live mode unknown".into(), Summary::Quiet),
+            Mode::Unknown => Said::new("Live mode unknown", Summary::Warm),
         };
     }
     match access.live_mode {
-        Some(Mode::Sandboxed) => ("Sandboxed".into(), Summary::Plain),
+        Some(Mode::Sandboxed) => Said::new("Sandboxed", Summary::Plain),
         Some(Mode::Unsandboxed) => live_skip_prompts_summary(access),
-        Some(Mode::Unknown) | None => (
-            match access.mode {
-                Mode::Sandboxed => "Sandboxed on next start · live mode unknown".into(),
-                Mode::Unsandboxed => "Unsandboxed on next start · live mode unknown".into(),
-                Mode::Unknown => "Live mode unknown".into(),
-            },
-            Summary::Warm,
-        ),
+        Some(Mode::Unknown) | None => match access.mode {
+            Mode::Sandboxed => Said::noted(
+                "Sandboxed on next start",
+                Summary::Plain,
+                "live mode unknown",
+                Summary::Warm,
+            ),
+            Mode::Unsandboxed => Said::noted(
+                "Unsandboxed on next start",
+                Summary::Plain,
+                "live mode unknown",
+                Summary::Warm,
+            ),
+            Mode::Unknown => Said::new("Live mode unknown", Summary::Warm),
+        },
     }
 }
 
@@ -2853,32 +3109,29 @@ pub(super) fn skip_prompts_state_note(
         if ctx.launch_state == LaunchState::Unknown
             || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
         {
-            return Some(
-                "Whether the running launch matches this Skip prompts setting is not known.",
-            );
+            return Some("Whether the running launch has this setting is not known.");
         }
     } else if !has_live_skip {
-        return refreshing.then_some(
-            "Whether the running launch matches this Skip prompts setting is not known.",
-        );
+        return refreshing.then_some("Whether the running launch has this setting is not known.");
     }
     match (
         access.live_unsandboxed_skip_prompts,
         access.unsandboxed_skip_prompts,
         access.skip_prompts_pending_until_restart,
     ) {
-        (Some(false), true, Some(true)) => Some(
-            "Running launch still asks before running commands. Skip prompts will turn on at next restart.",
-        ),
+        (Some(false), true, Some(true)) => {
+            Some("Still asks until the next restart, when Skip prompts will turn on.")
+        }
         (Some(true), false, Some(true)) => Some(
-            "Running launch still runs commands without asking. Skip prompts will turn off at next restart.",
+            "Still runs commands without asking until the next restart, when Skip prompts will \
+             turn off.",
         ),
         (None, _, Some(true)) => {
-            Some("This Skip prompts change waits for a restart; current launch state is not known.")
+            Some("Waits for a restart; whether the running launch has it is not known.")
         }
-        (_, _, Some(true)) => Some("This Skip prompts change waits for the agent to restart."),
+        (_, _, Some(true)) => Some("Waits for the agent to restart."),
         (None, _, _) | (_, _, None) => {
-            Some("Whether the running launch matches this Skip prompts setting is not known.")
+            Some("Whether the running launch has this setting is not known.")
         }
         _ => None,
     }

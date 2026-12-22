@@ -261,6 +261,10 @@ pub(super) struct Pane {
     query: Entity<NameField>,
     /// The chosen agent, by name.
     selected: Option<String>,
+    /// Whether a pane too narrow for the list beside the detail shows the
+    /// chosen agent in place of the list: the side the person works in,
+    /// kept at any width.
+    narrow_detail: bool,
     /// Swarms shown with their members.
     open_swarms: HashSet<String>,
     /// The width the agents and their detail were last drawn at.
@@ -338,7 +342,7 @@ pub(super) struct Pane {
     github: Entity<github::GitHub>,
     _poll: Option<Task<()>>,
     _stream: BrowserStream,
-    _fields: [Subscription; 5],
+    _fields: [Subscription; 7],
 }
 
 /// The worker that follows `browser.changed`, stopped when the pane goes.
@@ -565,6 +569,14 @@ impl Pane {
                 }
             },
         );
+        // A narrow pane draws the side whose field has the keys, however
+        // they got there: Find on the list, adding to the chosen agent.
+        let into_find = query.read(cx).focus.clone();
+        let into_find = cx.on_focus_in(&into_find, window, |pane, _, cx| {
+            pane.narrow_detail = false;
+            cx.notify();
+        });
+        let into_add = Self::keeps_detail(&add_field, window, cx);
         // Enter in the new browser's fields opens it, or keeps a new name;
         // Escape cancels the sheet.
         let new_field = |field: &Entity<NameField>, window: &mut Window, cx: &mut Context<Self>| {
@@ -645,6 +657,7 @@ impl Pane {
             filter: model::Filter::All,
             query,
             selected: None,
+            narrow_detail: false,
             open_swarms: HashSet::new(),
             width: Default::default(),
             all_main: false,
@@ -687,7 +700,7 @@ impl Pane {
             github,
             _poll: None,
             _stream: stream,
-            _fields: [changed, added, named, opened, sited],
+            _fields: [changed, added, into_find, into_add, named, opened, sited],
         };
         // Defer the initial read until after the caller applies the real window
         // visibility: a pane created in a hidden window starts with visible = true
@@ -1516,30 +1529,54 @@ impl Pane {
         }
     }
 
-    /// Keep the chosen agent while it is listed; otherwise choose the first
-    /// one the list shows.
+    /// After a read: keep the chosen agent while it still exists, so a read
+    /// never takes the detail away mid-edit; otherwise choose as a filter
+    /// does.
     fn keep_selection(&mut self, cx: &mut Context<Self>) {
+        self.keep_chosen(true, cx);
+    }
+
+    /// Keep the chosen agent while the list keeps it, its row unfolded;
+    /// otherwise choose the first agent the list draws, or none.
+    fn keep_listed(&mut self, cx: &mut Context<Self>) {
+        self.keep_chosen(false, cx);
+    }
+
+    fn keep_chosen(&mut self, existing: bool, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|name| model.agent(name).is_some())
+        // A read leaves the list as the person left it, a swarm they closed
+        // over the chosen agent too.
+        if existing
+            && self
+                .selected
+                .as_deref()
+                .is_some_and(|name| model.agent(name).is_some())
         {
             return;
         }
-        let groups = model::matching(model, model::Filter::All, "");
-        // Main agents in the list's own order, those running first.
-        let (main, _) = model::by_attention(&groups.main, |name| self.agents.get(name).online);
-        self.newest_due = true;
-        self.selected = groups
-            .orchestrators
+        let listing = self.listing(model, cx);
+        let rows = listing.rows();
+        let kept = self.selected.as_deref().and_then(|name| {
+            rows.iter()
+                .find(|(agent, _)| agent.name == name)
+                .map(|(_, folded)| *folded)
+        });
+        match kept {
+            Some(None) => return,
+            Some(Some(swarm)) => {
+                self.open_swarms.insert(swarm.to_owned());
+                return;
+            }
+            None => {}
+        }
+        let first = rows
             .iter()
-            .chain(&groups.coordinators)
-            .chain(&main)
-            .chain(&groups.reviewers)
-            .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
-            .next()
-            .map(|agent| agent.name.clone());
+            .find(|(_, folded)| folded.is_none())
+            .map(|(agent, _)| agent.name.clone());
+        self.newest_due = true;
+        self.selected = first;
+        // An agent the person didn't choose leaves a narrow pane on the list.
+        self.narrow_detail = false;
         self.restart.clear_draft();
         self.revoking = None;
         self.menu = None;
@@ -2553,8 +2590,28 @@ impl Pane {
         if !self.in_field(window, cx) {
             self.return_focus = window.focused(cx);
         }
+        // The side holding the field is the one a narrow pane draws, so a
+        // resize never takes the field with the keys out of the window.
+        if self.shown == Shown::Agents {
+            self.narrow_detail = field != self.query.read(cx).focus;
+        }
         window.focus(&field, cx);
         cx.notify();
+    }
+
+    /// Keeps a narrow pane on the chosen agent while `field`, one of the
+    /// agent's, has the keys, however they got there: a click or Tab into it
+    /// while the pane is wide never passes through [`Self::enter_field`].
+    fn keeps_detail(
+        field: &Entity<NameField>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let focus = field.read(cx).focus.clone();
+        cx.on_focus_in(&focus, window, |pane, _, cx| {
+            pane.narrow_detail = true;
+            cx.notify();
+        })
     }
 
     /// Whether one of the pane's own fields has keyboard focus.
@@ -2621,8 +2678,8 @@ impl Pane {
     }
 
     /// Keys while the pane is selected: Escape closes what is open or returns
-    /// from the browsers to the agents. Returns whether the key was one of
-    /// them.
+    /// to the agents, from the browsers or a narrow pane's chosen agent.
+    /// Returns whether the key was one of them.
     pub(super) fn key(
         &mut self,
         key: &gpui::Keystroke,
@@ -2651,31 +2708,39 @@ impl Pane {
             return true;
         }
         if key.key == "escape" {
-            if self.menu.take().is_some() {
+            // On a narrow pane's list, what is open over the agent isn't
+            // drawn, and Escape leaves Access as it would.
+            let hidden = self.shown == Shown::Agents
+                && self.stacked()
+                && self.bulk.is_none()
+                && !self.alone();
+            if !hidden && self.menu.take().is_some() {
                 cx.notify();
                 return true;
             }
-            if self.ssh_section_open() && self.ssh_field().is_some() {
+            if !hidden && self.ssh_section_open() && self.ssh_field().is_some() {
                 self.close_ssh(window, cx);
                 return true;
             }
-            if self.shown == Shown::Agents && self.restart.confirming.is_some() {
+            if !hidden && self.shown == Shown::Agents && self.restart.confirming.is_some() {
                 self.cancel_restart_now(window, cx);
                 return true;
             }
-            if self.revoking.take().is_some() {
+            if !hidden && self.revoking.take().is_some() {
                 cx.notify();
                 return true;
             }
             // Only a form that is drawn: one in a closed row stays kept.
-            if self
-                .adding
-                .is_some_and(|adding| self.fold == Some(agents::Fold::of(adding)))
+            if !hidden
+                && self
+                    .adding
+                    .is_some_and(|adding| self.fold == Some(agents::Fold::of(adding)))
             {
                 self.cancel_add(window, cx);
                 return true;
             }
             match self.shown {
+                Shown::Agents if self.alone() => self.back_to_list(window, cx),
                 Shown::Agents => return false,
                 Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
                 Shown::Browsers | Shown::GitHub => self.show(Shown::Agents, window, cx),
@@ -3318,7 +3383,6 @@ impl Pane {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c.surface)
             // Whatever the person presses next, a Watch still being read
             // must not close Access under it.
             .capture_any_mouse_down(cx.listener(|pane, _, _, _| {

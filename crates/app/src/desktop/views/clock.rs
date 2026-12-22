@@ -4,7 +4,9 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use agent_interface_roster::views::{self, Data};
-use chrono::{DateTime, Datelike, Local as Zone, NaiveDateTime, NaiveTime, TimeZone, Timelike};
+use chrono::{
+    DateTime, Datelike, Days, Local as Zone, NaiveDateTime, NaiveTime, TimeZone, Timelike,
+};
 use gpui::{Context, Task};
 
 /// Seconds since the epoch for an RFC 3339 time, in any offset.
@@ -38,6 +40,11 @@ impl Local {
         self.0.format("%a %-d %b").to_string()
     }
 
+    /// "27 Oct, 14:30".
+    pub fn stamp(&self) -> String {
+        self.0.format("%-d %b, %H:%M").to_string()
+    }
+
     /// "14:30".
     pub fn time(&self) -> String {
         format!("{:02}:{:02}", self.0.hour(), self.0.minute())
@@ -48,9 +55,11 @@ impl Local {
         self.0.format("%a").to_string()
     }
 
-    /// When this local day began, in seconds since the Unix epoch.
-    pub fn day_start(&self) -> Option<f64> {
-        Zone.from_local_datetime(&self.0.date_naive().and_time(NaiveTime::MIN))
+    /// When the local day `back` days before this one began, in seconds
+    /// since the Unix epoch.
+    pub fn midnight(&self, back: u64) -> Option<f64> {
+        let day = self.0.date_naive().checked_sub_days(Days::new(back))?;
+        Zone.from_local_datetime(&day.and_time(NaiveTime::MIN))
             .earliest()
             .map(|midnight| midnight.timestamp() as f64)
     }

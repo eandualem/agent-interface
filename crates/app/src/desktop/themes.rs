@@ -410,16 +410,24 @@ type MergeError = (Vec<String>, String);
 /// Tokens since removed, as group and name. A theme written for an earlier
 /// version may still set them (a customized 0.4.2 theme always carries
 /// `color.edge`, the pane outline); they change nothing.
-const RETIRED: [(&str, &str); 38] = [
+const RETIRED: [(&str, &str); 49] = [
     ("color", "edge"),
+    ("size", "access_list"),
+    ("size", "access_row"),
+    ("size", "activity_axis"),
+    ("size", "activity_hint"),
+    ("size", "activity_label"),
+    ("size", "browser_head"),
     ("size", "browser_header"),
     ("size", "browser_heading"),
+    ("size", "browser_label"),
     ("size", "browser_list"),
     ("size", "browser_row"),
     ("size", "browser_sheet"),
     ("size", "choice_button"),
     ("size", "composer_field"),
     ("size", "connections_split"),
+    ("size", "interaction_lifecycle_row"),
     ("size", "interaction_reader"),
     ("size", "interaction_reader_chat"),
     ("size", "interaction_split"),
@@ -441,12 +449,15 @@ const RETIRED: [(&str, &str); 38] = [
     ("size", "plan_step"),
     ("size", "plan_tag"),
     ("size", "question_row"),
+    ("size", "quick_agents"),
+    ("size", "quick_agents_narrow"),
     ("size", "reader_label"),
     ("size", "record_age"),
     ("size", "record_who"),
     ("size", "reference_row"),
     ("size", "section_label"),
     ("size", "shelf_card"),
+    ("size", "tag_card_label"),
     ("size", "view_choice"),
     ("text", "step_key"),
 ];

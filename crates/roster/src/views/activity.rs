@@ -5,6 +5,8 @@
 //! State history is the view's subject; what agents ran is an addition, read
 //! part by part, so a part that cannot be read says so and leaves the rest.
 
+use std::collections::HashMap;
+
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -18,22 +20,19 @@ use crate::valid_agent;
 pub enum Span {
     /// The last hour.
     Hour,
-    /// Since the viewer's local midnight.
-    Today {
-        /// That midnight, in seconds since the Unix epoch.
-        midnight: u64,
-    },
+    /// The last 24 hours, in which a viewer's today begins.
+    Day,
     /// The last seven days.
     Week,
 }
 
 impl Span {
     /// Where the span starts when it ends at `now`, in seconds since the
-    /// Unix epoch. A day is never longer than 25 hours.
+    /// Unix epoch.
     pub fn start(self, now: u64) -> u64 {
         match self {
             Self::Hour => now.saturating_sub(3_600),
-            Self::Today { midnight } => midnight.clamp(now.saturating_sub(25 * 3_600), now),
+            Self::Day => now.saturating_sub(86_400),
             Self::Week => now.saturating_sub(7 * 86_400),
         }
     }
@@ -42,7 +41,7 @@ impl Span {
     fn pages(self) -> usize {
         match self {
             Self::Hour => 4,
-            Self::Today { .. } => 16,
+            Self::Day => 16,
             Self::Week => 96,
         }
     }
@@ -67,13 +66,17 @@ pub enum History {
     Failed(&'static str),
     /// Observations, oldest first, read from up to `HISTORY_LOOKBACK`
     /// before the span so a state that began then is drawn from the span's
-    /// start. `complete` is false when the page limit stopped the read
-    /// before its oldest observation, so earlier states may be missing.
+    /// start, and each agent's newest one from before that, once known, so
+    /// one that began earlier is too. `complete` is false when the page
+    /// limit stopped the read before its oldest observation, or an agent's
+    /// earlier one could not be read, so earlier states may be missing.
     Observed {
         /// The observations, oldest first.
         changes: Vec<Change>,
         /// Whether the read reached the oldest observation it asked for.
         complete: bool,
+        /// The agents whose observation from before the span was asked for.
+        asked: Vec<String>,
     },
 }
 
@@ -82,6 +85,7 @@ impl Default for History {
         Self::Observed {
             changes: Vec::new(),
             complete: true,
+            asked: Vec::new(),
         }
     }
 }
@@ -172,13 +176,24 @@ fn changes_since(
     Ok((changes, false))
 }
 
-/// `known`, a complete history, without what is older than `since` and with
-/// the observations of `tail` that came after it.
+/// `known`, a complete history, with the observations of `tail` that came
+/// after it, and of what is older than `since` only each agent's newest:
+/// the state it was in from then.
 fn extended(known: &[Change], tail: Vec<Change>, since: u64) -> Vec<Change> {
+    let since = since as f64;
     let newest = known.iter().map(|change| change.id).max();
+    let mut before: HashMap<&str, i64> = HashMap::new();
+    for change in known {
+        if change.at.is_some_and(|at| at < since) {
+            before.insert(change.agent.as_str(), change.id);
+        }
+    }
     let mut changes: Vec<Change> = known
         .iter()
-        .filter(|change| change.at.is_some_and(|at| at >= since as f64))
+        .filter(|change| {
+            change.at.is_some_and(|at| at >= since)
+                || before.get(change.agent.as_str()) == Some(&change.id)
+        })
         .cloned()
         .collect();
     changes.extend(
@@ -195,6 +210,7 @@ fn history(api: &Api<'_>, since: u64, pages: usize, known: Option<&History>) -> 
     if let Some(History::Observed {
         changes: known,
         complete: true,
+        asked,
     }) = known
         && let Some(newest) = known.iter().filter_map(|change| change.at).reduce(f64::max)
     {
@@ -203,6 +219,7 @@ fn history(api: &Api<'_>, since: u64, pages: usize, known: Option<&History>) -> 
                 return History::Observed {
                     changes: extended(known, tail, since),
                     complete: true,
+                    asked: asked.clone(),
                 };
             }
             // More came since than a few pages hold: read it whole.
@@ -213,9 +230,107 @@ fn history(api: &Api<'_>, since: u64, pages: usize, known: Option<&History>) -> 
     match changes_since(api, since, pages) {
         Ok((mut changes, complete)) => {
             oldest_first(&mut changes);
-            History::Observed { changes, complete }
+            History::Observed {
+                changes,
+                complete,
+                asked: Vec::new(),
+            }
         }
         Err(error) => History::Failed(error),
+    }
+}
+
+/// Add, for each agent of `members` whose state when the span began at
+/// `span` a complete `history` cannot tell, Core's newest observation of it
+/// from before: an agent observed only in the span, or not at all while it
+/// works or waits on its person. Core records a state only when it changes,
+/// so only this says what the agent was doing then, and since when. Each is
+/// asked once: what is found stays in the history. The agents of a swarm
+/// of `swarms` that began in the span are not asked: their lines start when
+/// it began.
+fn predecessors(
+    api: &Api<'_>,
+    members: &[Member],
+    swarms: &Part<SwarmRun>,
+    span: u64,
+    history: &mut History,
+) {
+    let History::Observed {
+        changes,
+        complete,
+        asked,
+    } = history
+    else {
+        return;
+    };
+    if !*complete {
+        return;
+    }
+    let (span, since) = (span as f64, span.saturating_sub(HISTORY_LOOKBACK) as f64);
+    let mut found = Vec::new();
+    for member in members {
+        let own: Vec<&Change> = changes
+            .iter()
+            .filter(|change| change.agent == member.name)
+            .collect();
+        let active = matches!(
+            member.state.as_str(),
+            "busy" | "starting" | "waiting_for_human" | "blocked"
+        );
+        let crew = swarms.as_ref().is_ok_and(|swarms| {
+            swarms.iter().any(|swarm| {
+                swarm.began >= span && swarm.members.iter().any(|it| it.name == member.name)
+            })
+        });
+        if crew
+            || asked.contains(&member.name)
+            || (own.is_empty() && !active)
+            || own
+                .iter()
+                .any(|change| change.at.is_some_and(|at| at < span))
+        {
+            continue;
+        }
+        if !api.live() {
+            return;
+        }
+        let before = own
+            .first()
+            .map(|change| format!("&before_id={}", change.id))
+            .unwrap_or_default();
+        let path = format!(
+            "/api/agents/states?since={}&agent={}&limit=1{before}",
+            iso(0),
+            encode(&member.name)
+        );
+        match api
+            .fetch(&path, VIEW_LIMIT)
+            .map_err(|_| UNAVAILABLE)
+            .and_then(|body| Change::page(&body))
+        {
+            Ok((newest, ..)) => {
+                // Observed after the history was read: the next read brings
+                // it, and this is asked again.
+                if newest
+                    .iter()
+                    .any(|change| change.at.is_some_and(|at| at >= since))
+                {
+                    continue;
+                }
+                found.extend(newest.into_iter().filter(|change| change.at.is_some()));
+                asked.push(member.name.clone());
+            }
+            // What the agent was doing is unknown: the history is partial,
+            // and read whole next time.
+            Err(_) => {
+                *complete = false;
+                break;
+            }
+        }
+    }
+    if !found.is_empty() {
+        changes.extend(found);
+        oldest_first(changes);
     }
 }
 
@@ -674,9 +789,9 @@ pub(super) fn read(
     known: Option<&Activity>,
 ) -> Result<Activity, &'static str> {
     let since = span.start(now());
-    // History is an addition: when it cannot be read, the view still shows
+    // A history that cannot be read leaves the rest: the view still shows
     // the agents and what they ran, and says why.
-    let history = history(
+    let mut history = history(
         api,
         since.saturating_sub(HISTORY_LOOKBACK),
         span.pages(),
@@ -687,6 +802,7 @@ pub(super) fn read(
     }
     let members = Team::members(&api.get("/api/agents")?)?;
     let ran = Ran::read(api, since as f64);
+    predecessors(api, &members, &ran.swarms, since, &mut history);
     if !api.live() {
         return Err(UNAVAILABLE);
     }
@@ -711,33 +827,246 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_span_starts_an_hour_a_local_day_or_a_week_back() {
-        let now = 1_000_000;
-        assert_eq!(Span::Hour.start(now), now - 3_600);
-        assert_eq!(Span::Week.start(now), now - 7 * 86_400);
-        assert_eq!(
-            Span::Today {
-                midnight: now - 500
-            }
-            .start(now),
-            now - 500
-        );
-        // A midnight left over from an earlier day does not stretch the day.
-        assert_eq!(Span::Today { midnight: 5 }.start(now), now - 25 * 3_600);
-        assert_eq!(Span::Today { midnight: now + 9 }.start(now), now);
+    /// The agent name and time of each observation of a complete history.
+    fn observed(activity: &Activity) -> Vec<(String, Option<f64>)> {
+        let History::Observed {
+            changes, complete, ..
+        } = &activity.history
+        else {
+            panic!("the history was read");
+        };
+        assert!(complete);
+        changes
+            .iter()
+            .map(|change| (change.agent.clone(), change.at))
+            .collect()
     }
 
     #[test]
-    fn a_known_history_gains_only_what_came_after_it_and_loses_what_left_the_span() {
-        let known = [change(1, 10.0), change(2, 20.0), change(3, 30.0)];
+    fn a_state_held_since_before_the_history_is_asked_for_once_and_kept() {
+        use crate::{transport::tests::served_connection, views::tests::serve_requests};
+        use serde_json::json;
+
+        let now = now();
+        let ago = |seconds: u64| iso(now - seconds);
+        let agent = |name: &str, state: &str| json!({"name": name, "state": state});
+        let states = |id: i64, agent: &str, state: &str, at: String| {
+            json!({"items": [{"id": id, "agent": agent, "state": state, "at": at}],
+                   "has_more": false})
+        };
+        let agents = |waits: &str| {
+            json!({"items": [
+                agent("seen", "busy"),
+                agent("waits", waits),
+                agent("quiet", "idle"),
+                agent("gone", "offline"),
+            ]})
+        };
+        let ok = |value: serde_json::Value| (200, value.to_string());
+        let none = || ok(json!({"items": []}));
+        let day = 86_400;
+        let (_dir, connection, listener) = served_connection();
+        let (again, last) = (listener.try_clone().unwrap(), listener.try_clone().unwrap());
+        let server = serve_requests(
+            listener,
+            vec![
+                ok(states(9, "seen", "busy", ago(60))),
+                ok(agents("waiting_for_human")),
+                none(),
+                none(),
+                none(),
+                none(),
+                none(),
+                ok(states(3, "waits", "waiting_for_human", ago(3 * day))),
+            ],
+        );
+        let live = || true;
+        let api = Api::new(&connection, &live);
+        let first = read(&api, Span::Day, None).unwrap();
+        let requests = server.join().unwrap();
+
+        // Asked of the agents whose state when the span began is unknown.
+        let asked = |name: &str, before: &str| {
+            format!(
+                "GET /api/agents/states?since=1970-01-01T00:00:00Z&agent={name}&limit=1{before} \
+                 HTTP/1.1"
+            )
+        };
+        assert_eq!(requests[6].0, asked("seen", "&before_id=9"));
+        assert_eq!(requests[7].0, asked("waits", ""));
+        let waited = ("waits".to_owned(), Some((now - 3 * day) as f64));
+        let seen = ("seen".to_owned(), Some((now - 60) as f64));
+        assert_eq!(observed(&first), [waited.clone(), seen.clone()]);
+
+        // Read again while it still waits, and once it no longer does: what
+        // was read stands, unasked, and still says since when it waited.
+        let server = serve_requests(
+            again,
+            vec![
+                none(),
+                ok(agents("waiting_for_human")),
+                none(),
+                none(),
+                none(),
+                none(),
+            ],
+        );
+        let second = read(&api, Span::Day, Some(&first)).unwrap();
+        let mut requests = server.join().unwrap();
+        assert_eq!(observed(&second), [waited.clone(), seen.clone()]);
+        let server = serve_requests(
+            last,
+            vec![
+                ok(states(10, "waits", "idle", ago(5))),
+                ok(agents("idle")),
+                none(),
+                none(),
+                none(),
+                none(),
+            ],
+        );
+        let third = read(&api, Span::Day, Some(&second)).unwrap();
+        requests.extend(server.join().unwrap());
+        assert!(
+            requests.iter().all(|(line, ..)| !line.contains("agent=")),
+            "{requests:?}"
+        );
+        let answered = ("waits".to_owned(), Some((now - 5) as f64));
+        assert_eq!(observed(&third), [waited, seen, answered]);
+    }
+
+    #[test]
+    fn an_observation_newer_than_the_history_waits_for_the_next_read() {
+        use crate::{transport::tests::served_connection, views::tests::serve_requests};
+        use serde_json::json;
+
+        let now = now();
+        let ago = |seconds: u64| iso(now - seconds);
+        let states = |id: i64, agent: &str, at: String| {
+            json!({"items": [{"id": id, "agent": agent, "state": "busy", "at": at}],
+                   "has_more": false})
+        };
+        let agents = json!({"items": [{"name": "seen", "state": "busy"},
+                                      {"name": "late", "state": "busy"}]});
+        let ok = |value: serde_json::Value| (200, value.to_string());
+        let none = || ok(json!({"items": []}));
+        let (_dir, connection, listener) = served_connection();
+        let again = listener.try_clone().unwrap();
+        // `late` began work between the reads of the history and the agents.
+        let server = serve_requests(
+            listener,
+            vec![
+                ok(states(4, "seen", ago(100))),
+                ok(agents.clone()),
+                none(),
+                none(),
+                none(),
+                none(),
+                none(),
+                ok(states(5, "late", ago(10))),
+            ],
+        );
+        let live = || true;
+        let api = Api::new(&connection, &live);
+        let first = read(&api, Span::Hour, None).unwrap();
+        server.join().unwrap();
+        let seen = ("seen".to_owned(), Some((now - 100) as f64));
+        assert_eq!(observed(&first), std::slice::from_ref(&seen));
+
+        // The next read follows on from the history, so it brings `late`'s
+        // observation, and asks for the one before it.
+        let server = serve_requests(
+            again,
+            vec![
+                ok(states(5, "late", ago(10))),
+                ok(agents),
+                none(),
+                none(),
+                none(),
+                none(),
+                none(),
+            ],
+        );
+        let second = read(&api, Span::Hour, Some(&first)).unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[0].0,
+            format!(
+                "GET /api/agents/states?since={}&limit=500 HTTP/1.1",
+                ago(100)
+            )
+        );
+        assert_eq!(
+            requests[6].0,
+            "GET /api/agents/states?since=1970-01-01T00:00:00Z&agent=late&limit=1&before_id=5 \
+             HTTP/1.1"
+        );
+        let late = ("late".to_owned(), Some((now - 10) as f64));
+        assert_eq!(observed(&second), [seen, late]);
+    }
+
+    #[test]
+    fn only_the_agents_of_a_swarm_begun_in_the_span_are_not_asked() {
+        use crate::{transport::tests::served_connection, views::tests::serve_requests};
+        use serde_json::json;
+
+        let now = now();
+        let ago = |seconds: u64| iso(now - seconds);
+        let hour = 3_600;
+        let crew = |name: &str| json!({"name": name, "state": "busy", "role": "swarm_member"});
+        let swarm = |name: &str, began: String, member: &str| {
+            json!({"name": name, "initiator": "lead", "status": "active",
+                   "created_at": began, "members": [{"name": member}]})
+        };
+        let ok = |value: serde_json::Value| (200, value.to_string());
+        let none = || ok(json!({"items": []}));
+        let (_dir, connection, listener) = served_connection();
+        // `long`'s swarm began nine hours ago, and `long` has worked for
+        // eight: nothing in the history says so.
+        let server = serve_requests(
+            listener,
+            vec![
+                none(),
+                ok(json!({"items": [crew("long"), crew("new")]})),
+                ok(json!({"items": [swarm("old", ago(9 * hour), "long"),
+                                    swarm("fresh", ago(600), "new")]})),
+                none(),
+                none(),
+                none(),
+                ok(json!({"items": [{"id": 3, "agent": "long", "state": "busy",
+                                     "at": ago(8 * hour)}], "has_more": false})),
+            ],
+        );
+        let live = || true;
+        let api = Api::new(&connection, &live);
+        let activity = read(&api, Span::Hour, None).unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[6].0,
+            "GET /api/agents/states?since=1970-01-01T00:00:00Z&agent=long&limit=1 HTTP/1.1"
+        );
+        assert_eq!(
+            observed(&activity),
+            [("long".to_owned(), Some((now - 8 * hour) as f64))]
+        );
+    }
+
+    #[test]
+    fn a_known_history_gains_what_came_after_it_and_keeps_the_state_before_it() {
+        let known = [
+            change(1, 10.0),
+            change(2, 12.0),
+            change(3, 20.0),
+            change(4, 30.0),
+        ];
         // The tail repeats the newest known observation: Core's `since` includes it.
-        let tail = vec![change(5, 50.0), change(3, 30.0), change(4, 40.0)];
+        let tail = vec![change(6, 50.0), change(4, 30.0), change(5, 40.0)];
         let ids: Vec<i64> = extended(&known, tail, 15)
             .iter()
             .map(|change| change.id)
             .collect();
-        assert_eq!(ids, [2, 3, 4, 5]);
+        // Of what left the span, only the state the agent was in when it began.
+        assert_eq!(ids, [2, 3, 4, 5, 6]);
     }
 
     #[test]
@@ -837,6 +1166,8 @@ mod tests {
                 ok(commands),
                 ok(browsers),
                 ok(sessions),
+                // Nothing before its first observation.
+                ok(json!({"items": []})),
                 // The second read: Core no longer lists swarms, and serves
                 // neither command runs nor browsers.
                 ok(states(8, ago(10))),
@@ -861,7 +1192,9 @@ mod tests {
         assert_eq!(first.members[0].model.as_deref(), Some("fable"));
         assert_eq!(first.members[0].role.as_deref(), Some("main"));
         let ids = |activity: &Activity| match &activity.history {
-            History::Observed { changes, complete } => (
+            History::Observed {
+                changes, complete, ..
+            } => (
                 changes.iter().map(|change| change.id).collect::<Vec<_>>(),
                 *complete,
             ),
@@ -938,6 +1271,8 @@ mod tests {
                 "GET /api/command-runs?limit=200 HTTP/1.1",
                 "GET /api/browsers HTTP/1.1",
                 "GET /api/browsers/b1/sessions?limit=100 HTTP/1.1",
+                "GET /api/agents/states?since=1970-01-01T00:00:00Z&agent=lead&limit=1&before_id=7 \
+                 HTTP/1.1",
                 tail.as_str(),
                 "GET /api/agents HTTP/1.1",
                 "GET /api/swarms HTTP/1.1",

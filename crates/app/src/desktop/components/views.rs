@@ -3,7 +3,7 @@
 use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
 
 use super::super::design::{colors, tokens};
-use super::{icon, keycap, text};
+use super::{icon, keycap, mix, text, wash};
 
 // ---------------------------------------------------------------- views
 //
@@ -26,9 +26,9 @@ pub fn quick_header(title: impl Into<SharedString>) -> Div {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(t.space.s10))
+            .gap(px(t.space.s12))
             .h(px(t.size.quick_header))
-            .pl(px(t.space.s16))
+            .pl(px(t.space.s20))
             .pr(px(t.size.quick_actions))
             .border_b(px(t.size.hairline))
             .border_color(rule())
@@ -37,7 +37,7 @@ pub fn quick_header(title: impl Into<SharedString>) -> Div {
             .whitespace_nowrap(),
         &t.text.status,
     )
-    .child(text(div().text_color(c.text), &t.text.row_selected).child(title.into()))
+    .child(text(div().flex_shrink_0().text_color(c.text), &t.text.view_title).child(title.into()))
 }
 
 /// [`view_header`] with `lead`, such as the button that leaves the view,
@@ -95,7 +95,18 @@ pub fn back_button(id: impl Into<SharedString>, label: impl Into<SharedString>) 
         &t.text.status,
     )
     .child(icon("chevron-left", t.size.icon - 1.0, c.text_2))
-    .child(label.into())
+    .child(label_text(label))
+}
+
+/// A control's one-line label, ellipsized when its control is given less
+/// room than the label needs.
+fn label_text(label: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(label.into())
 }
 
 /// A rounded tag, such as a skill's or agent's tag.
@@ -111,6 +122,34 @@ pub fn pill(label: impl Into<SharedString>) -> Div {
         &t.text.meta,
     )
     .child(label.into())
+}
+
+/// Who loads or is given what a reader shows, on the line under its name:
+/// a name on a light wash, and how many agents that is, muted, when known.
+pub fn reach_pill(label: impl IntoElement, count: Option<String>) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s6))
+            .h(px(t.size.chip))
+            .px(px(t.space.s8))
+            .rounded(px(t.radius.icon_button))
+            .bg(wash(true))
+            .whitespace_nowrap()
+            .text_color(c.text)
+            .font_weight(t.text.row_selected.weight()),
+        &t.text.status,
+    )
+    .child(label)
+    .children(count.map(|count| {
+        div()
+            .font_weight(t.text.status.weight())
+            .text_color(c.muted)
+            .child(count)
+    }))
 }
 
 /// How a [`tag`] pill reads: what delivers a thing to an agent.
@@ -578,18 +617,23 @@ pub fn chip(
             .text_color(c.muted)
             .hover(|el| el.text_color(colors().text))
     })
-    .child(label.into())
+    .child(label_text(label))
 }
 
-/// The frame of a segmented control; its children are [`segment`]s.
+/// The frame of a segmented control, a well with its ring; its children
+/// are [`segment`]s.
 pub fn segments() -> Div {
     let (t, c) = (tokens(), colors());
     div()
         .flex()
         .flex_shrink_0()
-        .gap(px(t.size.hairline))
-        .p(px(t.space.s2))
-        .rounded(px(t.radius.icon_button))
+        .gap(px(t.space.s2))
+        // The ring is drawn inside the well's edge: the choices sit as far
+        // in from the edge as from each other.
+        .p(px(t.space.s2 - t.size.hairline))
+        .rounded(px(t.radius.row))
+        .border(px(t.size.hairline))
+        .border_color(c.line_strong)
         .bg(c.panel)
 }
 
@@ -601,6 +645,29 @@ pub fn rule() -> Rgba {
         a: 0.07,
         ..colors().text
     }
+}
+
+/// What an opened row and the lines under it stand on together: the text
+/// colour, barely there.
+pub fn surround() -> Rgba {
+    Rgba {
+        a: 0.028,
+        ..colors().text
+    }
+}
+
+/// A mark on a timeline for what is not an agent at work, such as a browser
+/// held or a command run: the text colour, quiet.
+pub fn mark_quiet() -> Rgba {
+    Rgba {
+        a: 0.42,
+        ..colors().text
+    }
+}
+
+/// A timeline mark of `color` while it is pointed at: lifted toward the text.
+pub fn mark_pointed(color: Rgba) -> Rgba {
+    mix(color, colors().text, 0.12)
 }
 
 /// [`rule`] a step stronger: the edge of what is in focus, and of chips.
@@ -679,16 +746,21 @@ pub fn segment(
             .id(id.into())
             .flex()
             .items_center()
-            .h(px(t.size.chip - t.space.s4))
+            .h(px(t.size.chip))
             .px(px(t.space.s10))
-            .rounded(px(t.radius.key))
+            .rounded(px(t.radius.icon_button))
+            .whitespace_nowrap()
             .cursor_pointer(),
-        &t.text.meta,
+        &t.text.status,
     )
-    .when(on, |el| el.bg(c.selected).text_color(c.text))
+    .when(on, |el| {
+        el.bg(wash(true))
+            .text_color(c.text)
+            .font_weight(t.text.row_selected.weight())
+    })
     .when(!on, |el| el.text_color(c.muted))
     // As in `choice_pill`: always registered, so the hover stays tracked.
-    .hover(|el| el.text_color(colors().text))
+    .hover(move |el| if on { el } else { el.bg(wash(false)) })
     .child(label.into())
 }
 

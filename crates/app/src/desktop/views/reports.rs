@@ -141,34 +141,28 @@ fn first(query: &ReportQuery) -> ReportQuery {
     }
 }
 
-/// A record feed's name and the first page it reads.
+/// A quick view's name, which its header leads with.
+fn quick_title(pane: &ViewPane) -> &'static str {
+    match (pane.shown, &pane.reports.query) {
+        (Shown::Plans, _) => "Plans",
+        (_, ReportQuery::Waiting) => "Decisions",
+        _ => "Responses",
+    }
+}
+
 /// The bar a workspace view shares, without the view's own controls: in a
 /// pane, the button that leaves the view for the new-pane chooser, then the
-/// documents and the sheets as tabs; a quick view shows its feed's name and
-/// `about`, what waits there.
+/// documents and the sheets as tabs; a quick view, whose header names it,
+/// says `about`, what waits there.
 fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     if pane.quick {
-        let title = match (pane.shown, &pane.reports.query) {
-            (Shown::Plans, _) => "Plans",
-            (_, ReportQuery::Waiting) => "Decisions",
-            _ => "Responses",
-        };
-        let about = about.unwrap_or_default();
         return div()
-            .flex()
             .min_w_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(title))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(about),
-            );
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(about.unwrap_or_default());
     }
     let documents =
         pane.shown == Shown::Records && matches!(pane.reports.query, ReportQuery::Documents(..));
@@ -272,30 +266,17 @@ enum Reach {
 /// The frame of the bar: one row with a rule under it across the pane. The
 /// leave button and the last control stand at the lists' margins, or the
 /// leave button's glyph on the second row's own margins when what is open
-/// fills the pane.
-fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
+/// fills the pane. A quick view's bar is its header, led by its name: `quick`.
+fn bar_frame(row: gpui::Div, reach: Reach, quick: Option<&'static str>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    // A quick view's bar is its header, across the whole view and clear of
-    // the buttons laid over its end.
-    if quick {
-        return div()
-            .flex()
-            .flex_shrink_0()
-            .border_b(px(t.size.hairline))
-            .border_color(ui::rule())
-            .child(ui::text(
-                row.flex()
-                    .items_center()
-                    .gap_x(px(t.space.s8))
-                    .w_full()
-                    .h(px(t.size.quick_header))
-                    .pl(px(t.space.s16))
-                    .pr(px(t.size.quick_actions))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(c.muted),
-                &t.text.status,
-            ));
+    if let Some(title) = quick {
+        return ui::quick_header(title).child(
+            row.flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(t.space.s8)),
+        );
     }
     // The leave button overhangs the edge by its own inset.
     let inset = (t.size.icon_button - t.size.icon) / 2.0;
@@ -328,7 +309,8 @@ fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
 
 /// The bar alone, over a reader whose own toolbar follows as the second row.
 fn top_bar(pane: &ViewPane, reach: Reach, cx: &mut Context<ViewPane>) -> gpui::Div {
-    bar_frame(div().child(bar(pane, None, cx)), reach, pane.quick)
+    let quick = pane.quick.then(|| quick_title(pane));
+    bar_frame(div().child(bar(pane, None, cx)), reach, quick)
 }
 
 /// A section with its own view, such as Sheets: the same bar above it.
@@ -367,7 +349,11 @@ pub(super) fn column_bar_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(bar_frame(header, Reach::Column, pane.quick))
+        .child(bar_frame(
+            header,
+            Reach::Column,
+            pane.quick.then(|| quick_title(pane)),
+        ))
         .child(
             div()
                 .w_full()
@@ -397,7 +383,7 @@ pub(super) fn quick_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(bar_frame(header, Reach::Column, true))
+        .child(bar_frame(header, Reach::Column, Some(quick_title(pane))))
         .child(
             div()
                 .w_full()
@@ -753,12 +739,29 @@ pub(super) fn controls_saying(
                 )
             })
             .when(by_agent, |toolbar| {
+                let chosen = pane.reports.agent.clone();
+                let icon = |name: &str| ui::icon(name, t.size.icon - 2.0, c.muted).flex_shrink_0();
+                // At the narrowest pane a long agent's name gives way to
+                // Close: it is cut short, and said whole on hover.
+                let name = div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(agent.to_owned());
                 toolbar.child(
-                    ui::chip("reports-agent", "", pane.reports.agent.is_some())
+                    ui::chip("reports-agent", "", chosen.is_some())
+                        .flex_shrink(1.)
+                        .min_w_0()
                         .gap(px(t.space.s6))
-                        .child(ui::icon("user", t.size.icon - 2.0, c.muted))
-                        .child(agent.to_owned())
-                        .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+                        .child(icon("user"))
+                        .child(name)
+                        .child(icon("chevron-down"))
+                        .when_some(chosen, |chip, chosen| {
+                            chip.tooltip(move |_, cx| {
+                                cx.new(|_| ui::Tip::new(chosen.clone())).into()
+                            })
+                        })
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.reports.choosing_agent = !pane.reports.choosing_agent;
                             cx.notify();
@@ -781,7 +784,7 @@ pub(super) fn controls_saying(
                 ))
             }),
         Reach::Column,
-        pane.quick,
+        pane.quick.then(|| quick_title(pane)),
     );
     let mut agent_choices = div().flex().flex_col().flex_shrink_0();
     if pane.reports.choosing_agent && by_agent {

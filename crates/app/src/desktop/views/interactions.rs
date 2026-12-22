@@ -11,7 +11,7 @@ use agent_interface_roster::{
     profiles::Connection,
     views::{epoch_seconds, now},
 };
-use gpui::{Context, Entity, ScrollHandle, Subscription, Task, Window, prelude::*};
+use gpui::{Context, Entity, ScrollHandle, SharedString, Subscription, Task, Window, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -183,6 +183,8 @@ struct LedgerCacheKey {
     window: TimeWindow,
     local_day: (i32, u32, u32, i32),
     design_ptr: usize,
+    // Runs with a swarm's members follow its live membership.
+    swarms: Vec<agent_interface_roster::Swarm>,
 }
 
 struct LedgerCache {
@@ -265,10 +267,15 @@ pub(super) struct Interactions {
     detail_owed: Option<String>,
     direction: Direction,
     peer: Option<String>,
+    /// The chosen counterparty's name, kept with the choice: the window
+    /// may hold none of its messages.
+    peer_name: SharedString,
     peer_menu: bool,
     menu_at: Option<gpui::Point<gpui::Pixels>>,
     origin: Rc<Cell<gpui::Point<gpui::Pixels>>>,
     expanded: HashSet<String>,
+    /// Swarms whose members show under them in the agents.
+    swarms_open: HashSet<String>,
     back: Vec<(String, Option<Interaction>)>,
     /// The agent was opened from another view, which backing out returns to.
     return_on_back: bool,
@@ -352,6 +359,16 @@ fn message_time(item: &Interaction) -> f64 {
 }
 fn outgoing(item: &Interaction, agent: &str) -> bool {
     item.sender.id.as_deref() == Some(agent)
+}
+/// The running swarm `actor` works in: a live agent named as its member.
+fn team<'a>(swarms: &'a [agent_interface_roster::Swarm], actor: &Actor) -> Option<&'a str> {
+    if actor.kind != "agent" || actor.retired {
+        return None;
+    }
+    swarms
+        .iter()
+        .find(|s| s.members.contains(&actor.name))
+        .map(|s| s.name.as_str())
 }
 fn counterparty<'a>(item: &'a Interaction, agent: &str) -> &'a Actor {
     if outgoing(item, agent) {
@@ -483,10 +500,12 @@ impl Interactions {
             detail_owed: None,
             direction: Direction::Both,
             peer: None,
+            peer_name: SharedString::default(),
             peer_menu: false,
             menu_at: None,
             origin: Rc::new(Cell::new(gpui::point(gpui::px(0.), gpui::px(0.)))),
             expanded: HashSet::new(),
+            swarms_open: HashSet::new(),
             back: vec![],
             return_on_back: false,
             scroll: ScrollHandle::new(),
@@ -810,9 +829,9 @@ impl Interactions {
             && self.snapshot.is_some()
             && self.split()
             && self.agent.is_none()
-            && let Some(id) = render::ordered(self)
+            && let Some(id) = render::led(self)
                 .first()
-                .and_then(|a| a.agent.id.clone())
+                .and_then(|lead| lead.agent.agent.id.clone())
         {
             self.open_agent(id, cx);
         }
@@ -1396,9 +1415,16 @@ impl Interactions {
     }
 
     /// Whether it is wide enough for its agents, messages and the open
-    /// message side by side.
+    /// message side by side. An open message needs room for the messages
+    /// and its own least width; narrower, it takes the view alone.
     fn split(&self) -> bool {
-        self.width.get() >= crate::desktop::design::tokens().size.quick_split
+        let size = &crate::desktop::design::tokens().size;
+        let least = if self.selected.is_some() {
+            size.quick_messages + size.quick_reader
+        } else {
+            size.quick_split
+        };
+        self.width.get() >= least
     }
 
     fn back_agent(&mut self, cx: &mut Context<Self>) {
@@ -1470,6 +1496,7 @@ impl Interactions {
             window: self.window,
             local_day: super::clock::local_day_key(),
             design_ptr: crate::desktop::design::tokens() as *const _ as usize,
+            swarms: self.agents.swarms(),
         }
     }
 
@@ -1589,7 +1616,11 @@ impl Interactions {
                     at: message_epochs[i],
                     peer: {
                         let peer = counterparty(item, agent);
-                        if peer.kind == "owner" || (peer.kind == "agent" && peer.id.is_some()) {
+                        if let Some(team) = team(&key.swarms, peer) {
+                            format!("swarm:{team}")
+                        } else if peer.kind == "owner"
+                            || (peer.kind == "agent" && peer.id.is_some())
+                        {
                             actor_key(peer)
                         } else {
                             format!("unattributed-{}", item.id)
@@ -1731,6 +1762,12 @@ impl Interactions {
     }
 
     fn choose(&mut self, id: String, cx: &mut Context<Self>) {
+        // The run it belongs to opens with it.
+        if self.expanded.insert(id.clone()) {
+            self.expanded_rev = self.expanded_rev.wrapping_add(1);
+        }
+        // Its row may be out of sight, opened now or long ago.
+        self.reveal = true;
         self.link_generation += 1;
         self.selected = self.items().iter().find(|i| i.id == id).cloned();
         self.ask_after_read = None;
@@ -2378,6 +2415,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn back_names_a_pivoted_agent_missing_from_the_summary(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-back-name", |_| {}, cx);
+        let since = harness.core.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.drive_until_request_prefix(since, "GET", "/api/interactions?");
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                v.read(cx)
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.history.as_ref())
+                    .is_some()
+            })
+        });
+        let since = harness.core.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.choose("11111111111111111111111111111111".into(), cx)
+            });
+        });
+        harness.drive_until_request(
+            since,
+            "GET",
+            "/api/interactions/11111111111111111111111111111111",
+        );
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_detail_reading() && v.selected.is_some()
+        });
+        // Coordinator to researcher, absent from the summary, and back.
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.pivot(cx);
+                v.pivot(cx);
+            });
+        });
+        let back = harness.read(|pane, cx| {
+            let view = pane.interactions.as_ref().unwrap().read(cx);
+            render::back_name(view).to_owned()
+        });
+        assert_eq!(back, "researcher");
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn changing_interactions_window_preset_refetches_wider_range(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-window-preset", |_| {}, cx);
         let initial_req =
@@ -2385,6 +2471,34 @@ mod tests {
         assert_eq!(query_span_seconds(&initial_req.path), 25_200.0);
         let initial_start =
             harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
+        // A counterparty chosen here stays clearable in a window where the
+        // agent spoke only with another one.
+        harness
+            .visual
+            .simulate_resize(gpui::size(gpui::px(1240.0), gpui::px(800.0)));
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.items().is_empty()
+        });
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, _| {
+                v.peer = Some("owner".into());
+                v.peer_name = "You".into();
+            });
+        });
+        let mut other = history_fixture();
+        other["items"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|m| m["id"] == "11111111111111111111111111111111");
+        harness
+            .core
+            .route_prefix("GET", "/api/interactions?", FakeReply::ok(other));
 
         let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
@@ -2411,6 +2525,23 @@ mod tests {
         let wider_start =
             harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).window.start);
         assert!(wider_start < initial_start);
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_reading() && v.items().len() == 1
+        });
+        harness.draw();
+        harness.draw();
+        // Clicks need the debug build's element selectors.
+        #[cfg(debug_assertions)]
+        {
+            harness.click("interaction-peers");
+            harness.click("interaction-peer-all");
+            harness.read(|pane, cx| {
+                let v = pane.interactions.as_ref().unwrap().read(cx);
+                assert!(v.peer.is_none());
+                assert_eq!(v.with_ledger_cache(|cache| cache.filtered.len()), 1);
+            });
+        }
         harness.finish();
     }
 
@@ -2682,6 +2813,148 @@ mod tests {
         harness.read(|pane, cx| {
             let v = pane.interactions.as_ref().unwrap().read(cx);
             assert_eq!(v.agent.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn an_open_message_takes_the_view_alone_without_room_beside_the_messages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_interactions("inter-open-alone", |_| {}, cx);
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.items().is_empty()
+        });
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, _| {
+                let size = &crate::desktop::design::tokens().size;
+                v.width.set(size.quick_split + 100.0);
+                assert!(v.split());
+                v.selected = v.items().first().cloned();
+                assert!(!v.split());
+                v.width.set(size.quick_messages + size.quick_reader);
+                assert!(v.split());
+            });
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn a_running_swarm_sits_under_the_agent_that_started_it(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-swarm-rows", |_| {}, cx);
+        let identity = harness.core.connection().identity().clone();
+        let swarm = |name: &str, member: &str| agent_interface_roster::Swarm {
+            name: name.into(),
+            initiator: "writer".into(),
+            members: vec![member.into()],
+            integration: None,
+        };
+        let agents = crate::desktop::agent_status::LiveAgents::for_identity(
+            identity,
+            agent_interface_roster::Snapshot {
+                swarms: vec![swarm("fix-7", "coordinator"), swarm("quiet-8", "scout")],
+                swarms_read: true,
+                ..Default::default()
+            },
+        );
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, _| {
+                v.agents = agents;
+                // A member that has not spoken yet, and an earlier writer
+                // that was retired.
+                let items = &mut v.snapshot.as_mut().unwrap().summary.items;
+                let writer = items.iter().find(|a| a.agent.name == "writer").unwrap();
+                let mut scout = writer.clone();
+                scout.agent.name = "scout".into();
+                scout.agent.id = Some("d".repeat(32));
+                let mut retired = writer.clone();
+                retired.agent.id = Some("e".repeat(32));
+                retired.agent.retired = true;
+                items.extend([scout, retired]);
+                let led: Vec<_> = render::led(v)
+                    .iter()
+                    .map(|lead| {
+                        let swarms: Vec<_> = lead
+                            .swarms
+                            .iter()
+                            .map(|(s, members)| {
+                                let names: Vec<_> =
+                                    members.iter().map(|m| m.agent.name.as_str()).collect();
+                                (s.name.clone(), names.join(" "))
+                            })
+                            .collect();
+                        (lead.agent.agent.name.clone(), swarms)
+                    })
+                    .collect();
+                // The member is listed under its swarm, not beside the agent
+                // that started it; a quiet swarm leaves its member listed, and
+                // only the live writer has the swarm.
+                assert_eq!(
+                    led,
+                    vec![
+                        ("scout".to_owned(), vec![]),
+                        (
+                            "writer".to_owned(),
+                            vec![("fix-7".to_owned(), "coordinator".to_owned())]
+                        ),
+                        ("writer".to_owned(), vec![]),
+                    ]
+                );
+            });
+        });
+        harness.draw();
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn too_narrow_for_both_a_discussion_takes_the_open_messages_place(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_interactions("inter-narrow-discussion", |_| {}, cx);
+        harness
+            .visual
+            .simulate_resize(gpui::size(gpui::px(600.0), gpui::px(800.0)));
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.items().is_empty()
+        });
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_discussion("11111111111111111111111111111111".into(), cx)
+            });
+        });
+        harness.draw();
+        harness.draw();
+        let conversation = harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(!v.split());
+            assert!(v.discussion_open(cx));
+            let conversation = v.conversation.clone().unwrap();
+            assert!(conversation.read(cx).fills, "the discussion fills the view");
+            conversation
+        });
+        // Closing the discussion brings back the message it was about.
+        harness.update(|_, _, cx| conversation.update(cx, |c, cx| c.request_toggle(cx)));
+        harness.draw();
+        harness.draw();
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(!v.discussion_open(cx));
+            assert_eq!(
+                v.selected.as_ref().map(|m| m.id.as_str()),
+                Some("11111111111111111111111111111111")
+            );
         });
         harness.finish();
     }

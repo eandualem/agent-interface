@@ -194,11 +194,13 @@ group!(
         page_title: TextStyle = style, workspace: TextStyle = style,
         row: TextStyle = style, row_selected: TextStyle = style,
         status: TextStyle = style, meta: TextStyle = style, label: TextStyle = style,
+        clock: TextStyle = style,
         key: TextStyle = style, mark: TextStyle = style, empty_title: TextStyle = style,
         body: TextStyle = style,
         figure: TextStyle = style, group_title: TextStyle = style, doc_title: TextStyle = style,
         reader_title: TextStyle = style,
         doc_heading: TextStyle = style, doc_body: TextStyle = style, quote: TextStyle = style,
+        view_title: TextStyle = style,
         card_title: TextStyle = style, step_mark: TextStyle = style,
         scene_title: TextStyle = style, setup_title: TextStyle = style, scene_line: TextStyle = style,
     }
@@ -233,14 +235,14 @@ group!(
         connection_facts: f32 = number, connection_name: f32 = number,
         message_avatar: f32 = number,
         review_strip: f32 = number, connect_popover: f32 = number, request_card: f32 = number,
-        access_list: f32 = number, access_row: f32 = number, access_header: f32 = number,
+        access_header: f32 = number,
         access_label: f32 = number, access_filter: f32 = number, access_mark: f32 = number,
         access_mark_large: f32 = number, access_menu: f32 = number, accounts_share: f32 = number, accounts_starts: f32 = number, accounts_cell: f32 = number,
         accounts_narrow: f32 = number,
         usage_group: f32 = number, usage_left: f32 = number, usage_meter: f32 = number,
         usage_resets: f32 = number, usage_account: f32 = number, usage_used: f32 = number,
-        browser_column: f32 = number, browser_head: f32 = number, browser_mark: f32 = number,
-        browser_label: f32 = number, browser_band: f32 = number, browser_line: f32 = number,
+        browser_column: f32 = number, browser_mark: f32 = number, browser_band: f32 = number,
+        browser_line: f32 = number,
         browser_when: f32 = number, browser_name: f32 = number,
         glance_icon: f32 = number, run_mark: f32 = number,
         titlebar: f32 = number, window_controls_x: f32 = number,
@@ -273,7 +275,7 @@ group!(
         quick_header: f32 = number, quick_actions: f32 = number,
         notes_width: f32 = number, notes_height: f32 = number, notes_list: f32 = number,
         quick_list: f32 = number, quick_list_row: f32 = number, quick_split: f32 = number,
-        quick_agents: f32 = number, quick_agents_narrow: f32 = number, quick_messages: f32 = number, quick_reader: f32 = number,
+        quick_messages: f32 = number, quick_reader: f32 = number,
         scene_mark: f32 = number, setup_column: f32 = number, setup_stage: f32 = number,
         setup_mark: f32 = number, setup_control: f32 = number, settings_nav: f32 = number, theme_card: f32 = number,
         empty_icon: f32 = number, empty_width: f32 = number,
@@ -294,14 +296,17 @@ group!(
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
         fact_label: f32 = number, prompt: f32 = number, entry_row: f32 = number, entry_name: f32 = number,
-        entry_state: f32 = number, access_stacked: f32 = number, activity_axis: f32 = number, activity_label: f32 = number,
-        activity_row: f32 = number, activity_name: f32 = number, activity_sub: f32 = number,
-        activity_hint: f32 = number, activity_line: f32 = number, activity_strip: f32 = number,
-        activity_bar: f32 = number, team_cli: f32 = number, team_action: f32 = number,
+        entry_state: f32 = number, access_stacked: f32 = number,
+        activity_width: f32 = number, activity_height: f32 = number, activity_clock: f32 = number,
+        activity_name: f32 = number, activity_row: f32 = number, activity_sub: f32 = number,
+        activity_member: f32 = number, activity_icon: f32 = number, activity_line: f32 = number,
+        activity_strip: f32 = number, activity_bar: f32 = number, activity_pause: f32 = number,
+        team_cli: f32 = number, team_action: f32 = number,
         filter: f32 = number,
         choice_row: f32 = number,
-        tag_card_label: f32 = number, grouped_width: f32 = number,
-        group_row: f32 = number, reader_width: f32 = number,
+        grouped_width: f32 = number,
+        group_row: f32 = number, reader_width: f32 = number, quick_prose: f32 = number,
+        card_row: f32 = number, version_when: f32 = number,
         list_width: f32 = number, list_side: f32 = number, list_slim: f32 = number, list_slim_search: f32 = number,
         list_menu: f32 = number, list_card_height: f32 = number,
         list_cover: f32 = number, list_slim_card: f32 = number, list_slim_cover: f32 = number, list_preview_row: f32 = number,
@@ -338,18 +343,20 @@ group!(
         interaction_rail: f32 = number,
         interaction_rail_compact: f32 = number,
         interaction_compact: f32 = number,
+        interaction_preview: f32 = number,
         interaction_gutter: f32 = number,
         interaction_gap_unit: f32 = number,
         interaction_gap_max: f32 = number,
         interaction_group_label: f32 = number,
         interaction_member_row: f32 = number,
+        interaction_agent: f32 = number,
+        interaction_swarm: f32 = number,
         interaction_edge_row: f32 = number,
         interaction_time: f32 = number,
         interaction_who: f32 = number,
         interaction_status: f32 = number,
         interaction_quiet_row: f32 = number,
         interaction_burst_row: f32 = number,
-        interaction_lifecycle_row: f32 = number,
         interaction_lifecycle_mark: f32 = number,
         interaction_strip: f32 = number,
         interaction_band: f32 = number,
@@ -592,20 +599,39 @@ pub fn colors() -> &'static Colors {
 }
 
 /// Run `draw` with the current theme's colours for a view lifted over the
-/// panes, such as a quick view.
+/// panes, such as a menu or Settings.
 pub fn with_lifted<R>(draw: impl FnOnce() -> R) -> R {
-    static LIFTED_OF: Mutex<Vec<(usize, &'static Colors)>> = Mutex::new(Vec::new());
+    with_palette(false, draw)
+}
+
+/// Run `draw` with the current theme's colours for a quick view: its own
+/// page, wells and rules, lifted over the panes as the boards draw it.
+pub fn with_quick<R>(draw: impl FnOnce() -> R) -> R {
+    with_palette(true, draw)
+}
+
+/// Run `draw` with the lifted colours, or a quick view's when `quick`.
+fn with_palette<R>(quick: bool, draw: impl FnOnce() -> R) -> R {
+    static LIFTED_OF: Mutex<Vec<(usize, bool, &'static Colors)>> = Mutex::new(Vec::new());
     let design = tokens();
     let key = std::ptr::from_ref(design) as usize;
     let lifted = {
         let mut known = LIFTED_OF
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match known.iter().find(|(of, _)| *of == key) {
-            Some((_, colors)) => *colors,
+        match known
+            .iter()
+            .find(|(of, kind, _)| *of == key && *kind == quick)
+        {
+            Some((_, _, colors)) => *colors,
             None => {
-                let colors: &'static Colors = Box::leak(Box::new(lift(design)));
-                known.push((key, colors));
+                let colors = if quick {
+                    quick_colors(design)
+                } else {
+                    lift(design)
+                };
+                let colors: &'static Colors = Box::leak(Box::new(colors));
+                known.push((key, quick, colors));
                 colors
             }
         }
@@ -621,11 +647,35 @@ pub fn with_lifted<R>(draw: impl FnOnce() -> R) -> R {
     draw()
 }
 
-/// An element drawn in the lifted colours, as a quick view or overlay:
-/// views and entities inside it read them from [`colors`] unaware.
+/// An element drawn in the lifted colours, as an overlay: views and entities
+/// inside it read them from [`colors`] unaware.
 pub struct Lifted(pub AnyElement);
 
 impl IntoElement for Lifted {
+    type Element = Scoped;
+
+    fn into_element(self) -> Scoped {
+        Scoped(self.0, false)
+    }
+}
+
+/// An element drawn in a quick view's colours, as [`Lifted`] is in the
+/// lifted ones.
+pub struct QuickPage(pub AnyElement);
+
+impl IntoElement for QuickPage {
+    type Element = Scoped;
+
+    fn into_element(self) -> Scoped {
+        Scoped(self.0, true)
+    }
+}
+
+/// An element drawn in the lifted colours, or a quick view's when its flag
+/// is set.
+pub struct Scoped(AnyElement, bool);
+
+impl IntoElement for Scoped {
     type Element = Self;
 
     fn into_element(self) -> Self {
@@ -633,7 +683,7 @@ impl IntoElement for Lifted {
     }
 }
 
-impl Element for Lifted {
+impl Element for Scoped {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
@@ -652,7 +702,10 @@ impl Element for Lifted {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (with_lifted(|| self.0.request_layout(window, cx)), ())
+        (
+            with_palette(self.1, || self.0.request_layout(window, cx)),
+            (),
+        )
     }
 
     fn prepaint(
@@ -664,7 +717,7 @@ impl Element for Lifted {
         window: &mut Window,
         cx: &mut App,
     ) {
-        with_lifted(|| self.0.prepaint(window, cx));
+        with_palette(self.1, || self.0.prepaint(window, cx));
     }
 
     fn paint(
@@ -677,9 +730,26 @@ impl Element for Lifted {
         window: &mut Window,
         cx: &mut App,
     ) {
-        with_lifted(|| self.0.paint(window, cx));
+        with_palette(self.1, || self.0.paint(window, cx));
     }
 }
+
+/// `top` laid over `under` by `amount`, from none at 0 to all of it at 1.
+fn over(under: Rgba, top: Rgba, amount: f32) -> Rgba {
+    Rgba {
+        r: under.r + (top.r - under.r) * amount,
+        g: under.g + (top.g - under.g) * amount,
+        b: under.b + (top.b - under.b) * amount,
+        a: 1.0,
+    }
+}
+
+const BLACK: Rgba = Rgba {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0,
+};
 
 /// A dark theme's colours for a lifted view: its page a step lighter than
 /// the window, with darker wells, lighter rows and white rules laid over it.
@@ -689,28 +759,14 @@ fn lift(design: &Design) -> Colors {
     if design.light {
         return c.clone();
     }
-    let over = |under: Rgba, top: Rgba, amount: f32| Rgba {
-        r: under.r + (top.r - under.r) * amount,
-        g: under.g + (top.g - under.g) * amount,
-        b: under.b + (top.b - under.b) * amount,
+    let white = Rgba {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
         a: 1.0,
     };
-    let (black, white) = (
-        Rgba {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        },
-        Rgba {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 1.0,
-        },
-    );
     let page = over(c.chrome, c.text, 0.03);
-    let well = over(page, black, 0.2);
+    let well = over(page, BLACK, 0.2);
     Colors {
         surface: page,
         panel: well,
@@ -720,6 +776,40 @@ fn lift(design: &Design) -> Colors {
         line: over(page, white, 0.08),
         line_strong: over(page, white, 0.12),
         // A step lighter, so muted text keeps 4.5:1 on the lifted ground.
+        muted: over(c.muted, c.text, 0.1),
+        ..c.clone()
+    }
+}
+
+/// A theme's colours for a quick view, as the boards draw one. A dark
+/// theme's page is a step lighter than the window, with darker wells, rules
+/// a step toward its muted text and rows lighter still; a light theme keeps
+/// its page, with wells a step toward the window and rules a step toward its
+/// strong lines.
+fn quick_colors(design: &Design) -> Colors {
+    let c = &design.colors;
+    if design.light {
+        let rule = over(c.surface, c.line_strong, 0.72);
+        return Colors {
+            panel: over(c.surface, c.chrome, 0.42),
+            line: rule,
+            line_strong: rule,
+            ..c.clone()
+        };
+    }
+    let page = over(c.chrome, c.text, 0.01);
+    let well = over(page, BLACK, 0.13);
+    // Wells are edged as rules are.
+    let rule = over(page, c.muted, 0.17);
+    Colors {
+        surface: page,
+        panel: well,
+        field: well,
+        hover: over(page, c.text, 0.045),
+        selected: over(page, c.text, 0.1),
+        line: rule,
+        line_strong: rule,
+        // A step lighter, so muted text keeps 4.5:1 on the quick page.
         muted: over(c.muted, c.text, 0.1),
         ..c.clone()
     }
@@ -862,5 +952,16 @@ mod tests {
         design.size.bar_menu_max = design.size.row - 6.0;
         let refused = design.check().unwrap_err();
         assert_eq!(refused.path, "size.bar_menu_max");
+    }
+
+    #[test]
+    fn a_quick_view_in_the_dark_theme_takes_the_boards_page() {
+        let quick = quick_colors(builtin(false));
+        assert_eq!(to_hex(quick.surface), "#2b2c30");
+        assert_eq!(to_hex(quick.panel), "#25262a");
+        // A light theme keeps its page, with its wells below it.
+        let light = quick_colors(builtin(true));
+        assert_eq!(light.surface, builtin(true).colors.surface);
+        assert!(light.panel.r < light.surface.r);
     }
 }

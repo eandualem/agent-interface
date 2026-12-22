@@ -111,9 +111,10 @@ fn reopen(h: &mut BoundViewHarness, id: &str, text: &str) {
 fn reviewer_policy_edits_reads_an_earlier_version_and_restores(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);
     edit(&mut h);
-    // Width is measured during layout and selects the reader on the next
-    // frame. Finish the resize while the editor still owns the whole view.
+    // The frame drawn for the resize measures the 550 width; the next draw
+    // lays out the narrow editor, so Save is pressed where it now is.
     h.visual.simulate_resize(gpui::size(px(550.), px(760.)));
+    h.draw();
     h.draw();
     assert!(h.read(|pane, _| !pane.split_shown()));
     let policy = revision(&h.core, "5", DRAFT);
@@ -257,5 +258,79 @@ fn draft_survives_navigation_and_requires_comparison_before_replacing_a_newer_re
             json!({"text":DRAFT,"replaces":"5"})
         ]
     );
+    h.finish();
+}
+
+#[gpui::test]
+fn a_changed_draft_asks_before_a_row_audience_or_pill_replaces_it(cx: &mut gpui::TestAppContext) {
+    let mut h = open(cx);
+    h.update(|pane, _, cx| pane.choose_audience(None, cx));
+    edit(&mut h);
+    let reviewer = Target::Policy("role-reviewer".into());
+    for selector in [
+        "policy-row-main-policy",
+        "policies-given-to",
+        "policy-given-role reviewer",
+    ] {
+        click(&mut h, selector);
+        h.update(|pane, window, cx| {
+            assert!(pane.editor().unwrap().discard, "{selector}");
+            assert_eq!(pane.editor().unwrap().field.read(cx).value(), DRAFT);
+            assert_eq!(pane.open.as_ref().unwrap().target, reviewer);
+            assert!(pane.audience.is_none() && !pane.audience_menu);
+            // Keep editing.
+            pane.cancel_policy(window, cx);
+        });
+    }
+    click(&mut h, "policy-row-main-policy");
+    h.update(|pane, window, cx| pane.leave_policy_mode(window, cx));
+    click(&mut h, "policy-row-main-policy");
+    h.wait_until(|pane, _| {
+        pane.open.as_ref().map(|open| &open.target) == Some(&Target::Policy("main-policy".into()))
+    });
+    h.finish();
+}
+
+#[gpui::test]
+fn restoring_an_earlier_version_saves_its_text_over_the_current_one(cx: &mut gpui::TestAppContext) {
+    let mut h = open(cx);
+    edit(&mut h);
+    let policy = revision(&h.core, "5", DRAFT);
+    h.core.route("PUT", &path(), FakeReply::ok(policy));
+    click(&mut h, "policy-save");
+    h.wait_until(|pane, _| current(pane, "5", DRAFT));
+    h.core.route(
+        "GET",
+        &format!("{}/versions?limit=25", path()),
+        FakeReply::ok(json!({"items":[
+            {"revision_id":"5","label":"v5","changed_by":"owner","created_at":"2026-11-10T12:10:00Z"},
+            {"revision_id":"4","label":"v4","changed_by":"owner","created_at":"2026-11-10T12:05:00Z"}
+        ],"has_more":false})),
+    );
+    click(&mut h, "policy-versions");
+    h.wait_until(|pane, _| {
+        matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),
+            Some(Mode::History(history)) if history.page.is_some())
+    });
+    h.update(|pane, _, cx| pane.policy_versions(None, Some("4".into()), cx));
+    h.wait_until(|pane, _| {
+        matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),
+            Some(Mode::History(history)) if history.selected.is_some())
+    });
+    click(&mut h, "policy-restore");
+    h.update(|pane, _, cx| {
+        let editor = pane.editor().unwrap();
+        assert_eq!(editor.field.read(cx).value(), DEFAULT);
+        assert_eq!(editor.replaces, "5");
+    });
+    let restored = revision(&h.core, "6", DEFAULT);
+    h.core.route("PUT", &path(), FakeReply::ok(restored));
+    let since = h.core.requests().len();
+    click(&mut h, "policy-save");
+    assert_eq!(
+        h.drive_until_request(since, "PUT", &path()).json(),
+        json!({"text":DEFAULT,"replaces":"5"})
+    );
+    h.wait_until(|pane, _| current(pane, "6", DEFAULT));
     h.finish();
 }

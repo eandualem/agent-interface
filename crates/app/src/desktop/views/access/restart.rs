@@ -56,6 +56,7 @@ pub(super) struct Confirming {
     /// Whether the guarded restart POST is currently in flight.
     pub sending: bool,
     _events: Subscription,
+    _focus: Subscription,
 }
 
 /// State of an accepted restart job tracked strictly by its returned job ID.
@@ -571,6 +572,27 @@ impl Pane {
             op.refresh_min_seq = Some(min_seq);
         }
         self.read_record(bound.agent, cx);
+    }
+
+    /// The registration a restart that applies `agent`'s saved changes is
+    /// offered for: only while its card offers the choices and none is under
+    /// way.
+    pub(super) fn restart_offer(&self, agent: &Agent) -> Option<String> {
+        let ctx = agent.access.restart_context.as_deref()?;
+        let pending_revocation = self
+            .model
+            .as_ref()
+            .is_some_and(|model| model.has_pending_revocation(agent));
+        let kind = classify(
+            agent,
+            self.restart.status_for(agent),
+            self.restart.is_refreshing(agent),
+            pending_revocation,
+        );
+        let offered = kind == CardKind::Choices
+            && self.restart.confirming_for(agent).is_none()
+            && !self.restart_busy_for(&agent.name);
+        offered.then(|| ctx.registration_id.clone())
     }
 
     /// Render the restart / revocation band above the folds in the selected
@@ -1104,6 +1126,7 @@ impl Pane {
                     }
                 },
             );
+        let focused = Self::keeps_detail(&reason, window, cx);
         self.restart.confirming = Some(Confirming {
             bound,
             context: captured,
@@ -1111,6 +1134,7 @@ impl Pane {
             error: None,
             sending: false,
             _events: events,
+            _focus: focused,
         });
         self.enter_field(focus, window, cx);
     }

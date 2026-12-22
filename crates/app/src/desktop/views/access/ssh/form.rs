@@ -43,6 +43,7 @@ pub(super) struct Form {
     target: Target,
     field: Entity<NameField>,
     _events: Subscription,
+    _focus: Subscription,
     seq: u64,
     step: Step,
     error: Option<String>,
@@ -301,12 +302,14 @@ impl Pane {
                 }
             },
         );
+        let focused = Self::keeps_detail(&field, window, cx);
         let seq = self.next_fetch_seq();
         let probe = self.ssh.supported.is_none();
         self.ssh.form = Some(Form {
             target: target.clone(),
             field: field.clone(),
             _events: events,
+            _focus: focused,
             seq,
             step: if probe { Step::Probing } else { Step::Editing },
             error: None,

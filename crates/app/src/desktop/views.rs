@@ -365,7 +365,7 @@ pub(super) struct ViewPane {
     team_menu: Option<TeamMenu>,
     team_menu_dismissed: Option<(SharedString, std::time::Instant)>,
     team_actions_in_flight: HashSet<String>,
-    /// The Activity view's span and open rows.
+    /// The Activity view's span and turned rows.
     activity: activity::State,
     /// The width the Activity view's clock row was last drawn at.
     axis: listing::Width,
@@ -382,10 +382,13 @@ pub(super) struct ViewPane {
     copied: bool,
     /// Where the skills a quick Skills view lists live.
     shelf: skills::Shelf,
-    /// The audience a quick Policies view lists the policies of, and
-    /// whether its menu is open.
+    /// The runtime skill a quick Skills view shows beside its Runtime list.
+    runtime_skill: Option<skills::RuntimeKey>,
+    /// The audience a quick Policies view lists the policies of, whether
+    /// its menu is open, and when a press outside it last closed it.
     audience: Option<views::Scope>,
     audience_menu: bool,
+    audience_menu_dismissed: Option<((), std::time::Instant)>,
     /// The width a quick view's body was last drawn at: wide enough, it
     /// shows its list and what it opens side by side.
     split: listing::Width,
@@ -1174,8 +1177,10 @@ impl ViewPane {
             open: None,
             copied: false,
             shelf: skills::Shelf::default(),
+            runtime_skill: None,
             audience: None,
             audience_menu: false,
+            audience_menu_dismissed: None,
             split: listing::Width::default(),
             selection: RefCell::default(),
             reports,
@@ -1459,13 +1464,6 @@ impl ViewPane {
         pane._updates = Some(cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
                 let updated = this.update(cx, |pane, cx| {
-                    // "Today" starts at a new midnight: ask for that day.
-                    if pane.view.kind == ViewKind::Activity
-                        && pane.activity.day_rolled()
-                        && let Some(source) = &pane.source
-                    {
-                        source.set_request(pane.request());
-                    }
                     if let Some((request, update)) =
                         pane.source.as_ref().and_then(Source::take_update)
                     {
@@ -2936,15 +2934,22 @@ impl ViewPane {
         if let Some(connections) = &self.connections {
             return div().size_full().child(connections.clone());
         }
+        // A quick view's frame paints its page, round at its corners: a
+        // square page of its own would show past them.
+        let page = if self.quick {
+            gpui::transparent_black()
+        } else {
+            colors().surface.into()
+        };
         if let Some(access) = &self.access {
-            return div().size_full().child(access.clone());
+            return div().size_full().bg(page).child(access.clone());
         }
         if let Some(accounts) = self.accounts.clone() {
             return div()
                 .size_full()
                 .flex()
                 .flex_col()
-                .bg(colors().surface)
+                .bg(page)
                 .child(usage::toolbar(self, cx))
                 .child(
                     div()
@@ -2966,7 +2971,7 @@ impl ViewPane {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
             }
             // It draws its own header.
-            return div().size_full().bg(colors().surface).child(view);
+            return div().size_full().bg(page).child(view);
         }
         if let Some(view) = self
             .reviews
@@ -2977,7 +2982,7 @@ impl ViewPane {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
             }
             // It draws its own header.
-            return div().size_full().bg(colors().surface).child(view);
+            return div().size_full().bg(page).child(view);
         }
         let sheets = self.sheets.clone().filter(|_| self.shown == Shown::Sheets);
         let plans = self.plans.clone().filter(|_| self.shown == Shown::Plans);
@@ -3028,7 +3033,7 @@ impl ViewPane {
             return div()
                 .relative()
                 .size_full()
-                .bg(colors().surface)
+                .bg(page)
                 .child(body)
                 .child(selection::events(cx));
         }
@@ -3162,7 +3167,9 @@ impl ViewPane {
                             .into_any_element()
                     }
                     Some(Data::Team(data)) => team::body(self, data, cx),
-                    Some(Data::Activity(data)) => activity::body(self, data, cx),
+                    Some(Data::Activity(data)) => {
+                        activity::body(self, data, window.scale_factor(), cx)
+                    }
                     Some(Data::Skills(data)) => skills::body(self, data, cx),
                     Some(Data::Agent(data)) => agent::body(self, data, cx),
                     Some(Data::Policies(data)) => policies::body(self, data, cx),
@@ -3183,7 +3190,7 @@ impl ViewPane {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c.surface)
+            .bg(page)
             .when(self.quick, |el| {
                 el.child(listing::measure(&self.split, &cx.entity()))
             })

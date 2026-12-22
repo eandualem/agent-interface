@@ -1,5 +1,9 @@
 //! The tool folders Core would add to this agent's next sandbox.
-use super::{Change, Pane, agents::Summary, fold_card, line};
+use super::{
+    Change, Pane,
+    agents::{Said, Summary},
+    fold_card, line,
+};
 use crate::desktop::{
     command_requests::core_text,
     components as ui,
@@ -15,29 +19,41 @@ fn choice(enabled: bool) -> &'static str {
     if enabled { "on" } else { "off" }
 }
 
-pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> (String, Summary) {
+pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> Said {
     let Some(state) = &access.development_access else {
-        return ("Not known".into(), Summary::Quiet);
+        return Said::new("Not known", Summary::Quiet);
     };
     let context = access.restart_context.as_deref().filter(|_| !refreshing);
-    let mut label = format!("Saved {}", choice(state.enabled));
-    let mut tone = if state.enabled {
+    let tone = if state.enabled {
         Summary::Plain
     } else {
         Summary::Quiet
     };
-    if !state.available {
-        label.push_str(" · unavailable");
-        tone = Summary::Warm;
-    }
-    if context.is_some_and(|ctx| {
+    let pending = context.is_some_and(|ctx| {
         ctx.pending_changes
             .contains(&PendingChange::DevelopmentAccess)
-    }) {
-        label.push_str(" · restart pending");
-        tone = Summary::Warm;
+    });
+    let stopped = context.map(|ctx| ctx.launch_state) == Some(LaunchState::Stopped);
+    // On or Off alone says the running session has it so too: where that
+    // isn't known and no note says it waits, it is said as saved.
+    let holds = pending || stopped || (!refreshing && state.live == Some(state.enabled));
+    let value = match (holds, state.enabled) {
+        (true, true) => "On".to_owned(),
+        (true, false) => "Off".to_owned(),
+        (false, enabled) => format!("Saved {}", choice(enabled)),
+    };
+    let mut said = Said::new(value, tone);
+    let mut notes = Vec::new();
+    if !state.available {
+        notes.push("unavailable");
     }
-    (label, tone)
+    if pending {
+        notes.push("restart pending");
+    }
+    if !notes.is_empty() {
+        said.note = Some((notes.join(", "), Summary::Warm));
+    }
+    said
 }
 
 impl Pane {
@@ -106,25 +122,22 @@ impl Pane {
             card = card.child(note("Unavailable at the next start. Core gave no reason."));
         }
         card = card.child(note(
-            "When on, the agent can read and run installed tools inside its sandbox. \
-             This grants no access to personal files, credentials or other agents’ folders \
-             outside the listed paths.",
+            "When on, it reads and runs installed tools inside its sandbox, with no access to \
+             personal files, credentials or other agents’ folders outside the listed paths.",
         ));
         if !state.read_only.is_empty() {
-            card = card.child(note("Read-only folders at the next start if enabled"));
+            card = card.child(note("Read-only from its next start, if on"));
             for path in &state.read_only {
                 card = card.child(note(&core_text(path)));
             }
         }
         if state.writable.is_empty() {
             card = card.child(note(
-                "No extra writable folders. The agent keeps its existing access, \
-                 including its workspace, private home and temporary folder.",
+                "No extra writable folders: it keeps its workspace, private home and temporary \
+                 folder.",
             ));
         } else {
-            card = card.child(note(
-                "Only these extra folders become writable at the next start if enabled",
-            ));
+            card = card.child(note("Writable too from its next start, if on"));
             for path in &state.writable {
                 card = card.child(note(&core_text(path)));
             }
@@ -132,9 +145,6 @@ impl Pane {
         card.child(note(
             "Tools that need credentials from your home folder or write to their installation \
              folder may fail.",
-        ))
-        .child(note(
-            "Approved commands run outside the sandbox. Neither setting turns the other on.",
         ))
     }
 }

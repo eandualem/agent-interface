@@ -1,7 +1,6 @@
 //! What the Access pane shows, worked out from what Core served: agents
-//! grouped by role and swarm, each row's words, the filters' counts and the
-//! chain of agents above one. Replies to changes are applied here as
-//! Core returned them.
+//! grouped by role and swarm, each row's words and the filters' counts.
+//! Replies to changes are applied here as Core returned them.
 use agent_interface_roster::{
     Machine,
     profiles::{
@@ -75,37 +74,33 @@ pub(super) struct SwarmGroup<'a> {
     pub members: Vec<&'a Agent>,
 }
 
-impl Groups<'_> {
-    /// How many agents the swarms hold.
-    pub fn swarm_agents(&self) -> usize {
-        self.swarms.iter().map(|swarm| swarm.members.len()).sum()
-    }
-}
-
 /// The list's filters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Filter {
     #[default]
     All,
-    /// Orchestrators and coordinators.
-    AboveOthers,
+    /// Those set to manage their team or every agent.
+    ManageOthers,
+    Unsandboxed,
     /// Agents granted the browser.
     Browser,
-    Unsandboxed,
 }
 
 impl Filter {
     pub const ALL: [Self; 4] = [
         Self::All,
-        Self::AboveOthers,
-        Self::Browser,
+        Self::ManageOthers,
         Self::Unsandboxed,
+        Self::Browser,
     ];
 
     pub fn matches(self, model: &Model, agent: &Agent) -> bool {
         match self {
             Self::All => true,
-            Self::AboveOthers => matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator)),
+            Self::ManageOthers => matches!(
+                agent.access.target_scope.kind,
+                ScopeKind::Team | ScopeKind::Profile
+            ),
             Self::Browser => browsers(model, agent) > 0,
             // Set so, or running so until it restarts.
             Self::Unsandboxed => {
@@ -589,22 +584,6 @@ pub(super) fn changed_parts(old: &AgentAccess, new: &AgentAccess) -> Vec<&'stati
     .into_iter()
     .filter_map(|(changed, part)| changed.then_some(part))
     .collect()
-}
-
-/// The agents above `name`, nearest first, up to the one directly under the
-/// owner. It stops before an agent met twice, so a cycle in the records
-/// ends, and at a superior that is not listed, which it still names.
-pub(super) fn chain(agents: &[Agent], name: &str) -> Vec<String> {
-    let mut chain: Vec<String> = Vec::new();
-    let mut at = agents.iter().find(|agent| agent.name == name);
-    while let Some(superior) = at.and_then(|agent| agent.superior.as_ref()) {
-        if superior == name || chain.contains(superior) {
-            break;
-        }
-        chain.push(superior.clone());
-        at = agents.iter().find(|agent| &agent.name == superior);
-    }
-    chain
 }
 
 /// `agents` in the order the list shows them: those `running` first, then
@@ -1423,12 +1402,14 @@ mod tests {
             },
             GrantStatus::ActiveInLaunch,
         ));
-        let coord = agent(
+        orch.access.target_scope.kind = ScopeKind::Profile;
+        let mut coord = agent(
             "coord",
             Some(Role::Coordinator),
             Some("chief"),
             Mode::Unsandboxed,
         );
+        coord.access.target_scope.kind = ScopeKind::Team;
         let reviewer = agent("rev", Some(Role::Reviewer), Some("coord"), Mode::Sandboxed);
 
         // Swarm tag overrides membership list; member without tag uses membership list;
@@ -1485,10 +1466,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["s-tag", "s-list"]
         );
-        assert_eq!(all.swarm_agents(), 2);
 
         // Filters and case-insensitive query.
-        assert_eq!(Filter::AboveOthers.count(&model), 2);
+        assert_eq!(Filter::ManageOthers.count(&model), 2);
         assert_eq!(Filter::Browser.count(&model), 1);
         assert_eq!(Filter::Unsandboxed.count(&model), 1);
         // One still running unsandboxed until it restarts counts too.
@@ -1496,23 +1476,17 @@ mod tests {
         assert!(!Filter::Unsandboxed.matches(&model, &running));
         running.access.live_mode = Some(Mode::Unsandboxed);
         assert!(Filter::Unsandboxed.matches(&model, &running));
-        let filtered = matching(&model, Filter::AboveOthers, "  COOR ");
+        let filtered = matching(&model, Filter::ManageOthers, "  COOR ");
         assert!(filtered.orchestrators.is_empty());
         assert_eq!(filtered.coordinators.len(), 1);
         assert_eq!(filtered.coordinators[0].name, "coord");
-
-        // Reporting chain walks through unlisted superiors and stops on cycles.
-        assert_eq!(
-            chain(&overview.agents, "s-list"),
-            vec!["s-tag", "coord", "chief"]
-        );
-        assert_eq!(chain(&overview.agents, "s-orphan"), vec!["unlisted-lead"]);
-
-        let cyclic = vec![
-            agent("a", Some(Role::Main), Some("b"), Mode::Sandboxed),
-            agent("b", Some(Role::Main), Some("a"), Mode::Sandboxed),
-        ];
-        assert_eq!(chain(&cyclic, "a"), vec!["b"]);
+        // What it manages decides, not its role.
+        let mut lead = agent("lead", Some(Role::Main), None, Mode::Sandboxed);
+        lead.access.target_scope.kind = ScopeKind::Team;
+        assert!(Filter::ManageOthers.matches(&model, &lead));
+        let mut alone = agent("alone", Some(Role::Coordinator), None, Mode::Sandboxed);
+        alone.access.target_scope.kind = ScopeKind::None;
+        assert!(!Filter::ManageOthers.matches(&model, &alone));
 
         // by_attention keeps running agents first in served order, followed by the rest.
         let refs: Vec<&Agent> = overview.agents.iter().collect();
@@ -1878,7 +1852,7 @@ mod tests {
 
     #[test]
     fn the_folders_row_claims_no_confinement_or_enforcement_it_lacks() {
-        use super::super::agents::{Fold, fold_summary};
+        use super::super::agents::{Fold, Said, Summary, fold_summary};
         let folder = |path: &str, access| Grant::Folder {
             entry: Entry::Folder,
             machine: None,
@@ -1887,11 +1861,8 @@ mod tests {
             access,
             external_read_only: false,
         };
-        let summary = |agent: &Agent| {
-            fold_summary(Fold::Folders, agent, &Model::default(), false)
-                .unwrap()
-                .0
-        };
+        let said = |agent: &Agent| fold_summary(Fold::Folders, agent, &Model::default(), false);
+        let summary = |agent: &Agent| said(agent).unwrap().value;
         let sandboxed = agent("boxed", None, None, Mode::Sandboxed);
         assert_eq!(summary(&sandboxed), "Only its own folder");
         // Waiting to become sandboxed, with what runs now not named.
@@ -1935,11 +1906,25 @@ mod tests {
                 GrantStatus::ActiveInLaunch,
             ),
         ];
+        // The first folder by its path, with its level, what keeps it from
+        // holding and how many more there are.
+        let mut first = Said::new("/srv/a", Summary::Plain);
+        first.mono = true;
+        first.note = Some(("read, recorded only, 4 more".into(), Summary::Warm));
+        assert_eq!(said(&loose), Some(first));
+        // One that doesn't hold is named before one that does.
+        loose.access.execution_access.grants.remove(0);
+        let mut first = Said::new("/srv/c", Summary::Plain);
+        first.mono = true;
+        first.note = Some(("revocation pending, 3 more".into(), Summary::Warm));
+        assert_eq!(said(&loose), Some(first));
+        loose.access.execution_access.grants.drain(1..3);
         assert_eq!(
-            summary(&loose),
-            "/srv/a (read · recorded only), /srv/b (write), /srv/c (revocation pending), \
-             /srv/d (write · next launch), /srv/e"
+            said(&loose).unwrap().note,
+            Some(("write, 1 more".into(), Summary::Quiet))
         );
+        loose.access.execution_access.grants.remove(0);
+        assert_eq!(said(&loose).unwrap().note, None);
     }
 
     #[test]

@@ -322,6 +322,94 @@ fn selecting_an_agent_resets_open_menus_draft_state_and_notice(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) {
+    // The reviewer alone is unsandboxed, and no agent uses a browser.
+    let mut h = AccessHarness::open_with(cx, "listed-detail", r#"{"items":[]}"#, |agents| {
+        for agent in agents["items"].as_array_mut().unwrap() {
+            if agent["name"] == "reviewer" {
+                agent["mode"] = json!("unsandboxed");
+            }
+        }
+    });
+    let selected = |h: &mut AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.selected.clone())
+            .unwrap()
+    };
+    let filter = |h: &mut AccessHarness, chosen: model::Filter| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.set_filter(chosen, cx))
+            .unwrap();
+    };
+    let bulk = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.switch_bulk(window, cx)
+            })
+            .unwrap();
+    };
+    assert_eq!(selected(&mut h).as_deref(), Some("worker"));
+
+    // A filter that leaves out the open agent opens the first it draws.
+    filter(&mut h, model::Filter::Unsandboxed);
+    assert_eq!(selected(&mut h).as_deref(), Some("reviewer"));
+
+    // One that keeps none opens none, nor does a read after it.
+    filter(&mut h, model::Filter::Browser);
+    assert_eq!(selected(&mut h), None);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.reading
+    });
+    assert_eq!(selected(&mut h), None);
+
+    // A filter chosen during a bulk edit applies once it is done.
+    filter(&mut h, model::Filter::All);
+    assert_eq!(selected(&mut h).as_deref(), Some("worker"));
+    bulk(&mut h);
+    filter(&mut h, model::Filter::Unsandboxed);
+    assert_eq!(selected(&mut h).as_deref(), Some("worker"));
+    bulk(&mut h);
+    assert_eq!(selected(&mut h).as_deref(), Some("reviewer"));
+
+    h.finish();
+}
+
+#[gpui::test]
+fn a_read_keeps_a_swarm_closed_over_the_chosen_agent(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "closed-swarm", r#"{"items":[]}"#, |agents| {
+        let mut member = agents["items"][0].clone();
+        member["name"] = json!("research-coder");
+        member["role"] = json!("swarm_member");
+        agents["items"].as_array_mut().unwrap().push(member);
+    });
+    // Its swarm opened, the member chosen, then the swarm closed again.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_swarms.insert("research".into());
+            pane.select_agent("research-coder".into(), window, cx);
+            pane.open_swarms.clear();
+        })
+        .unwrap();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.reading
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.selected.as_deref(), Some("research-coder"));
+            assert!(pane.open_swarms.is_empty());
+        })
+        .unwrap();
+
+    h.finish();
+}
+
+#[gpui::test]
 fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "cap-refused", r#"{"items":[]}"#);
     h.select("reviewer");
@@ -2699,35 +2787,24 @@ fn github_shows_a_shared_verification_failure_once_and_keeps_distinct_guidance()
 }
 
 #[test]
-fn github_says_what_github_last_said_of_the_app() {
+fn github_says_what_is_wrong_with_the_app() {
     use agent_interface_roster::profiles::github_identity::Identity;
     let fixtures = [
         (
             include_str!(
                 "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-connected.json"
             ),
-            "connected, as example-helper[bot]",
             None,
         ),
         (
             include_str!(
                 "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-suspended.json"
             ),
-            "suspended by GitHub, as example-helper[bot]",
             Some("GitHub suspended this App."),
         ),
-        // A service from before the App's state was reported.
-        (
-            include_str!(
-                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
-            ),
-            "ready",
-            None,
-        ),
     ];
-    for (text, status, problem) in fixtures {
+    for (text, problem) in fixtures {
         let identity: Identity = serde_json::from_str(text).unwrap();
-        assert_eq!(github::app_words(&identity), status);
         assert_eq!(
             identity
                 .problem
@@ -2806,6 +2883,35 @@ fn choosing_who_agents_act_as_sets_the_profiles_default(cx: &mut gpui::TestAppCo
     h.finish();
 }
 
+/// A setup that ends while another row is chosen opens the App's row, so
+/// how it ended is read.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn github_opens_the_app_row_when_a_setup_ends(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::profiles::github_setup::SetupState::Failed;
+    let under_way = github_fixture!("github-bot-setup-awaiting-installation.json");
+    let mut h = AccessHarness::open_github(cx, "github-ends", FakeReply::raw(200, under_way));
+    // The account is chosen while the setup goes on in the browser.
+    let account = h.visual.debug_bounds("access-github-row-account").unwrap();
+    h.visual
+        .simulate_click(account.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
+    let failed = github_fixture!("github-bot-setup-failed.json");
+    h.core
+        .route("GET", "/api/github/bot-setup", FakeReply::raw(200, failed));
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| {
+        github
+            .read
+            .as_ref()
+            .and_then(|read| read.setup.as_ref())
+            .is_some_and(|setup| setup.state == Failed)
+    });
+    assert!(h.visual.debug_bounds("access-github-ended").is_some());
+    h.finish();
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui::TestAppContext) {
@@ -2819,6 +2925,11 @@ fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui:
     ]);
     let mut h = AccessHarness::open_github(cx, "github-settings", FakeReply::ok(&setup));
     h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    // The installations are listed under the App's row, once it is open.
+    let app = h.visual.debug_bounds("access-github-row-app").unwrap();
+    h.visual
+        .simulate_click(app.center(), gpui::Modifiers::none());
     draw_window(&mut h.visual);
     let row = h.visual.debug_bounds("github-installation-0").unwrap();
     let gear = h.visual.debug_bounds("github-settings-0").unwrap();
@@ -2888,6 +2999,189 @@ fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui
     }
     h.open_fold(agents::Fold::Manages);
     inside(&mut h, "access-scope", 1.0);
+    h.finish();
+}
+
+/// Too narrow for the list beside the detail, the two take turns: choosing an
+/// agent opens it alone, and Agents or Escape returns to the list.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_narrow_access_view_shows_the_list_and_the_chosen_agent_in_turns(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open(cx, "access-turns", r#"{"items":[]}"#);
+    h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    let drawn = |h: &mut AccessHarness| {
+        let list = h.visual.debug_bounds("access-list").is_some();
+        let detail = h.visual.debug_bounds("access-fold-Folders").is_some();
+        let back = h.visual.debug_bounds("access-back").is_some();
+        assert_eq!(detail, back);
+        (list, detail)
+    };
+    let choose = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.select_agent_for_test("worker", window, cx);
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+    };
+    // The agent chosen on opening leaves the list showing.
+    assert_eq!(drawn(&mut h), (true, false));
+    choose(&mut h);
+    assert_eq!(drawn(&mut h), (false, true));
+    let back = h.visual.debug_bounds("access-back").unwrap();
+    h.visual
+        .simulate_click(back.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    assert_eq!(drawn(&mut h), (true, false));
+    choose(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert_eq!(drawn(&mut h), (true, false));
+    // A confirmation open over the agent closes with it, and Escape on the
+    // list then leaves Access.
+    choose(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            pane.revoking = Some("grant".into())
+        })
+        .unwrap();
+    let back = h.visual.debug_bounds("access-back").unwrap();
+    h.visual
+        .simulate_click(back.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.revoking.is_none());
+            assert!(!pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
+        })
+        .unwrap();
+    h.finish();
+}
+
+/// Choosing the agent already chosen on a narrow pane's list opens it, and
+/// the find field, gone with the list, gives up the keys.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn choosing_the_chosen_agent_on_a_narrow_list_leaves_the_find_field(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "access-turns-field", r#"{"items":[]}"#);
+    h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    let outside = h
+        .window
+        .update(&mut h.visual, |pane, window, cx| {
+            let outside = cx.focus_handle();
+            window.focus(&outside, cx);
+            let field = pane.query.read(cx).focus.clone();
+            pane.enter_field(field, window, cx);
+            outside
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.in_field(window, cx));
+            let chosen = pane.selected.clone().unwrap();
+            pane.select_agent(chosen, window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(!pane.in_field(window, cx));
+            assert!(outside.is_focused(window));
+        })
+        .unwrap();
+    assert!(h.visual.debug_bounds("access-back").is_some());
+    h.finish();
+}
+
+/// A pane that narrows keeps the side whose field has the keys: were it
+/// gone with the other side, Escape and typing would reach what is under
+/// Access instead.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn narrowing_access_keeps_the_field_with_the_keys_drawn(cx: &mut gpui::TestAppContext) {
+    let detail = worker_access_with_restart_context();
+    let mut h = open_restart_harness(cx, "access-narrowing-field", &detail);
+    // Focus is followed only in the active window, the one a person clicks
+    // or types in.
+    h.window
+        .update(&mut h.visual, |_, window, _| window.activate_window())
+        .unwrap();
+    let (wide, narrow) = (
+        gpui::size(px(1280.0), px(800.0)),
+        gpui::size(px(640.0), px(800.0)),
+    );
+    h.visual.simulate_resize(wide);
+    draw_window(&mut h.visual);
+    // Adding a folder to the agent chosen on opening, beside the list.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Folder(Access::Read), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.visual.simulate_resize(narrow);
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-add-folder-field").is_some());
+    assert!(h.visual.debug_bounds("access-list").is_none());
+    // An agent chosen, then Find clicked into: the list stays.
+    h.visual.simulate_resize(wide);
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.cancel_add(window, cx);
+            pane.select_agent_for_test("worker", window, cx);
+            let find = pane.query.read(cx).focus.clone();
+            window.focus(&find, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.visual.simulate_resize(narrow);
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-list").is_some());
+    assert!(h.visual.debug_bounds("access-back").is_none());
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.query.read(cx).focus.is_focused(window));
+        })
+        .unwrap();
+    // Find, then the reason for restarting now clicked into again, as a
+    // click focuses it: the agent stays.
+    h.visual.simulate_resize(wide);
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let find = pane.query.read(cx).focus.clone();
+            window.focus(&find, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let reason = &pane.restart.confirming.as_ref().unwrap().reason;
+            let focus = reason.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.visual.simulate_resize(narrow);
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-list").is_none());
+    assert!(h.visual.debug_bounds("access-back").is_some());
     h.finish();
 }
 
@@ -3990,6 +4284,11 @@ fn github_oauth_stays_offered_when_unknown_and_hides_only_on_missing_client_sett
     h.github(|github, _| assert!(github.sign_in_off.is_none()));
     #[cfg(debug_assertions)]
     {
+        // The account's options are drawn under its row, once it is open.
+        let account = h.visual.debug_bounds("access-github-row-account").unwrap();
+        h.visual
+            .simulate_click(account.center(), gpui::Modifiers::none());
+        draw_window(&mut h.visual);
         assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
         assert!(h.visual.debug_bounds("access-github-sign-in").is_some());
     }
@@ -4392,23 +4691,18 @@ fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_val
     // Its file grant is listed with the folders, and not under Other.
     let summary =
         |fold, agent: &Agent| agents::fold_summary(fold, agent, &model::Model::default(), false);
+    let folders = summary(agents::Fold::Folders, &running).unwrap();
+    assert_eq!(folders.value, "/home/user/keys/service.json");
     assert_eq!(
-        summary(agents::Fold::Folders, &running),
-        Some((
-            "/home/user/keys/service.json (read · next launch)".into(),
-            agents::Summary::Plain
-        ))
+        folders.note,
+        Some(("read, next launch".into(), agents::Summary::Warm))
     );
     assert_eq!(summary(agents::Fold::Other, &running), None);
     let mut unrecognized = running.clone();
     unrecognized.access.execution_access.grants[0].grant = Grant::Unknown;
-    assert_eq!(
-        summary(agents::Fold::Other, &unrecognized),
-        Some((
-            "1 grant this version can't change".into(),
-            agents::Summary::Quiet
-        ))
-    );
+    let other = summary(agents::Fold::Other, &unrecognized).unwrap();
+    assert_eq!(other.value, "1 grant this version can't change");
+    assert_eq!(other.tone, agents::Summary::Quiet);
     assert_eq!(
         restart::classify(&running, None, false, false),
         restart::CardKind::Choices
@@ -4561,11 +4855,16 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
             ..Agent::default()
         }
     };
+    // The row's value and its note in one line.
+    let words = |said: agents::Said| match said.note {
+        Some((note, _)) => format!("{} · {note}", said.value),
+        None => said.value,
+    };
 
     // Actual running fixture: live_unsandboxed_skip_prompts=false, saved=true, pending=true.
     let running_val: Value = serde_json::from_str(RUNNING).unwrap();
     let running = agent_from(&running_val);
-    let (summary, _) = agents::runs_summary(&running, false);
+    let summary = words(agents::runs_summary(&running, false));
     assert_eq!(
         summary,
         "Unsandboxed · asks now, skips prompts on next start"
@@ -4576,7 +4875,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     );
     assert!(
         agents::skip_prompts_state_note(&running.access, false)
-            .is_some_and(|n| n.contains("still asks") && n.contains("will turn on"))
+            .is_some_and(|n| n.contains("Still asks") && n.contains("will turn on"))
     );
 
     // Reverse: live_unsandboxed_skip_prompts=true, saved=false, pending=true.
@@ -4585,7 +4884,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     reverse_val["live_unsandboxed_skip_prompts"] = json!(true);
     reverse_val["skip_prompts_pending_until_restart"] = json!(true);
     let reverse = agent_from(&reverse_val);
-    let (summary, _) = agents::runs_summary(&reverse, false);
+    let summary = words(agents::runs_summary(&reverse, false));
     assert_eq!(
         summary,
         "Unsandboxed · runs commands without asking now, asks on next start"
@@ -4604,15 +4903,18 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
         .remove("restart_context");
     let cleared_agent = agent_from(&cleared_ctx);
     assert_eq!(
-        agents::runs_summary(&cleared_agent, true).0,
+        words(agents::runs_summary(&cleared_agent, true)),
         "Unsandboxed · runs commands without asking now, asks on next start"
     );
 
     // Unknown launch fixture: explicitly unknown, confinement uses Next start phrasing.
     let unknown_val: Value = serde_json::from_str(UNKNOWN).unwrap();
     let unknown = agent_from(&unknown_val);
-    let (summary, _) = agents::runs_summary(&unknown, false);
-    assert!(summary.contains("live state unknown"));
+    let said = agents::runs_summary(&unknown, false);
+    // What is not known is said apart, and only it in the warning colour.
+    assert_eq!(said.tone, agents::Summary::Plain);
+    assert_eq!(said.note.clone().unwrap().1, agents::Summary::Warm);
+    assert!(words(said).contains("live state unknown"));
     let (label, desc) = agents::confinement_mode_copy(&unknown, false);
     assert_eq!(label, "Next start");
     assert!(desc.starts_with("From its next start"));
@@ -4624,7 +4926,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     // Stopped fixture: labelled as next start.
     let stopped_val: Value = serde_json::from_str(STOPPED).unwrap();
     let stopped = agent_from(&stopped_val);
-    let (summary, _) = agents::runs_summary(&stopped, false);
+    let summary = words(agents::runs_summary(&stopped, false));
     assert_eq!(summary, "Sandboxed · next start");
     let (label, desc) = agents::confinement_mode_copy(&stopped, false);
     assert_eq!(label, "Next start");
@@ -4634,7 +4936,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     let mut null_mode_pending = running_val.clone();
     null_mode_pending["mode_pending_until_restart"] = Value::Null;
     let null_mode = agent_from(&null_mode_pending);
-    let (summary, _) = agents::runs_summary(&null_mode, false);
+    let summary = words(agents::runs_summary(&null_mode, false));
     assert!(summary.contains("live mode unknown"));
     assert_eq!(
         agents::confinement_mode_copy(&null_mode, false).0,
@@ -4657,7 +4959,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     mode_switch_val["restart_context"]["mode"] = json!("unsandboxed");
     mode_switch_val["restart_context"]["pending_changes"] = json!([{"kind": "mode"}]);
     let mode_switch = agent_from(&mode_switch_val);
-    let (summary, _) = agents::runs_summary(&mode_switch, false);
+    let summary = words(agents::runs_summary(&mode_switch, false));
     assert_eq!(summary, "Running sandboxed, unsandboxed from next start");
     assert_eq!(
         agents::confinement_mode_copy(&mode_switch, false).0,
@@ -4676,17 +4978,14 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     legacy_obj.remove("live_unsandboxed_skip_prompts");
     legacy_obj.remove("skip_prompts_pending_until_restart");
     let legacy = agent_from(&legacy_val);
-    let (summary, _) = agents::runs_summary(&legacy, false);
+    let summary = words(agents::runs_summary(&legacy, false));
     assert_eq!(summary, "Unsandboxed · runs commands without asking");
     assert_eq!(
         agents::confinement_mode_copy(&legacy, false),
         ("Mode", "Runs without OS confinement.".into())
     );
-    assert!(
-        agents::runs_summary(&legacy, true)
-            .0
-            .contains("live state unknown")
-    );
+    let summary = words(agents::runs_summary(&legacy, true));
+    assert!(summary.contains("live state unknown"));
 }
 
 const RESTART_REG_ID: &str = "019c0000000070008000000000000101";
@@ -4734,6 +5033,36 @@ fn open_restart_harness(
         },
     );
     harness
+}
+
+/// The header offers Restart to apply only while saved changes wait, and it
+/// opens the restart card's own confirmation in its place.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn restart_to_apply_shows_while_changes_wait_and_opens_the_confirmation(
+    cx: &mut gpui::TestAppContext,
+) {
+    const APPLY: &str = "access-restart-apply";
+    let due = worker_access_with_restart_context();
+    let mut settled = due.clone();
+    settled["restart_context"]["pending_changes"] = json!([]);
+    let mut h = open_restart_harness(cx, "restart-apply", &settled);
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+    h.settle();
+    assert!(!h.drawn(APPLY));
+    h.core.route("GET", extras::RECORD, FakeReply::ok(&due));
+    h.read_worker();
+    assert!(h.drawn(APPLY));
+    h.click(APPLY);
+    h.settle();
+    let confirming = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.restart.confirming.is_some());
+    assert!(confirming.unwrap());
+    assert!(!h.drawn(APPLY));
+
+    h.finish();
 }
 
 #[gpui::test]
