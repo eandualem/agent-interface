@@ -19,7 +19,11 @@ token: where a drawing and a principle disagree, the principle wins.
    built from counts, lists assembled from events) are cut to the minimum, and
    what they said is shown the most direct visual way instead: a shape, a
    position, a bar against a clock, a count beside an icon. A view never turns
-   a stream of events into rows to read.
+   a stream of events into rows to read. No caption, placeholder, tooltip or
+   empty state restates what is already on screen or teaches a gesture. What
+   stays is what a person cannot see otherwise: an error, a refusal, when
+   something happens, what a security choice allows, and that a step cannot
+   be undone.
 3. **What an agent wrote is content.** A response, a decision's explanation
    and background, an option's reasoning, a plan's words, a document: an agent
    wrote these for the person, so they are shown in full, wrapped and never
@@ -44,6 +48,16 @@ token: where a drawing and a principle disagree, the principle wins.
 8. **Not overwhelming.** One level at a time: the list first, detail on
    request, in the same view. Ages are short (`4m`, `2h`, `3d`); exact times
    are on hover.
+9. **Text a person reads can be selected and copied.** Words in a view
+   (names, errors, notices, metadata) go through `views::selection` so a drag
+   selects them and Command-C copies them. Inside a row that opens or acts on
+   a click, the words use `row_text` and the click does nothing when the press
+   was a selection drag (`dragged`), so selecting never opens the row.
+10. **A field the person writes in grows with what they write.** One line
+    while empty, then a line more for each line written, up to `writing_most`
+    of the window or the room its owner has, whichever is less; past that its
+    lines scroll. Every such field is the one growing `NameField`, never a
+    copy in a view; fields that fill an editor stay as they are.
 
 ## Where the design lives
 
