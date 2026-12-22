@@ -830,11 +830,11 @@ impl Pane {
                 "Restart now stops the running launch and starts a fresh session with all pending changes listed above. Agent Interface Core requires a reason of 1 to 500 characters.",
             ))
             .child(
-                ui::field_frame(true).child(hinted(
-                    &confirming.reason,
-                    "Reason for restarting",
-                    cx,
-                )),
+                ui::field_frame(true)
+                    .h_auto()
+                    .min_h(px(t.size.jump_field))
+                    .py(px(t.space.s4))
+                    .child(hinted(&confirming.reason, "Reason for restarting", cx)),
             )
             .child(
                 ui::text(
@@ -1109,7 +1109,7 @@ impl Pane {
             registration_id: ctx.registration_id.clone(),
         };
         let captured = ctx.clone();
-        let reason = cx.new(|cx| NameField::bare("", window, cx).without_cancel_on_blur());
+        let reason = cx.new(|cx| NameField::chat(window, cx).without_cancel_on_blur());
         let focus = reason.read(cx).focus.clone();
         let events =
             cx.subscribe_in(

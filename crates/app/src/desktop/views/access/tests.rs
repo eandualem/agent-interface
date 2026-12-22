@@ -5454,6 +5454,65 @@ fn restart_now_validates_reason_handles_stale_409_lost_answer_and_drops_on_selec
     harness.finish();
 }
 
+/// The reason for restarting now takes a line break on Shift+Enter, and
+/// Enter confirms the restart with it.
+#[gpui::test]
+fn restart_reason_breaks_lines_and_confirms_on_enter(cx: &mut gpui::TestAppContext) {
+    let detail = worker_access_with_restart_context();
+    let mut harness = open_restart_harness(cx, "restart-reason-keys", &detail);
+    let restart = "/api/agents/worker/restart";
+    let refused = r#"{"detail":{"code":"invalid_request","message":"Refused."}}"#;
+    harness
+        .core
+        .enqueue("POST", restart, FakeReply::raw(422, refused));
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut harness.visual);
+    harness
+        .visual
+        .simulate_keystrokes("a p p l y shift-enter n o w");
+    let reason = harness
+        .window
+        .read_with(&harness.visual, |pane, cx| {
+            let confirming = pane.restart.confirming.as_ref().unwrap();
+            confirming.reason.read(cx).value().to_owned()
+        })
+        .unwrap();
+    assert_eq!(reason, "apply\nnow");
+    assert!(
+        !harness.core.requests()[cursor..]
+            .iter()
+            .any(|r| r.method == "POST" && r.path == restart)
+    );
+    harness.visual.simulate_keystrokes("enter");
+    let req = drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "POST",
+        restart,
+        TEST_TIMEOUT,
+    );
+    assert_eq!(req.json()["reason"], json!("apply\nnow"));
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.restart
+                .confirming
+                .as_ref()
+                .is_some_and(|c| !c.sending && c.error.is_some())
+        },
+    );
+    harness.finish();
+}
+
 #[gpui::test]
 fn restart_now_retains_accepted_job_across_selection_switch_and_settles_failed_with_reason(
     cx: &mut gpui::TestAppContext,
