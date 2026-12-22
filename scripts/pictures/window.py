@@ -89,7 +89,7 @@ class Window:
     @staticmethod
     def matches(found, word):
         text = found["text"].strip()
-        return text.rstrip(".,:;·…") == word or (len(word) > 8 and word in text)
+        return text.rstrip(".,:;?!·…|") == word or (len(word) > 8 and word in text)
 
     def find(self, word, *, last=False, **part):
         """The first of `word` in that part of the window, or the `last`. A

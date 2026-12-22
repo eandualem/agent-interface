@@ -442,6 +442,10 @@ DRAFT = [
     "and I should see in the morning that it asked.",
     "If that is already how it works then just write it down, and if it is not then do not write it, tell me here first.",
 ]
+# Makes the draft longer than a short pane; no other paragraph ends in its words.
+LAST_THOUGHT = (
+    "One more, and it is small. The table is good on the big screen, but on the small one the second column is so thin "
+    "that every word stands on its own line. Can it be one list there, with the reason under each name?")
 
 
 def library_at(directory, model):
@@ -587,10 +591,22 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         def type(self, text):
             self.command("xdotool", "type", "--delay", "4", text)
             self.still()
-            # The last word has to be readable: the lowest one.
-            word = text.split()[-1].strip(".,:;?!")
-            seen = self.poll(lambda: self.find(word, min_x=self.size[0] // 2, last=True), 90)
-            print("typed", word, "drawn" if seen else "NOT DRAWN")
+            # Its last two words have to be readable together: the last one
+            # alone may stand earlier in the text, before the rest is drawn.
+            before, last = (word.strip(".,:;?!") for word in text.split()[-2:])
+            if not self.poll(lambda: self.reads(before, last, min_x=self.size[0] // 2), 90):
+                print("missing the end of the typed text:", before, last)
+
+        def reads(self, first, second, **part):
+            """Whether `second` follows `first`, on its line or at the start of the next."""
+            for reading in READINGS:
+                words = self.words(**part, reading=reading)
+                for a in (word for word in words if self.matches(word, first)):
+                    for b in (word for word in words if self.matches(word, second)):
+                        down, right = b["top"] - a["top"], b["left"] - (a["left"] + a["width"])
+                        if (abs(down) < 8 and 0 < right < 30) or (8 <= down < 40 and b["left"] < a["left"]):
+                            return True
+            return False
 
         def enter_paragraphs(self, paragraphs, newline_key="shift+Return"):
             for k, paragraph in enumerate(paragraphs):
@@ -834,7 +850,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         if ui.open_chat("Reply", min_y=y0,
                         conv_prefix=f"/api/conversations/document/{DOC1}", since=doc_since):
             if ui.click("Reply", min_x=W // 2, last=True, min_y=y0, max_y=H - 48, tries=4):
-                ui.enter_paragraphs(DRAFT + [DRAFT[1]], "shift+Return")
+                ui.enter_paragraphs(DRAFT + [LAST_THOUGHT], "shift+Return")
                 ui.shot("11b-chat-short-pane-long-draft")
                 ui.key("ctrl+a")
                 ui.key("BackSpace")
