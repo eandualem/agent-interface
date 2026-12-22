@@ -19,8 +19,7 @@ use agent_interface_roster::{
     sheets::{self as api, *},
 };
 use gpui::{
-    Context, Entity, ScrollHandle, ScrollStrategy, SharedString, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, px,
+    Context, Entity, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use std::path::PathBuf;
 mod controls;
@@ -137,7 +136,7 @@ pub(super) struct Sheets {
     text_selection: std::cell::RefCell<super::selection::Selection>,
     window: gpui::AnyWindowHandle,
     focus: gpui::FocusHandle,
-    rows_scroll: UniformListScrollHandle,
+    rows_scroll: ScrollHandle,
     columns_scroll: ScrollHandle,
     source: Source,
     client: Option<Client>,
@@ -299,7 +298,7 @@ impl Sheets {
             text_selection: Default::default(),
             window: window.window_handle(),
             focus,
-            rows_scroll: UniformListScrollHandle::new(),
+            rows_scroll: ScrollHandle::new(),
             columns_scroll: ScrollHandle::new(),
             source,
             client: None,
@@ -437,11 +436,14 @@ impl Sheets {
                 .selection
                 .is_some_and(|selected| selected.end == (row, col))
             {
-                self.rows_scroll
-                    .scroll_to_item(row, ScrollStrategy::Nearest);
+                self.rows_scroll.scroll_to_item(row);
                 let mut offset = self.columns_scroll.offset();
                 let width = self.columns_scroll.bounds().size.width;
-                offset.x = reveal_column(offset.x, width, col);
+                let span = self
+                    .open
+                    .as_ref()
+                    .map_or((0.0, 0.0), |open| grid::span(&grid::looks(open), col));
+                offset.x = reveal_column(offset.x, width, span);
                 self.columns_scroll.set_offset(offset);
             }
         } else {
@@ -922,7 +924,7 @@ impl Sheets {
                             }
                             s.open = Some(open);
                             s.selection = None;
-                            s.rows_scroll = UniformListScrollHandle::new();
+                            s.rows_scroll = ScrollHandle::new();
                             s.columns_scroll = ScrollHandle::new();
                             s.versions = None;
                             s.more = false;
@@ -1546,7 +1548,6 @@ impl Sheets {
             let column = div()
                 .debug_selector(|| "sheet-column".into())
                 .w_full()
-                .max_w(px(ui::column_inner()))
                 .h_full()
                 .min_h_0()
                 .overflow_hidden()
@@ -1591,14 +1592,13 @@ impl Sheets {
                     )
                 })
                 .child(self.workbook(cx));
+            // The grid takes the pane's whole width, as the bar over it does.
             let centered = div()
                 .relative()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .px(px(t.space.s24))
                 .flex()
-                .justify_center()
                 .child(column)
                 .children(
                     self.asking
@@ -1707,15 +1707,19 @@ fn line_selection(
     }
 }
 
-// Grid columns are fixed-width; reveal the keyboard endpoint without moving
-// an already visible cell. A narrow viewport aligns its leading edge.
-fn reveal_column(offset: gpui::Pixels, viewport: gpui::Pixels, column: usize) -> gpui::Pixels {
+// Reveal the keyboard endpoint, the column between `left` and `right`,
+// without moving an already visible cell. A narrow viewport aligns its
+// leading edge.
+fn reveal_column(
+    offset: gpui::Pixels,
+    viewport: gpui::Pixels,
+    (left, right): (f32, f32),
+) -> gpui::Pixels {
     if viewport <= px(0.) {
         return offset;
     }
-    let left = px(tokens().size.sheet_number + column as f32 * grid::CELL);
-    let right = left + px(grid::CELL);
-    if left + offset < px(0.) || viewport < px(grid::CELL) {
+    let (left, right) = (px(left), px(right));
+    if left + offset < px(0.) || viewport < right - left {
         -left
     } else if right + offset > viewport {
         viewport - right
@@ -2624,7 +2628,7 @@ mod tests {
             let column = harness
                 .visual
                 .debug_bounds("sheet-column")
-                .expect("centered opened sheet column");
+                .expect("opened sheet grid column");
             let sheets_tab = harness
                 .visual
                 .debug_bounds("reader-back")
@@ -2646,17 +2650,11 @@ mod tests {
                 more.origin.y >= open_bar.origin.y && share.bottom() <= open_bar.bottom(),
                 "More and Share should sit inside the top bar"
             );
-            // The bar spans the pane; the opened sheet's column stays centred
-            // under it.
-            let left = f32::from(column.origin.x - open_bar.origin.x);
-            let right = f32::from(open_bar.right() - column.right());
+            // The grid spans the pane, as the bar over it does.
             assert!(
-                (left - right).abs() <= 1.0,
-                "opened sheet column should be centred under the bar: column={column:?} bar={open_bar:?}"
-            );
-            assert!(
-                (f32::from(column.size.width) - ui::column_inner()).abs() <= 1.0,
-                "opened sheet column width should match ui::column_inner(): column={column:?}"
+                (f32::from(column.origin.x - open_bar.origin.x)).abs() <= 1.0
+                    && (f32::from(column.size.width - open_bar.size.width)).abs() <= 1.0,
+                "opened sheet grid should span the bar: column={column:?} bar={open_bar:?}"
             );
 
             // Copying the tab from More must keep Sheet keyboard focus so grid
@@ -2977,7 +2975,7 @@ mod tests {
             let column = harness
                 .visual
                 .debug_bounds("sheet-column")
-                .expect("centered opened sheet column");
+                .expect("opened sheet grid column");
             let tabs = harness
                 .visual
                 .debug_bounds("sheet-tabs")

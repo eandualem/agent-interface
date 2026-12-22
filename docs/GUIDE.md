@@ -2601,8 +2601,11 @@ rows and tabs and, on a card, its description. Pins work as they do for Document
 workbook Agent Interface Core no longer lists is only hidden. Archiving a
 workbook asks first; it keeps every row and its history, agents can still write
 to it, and **Archived** restores it.
-The grid is read-only. Select a cell, then drag, Shift-click or Shift-arrow to select a
-range. Click a column letter or row number to select that column or row on the
+The grid is read-only and spans the pane. Each column shows its name from the
+tab's header row with its letter, or its letter alone; columns of short values
+are as wide as they need, columns of sentences share the rest and wrap to three
+lines. Select a cell, then drag, Shift-click or Shift-arrow to select a
+range. Click a column's name or a row number to select that column or row on the
 displayed page, and Shift-click another to select several. Arrow keys and Tab move the selection.
 **⌘C** (Ctrl+C on Linux) copies the selection as tab-separated rows, and
 double-clicking a cell copies its value; **Copied** shows briefly under the grid.

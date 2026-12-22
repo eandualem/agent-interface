@@ -1,8 +1,5 @@
 use super::*;
-use gpui::{ClipboardItem, MouseButton, MouseDownEvent, MouseMoveEvent, uniform_list};
-
-/// The width of a column of cells.
-pub(super) const CELL: f32 = 160.;
+use gpui::{ClipboardItem, MouseButton, MouseDownEvent, MouseMoveEvent};
 
 pub(super) fn is_heading_row(open: &Open, row: &Row) -> bool {
     open.record
@@ -31,62 +28,230 @@ pub(super) fn paging_label(open: &Open) -> String {
     }
 }
 
+/// The average advance of a character of a cell's text, and of a column's
+/// name, for sizing a column from what it holds.
+const CHAR: f32 = 7.3;
+const HEAD_CHAR: f32 = 7.0;
+/// A value longer than this is a sentence: its column shares the room left.
+const SHORT: usize = 22;
+
+/// How a column of the loaded page is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Look {
+    /// A column of short values is as wide as they need, `None` for one of
+    /// sentences, which shares the room the others leave by `mass`.
+    pub width: Option<f32>,
+    pub mass: f32,
+    /// Every value is a number: right-aligned, in the mono font.
+    pub number: bool,
+    /// A few short values recur: each is drawn as a pill.
+    pub pill: bool,
+}
+
+/// The width a column of short values needs, from its longest value and
+/// its name's length in characters; `None` for a column of sentences.
+pub(super) fn short_width(longest: usize, head: usize) -> Option<f32> {
+    let t = tokens();
+    (longest <= SHORT).then(|| {
+        let need = (longest as f32 * CHAR).max(head as f32 * HEAD_CHAR + t.space.s18);
+        (need + t.space.s28).clamp(t.size.sheet_column, t.size.sheet_short)
+    })
+}
+
+/// The row that names the columns, where the tab has one in the page.
+pub(super) fn heading(open: &Open) -> Option<usize> {
+    open.grid
+        .rows
+        .iter()
+        .position(|row| is_heading_row(open, row))
+}
+
+/// Each column's name: the heading row's value, or `None` to show the
+/// column's letter alone.
+fn names(open: &Open, heading: Option<usize>) -> Vec<Option<String>> {
+    open.grid
+        .columns
+        .iter()
+        .map(|column| {
+            let row = &open.grid.rows[heading?];
+            let name = open
+                .grid
+                .cell(&row.row_id, &column.column_id)?
+                .display
+                .trim();
+            (!name.is_empty()).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// How each column of the loaded page is drawn, from the values it holds
+/// below its name.
+pub(super) fn looks(open: &Open) -> Vec<Look> {
+    let heading = heading(open);
+    let names = names(open, heading);
+    open.grid
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            let cells: Vec<_> = open
+                .grid
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| Some(*at) != heading)
+                .map(|(_, row)| open.grid.cell(&row.row_id, &column.column_id))
+                .collect();
+            let shown: Vec<&str> = cells
+                .iter()
+                .map(|cell| cell.map_or("", |cell| cell.display.as_str()))
+                .collect();
+            let lengths: Vec<usize> = shown.iter().map(|s| s.chars().count()).collect();
+            let longest = lengths.iter().copied().max().unwrap_or(0);
+            let filled: Vec<&str> = shown.iter().copied().filter(|s| !s.is_empty()).collect();
+            let number = index > 0
+                && !filled.is_empty()
+                && cells
+                    .iter()
+                    .flatten()
+                    .filter(|cell| !cell.display.is_empty())
+                    .all(|cell| matches!(cell.value, Value::Number(_)));
+            let kinds: std::collections::HashSet<&str> = filled.iter().copied().collect();
+            let pill = index > 0
+                && !number
+                && filled.iter().all(|s| s.chars().count() <= 12)
+                && kinds.len() <= 5
+                && kinds.len() < filled.len();
+            let head = names[index]
+                .as_ref()
+                .map_or(column_name(column.index).len(), |name| name.chars().count());
+            let total: usize = lengths.iter().sum();
+            Look {
+                width: short_width(longest, head),
+                mass: (total as f32 / lengths.len().max(1) as f32).sqrt().max(1.0),
+                number,
+                pill,
+            }
+        })
+        .collect()
+}
+
+/// A column's cells at the width `look` gives them: fixed, or a share of
+/// the room left between the least and the most a column of sentences
+/// takes.
+fn sized(cell: gpui::Div, look: &Look) -> gpui::Div {
+    let t = tokens();
+    match look.width {
+        Some(width) => cell.w(px(width)).flex_shrink_0(),
+        None => cell
+            .flex_basis(px(0.0))
+            .flex_grow(look.mass)
+            .flex_shrink_0()
+            .min_w(px(t.size.sheet_prose))
+            .max_w(px(t.size.sheet_prose_max)),
+    }
+}
+
+/// Where column `index` starts and ends in the grid while it scrolls
+/// sideways, which is when every column of sentences is at its least.
+pub(super) fn span(looks: &[Look], index: usize) -> (f32, f32) {
+    let t = tokens();
+    let width = |look: &Look| look.width.unwrap_or(t.size.sheet_prose);
+    let left = t.size.sheet_number + looks[..index].iter().map(width).sum::<f32>();
+    (left, left + looks.get(index).map_or(0.0, width))
+}
+
 impl Sheets {
     pub(super) fn workbook(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(open) = &self.open else {
             return div().into_any_element();
         };
         let (t, c) = (tokens(), colors());
+        let looks = looks(open);
+        let heading = heading(open);
+        let names = names(open, heading);
         let selected_columns = self.selection.map(|selection| selection.bounds().1);
-        let width = t.size.sheet_number + open.grid.columns.len() as f32 * CELL;
-        // Column letters over the grid; the selected ones in the accent.
-        let mut header = ui::text(
-            div()
-                .h(px(t.size.sheet_header))
-                .flex_shrink_0()
-                .flex()
-                .bg(c.panel)
-                .border_b(px(t.size.hairline))
-                .border_color(c.line_strong)
-                .font_family(t.font.mono.clone())
-                .text_color(c.muted),
-            &t.text.key,
-        )
-        .font_weight(gpui::FontWeight::NORMAL)
-        .child(
-            div()
-                .w(px(t.size.sheet_number))
-                .flex_shrink_0()
-                .border_r(px(t.size.hairline))
-                .border_color(c.line_strong),
-        );
+        // The grid is never narrower than its columns at their least; wider,
+        // the columns of sentences share the room.
+        let least = span(&looks, looks.len()).1;
+        // Each column's name and letter over the grid, the selected ones in
+        // the text colour.
+        let mut header = div()
+            .h(px(t.size.sheet_header))
+            .flex_shrink_0()
+            .flex()
+            .border_b(px(t.size.hairline))
+            .border_color(c.line_strong)
+            .child(div().w(px(t.size.sheet_number)).flex_shrink_0());
         for (index, column) in open.grid.columns.iter().enumerate() {
+            let look = &looks[index];
             let on = selected_columns
                 .as_ref()
                 .is_some_and(|columns| columns.contains(&index));
-            header = header.child(
+            let letter = column_name(column.index);
+            let name = names[index].clone();
+            let colour = if on { c.text } else { c.muted };
+            let letter = ui::text(
                 div()
-                    .w(px(CELL))
                     .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_r(px(t.size.hairline))
-                    .border_color(c.line)
-                    .cursor_pointer()
-                    .when(on, |el| el.bg(c.selected).text_color(c.accent_text))
-                    .child(column_name(column.index))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, event: &MouseDownEvent, window, cx| {
-                            s.select_line(true, index, event.modifiers.shift, cx);
-                            window.focus(&s.focus, cx);
-                        }),
-                    ),
-            );
+                    .font_family(t.font.mono.clone())
+                    .text_color(if name.is_some() { c.faint } else { colour }),
+                &t.text.key,
+            )
+            .font_weight(gpui::FontWeight::NORMAL)
+            .child(letter);
+            let name = name.map(|name| {
+                ui::text(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(colour),
+                    &t.text.status,
+                )
+                .font_weight(t.text.row_selected.weight())
+                .child(name)
+            });
+            let mut cell = sized(div(), look)
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s6))
+                .px(px(t.space.s12))
+                .cursor_pointer();
+            // A column of numbers: its letter first, at the right.
+            cell = if look.number {
+                cell.justify_end().child(letter).children(name)
+            } else {
+                cell.children(name).child(letter)
+            };
+            header = header.child(cell.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, event: &MouseDownEvent, window, cx| {
+                    s.select_line(true, index, event.modifiers.shift, cx);
+                    window.focus(&s.focus, cx);
+                }),
+            ));
         }
+        let rows = div()
+            .id("sheet-grid-rows")
+            .track_scroll(&self.rows_scroll)
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h_0()
+            .children((0..open.grid.rows.len()).map(|row| {
+                // The heading row names the columns instead; an empty place
+                // keeps each row at its index for scrolling to it.
+                if Some(row) == heading {
+                    div()
+                } else {
+                    self.row(row, &looks, cx)
+                }
+            }));
         let table = div()
             .id("sheet-grid-horizontal")
+            .debug_selector(|| "sheet-grid".into())
             .track_scroll(&self.columns_scroll)
             // Every press ends an earlier drag, even one whose release never
             // arrived (outside the window); a cell's own press starts anew.
@@ -102,26 +267,17 @@ impl Sheets {
             )
             .flex_1()
             .min_h_0()
+            .bg(c.raised)
             .overflow_x_scroll()
             .child(
                 div()
-                    .w(px(width))
+                    .w(px(least))
+                    .min_w(gpui::relative(1.0))
                     .h_full()
                     .flex()
                     .flex_col()
                     .child(header)
-                    .child(
-                        uniform_list(
-                            "sheet-grid-rows",
-                            open.grid.rows.len(),
-                            cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                                range.map(|row| s.row(row, cx)).collect::<Vec<_>>()
-                            }),
-                        )
-                        .track_scroll(&self.rows_scroll)
-                        .flex_1()
-                        .min_h_0(),
-                    ),
+                    .child(rows),
             );
         div()
             .flex_1()
@@ -197,7 +353,7 @@ impl Sheets {
         .child("Read-only")
     }
 
-    fn row(&self, row: usize, cx: &mut Context<Self>) -> gpui::Div {
+    fn row(&self, row: usize, looks: &[Look], cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let Some(open) = &self.open else {
             return div();
@@ -206,42 +362,45 @@ impl Sheets {
         let selected_row = self
             .selection
             .is_some_and(|selection| selection.bounds().0.contains(&row));
-        let heading = is_heading_row(open, r);
-        let mut line = ui::text(
-            div().h(px(t.size.sheet_row)).flex().text_color(c.text_2),
-            &t.text.body,
-        )
-        .child(
-            ui::text(
-                div()
-                    .w(px(t.size.sheet_number))
-                    .h_full()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .pr(px(t.space.s8))
-                    .bg(c.panel)
-                    .border_r(px(t.size.hairline))
-                    .border_b(px(t.size.hairline))
-                    .border_color(c.line_strong)
-                    .font_family(t.font.mono.clone())
-                    .text_color(if selected_row { c.accent_text } else { c.muted }),
-                &t.text.key,
-            )
-            .font_weight(gpui::FontWeight::NORMAL)
-            .when(selected_row, |el| el.bg(c.selected))
-            .cursor_pointer()
-            .child(r.index.to_string())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, event: &MouseDownEvent, window, cx| {
-                    s.select_line(false, row, event.modifiers.shift, cx);
-                    window.focus(&s.focus, cx);
-                }),
-            ),
-        );
+        let one = self
+            .selection
+            .is_some_and(|selection| selection.anchor == selection.end);
+        // A row's first line sits where its number does.
+        let inset = (t.size.sheet_row - t.space.s20) / 2.0;
+        let mut line = div()
+            .flex()
+            .items_start()
+            .border_b(px(t.size.hairline))
+            .border_color(c.line_strong)
+            .hover(|el| el.bg(colors().raised_hover))
+            .when(one && selected_row, |el| el.bg(ui::wash(true)))
+            .child(
+                ui::text(
+                    div()
+                        .w(px(t.size.sheet_number))
+                        .h(px(t.size.sheet_row))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .pr(px(t.space.s10))
+                        .font_family(t.font.mono.clone())
+                        .text_color(if selected_row { c.text } else { c.faint }),
+                    &t.text.key,
+                )
+                .font_weight(gpui::FontWeight::NORMAL)
+                .cursor_pointer()
+                .child(r.index.to_string())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, event: &MouseDownEvent, window, cx| {
+                        s.select_line(false, row, event.modifiers.shift, cx);
+                        window.focus(&s.focus, cx);
+                    }),
+                ),
+            );
         for (column, col) in open.grid.columns.iter().enumerate() {
+            let look = &looks[column];
             let cell = open.grid.cell(&r.row_id, &col.column_id);
             let display: String = cell
                 .map_or("", |c| c.display.as_str())
@@ -255,46 +414,72 @@ impl Sheets {
                 })
                 .collect();
             let number = cell.is_some_and(|c| matches!(c.value, Value::Number(_)));
+            let error = cell.is_some_and(|c| matches!(c.value, Value::Error(_)));
             let selected = self.selection.is_some_and(|s| s.contains(row, column));
-            let anchor = self.selection.is_some_and(|s| s.anchor == (row, column));
-            line = line.child(
+            let value = if display.is_empty() {
                 div()
+            } else if number && column > 0 {
+                ui::text(
+                    div()
+                        .font_family(t.font.mono.clone())
+                        .line_height(px(t.space.s20))
+                        .text_color(c.text),
+                    &t.text.status,
+                )
+                .child(display)
+            } else if look.pill {
+                ui::text(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(t.size.sheet_pill))
+                        .px(px(t.space.s8))
+                        .rounded(px(t.radius.icon_button))
+                        .bg(ui::wash(false))
+                        .whitespace_nowrap()
+                        .text_color(c.text_2),
+                    &t.text.status,
+                )
+                .child(display)
+            } else {
+                // The first column names the row; sentences are quieter.
+                let style = if column == 0 {
+                    &t.text.row_selected
+                } else {
+                    &t.text.row
+                };
+                ui::text(
+                    div()
+                        .min_w_0()
+                        .line_height(px(t.space.s20))
+                        .line_clamp(3)
+                        .text_color(if error {
+                            c.attention_text
+                        } else if column > 0 && look.width.is_none() {
+                            c.text_2
+                        } else {
+                            c.text
+                        }),
+                    style,
+                )
+                .child(display)
+            };
+            line = line.child(
+                sized(div(), look)
                     .id(SharedString::from(format!("sheet-cell-{row}-{column}")))
-                    .w(px(CELL))
-                    .h_full()
-                    .flex_shrink_0()
+                    .min_h(px(t.size.sheet_row))
                     .flex()
-                    .items_center()
-                    .px(px(t.space.s8))
+                    .items_start()
+                    .py(px(inset))
+                    .px(px(t.space.s12))
                     .overflow_hidden()
-                    .border_r(px(t.size.hairline))
-                    .border_b(px(t.size.hairline))
-                    .border_color(c.line)
                     .cursor_pointer()
-                    .when(number, |el| {
-                        el.justify_end()
-                            .font_family(t.font.mono.clone())
-                            .text_size(t.text.status.size())
-                    })
-                    .when(heading, |el| {
-                        el.text_color(c.text).font_weight(t.text.workspace.weight())
-                    })
-                    .when(selected, |el| el.bg(c.accent_soft).text_color(c.text))
-                    .when(anchor, |el| {
+                    .when(number && column > 0, |el| el.justify_end())
+                    .when(selected && !one, |el| el.bg(c.accent_soft))
+                    .when(selected && one, |el| {
                         el.border(px(t.size.focus_ring)).border_color(c.accent)
                     })
-                    .when(
-                        cell.is_some_and(|c| matches!(c.value, Value::Error(_))),
-                        |e| e.text_color(c.attention_text),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(display),
-                    )
+                    .child(value)
                     // Press to select, Shift to extend, drag over cells for a
                     // range; a double-click copies the cell's value.
                     .on_mouse_down(
@@ -561,5 +746,24 @@ fn clipboard_value(display: &str, text: bool) -> String {
         quote(&format!("'{display}"))
     } else {
         quote(display)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_column_of_short_values_is_as_wide_as_they_need_and_one_of_sentences_shares_the_rest() {
+        let t = tokens();
+        assert_eq!(
+            short_width(1, 1),
+            Some(t.size.sheet_column),
+            "never narrower"
+        );
+        assert_eq!(short_width(22, 40), Some(t.size.sheet_short), "never wider");
+        let name = short_width(2, 12).unwrap();
+        assert!(name > t.size.sheet_column, "a long name widens it: {name}");
+        assert_eq!(short_width(23, 4), None, "a sentence shares the room left");
     }
 }
