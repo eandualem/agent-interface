@@ -3,14 +3,14 @@
 //! directories. Runtime skills are read-only, without a reader target.
 //! Rows never name an agent; they say how a skill is delivered.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use agent_interface_roster::views::{
     LocalSkill, PREVIEW_LIMIT, Place, RuntimeLibrary, RuntimeOrigin, Skill, SkillLibrary,
 };
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
-use super::{Open, Target, ViewPane, additions::Kind, home, line, mono, reader};
+use super::{Open, Target, ViewPane, additions::Kind, home, line, mono, reader, selection};
 use crate::desktop::{
     components::{self as ui, Tone},
     design::{colors, tokens},
@@ -47,17 +47,10 @@ impl Shelf {
             Self::Runtime => 3,
         }
     }
-
-    /// What one of its skills is, as the open skill says.
-    fn kind(self) -> &'static str {
-        match self {
-            Self::Shared => "shared skill",
-            Self::Repository => "repository skill",
-            Self::User => "user-level skill",
-            Self::Runtime => "runtime skill",
-        }
-    }
 }
+
+/// A runtime skill: where it comes from, its CLI and its name.
+pub(super) type RuntimeKey = (RuntimeOrigin, Arc<str>, String);
 
 /// One skill on a card.
 enum Row<'a> {
@@ -86,7 +79,6 @@ struct Group<'a> {
 /// A major section: what it is, and its subgroups.
 struct Section<'a> {
     title: &'static str,
-    note: String,
     groups: Vec<Group<'a>>,
 }
 
@@ -190,29 +182,14 @@ fn sections<'a>(pane: &ViewPane, library: &'a SkillLibrary) -> Vec<Section<'a>> 
     let mut sections = vec![
         Section {
             title: "Shared skills",
-            note: format!(
-                "One copy in {}; Agent Interface Core links each to the agents whose tags it names.",
-                library
-                    .store
-                    .store
-                    .as_deref()
-                    .map(home)
-                    .unwrap_or_else(|| "the store".into())
-            ),
             groups: shared,
         },
         Section {
             title: "Repository skills",
-            note: "Kept in a project's .claude/skills or .agents/skills; every agent working \
-                   there loads them."
-                .into(),
             groups: places(&library.repositories),
         },
         Section {
             title: "User-level skills",
-            note: "Kept in a CLI's own folder in the home directory; every agent on that CLI \
-                   loads them."
-                .into(),
             groups: places(&library.user),
         },
     ];
@@ -313,7 +290,7 @@ pub(super) fn body(
 /// A quick view wide enough for both: one shelf's skills by tag, and the
 /// chosen skill beside them.
 fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     let mut shelves = ui::segments();
     for shelf in Shelf::OPENABLE
         .into_iter()
@@ -330,21 +307,13 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         );
     }
     let header = ui::quick_header("Skills")
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child("every skill an agent can load, by where it lives"),
-        )
         .child(div().flex_1())
         .child(shelves)
         .children(super::additions::button(pane, Kind::Skill, cx));
     if pane.shelf == Shelf::Runtime
         && let Some(runtime) = &library.runtime
     {
-        let (column, shown) = runtime_column(pane, library, runtime);
-        return index_page(pane, header, column, shown);
+        return runtime_split(pane, library, runtime, header, cx);
     }
     let open = pane.open.as_ref().and_then(|open| match &open.target {
         Target::Skill(path) => Some(path.as_str()),
@@ -359,9 +328,15 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .flat_map(|section| section.groups)
         .enumerate()
     {
+        // Skills shared with every agent are headed so.
+        let label = if group.label == "all" {
+            "Every agent"
+        } else {
+            &group.label
+        };
         rows = rows.child(super::reader::list_heading(
             SharedString::from(format!("skill-group-{at}")),
-            &group.label,
+            label,
             Some(group.note.into()),
         ));
         for (index, row) in group.rows.iter().enumerate() {
@@ -390,20 +365,7 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         }
     }
     if shown == 0 {
-        rows = rows.child(
-            ui::text(
-                div()
-                    .px(px(t.space.s10))
-                    .py(px(t.space.s24))
-                    .text_color(c.muted),
-                &t.text.row,
-            )
-            .child(if pane.query.trim().is_empty() {
-                "None found."
-            } else {
-                "Nothing by that name."
-            }),
-        );
+        rows = rows.child(nothing(pane));
     }
     // The first skill is open until another is chosen.
     if pane.open.is_none()
@@ -439,31 +401,71 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .into_any_element()
 }
 
-/// The skill open beside the list: where it lives, its place, who gets it,
-/// its summary and its SKILL.md.
+/// What an empty list says: that the search found nothing, or that there
+/// is nothing.
+fn nothing(pane: &ViewPane) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .px(px(t.space.s10))
+            .py(px(t.space.s24))
+            .text_color(c.muted),
+        &t.text.row,
+    )
+    .child(if pane.query.trim().is_empty() {
+        "None found."
+    } else {
+        "Nothing by that name."
+    })
+}
+
+/// What a skill is for over its text, and why it could not be read.
+fn lead(
+    pane: &ViewPane,
+    description: &str,
+    error: Option<&str>,
+    cx: &Context<ViewPane>,
+) -> Option<Div> {
+    let (t, c) = (tokens(), colors());
+    let said = |text: &str, color: gpui::Rgba| {
+        ui::text(div().text_color(color), &t.text.doc_body).child(selection::text(pane, text, cx))
+    };
+    (!description.is_empty() || error.is_some()).then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s10))
+            .max_w(px(t.size.reader_width))
+            .children((!description.is_empty()).then(|| said(description, c.text)))
+            .children(error.map(|error| said(error, c.attention_text)))
+    })
+}
+
+/// The skill open beside the list: its name, who loads it, what it is for
+/// and its SKILL.md.
 fn side(
     pane: &ViewPane,
     library: &SkillLibrary,
     open: &Open,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     let Target::Skill(folder) = &open.target else {
         return div().into_any_element();
     };
     let (store, local) = found(library, open, folder);
-    let targets = targets(pane, library);
-    let place = match targets.iter().position(|target| *target == open.target) {
-        Some(at) => format!("{} · {} of {}", pane.shelf.kind(), at + 1, targets.len()),
-        None => format!("{} · not in this list", pane.shelf.kind()),
-    };
     let (name, description, error) = match (store, local) {
         (Some(skill), _) => (&skill.name, &skill.description, skill.error.as_deref()),
         (None, Some((skill, _))) => (&skill.name, &skill.description, skill.error.as_deref()),
         (None, None) => (folder, &String::new(), None),
     };
     let carriers = agent_interface_roster::views::tag_carriers(&library.agents);
-    let given = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
+    let given = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(t.space.s6))
+        .child("Loaded by");
     let given = match (store, local) {
         (Some(skill), _) => {
             let direct = skill
@@ -472,62 +474,172 @@ fn side(
                 .filter(|tag| tag.starts_with("agent:"))
                 .count();
             // Tags first, with how many agents carry each; a role or other
-            // scoped word after them, quiet.
+            // scoped word after them.
             let (scoped, tags): (Vec<&String>, Vec<&String>) = skill
                 .tags
                 .iter()
                 .filter(|tag| !tag.starts_with("agent:"))
                 .partition(|tag| tag.contains(':'));
+            let every = skill.tags.iter().any(|tag| tag == "all");
             given
-                .child("linked to agents tagged")
                 .children(tags.into_iter().map(|tag| {
                     if tag == "all" {
-                        ui::tag("all · every agent", Tone::Plain)
+                        ui::reach_pill("Every agent", None)
                     } else {
                         let count = carriers.get(tag.as_str()).copied().unwrap_or(0);
-                        ui::tag(format!("{tag} · {}", agents(count)), Tone::Tag)
+                        ui::reach_pill(tag.clone(), Some(count.to_string()))
                     }
                 }))
                 .children(
                     scoped
                         .into_iter()
-                        .map(|tag| ui::tag(tag.clone(), Tone::Quiet)),
+                        .map(|tag| ui::reach_pill(tag.clone(), None)),
                 )
                 .when(direct > 0, |el| {
-                    el.child(ui::tag(format!("{direct} by name"), Tone::Quiet))
+                    el.child(ui::reach_pill("by name", Some(direct.to_string())))
                 })
-                .child(reaches(skill, library.agents.len()))
+                .when(skill.tags.is_empty(), |el| {
+                    el.child(ui::reach_pill("no one", None))
+                })
+                .when(!every && !skill.tags.is_empty(), |el| {
+                    el.child(reaches(skill, library.agents.len()))
+                })
         }
         (None, Some((_, place))) if library.repositories.contains(place) => given
-            .child("loaded by every agent working in")
-            .child(ui::tag(place.label.clone(), Tone::Plain)),
+            .child("every agent working in")
+            .child(ui::reach_pill(place.label.clone(), None)),
         (None, Some((_, place))) => given
-            .child("loaded by every agent on")
-            .child(ui::tag(place.label.clone(), Tone::Plain)),
+            .child("every agent on")
+            .child(ui::reach_pill(place.label.clone(), None)),
         (None, None) => given,
     };
-    let card = (!description.is_empty() || error.is_some()).then(|| {
-        ui::info_card()
-            .children(
-                (!description.is_empty())
-                    .then(|| div().text_color(c.text_2).child(line(description))),
-            )
-            .children(error.map(|error| div().text_color(c.attention_text).child(line(error))))
-    });
     super::reader::side(
         pane,
         super::reader::Side {
             name: name.clone(),
-            place,
-            steps: false,
+            actions: None,
             given,
-            card,
+            lead: lead(pane, description, error, cx),
             text: text(open),
             frame: None,
             foot: None,
         },
         cx,
     )
+}
+
+/// The Runtime shelf: the skills the CLIs bring themselves, by where they
+/// come from, with the one chosen beside them. Core serves only their
+/// names and descriptions, so there is no text to read or copy.
+fn runtime_split(
+    pane: &ViewPane,
+    library: &SkillLibrary,
+    runtime: &RuntimeLibrary,
+    header: Div,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    let t = tokens();
+    let query = pane.query.trim().to_lowercase();
+    let query = query.as_str();
+    let shown: Vec<(usize, RuntimeKey, &str)> = runtime
+        .groups
+        .iter()
+        .enumerate()
+        .flat_map(|(at, ((origin, cli), skills))| {
+            let group = matches(query, runtime_source(*origin), cli);
+            skills
+                .iter()
+                .filter(move |(name, description)| group || matches(query, name, description))
+                .map(move |(name, description)| {
+                    (at, (*origin, cli.clone(), name.clone()), description.as_str())
+                })
+        })
+        .collect();
+    // The first is shown until another is chosen.
+    let chosen = shown
+        .iter()
+        .find(|(_, key, _)| pane.runtime_skill.as_ref() == Some(key))
+        .or(shown.first());
+    let mut rows = div();
+    let mut heading = None;
+    for (at, key, _) in &shown {
+        let (origin, cli, name) = key;
+        if heading != Some(*at) {
+            heading = Some(*at);
+            rows = rows.child(super::reader::list_heading(
+                SharedString::from(format!("runtime-group-{at}")),
+                &format!("{} · {cli}", runtime_source(*origin)),
+                None,
+            ));
+        }
+        let selector = format!("runtime-skill-{name}-team");
+        let on = chosen.is_some_and(|(_, chosen, _)| chosen == key);
+        let key = key.clone();
+        rows = rows.child(
+            super::reader::list_row(
+                SharedString::from(format!("runtime-skill-{at}-{name}")),
+                name.clone(),
+                on,
+                false,
+            )
+            .debug_selector(move || selector.clone())
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                pane.runtime_skill = Some(key.clone());
+                cx.notify();
+            })),
+        );
+    }
+    if shown.is_empty() {
+        rows = rows.child(nothing(pane));
+    }
+    let top = div().children(
+        pane.search
+            .as_ref()
+            .map(|field| super::reader::search(field, "Find a skill", cx)),
+    );
+    let list = super::reader::list_column("skill-rows", top, rows);
+    let notices = runtime_notices(library, runtime);
+    let side = match chosen {
+        Some((_, (origin, cli, name), description)) => {
+            let given = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(t.space.s6))
+                .child(ui::reach_pill(cli.to_string(), None))
+                .child(runtime_source(*origin));
+            let lead = lead(pane, description, None, cx)
+                .unwrap_or_else(div)
+                .child(notices);
+            super::reader::side(
+                pane,
+                super::reader::Side {
+                    name: name.clone(),
+                    actions: None,
+                    given,
+                    lead: Some(lead),
+                    text: reader::Text::None,
+                    frame: None,
+                    foot: None,
+                },
+                cx,
+            )
+        }
+        None => div()
+            .flex_1()
+            .min_w_0()
+            .px(px(t.space.s28))
+            .pt(px(t.space.s18))
+            .child(notices)
+            .into_any_element(),
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(super::reader::split(list, t.size.quick_list, side))
+        .into_any_element()
 }
 
 /// The open skill as the library lists it: from the store, or from a
@@ -599,35 +711,45 @@ pub(super) fn preview_notice(note: &str) -> Div {
     ui::group_note(note.to_owned()).debug_selector(|| "skill-preview-notice".into())
 }
 
+/// What the runtime skills cannot say for every agent: how many agents'
+/// previews they were read from, whether any preview left them out, and
+/// the previews' own notices.
+fn runtime_notices(library: &SkillLibrary, runtime: &RuntimeLibrary) -> Div {
+    div()
+        .when(library.previewed < library.agents.len(), |notices| {
+            notices.child(
+                ui::group_note(format!(
+                    "Skills sampled from {} of {} agents’ previews (at most {PREVIEW_LIMIT}).",
+                    library.previewed,
+                    library.agents.len()
+                ))
+                .debug_selector(|| "runtime-coverage".into()),
+            )
+        })
+        .when(runtime.incomplete, |notices| {
+            notices.child(
+                ui::group_note("Runtime skills are not known for one or more previews.")
+                    .debug_selector(|| "runtime-unknown".into()),
+            )
+        })
+        .children(
+            runtime
+                .notices
+                .iter()
+                .map(String::as_str)
+                .map(preview_notice),
+        )
+}
+
 fn runtime_column(
     pane: &ViewPane,
     library: &SkillLibrary,
     runtime: &RuntimeLibrary,
 ) -> (Div, usize) {
     let query = pane.query.trim().to_lowercase();
-    let mut column = div().child(ui::group_title(
-        "Runtime skills",
-        "Open an agent’s Skills section to see what will load at its next start.",
-    ));
-    if library.previewed < library.agents.len() {
-        column = column.child(
-            ui::group_note(format!(
-                "Skills sampled from {} of {} agents’ previews (at most {PREVIEW_LIMIT}).",
-                library.previewed,
-                library.agents.len()
-            ))
-            .debug_selector(|| "runtime-coverage".into()),
-        );
-    }
-    if runtime.incomplete {
-        column = column.child(
-            ui::group_note("Runtime skills are not known for one or more previews.")
-                .debug_selector(|| "runtime-unknown".into()),
-        );
-    }
-    for notice in &runtime.notices {
-        column = column.child(preview_notice(notice));
-    }
+    let mut column = div()
+        .child(ui::group_title("Runtime skills", ""))
+        .child(runtime_notices(library, runtime));
     let mut shown = 0;
     for ((origin, cli), skills) in &runtime.groups {
         let source = runtime_source(*origin);
@@ -682,12 +804,12 @@ fn index_page(pane: &ViewPane, header: Div, mut column: Div, shown: usize) -> An
 fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
     let c = colors();
     let header = ui::quick_header("Skills")
-        .child("every skill an agent can load, by where it lives")
+        .child(div().flex_1())
         .children(super::additions::button(pane, Kind::Skill, cx));
     let mut column = div();
     let mut shown = 0;
     for section in sections(pane, library) {
-        column = column.child(ui::group_title(section.title, section.note));
+        column = column.child(ui::group_title(section.title, ""));
         if section.groups.is_empty() {
             column = column.child(ui::group_note("None found."));
         }
@@ -770,7 +892,7 @@ fn detail(
     let Target::Skill(folder) = &open.target else {
         return div().into_any_element();
     };
-    let header = ui::quick_header("Skills").child("reading SKILL.md");
+    let header = ui::quick_header("Skills");
     let targets = targets(pane, library);
     let at = targets.iter().position(|target| *target == open.target);
     let (store, local) = found(library, open, folder);

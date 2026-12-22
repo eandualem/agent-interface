@@ -94,14 +94,11 @@ pub(super) fn button(
     cx: &mut Context<ViewPane>,
 ) -> Option<Stateful<Div>> {
     pane.connection.as_ref()?;
-    let (id, label) = match kind {
-        Kind::Skill => ("add-skill", "Add skill…"),
-        Kind::Document => ("add-document", "Add document…"),
+    let button = match kind {
+        Kind::Skill => ui::icon_label_button("add-skill", "plus", "Add skill", ui::Button::Quiet),
+        Kind::Document => ui::segment("add-document", "Add document…", false),
     };
-    Some(
-        ui::segment(id, label, false)
-            .on_click(cx.listener(move |pane, _, _, cx| choose(pane, kind, cx))),
-    )
+    Some(button.on_click(cx.listener(move |pane, _, _, cx| choose(pane, kind, cx))))
 }
 
 /// What became of the last addition of this kind.

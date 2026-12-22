@@ -161,8 +161,10 @@ extending an existing component to drawing a similar one in a view.
   Access, Skills and Policies put their list (`reader::list_column`,
   `quick_list` wide: a search well, plain capital headings and `row` high
   rows in the interface font) beside the open item once the frame is
-  `quick_split` wide, the first item open; the open item's name and whom it
-  reaches stay above its scrolling text. Narrower, list and reader take turns. Plans groups the agents by how they are, a card
+  `quick_split` wide, the first item open; the open item's name, its
+  actions and a `Quiet` **Copy**, and whom it reaches in `reach_pill`s stay
+  above its scrolling text, which a skill's description leads as a plain
+  paragraph. Quick view headers carry no subtitle. Narrower, list and reader take turns. Plans groups the agents by how they are, a card
   a group and one row each, and opens an agent in its place. Notes lists its
   notes by name alone, the bin beside the name (there on the open note, under
   the pointer on the others); the open note's name stays put while its text
@@ -231,6 +233,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `filter_frame`, `choice_frame`, `choice_peek_slot` | A list's filter; a selectable chooser row (the new pane's agent tree under an agent); and the room at a row's end, `icon_button` wide, for the chevron that looks inside a group or folds an agent |
 | `view_header`, `back_button`, `pill`, `info_card` | A view's 28 px header; the reading view's way back; a tag; a summary panel |
 | `agent_mark`, `agent_tile`, `machine_chip` | An agent's upper-case initial on a round tint from its name (`access_mark`, `access_mark_large`); the same initial on a square tile of the `selected` ground, the agent's mark in the workspace views (`decision_mark` on a decision's card); the machine a grant is on, a server icon and its name in a mono badge |
+| `reach_pill` | Who loads or is given what a quick view's reader shows, on the line under its name: a name on `wash_strong`, and how many agents that is, muted |
 | `tag` with `Tone` | How something is delivered: `Plain` for `all` and plain facts, `Tag` in the accent tint for a tag, `Quiet` outline for a direct assignment; a state: `Attention` for one that needs the person, such as a group with members waiting, `Done` for one that is settled, such as a grant active in the agent's launch |
 | `grouped_page`, `group_title` (`group_heading` over elements), `group_label`, `group_card`, `group_row`, `group_note` | How a view lays out a list people browse: a padded page with a centred column no wider than `grouped_width`; a major section's title (`group_title` text) and one line saying what it holds; a subgroup's label, which may be a `tag`; rows on a rounded `panel` card, one line each, `group_row` tall, separated by hairlines, with a name, meta on the right and a chevron; a quiet line for what a section does not list |
 | `grouped_strip` | Any row over or under a grouped view's page (a summary, a toolbar, a notice, the footer), on the page's column: the row's first and last things stand on the column's two edges at every pane width, while the row's ground, rule and cursor still cross the pane |
@@ -314,14 +317,16 @@ Views follow five rules:
 - **List, then document, in the same view.** Choosing a skill or policy
   replaces the list with the reader (`views/reader.rs`): a `back_button` named
   after where it returns ("Skills", "Policies", "worker's brief"), the
-  document's place in that list, **Copy Markdown**, a summary `info_card` and
+  document's place in that list, **Copy**, a summary `info_card` and
   the rendered text. Esc goes back; `[` and `]` move through the list. Once
   the quick view is `quick_split` wide the list stays beside the reader instead.
 - **One agent's things live in the agent view.** Its Skills, Policies and
   Usage are sections of the Agent view. The team-wide Skills and Policies
   views group entries by source or audience. The read-only **Runtime**
   shelf groups skills by origin and CLI and flags incomplete previews.
-  These rows have no reader. The agent card shows **Will load**,
+  Core serves only their names and descriptions: beside the quick view's
+  list the chosen one shows its description and those notices, with no text
+  to read or copy. The agent card shows **Will load**,
   **Suppressed** or **Not known** for the next start.
 - **Read only, except where acting is the view's job.** Views only read unless
   acting is their job: Waiting on You submits answers; reader conversations and

@@ -371,6 +371,8 @@ pub(super) struct ViewPane {
     copied: bool,
     /// Where the skills a quick Skills view lists live.
     shelf: skills::Shelf,
+    /// The runtime skill a quick Skills view shows beside its Runtime list.
+    runtime_skill: Option<skills::RuntimeKey>,
     /// The audience a quick Policies view lists the policies of, and
     /// whether its menu is open.
     audience: Option<views::Scope>,
@@ -1157,6 +1159,7 @@ impl ViewPane {
             open: None,
             copied: false,
             shelf: skills::Shelf::default(),
+            runtime_skill: None,
             audience: None,
             audience_menu: false,
             split: listing::Width::default(),

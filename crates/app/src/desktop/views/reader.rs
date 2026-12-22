@@ -18,6 +18,8 @@ pub(super) enum Text<'a> {
     Failed(&'static str),
     /// No text, on purpose: a quiet line in its place, not an error.
     Note(&'static str),
+    /// No text to read at all: what is known of it is said above.
+    None,
     Ready(&'a std::sync::Arc<str>),
 }
 
@@ -99,44 +101,33 @@ fn copy(
     text: &Text<'_>,
     cx: &mut Context<ViewPane>,
 ) -> Option<gpui::Stateful<Div>> {
-    let (t, c) = (tokens(), colors());
-    let source = match text {
-        Text::Ready(text) => Some((*text).clone()),
-        _ => None,
+    let Text::Ready(source) = text else {
+        return None;
     };
-    source.map(|source| {
-        ui::button(
-            "reader-copy",
-            if pane.copied {
-                "Copied"
-            } else {
-                "Copy Markdown"
-            },
-            ui::Button::Secondary,
-        )
-        .child(ui::icon(
-            if pane.copied { "check" } else { "copy" },
-            t.size.icon,
-            c.muted,
-        ))
-        .on_click(cx.listener(move |pane, _, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.to_string()));
-            pane.copied = true;
-            cx.notify();
-            cx.spawn(async |pane, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(1500))
-                    .await;
-                let _ = pane.update(cx, |pane, cx| {
-                    pane.copied = false;
-                    if pane.visible.get() {
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }))
-    })
+    let source = (*source).clone();
+    let (icon, label) = if pane.copied {
+        ("check", "Copied")
+    } else {
+        ("copy", "Copy")
+    };
+    let copy = cx.listener(move |pane, _, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.to_string()));
+        pane.copied = true;
+        cx.notify();
+        cx.spawn(async |pane, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            let _ = pane.update(cx, |pane, cx| {
+                pane.copied = false;
+                if pane.visible.get() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    });
+    Some(ui::icon_label_button("reader-copy", icon, label, ui::Button::Quiet).on_click(copy))
 }
 
 /// The view's header, then the reader in place of its list.
@@ -209,6 +200,7 @@ pub(super) fn render(
         Text::Note(note) => ui::text(div().text_color(c.muted), &t.text.body)
             .child(selection::text(pane, note, cx))
             .into_any_element(),
+        Text::None => div().into_any_element(),
         Text::Ready(text) => match &page.frame {
             Some(frame) => framed(frame, pane, cx).into_any_element(),
             None => div()
@@ -273,14 +265,12 @@ fn name(name: &str, pane: &ViewPane, cx: &Context<ViewPane>) -> Div {
 /// The document open beside a quick view's list.
 pub(super) struct Side<'a> {
     pub name: String,
-    /// What it is and its place in the list, such as "shared skill · 3 of 24".
-    pub place: String,
-    /// Whether previous and next stand beside the place.
-    pub steps: bool,
+    /// What can be done with it, before Copy, such as Edit.
+    pub actions: Option<Div>,
     /// Whom it reaches: a word, then pills.
     pub given: Div,
-    /// The card under that, such as its summary.
-    pub card: Option<Div>,
+    /// What comes before its text, such as a skill's description.
+    pub lead: Option<Div>,
     pub text: Text<'a>,
     pub frame: Option<Frame<'a>>,
     /// What closes it, such as Delete for a policy of the owner's own.
@@ -426,34 +416,16 @@ pub(super) fn list_row(
 pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let copy = copy(pane, &side.text, cx);
-    let step = |id: &'static str, icon: &'static str, by: isize, cx: &mut Context<ViewPane>| {
-        ui::icon_button(id, icon).on_click(cx.listener(move |pane, _, _, cx| pane.step(by, cx)))
-    };
-    let place = ui::text(
-        div()
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .text_color(c.muted),
-        &t.text.status,
-    );
     // The name keeps its line; what follows it drops under it when the
     // two do not fit side by side.
     let controls = div()
         .flex()
         .flex_grow(1.)
         .flex_shrink_0()
+        .justify_end()
         .items_center()
         .gap(px(t.space.s8))
-        .map(|top| {
-            if side.steps {
-                top.child(div().flex_1())
-                    .child(place.font_family(t.font.mono.clone()).child(side.place))
-                    .child(step("reader-previous", "chevron-up", -1, cx))
-                    .child(step("reader-next", "chevron-down", 1, cx))
-            } else {
-                top.child(place.child(side.place)).child(div().flex_1())
-            }
-        })
+        .children(side.actions)
         .children(copy);
     let top = div()
         .flex()
@@ -474,6 +446,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         Text::Note(note) => ui::text(div().text_color(c.muted), &t.text.body)
             .child(selection::text(pane, note, cx))
             .into_any_element(),
+        Text::None => div().into_any_element(),
         Text::Ready(text) => match &side.frame {
             Some(frame) => framed(frame, pane, cx).into_any_element(),
             None => div()
@@ -518,7 +491,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
         .px(px(t.space.s28))
         .pt(px(t.space.s18))
         .pb(px(t.space.s28))
-        .children(side.card.map(|card| div().mb(px(t.space.s18)).child(card)))
+        .children(side.lead.map(|lead| div().mb(px(t.space.s18)).child(lead)))
         .child(content)
         .children(side.foot.map(|foot| {
             ui::text(

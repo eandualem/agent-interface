@@ -515,11 +515,6 @@ fn side(
     let Some(source) = listed else {
         return div().into_any_element();
     };
-    let targets = targets(pane, library);
-    let place = match targets.iter().position(|target| *target == open.target) {
-        Some(at) => format!("{} of {}", at + 1, targets.len()),
-        None => "not in this list".into(),
-    };
     let sources = [source];
     let mut page = page(&sources, 0, String::new(), false);
     if open.bound.is_some() {
@@ -596,10 +591,9 @@ fn side(
         pane,
         super::reader::Side {
             name: source.name.to_string(),
-            place,
-            steps: true,
+            actions: None,
             given,
-            card,
+            lead: card,
             text: page.text,
             frame: page.frame,
             foot,

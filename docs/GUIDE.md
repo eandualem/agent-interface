@@ -475,16 +475,19 @@ amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `agent-interface templates give POLICY SCOPE`.
 
 Open **Skills** in the status row to browse the team’s skills. **Shared**
-groups the skill catalog by tag. Open a shared skill to see which agents it
-reaches. **Repository** lists skills kept in projects, and **User-level**
+groups the skill catalog by tag, those every agent loads first. Open a
+shared skill to see who loads it under its name, with how many agents carry
+each tag. **Repository** lists skills kept in projects, and **User-level**
 lists those in the user’s own CLI folders. **Find a skill** searches the
-list. **Add skill…** adds one to the shared store.
+list. **Add skill** adds one to the shared store.
 
 When Agent Interface Core supports it, **Runtime** groups read-only skills
 by CLI and source. It lists skills built into the CLI, synced from the
 signed-in account or supplied by plugins. Like **Repository** and **User-level**,
 it samples previews from up to 32 agents. A notice explains when Core can’t list a
-source. A missing group doesn’t mean the source has no skills.
+source. A missing group doesn’t mean the source has no skills. Core shares
+only a runtime skill's name and description, so choosing one shows those
+alone.
 
 Open **Skills** on an agent’s card to preview its **next start**. The preview
 can’t tell you what the current session has loaded.

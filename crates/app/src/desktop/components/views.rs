@@ -113,6 +113,34 @@ pub fn pill(label: impl Into<SharedString>) -> Div {
     .child(label.into())
 }
 
+/// Who loads or is given what a reader shows, on the line under its name:
+/// a name on a light wash, and how many agents that is, muted, when known.
+pub fn reach_pill(label: impl IntoElement, count: Option<String>) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s6))
+            .h(px(t.size.chip))
+            .px(px(t.space.s8))
+            .rounded(px(t.radius.icon_button))
+            .bg(wash(true))
+            .whitespace_nowrap()
+            .text_color(c.text)
+            .font_weight(t.text.row_selected.weight()),
+        &t.text.status,
+    )
+    .child(label)
+    .children(count.map(|count| {
+        div()
+            .font_weight(t.text.status.weight())
+            .text_color(c.muted)
+            .child(count)
+    }))
+}
+
 /// How a [`tag`] pill reads: what delivers a thing to an agent.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
