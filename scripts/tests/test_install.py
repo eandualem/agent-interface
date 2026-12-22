@@ -210,6 +210,15 @@ exec "$@"
         self.assertFalse(self.sandbox_profile.exists())
         self.assertTrue(self.destination.exists())
 
+    def test_restricted_user_namespaces_are_named_and_left_alone(self):
+        note = "AppArmor restricts unprivileged user namespaces"
+        result = self.install(self.sandbox_fixture())
+        self.assertIn(note, result.stderr)
+        self.assertTrue(self.destination.exists())
+        self.assertNotIn("sysctl", Path(self.env["TEST_SYSTEM_ACTIONS"]).read_text())
+        (self.root / "restrict-userns").write_text("0\n")
+        self.assertNotIn(note, self.install(self.package("0.0.2")).stderr)
+
     def test_wsl_installs_runtime_and_registers_start_menu_entry(self):
         shortcut = self.wsl()
         result = self.install(self.package())

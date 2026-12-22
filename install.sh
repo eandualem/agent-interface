@@ -435,6 +435,14 @@ if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
 
+# Say why agents may not start here. Only a note: it changes nothing.
+note_agent_sandbox() {
+    [ "$platform" = unknown-linux-gnu ] || return 0
+    [ -d /sys/kernel/security/apparmor ] || return 0
+    [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ] || return 0
+    printf '\n%s\n' "AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. Check with 'agent-interface doctor'; see Linux agent sandbox in the installation guide." >&2
+}
+
 # Drop only an earlier GUI symlink owned by this installer so Core owns ~/.local/bin/agent-interface.
 drop_owned_gui_link() {
     [ "$platform" = unknown-linux-gnu ] || return 0
@@ -523,6 +531,7 @@ app_kept=true
 if [ "$legacy_desktop" = false ]; then
     drop_owned_gui_link
     install_core || :
+    note_agent_sandbox
 else
     printf '\n%s\n' 'Installed a pre-0.5.0 Agent Interface release; skipping Agent Interface Core installation.'
 fi
