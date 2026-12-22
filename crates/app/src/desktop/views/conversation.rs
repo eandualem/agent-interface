@@ -347,9 +347,6 @@ pub(super) struct Conversation {
     /// Where the open panel was last laid out, and its right edge while the
     /// person drags its left edge to resize it.
     bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-    /// Where the message box floating alone over its reader was last
-    /// painted, for a document's page to cut out from under it.
-    docked_at: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     resizing: Option<gpui::Pixels>,
     /// The message whose text was just copied, until its button rests.
     copied: Option<SharedString>,
@@ -1257,7 +1254,6 @@ impl Conversation {
             earlier_error: None,
             visible: Rc::new(Cell::new(true)),
             bounds: Rc::new(Cell::new(None)),
-            docked_at: Rc::new(Cell::new(None)),
             resizing: None,
             copied: None,
             expanded: std::collections::HashSet::new(),
@@ -2011,12 +2007,6 @@ impl Conversation {
     /// The person can see this conversation's button or panel.
     fn shown(&self) -> bool {
         self.active && self.visible.get()
-    }
-
-    /// Where the message box floats over its reader before the first
-    /// message, as last painted; `None` while it does not.
-    pub fn docked_bounds(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
-        self.docked_at.get()
     }
 
     fn stored_live(&self) -> bool {

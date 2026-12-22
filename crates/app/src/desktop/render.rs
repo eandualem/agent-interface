@@ -926,7 +926,7 @@ impl Render for Browser {
         let mut shown = Vec::new();
         for (view, _) in self.views.values() {
             let pane = view.read(cx);
-            pane.cut_web(lifted, cx);
+            pane.cut_web(lifted);
             if pane.occlude_web(occluded, cx) {
                 shown.push(view.clone());
             }

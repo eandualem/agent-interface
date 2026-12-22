@@ -1015,18 +1015,8 @@ impl ViewPane {
         self.documents.surface.borrow().shown()
     }
 
-    /// Cut what lies `over` part of its page, in the window, out of the page,
-    /// with the message box floating over it before a conversation's first
-    /// message; both, the space they span.
-    pub(super) fn cut_web(&self, over: Option<gpui::Bounds<gpui::Pixels>>, cx: &gpui::App) {
-        let docked = self
-            .conversation
-            .as_ref()
-            .and_then(|conversation| conversation.read(cx).docked_bounds());
-        let over = match (over, docked) {
-            (Some(over), Some(docked)) => Some(over.union(&docked)),
-            (over, docked) => over.or(docked),
-        };
+    /// Cut what lies `over` part of its page, in the window, out of the page.
+    pub(super) fn cut_web(&self, over: Option<gpui::Bounds<gpui::Pixels>>) {
         self.documents.surface.borrow_mut().cut(over);
     }
 
