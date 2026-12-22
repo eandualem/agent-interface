@@ -170,8 +170,20 @@ fn listed<'a>(pane: &ViewPane, library: &'a PolicyLibrary) -> Vec<(&'static str,
         ));
         groups.push(("BASE BRIEF", base.into_iter().filter(found).collect()));
     }
-    groups.retain(|(_, sources)| !sources.is_empty());
+    groups.retain(|(label, sources)| !sources.is_empty() || note(pane, library, label).is_some());
     groups
+}
+
+/// What a section says in place of its policies: amendments that could not
+/// be read, or a base brief no agent's brief has shown yet.
+fn note(pane: &ViewPane, library: &PolicyLibrary, label: &str) -> Option<&'static str> {
+    match label {
+        "AMENDMENTS" => library.amendments_unread,
+        "BASE BRIEF" if library.base.is_empty() && pane.query.trim().is_empty() => {
+            Some("Shown once an agent's brief can be read.")
+        }
+        _ => None,
+    }
 }
 
 /// Every audience a policy names, in the menu's sections.
@@ -281,6 +293,22 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
     let mut rows = div();
     let mut first = None;
     let groups = listed(pane, library);
+    if groups.iter().all(|(_, sources)| sources.is_empty()) {
+        rows = rows.child(
+            ui::text(
+                div()
+                    .px(px(t.space.s10))
+                    .py(px(t.space.s24))
+                    .text_color(c.muted),
+                &t.text.row,
+            )
+            .child(if pane.query.trim().is_empty() {
+                "No policy matches."
+            } else {
+                "Nothing by that name."
+            }),
+        );
+    }
     for (label, sources) in &groups {
         rows = rows.child(super::reader::list_heading(
             SharedString::from(format!("policy-group-{label}")),
@@ -305,41 +333,13 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
                 })),
             );
         }
-    }
-    if groups.is_empty() {
-        rows = rows.child(
+        rows = rows.children(note(pane, library, label).map(|note| {
             ui::text(
-                div()
-                    .px(px(t.space.s10))
-                    .py(px(t.space.s24))
-                    .text_color(c.muted),
-                &t.text.row,
+                div().px(px(t.space.s10)).text_color(c.muted),
+                &t.text.status,
             )
-            .child(if pane.query.trim().is_empty() {
-                "No policy matches."
-            } else {
-                "Nothing by that name."
-            }),
-        );
-    }
-    // Amendments that could not be read say so, as the pane does.
-    if let Some(unread) = library
-        .amendments_unread
-        .filter(|_| pane.audience.is_none())
-    {
-        rows = rows
-            .child(super::reader::list_heading(
-                "policy-amendments",
-                "Amendments",
-                None,
-            ))
-            .child(
-                ui::text(
-                    div().px(px(t.space.s10)).text_color(c.muted),
-                    &t.text.status,
-                )
-                .child(unread),
-            );
+            .child(selection::text(pane, note, cx))
+        }));
     }
     // The first policy is open until another is chosen.
     if pane.open.is_none()
