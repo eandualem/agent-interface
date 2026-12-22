@@ -486,13 +486,9 @@ impl ProfilePicker {
             return ("Didn't start".into(), true);
         }
         match item.state {
-            State::Ready => (
-                whose_accounts(item.accounts).unwrap_or_default().into(),
-                false,
-            ),
             State::Failed => ("Didn't finish".into(), true),
-            // The pill says it.
-            State::Locked => ("".into(), false),
+            // A ready profile is its name alone; a locked one's pill says it.
+            State::Ready | State::Locked => ("".into(), false),
         }
     }
 }
@@ -548,12 +544,26 @@ pub(super) fn message(error: &Error) -> SharedString {
     text.into()
 }
 
-/// A row of the picker as tall and as far in as a menu's items.
-fn menu_row(row: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+/// A row of the picker, drawn as a menu's: no fill of its own on the
+/// lifted menu, the wash under the pointer.
+fn menu_row(id: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     let t = tokens();
-    row.h(px(t.size.menu_row))
-        .px(px(t.space.s8))
-        .rounded(px(t.radius.menu_item))
+    ui::text(
+        div()
+            .id(id.into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .h(px(t.size.menu_row))
+            .px(px(t.space.s8))
+            .rounded(px(t.radius.menu_item))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|el| el.bg(ui::wash(true))),
+        &t.text.row,
+    )
 }
 
 impl Render for ProfilePicker {
@@ -688,8 +698,10 @@ impl Render for ProfilePicker {
             let (meta, attention) = self.row_meta(item);
             let selected = !self.on_new && self.catalog.focused.as_deref() == Some(id.as_str());
             let key = SharedString::from(format!("profile-{id}"));
+            // The keys' row is checked, as a menu's current choice.
+            let check = ui::icon("check", t.size.menu_icon, c.accent);
             rows = rows.child(
-                menu_row(ui::row(key, selected))
+                menu_row(key)
                     .when(item.state == State::Failed, |row| {
                         row.cursor_default().opacity(0.65)
                     })
@@ -705,17 +717,20 @@ impl Render for ProfilePicker {
                     )
                     .when(attention, |row| row.child(ui::step_dot(ui::Step::Waits)))
                     .when(locked, |row| row.child(ui::pill("Locked")))
-                    .child(
-                        ui::text(
-                            div().flex_shrink_0().text_color(if attention {
-                                c.attention_text
-                            } else {
-                                c.muted
-                            }),
-                            &t.text.meta,
+                    .when(!meta.is_empty(), |row| {
+                        row.child(
+                            ui::text(
+                                div().flex_shrink_0().text_color(if attention {
+                                    c.attention_text
+                                } else {
+                                    c.muted
+                                }),
+                                &t.text.meta,
+                            )
+                            .child(meta),
                         )
-                        .child(meta),
-                    )
+                    })
+                    .when(selected, |row| row.child(check))
                     .on_click(
                         cx.listener(move |picker, _, window, cx| picker.pick(&id, window, cx)),
                     ),
@@ -738,7 +753,9 @@ impl Render for ProfilePicker {
             return menu;
         }
         menu.child(ui::menu_rule()).child(
-            menu_row(ui::row("profiles-new", self.on_new))
+            menu_row("profiles-new")
+                // With the keys on it, the wash, as under the pointer.
+                .when(self.on_new, |row| row.bg(ui::wash(true)))
                 .text_color(c.text_2)
                 .child(
                     div()
