@@ -322,6 +322,94 @@ fn selecting_an_agent_resets_open_menus_draft_state_and_notice(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) {
+    // The reviewer alone is unsandboxed, and no agent uses a browser.
+    let mut h = AccessHarness::open_with(cx, "listed-detail", r#"{"items":[]}"#, |agents| {
+        for agent in agents["items"].as_array_mut().unwrap() {
+            if agent["name"] == "reviewer" {
+                agent["mode"] = json!("unsandboxed");
+            }
+        }
+    });
+    let selected = |h: &mut AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.selected.clone())
+            .unwrap()
+    };
+    let filter = |h: &mut AccessHarness, chosen: model::Filter| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.set_filter(chosen, cx))
+            .unwrap();
+    };
+    let bulk = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.switch_bulk(window, cx)
+            })
+            .unwrap();
+    };
+    assert_eq!(selected(&mut h).as_deref(), Some("worker"));
+
+    // A filter that leaves out the open agent opens the first it draws.
+    filter(&mut h, model::Filter::Unsandboxed);
+    assert_eq!(selected(&mut h).as_deref(), Some("reviewer"));
+
+    // One that keeps none opens none, nor does a read after it.
+    filter(&mut h, model::Filter::Browser);
+    assert_eq!(selected(&mut h), None);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.reading
+    });
+    assert_eq!(selected(&mut h), None);
+
+    // A filter chosen during a bulk edit applies once it is done.
+    filter(&mut h, model::Filter::All);
+    assert_eq!(selected(&mut h).as_deref(), Some("worker"));
+    bulk(&mut h);
+    filter(&mut h, model::Filter::Unsandboxed);
+    assert_eq!(selected(&mut h).as_deref(), Some("worker"));
+    bulk(&mut h);
+    assert_eq!(selected(&mut h).as_deref(), Some("reviewer"));
+
+    h.finish();
+}
+
+#[gpui::test]
+fn a_read_keeps_a_swarm_closed_over_the_chosen_agent(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "closed-swarm", r#"{"items":[]}"#, |agents| {
+        let mut member = agents["items"][0].clone();
+        member["name"] = json!("research-coder");
+        member["role"] = json!("swarm_member");
+        agents["items"].as_array_mut().unwrap().push(member);
+    });
+    // Its swarm opened, the member chosen, then the swarm closed again.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_swarms.insert("research".into());
+            pane.select_agent("research-coder".into(), window, cx);
+            pane.open_swarms.clear();
+        })
+        .unwrap();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.reading
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.selected.as_deref(), Some("research-coder"));
+            assert!(pane.open_swarms.is_empty());
+        })
+        .unwrap();
+
+    h.finish();
+}
+
+#[gpui::test]
 fn outside_authority_refusal_shows_notice_keeping_record_writable(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "cap-refused", r#"{"items":[]}"#);
     h.select("reviewer");
@@ -2699,35 +2787,24 @@ fn github_shows_a_shared_verification_failure_once_and_keeps_distinct_guidance()
 }
 
 #[test]
-fn github_says_what_github_last_said_of_the_app() {
+fn github_says_what_is_wrong_with_the_app() {
     use agent_interface_roster::profiles::github_identity::Identity;
     let fixtures = [
         (
             include_str!(
                 "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-connected.json"
             ),
-            "connected, as example-helper[bot]",
             None,
         ),
         (
             include_str!(
                 "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-suspended.json"
             ),
-            "suspended by GitHub, as example-helper[bot]",
             Some("GitHub suspended this App."),
         ),
-        // A service from before the App's state was reported.
-        (
-            include_str!(
-                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
-            ),
-            "ready",
-            None,
-        ),
     ];
-    for (text, status, problem) in fixtures {
+    for (text, problem) in fixtures {
         let identity: Identity = serde_json::from_str(text).unwrap();
-        assert_eq!(github::app_words(&identity), status);
         assert_eq!(
             identity
                 .problem
@@ -2806,6 +2883,35 @@ fn choosing_who_agents_act_as_sets_the_profiles_default(cx: &mut gpui::TestAppCo
     h.finish();
 }
 
+/// A setup that ends while another row is chosen opens the App's row, so
+/// how it ended is read.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn github_opens_the_app_row_when_a_setup_ends(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::profiles::github_setup::SetupState::Failed;
+    let under_way = github_fixture!("github-bot-setup-awaiting-installation.json");
+    let mut h = AccessHarness::open_github(cx, "github-ends", FakeReply::raw(200, under_way));
+    // The account is chosen while the setup goes on in the browser.
+    let account = h.visual.debug_bounds("access-github-row-account").unwrap();
+    h.visual
+        .simulate_click(account.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
+    let failed = github_fixture!("github-bot-setup-failed.json");
+    h.core
+        .route("GET", "/api/github/bot-setup", FakeReply::raw(200, failed));
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| {
+        github
+            .read
+            .as_ref()
+            .and_then(|read| read.setup.as_ref())
+            .is_some_and(|setup| setup.state == Failed)
+    });
+    assert!(h.visual.debug_bounds("access-github-ended").is_some());
+    h.finish();
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui::TestAppContext) {
@@ -2819,6 +2925,11 @@ fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui:
     ]);
     let mut h = AccessHarness::open_github(cx, "github-settings", FakeReply::ok(&setup));
     h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    // The installations are listed under the App's row, once it is open.
+    let app = h.visual.debug_bounds("access-github-row-app").unwrap();
+    h.visual
+        .simulate_click(app.center(), gpui::Modifiers::none());
     draw_window(&mut h.visual);
     let row = h.visual.debug_bounds("github-installation-0").unwrap();
     let gear = h.visual.debug_bounds("github-settings-0").unwrap();
@@ -2888,6 +2999,189 @@ fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui
     }
     h.open_fold(agents::Fold::Manages);
     inside(&mut h, "access-scope", 1.0);
+    h.finish();
+}
+
+/// Too narrow for the list beside the detail, the two take turns: choosing an
+/// agent opens it alone, and Agents or Escape returns to the list.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_narrow_access_view_shows_the_list_and_the_chosen_agent_in_turns(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open(cx, "access-turns", r#"{"items":[]}"#);
+    h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    let drawn = |h: &mut AccessHarness| {
+        let list = h.visual.debug_bounds("access-list").is_some();
+        let detail = h.visual.debug_bounds("access-fold-Folders").is_some();
+        let back = h.visual.debug_bounds("access-back").is_some();
+        assert_eq!(detail, back);
+        (list, detail)
+    };
+    let choose = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.select_agent_for_test("worker", window, cx);
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+    };
+    // The agent chosen on opening leaves the list showing.
+    assert_eq!(drawn(&mut h), (true, false));
+    choose(&mut h);
+    assert_eq!(drawn(&mut h), (false, true));
+    let back = h.visual.debug_bounds("access-back").unwrap();
+    h.visual
+        .simulate_click(back.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    assert_eq!(drawn(&mut h), (true, false));
+    choose(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert_eq!(drawn(&mut h), (true, false));
+    // A confirmation open over the agent closes with it, and Escape on the
+    // list then leaves Access.
+    choose(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            pane.revoking = Some("grant".into())
+        })
+        .unwrap();
+    let back = h.visual.debug_bounds("access-back").unwrap();
+    h.visual
+        .simulate_click(back.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.revoking.is_none());
+            assert!(!pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
+        })
+        .unwrap();
+    h.finish();
+}
+
+/// Choosing the agent already chosen on a narrow pane's list opens it, and
+/// the find field, gone with the list, gives up the keys.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn choosing_the_chosen_agent_on_a_narrow_list_leaves_the_find_field(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "access-turns-field", r#"{"items":[]}"#);
+    h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    let outside = h
+        .window
+        .update(&mut h.visual, |pane, window, cx| {
+            let outside = cx.focus_handle();
+            window.focus(&outside, cx);
+            let field = pane.query.read(cx).focus.clone();
+            pane.enter_field(field, window, cx);
+            outside
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.in_field(window, cx));
+            let chosen = pane.selected.clone().unwrap();
+            pane.select_agent(chosen, window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(!pane.in_field(window, cx));
+            assert!(outside.is_focused(window));
+        })
+        .unwrap();
+    assert!(h.visual.debug_bounds("access-back").is_some());
+    h.finish();
+}
+
+/// A pane that narrows keeps the side whose field has the keys: were it
+/// gone with the other side, Escape and typing would reach what is under
+/// Access instead.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn narrowing_access_keeps_the_field_with_the_keys_drawn(cx: &mut gpui::TestAppContext) {
+    let detail = worker_access_with_restart_context();
+    let mut h = open_restart_harness(cx, "access-narrowing-field", &detail);
+    // Focus is followed only in the active window, the one a person clicks
+    // or types in.
+    h.window
+        .update(&mut h.visual, |_, window, _| window.activate_window())
+        .unwrap();
+    let (wide, narrow) = (
+        gpui::size(px(1280.0), px(800.0)),
+        gpui::size(px(640.0), px(800.0)),
+    );
+    h.visual.simulate_resize(wide);
+    draw_window(&mut h.visual);
+    // Adding a folder to the agent chosen on opening, beside the list.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Folder(Access::Read), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.visual.simulate_resize(narrow);
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-add-folder-field").is_some());
+    assert!(h.visual.debug_bounds("access-list").is_none());
+    // An agent chosen, then Find clicked into: the list stays.
+    h.visual.simulate_resize(wide);
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.cancel_add(window, cx);
+            pane.select_agent_for_test("worker", window, cx);
+            let find = pane.query.read(cx).focus.clone();
+            window.focus(&find, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.visual.simulate_resize(narrow);
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-list").is_some());
+    assert!(h.visual.debug_bounds("access-back").is_none());
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.query.read(cx).focus.is_focused(window));
+        })
+        .unwrap();
+    // Find, then the reason for restarting now clicked into again, as a
+    // click focuses it: the agent stays.
+    h.visual.simulate_resize(wide);
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let find = pane.query.read(cx).focus.clone();
+            window.focus(&find, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let reason = &pane.restart.confirming.as_ref().unwrap().reason;
+            let focus = reason.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.visual.simulate_resize(narrow);
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-list").is_none());
+    assert!(h.visual.debug_bounds("access-back").is_some());
     h.finish();
 }
 
@@ -3990,6 +4284,11 @@ fn github_oauth_stays_offered_when_unknown_and_hides_only_on_missing_client_sett
     h.github(|github, _| assert!(github.sign_in_off.is_none()));
     #[cfg(debug_assertions)]
     {
+        // The account's options are drawn under its row, once it is open.
+        let account = h.visual.debug_bounds("access-github-row-account").unwrap();
+        h.visual
+            .simulate_click(account.center(), gpui::Modifiers::none());
+        draw_window(&mut h.visual);
         assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
         assert!(h.visual.debug_bounds("access-github-sign-in").is_some());
     }
@@ -4392,23 +4691,18 @@ fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_val
     // Its file grant is listed with the folders, and not under Other.
     let summary =
         |fold, agent: &Agent| agents::fold_summary(fold, agent, &model::Model::default(), false);
+    let folders = summary(agents::Fold::Folders, &running).unwrap();
+    assert_eq!(folders.value, "/home/user/keys/service.json");
     assert_eq!(
-        summary(agents::Fold::Folders, &running),
-        Some((
-            "/home/user/keys/service.json (read · next launch)".into(),
-            agents::Summary::Plain
-        ))
+        folders.note,
+        Some(("read, next launch".into(), agents::Summary::Warm))
     );
     assert_eq!(summary(agents::Fold::Other, &running), None);
     let mut unrecognized = running.clone();
     unrecognized.access.execution_access.grants[0].grant = Grant::Unknown;
-    assert_eq!(
-        summary(agents::Fold::Other, &unrecognized),
-        Some((
-            "1 grant this version can't change".into(),
-            agents::Summary::Quiet
-        ))
-    );
+    let other = summary(agents::Fold::Other, &unrecognized).unwrap();
+    assert_eq!(other.value, "1 grant this version can't change");
+    assert_eq!(other.tone, agents::Summary::Quiet);
     assert_eq!(
         restart::classify(&running, None, false, false),
         restart::CardKind::Choices
@@ -4561,11 +4855,16 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
             ..Agent::default()
         }
     };
+    // The row's value and its note in one line.
+    let words = |said: agents::Said| match said.note {
+        Some((note, _)) => format!("{} · {note}", said.value),
+        None => said.value,
+    };
 
     // Actual running fixture: live_unsandboxed_skip_prompts=false, saved=true, pending=true.
     let running_val: Value = serde_json::from_str(RUNNING).unwrap();
     let running = agent_from(&running_val);
-    let (summary, _) = agents::runs_summary(&running, false);
+    let summary = words(agents::runs_summary(&running, false));
     assert_eq!(
         summary,
         "Unsandboxed · asks now, skips prompts on next start"
@@ -4576,7 +4875,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     );
     assert!(
         agents::skip_prompts_state_note(&running.access, false)
-            .is_some_and(|n| n.contains("still asks") && n.contains("will turn on"))
+            .is_some_and(|n| n.contains("Still asks") && n.contains("will turn on"))
     );
 
     // Reverse: live_unsandboxed_skip_prompts=true, saved=false, pending=true.
@@ -4585,7 +4884,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     reverse_val["live_unsandboxed_skip_prompts"] = json!(true);
     reverse_val["skip_prompts_pending_until_restart"] = json!(true);
     let reverse = agent_from(&reverse_val);
-    let (summary, _) = agents::runs_summary(&reverse, false);
+    let summary = words(agents::runs_summary(&reverse, false));
     assert_eq!(
         summary,
         "Unsandboxed · runs commands without asking now, asks on next start"
@@ -4604,15 +4903,18 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
         .remove("restart_context");
     let cleared_agent = agent_from(&cleared_ctx);
     assert_eq!(
-        agents::runs_summary(&cleared_agent, true).0,
+        words(agents::runs_summary(&cleared_agent, true)),
         "Unsandboxed · runs commands without asking now, asks on next start"
     );
 
     // Unknown launch fixture: explicitly unknown, confinement uses Next start phrasing.
     let unknown_val: Value = serde_json::from_str(UNKNOWN).unwrap();
     let unknown = agent_from(&unknown_val);
-    let (summary, _) = agents::runs_summary(&unknown, false);
-    assert!(summary.contains("live state unknown"));
+    let said = agents::runs_summary(&unknown, false);
+    // What is not known is said apart, and only it in the warning colour.
+    assert_eq!(said.tone, agents::Summary::Plain);
+    assert_eq!(said.note.clone().unwrap().1, agents::Summary::Warm);
+    assert!(words(said).contains("live state unknown"));
     let (label, desc) = agents::confinement_mode_copy(&unknown, false);
     assert_eq!(label, "Next start");
     assert!(desc.starts_with("From its next start"));
@@ -4624,7 +4926,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     // Stopped fixture: labelled as next start.
     let stopped_val: Value = serde_json::from_str(STOPPED).unwrap();
     let stopped = agent_from(&stopped_val);
-    let (summary, _) = agents::runs_summary(&stopped, false);
+    let summary = words(agents::runs_summary(&stopped, false));
     assert_eq!(summary, "Sandboxed · next start");
     let (label, desc) = agents::confinement_mode_copy(&stopped, false);
     assert_eq!(label, "Next start");
@@ -4634,7 +4936,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     let mut null_mode_pending = running_val.clone();
     null_mode_pending["mode_pending_until_restart"] = Value::Null;
     let null_mode = agent_from(&null_mode_pending);
-    let (summary, _) = agents::runs_summary(&null_mode, false);
+    let summary = words(agents::runs_summary(&null_mode, false));
     assert!(summary.contains("live mode unknown"));
     assert_eq!(
         agents::confinement_mode_copy(&null_mode, false).0,
@@ -4657,7 +4959,7 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     mode_switch_val["restart_context"]["mode"] = json!("unsandboxed");
     mode_switch_val["restart_context"]["pending_changes"] = json!([{"kind": "mode"}]);
     let mode_switch = agent_from(&mode_switch_val);
-    let (summary, _) = agents::runs_summary(&mode_switch, false);
+    let summary = words(agents::runs_summary(&mode_switch, false));
     assert_eq!(summary, "Running sandboxed, unsandboxed from next start");
     assert_eq!(
         agents::confinement_mode_copy(&mode_switch, false).0,
@@ -4676,17 +4978,14 @@ fn runs_summary_distinguishes_live_next_start_reverse_unknown_stopped_and_mode_p
     legacy_obj.remove("live_unsandboxed_skip_prompts");
     legacy_obj.remove("skip_prompts_pending_until_restart");
     let legacy = agent_from(&legacy_val);
-    let (summary, _) = agents::runs_summary(&legacy, false);
+    let summary = words(agents::runs_summary(&legacy, false));
     assert_eq!(summary, "Unsandboxed · runs commands without asking");
     assert_eq!(
         agents::confinement_mode_copy(&legacy, false),
         ("Mode", "Runs without OS confinement.".into())
     );
-    assert!(
-        agents::runs_summary(&legacy, true)
-            .0
-            .contains("live state unknown")
-    );
+    let summary = words(agents::runs_summary(&legacy, true));
+    assert!(summary.contains("live state unknown"));
 }
 
 const RESTART_REG_ID: &str = "019c0000000070008000000000000101";
@@ -4734,6 +5033,36 @@ fn open_restart_harness(
         },
     );
     harness
+}
+
+/// The header offers Restart to apply only while saved changes wait, and it
+/// opens the restart card's own confirmation in its place.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn restart_to_apply_shows_while_changes_wait_and_opens_the_confirmation(
+    cx: &mut gpui::TestAppContext,
+) {
+    const APPLY: &str = "access-restart-apply";
+    let due = worker_access_with_restart_context();
+    let mut settled = due.clone();
+    settled["restart_context"]["pending_changes"] = json!([]);
+    let mut h = open_restart_harness(cx, "restart-apply", &settled);
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+    h.settle();
+    assert!(!h.drawn(APPLY));
+    h.core.route("GET", extras::RECORD, FakeReply::ok(&due));
+    h.read_worker();
+    assert!(h.drawn(APPLY));
+    h.click(APPLY);
+    h.settle();
+    let confirming = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.restart.confirming.is_some());
+    assert!(confirming.unwrap());
+    assert!(!h.drawn(APPLY));
+
+    h.finish();
 }
 
 #[gpui::test]
@@ -5121,6 +5450,65 @@ fn restart_now_validates_reason_handles_stale_409_lost_answer_and_drops_on_selec
         !harness.core.requests()[cursor..]
             .iter()
             .any(|r| r.path.starts_with("/api/agents/worker/restarts"))
+    );
+    harness.finish();
+}
+
+/// The reason for restarting now takes a line break on Shift+Enter, and
+/// Enter confirms the restart with it.
+#[gpui::test]
+fn restart_reason_breaks_lines_and_confirms_on_enter(cx: &mut gpui::TestAppContext) {
+    let detail = worker_access_with_restart_context();
+    let mut harness = open_restart_harness(cx, "restart-reason-keys", &detail);
+    let restart = "/api/agents/worker/restart";
+    let refused = r#"{"detail":{"code":"invalid_request","message":"Refused."}}"#;
+    harness
+        .core
+        .enqueue("POST", restart, FakeReply::raw(422, refused));
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut harness.visual);
+    harness
+        .visual
+        .simulate_keystrokes("a p p l y shift-enter n o w");
+    let reason = harness
+        .window
+        .read_with(&harness.visual, |pane, cx| {
+            let confirming = pane.restart.confirming.as_ref().unwrap();
+            confirming.reason.read(cx).value().to_owned()
+        })
+        .unwrap();
+    assert_eq!(reason, "apply\nnow");
+    assert!(
+        !harness.core.requests()[cursor..]
+            .iter()
+            .any(|r| r.method == "POST" && r.path == restart)
+    );
+    harness.visual.simulate_keystrokes("enter");
+    let req = drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "POST",
+        restart,
+        TEST_TIMEOUT,
+    );
+    assert_eq!(req.json()["reason"], json!("apply\nnow"));
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.restart
+                .confirming
+                .as_ref()
+                .is_some_and(|c| !c.sending && c.error.is_some())
+        },
     );
     harness.finish();
 }
@@ -5725,4 +6113,519 @@ fn ssh_revocation_keeps_choices_and_polling_until_another_grant_is_stopping() {
     access.execution_access.grants[0].grant = commands.execution_access.grants[0].grant.clone();
     assert!(model.apply_access(access));
     assert_eq!(card(&model), restart::CardKind::RevocationPending);
+}
+
+/// Watch is offered on an agent's hold on this machine without its card
+/// open, and reads the endpoint at the press. With none to read the hold
+/// says so and Watch stays; a hold on another machine says where instead.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
+    cx: &mut gpui::TestAppContext,
+) {
+    let core = FakeCore::start("browser-watch");
+    let machine = core.connection().identity().installation_id.clone();
+    let elsewhere: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    let mut here = elsewhere.clone();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
+    let endpoint = held["devtools"].as_str().unwrap().to_owned();
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    h.core.route(
+        "GET",
+        "/api/browsers/youtube",
+        FakeReply::raw(200, BROWSER_DETAIL_FIXTURE),
+    );
+    let watched = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, watch: &crate::desktop::views::WatchBrowser, _| {
+                    sink.borrow_mut().push(watch.endpoint.clone());
+                },
+            )
+            .detach();
+            pane.show(Shown::Browsers, window, cx);
+            // The held browser's card is closed: another is the open one.
+            pane.choose_browser(Some("youtube".into()), cx);
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.browsing
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.browser.id == "youtube")
+    });
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-watch-instagram")
+            .is_some()
+    );
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-unwatched-instagram")
+            .is_none()
+    );
+
+    let press = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.watch_browser("instagram", &since, cx);
+            })
+            .unwrap();
+    };
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        !watched.borrow().is_empty()
+    });
+    assert_eq!(*watched.borrow(), std::slice::from_ref(&endpoint));
+    // Pressed again before it is read, only the latest press is answered.
+    press(&mut h);
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        watched.borrow().len() > 1
+    });
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 2);
+    watched.borrow_mut().pop();
+    // Nor is a press once the person went elsewhere and came back.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.show(Shown::Agents, window, cx);
+            pane.show(Shown::Browsers, window, cx);
+        })
+        .unwrap();
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 1);
+    // Nor one whose answer would close Access over a site's address begun
+    // since. The next press is answered, and alone.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.open_add_site("instagram", window, cx);
+            pane.close_add_site(window, cx);
+        })
+        .unwrap();
+    h.visual.run_until_parked();
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        watched.borrow().len() > 1
+    });
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 2);
+    watched.borrow_mut().pop();
+    // An edit to the address makes a Watch pressed before it stale too.
+    let asked = |h: &mut AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.browsing.watch_asked)
+            .unwrap()
+    };
+    let before = asked(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.site_field
+                .update(cx, |field, cx| field.set_value("example.com", cx));
+        })
+        .unwrap();
+    h.visual.run_until_parked();
+    assert!(asked(&mut h) > before);
+    // So does any press of the pointer or a key in Access: a choice in a
+    // draft is not lost to a Watch pressed before it.
+    let before = asked(&mut h);
+    h.visual.simulate_mouse_down(
+        gpui::point(gpui::px(300.), gpui::px(300.)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    assert!(asked(&mut h) > before);
+    let before = asked(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.key(&gpui::Keystroke::parse("down").unwrap(), window, cx);
+        })
+        .unwrap();
+    assert!(asked(&mut h) > before);
+
+    // Its Chrome is not up: nothing is watched, the hold says so, and
+    // Watch stays to ask again.
+    held["devtools"] = Value::Null;
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    press(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.browsing.unwatched.is_some()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let (_, _, why) = pane.browsing.unwatched.as_ref().unwrap();
+            assert_eq!(*why, browsers::NOTHING_TO_WATCH);
+        })
+        .unwrap();
+    assert_eq!(watched.borrow().len(), 1);
+    draw_window(&mut h.visual);
+    for shown in [
+        "access-browser-watch-instagram",
+        "access-browser-unwatched-instagram",
+    ] {
+        assert!(h.visual.debug_bounds(shown).is_some(), "{shown}");
+    }
+
+    // A read begun since finds an endpoint: the hold no longer says so. One
+    // begun before Watch found none does not take that back.
+    let mut up = held.clone();
+    up["devtools"] = json!(endpoint);
+    let answered = up.clone();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let up = serde_json::from_value(up).unwrap();
+            let said = pane.browsing.unwatched_at;
+            pane.browsing.endpoint_read(&up, said);
+            assert!(pane.browsing.unwatched.is_some());
+            pane.browsing.endpoint_read(&up, said + 1);
+            cx.notify();
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-unwatched-instagram")
+            .is_none()
+    );
+
+    // Held on another machine, it can be watched only there.
+    h.core
+        .route("GET", "/api/browsers", FakeReply::ok(&elsewhere));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.model
+            .as_ref()
+            .is_some_and(|model| model.browsers.items[0].machine != machine)
+    });
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-watch-instagram")
+            .is_none()
+    );
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-unwatched-instagram")
+            .is_some()
+    );
+
+    // A Watch being read when the browser is taken back opens nothing: the
+    // hold it would show is the one being ended.
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&answered));
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::ok(json!({"revocation": "confirmed"})),
+    );
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.take_back("instagram", &since, cx);
+        })
+        .unwrap();
+    for (method, path) in [
+        ("GET", "/api/browsers/instagram"),
+        ("DELETE", "/api/browsers/instagram/hold"),
+    ] {
+        drive_until_request(&h.core, &mut h.visual, cursor, method, path, TEST_TIMEOUT);
+    }
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 1);
+
+    // A list read meanwhile that still shows the hold, here as the owner's
+    // own, leaves the Watch to be answered.
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let holder = &mut pane.model.as_mut().unwrap().browsers.items[0].holder;
+            holder.as_mut().unwrap().agent = None;
+            // The take-back above is over: a hold being taken back is not
+            // watched.
+            pane.browsing.taking_back = None;
+            pane.watch_browser("instagram", &since, cx);
+            pane.keep_browser();
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |_, _| {
+        watched.borrow().len() > 1
+    });
+    watched.borrow_mut().pop();
+
+    // Nor does one whose hold was read as ended while it was read.
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.model.as_mut().unwrap().browsers.items[0].holder = None;
+            pane.keep_browser();
+        })
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "GET",
+        "/api/browsers/instagram",
+        TEST_TIMEOUT,
+    );
+    h.visual.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    h.visual.run_until_parked();
+    assert_eq!(watched.borrow().len(), 1);
+    h.finish();
+}
+
+/// A list read begun before a pushed change of a hold shows the hold as it
+/// was. Finished after the push, it does not bring the hold back, so a Watch
+/// pressed before the hold ended opens nothing however late it is answered.
+#[gpui::test]
+fn a_list_read_before_a_pushed_hold_change_does_not_bring_the_hold_back_for_a_watch(
+    cx: &mut gpui::TestAppContext,
+) {
+    let core = FakeCore::start("browser-watch-stale-list");
+    let machine = core.connection().identity().installation_id.clone();
+    let mut here: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
+    let watched = Rc::new(Cell::new(0));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |_, _, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, _: &crate::desktop::views::WatchBrowser, _| sink.set(sink.get() + 1),
+            )
+            .detach();
+        })
+        .unwrap();
+    h.settle();
+
+    // A list read begins and Watch is pressed while the hold stands; the
+    // hold then ends, which the service pushes before either is answered.
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    let mut let_go = here.clone();
+    let_go["items"][0]["holder"] = Value::Null;
+    let pushed = agent_interface_roster::profiles::browsers::Change::Changed {
+        id: "instagram".into(),
+        machine: machine.clone(),
+        kind: serde_json::from_value(json!("holder")).unwrap(),
+        browser: Some(serde_json::from_value(let_go["items"][0].clone()).unwrap()),
+    };
+    let held_again = Rc::new(Cell::new(false));
+    let seen = held_again.clone();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.read(cx);
+            pane.watch_browser("instagram", &since, cx);
+            pane.pushed(pushed, cx);
+            let holder = |pane: &Pane| pane.model.as_ref()?.browsers.items[0].holder.clone();
+            assert_eq!(holder(pane), None);
+            // The list read from before the push never shows the hold again.
+            cx.observe_self(move |pane, _| seen.set(seen.get() || holder(pane).is_some()))
+                .detach();
+        })
+        .unwrap();
+    // What is read after the push shows the hold ended.
+    h.core.enqueue("GET", "/api/browsers", FakeReply::ok(&here));
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&let_go));
+    h.settle();
+    // Nor is the Watch answered into the hold it was pressed for.
+    assert_eq!((held_again.get(), watched.get()), (false, 0));
+    h.finish();
+}
+
+/// A Watch is of one hold. It opens nothing once that hold is being taken
+/// back, or was seen ended, whatever shows the hold again before the answer.
+#[gpui::test]
+fn a_watch_opens_nothing_of_a_hold_taken_back_or_seen_ended(cx: &mut gpui::TestAppContext) {
+    let core = FakeCore::start("browser-watch-ended-hold");
+    let machine = core.connection().identity().installation_id.clone();
+    let mut here: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    let watched = Rc::new(Cell::new(0));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |_, _, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, _: &crate::desktop::views::WatchBrowser, _| sink.set(sink.get() + 1),
+            )
+            .detach();
+        })
+        .unwrap();
+    h.settle();
+    // The list is not read again meanwhile: what was read last is kept.
+    h.core
+        .route("GET", "/api/browsers", FakeReply::raw(500, ""));
+
+    // The hold ends, as pushed, while Watch is read. A change sent before
+    // it is answered with the browser as it was, hold and all.
+    let mut let_go = here.clone();
+    let_go["items"][0]["holder"] = Value::Null;
+    let pushed = agent_interface_roster::profiles::browsers::Change::Changed {
+        id: "instagram".into(),
+        machine: machine.clone(),
+        kind: serde_json::from_value(json!("holder")).unwrap(),
+        browser: Some(serde_json::from_value(let_go["items"][0].clone()).unwrap()),
+    };
+    let older = serde_json::from_value(held.clone()).unwrap();
+    let holds = |pane: &Pane| {
+        pane.model
+            .as_ref()
+            .is_some_and(|model| model.browsers.items[0].holder.is_some())
+    };
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.watch_browser("instagram", &since, cx);
+            pane.pushed(pushed, cx);
+            pane.browsed("access-browser-site", older, None, cx);
+            assert!(holds(pane));
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(watched.get(), 0);
+
+    // Take it back is sent, then Watch pressed on the hold it ends: the
+    // list still shows that hold when both are answered.
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::ok(json!({"revocation": "confirmed"})),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.take_back("instagram", &since, cx);
+            pane.watch_browser("instagram", &since, cx);
+        })
+        .unwrap();
+    h.settle();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            assert!(holds(pane));
+            // Nor once the take-back was accepted.
+            pane.watch_browser("instagram", &since, cx);
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(watched.get(), 0);
+    h.finish();
+}
+
+/// A take-back that Core refused leaves the hold as it was, still listed:
+/// it can be watched again.
+#[gpui::test]
+fn a_hold_whose_take_back_was_refused_can_be_watched_again(cx: &mut gpui::TestAppContext) {
+    let core = FakeCore::start("browser-watch-refused-take-back");
+    let machine = core.connection().identity().installation_id.clone();
+    let mut here: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    here["items"][0]["machine"] = json!(machine);
+    let since = here["items"][0]["holder"]["since"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut h = AccessHarness::open_on(cx, core, &here.to_string(), |_| {});
+    let mut held = browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["since"] = json!(since);
+    held["holder"]["since"] = json!(since);
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&held));
+    let watched = Rc::new(Cell::new(0));
+    let sink = watched.clone();
+    h.window
+        .update(&mut h.visual, |_, _, cx| {
+            let entity = cx.entity();
+            cx.subscribe(
+                &entity,
+                move |_, _, _: &crate::desktop::views::WatchBrowser, _| sink.set(sink.get() + 1),
+            )
+            .detach();
+        })
+        .unwrap();
+    h.settle();
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::refused(409, "machine_unreachable", "Machine offline."),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.take_back("instagram", &since, cx)
+        })
+        .unwrap();
+    h.settle();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let holder = pane.model.as_ref().unwrap().browsers.items[0]
+                .holder
+                .as_ref();
+            assert_eq!(holder.map(|holder| &holder.since), Some(&since));
+            pane.watch_browser("instagram", &since, cx);
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(watched.get(), 1);
+    h.finish();
+}
+
+#[test]
+fn a_watch_that_could_not_be_read_says_so_over_an_older_detail_without_an_endpoint() {
+    use browsers::{NOTHING_TO_WATCH, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    assert_eq!(
+        why_unwatched(true, true, Some(WATCH_NOT_READ)),
+        Some(WATCH_NOT_READ)
+    );
+    assert_eq!(why_unwatched(true, true, None), Some(NOTHING_TO_WATCH));
+    assert_eq!(why_unwatched(true, false, None), None);
+    assert_eq!(
+        why_unwatched(false, true, Some(WATCH_NOT_READ)),
+        Some(WATCHED_ELSEWHERE)
+    );
 }

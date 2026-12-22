@@ -51,8 +51,8 @@ group and token names below:
   can contain up to 8 theme files, including the selected file, followed by the
   built-in Dark or Light base (cycles are rejected). Colours are `#rrggbb` or
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
-  weights 100 to 900, and `pane_dim`, `chrome_fade`, `wash` and `wash_strong`
-  opacities. `terminal.palette` lists all
+  weights 100 to 900, and `pane_dim`, `chrome_fade`, `wash`, `wash_strong`,
+  `layout_agent` and `layout_pane` opacities. `terminal.palette` lists all
   16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
   value inherited from the extended theme, and `size.conversation_width` is
   4000 or less.
@@ -121,7 +121,8 @@ built-in settings that a theme file cannot override.
 | `outgoing_surface`, `outgoing_border` | Outgoing message bubble fill and border in conversations |
 | `field` | Inputs, keycaps, popovers, and lifted cards such as an open conversation |
 | `hover` | Row and button hover |
-| `selected` | Selected row, menu highlight |
+| `raised`, `raised_hover` | Cards and row groups raised off the pane in the Documents and Sheets lists; one of them, or its row, under the pointer. A theme that changes `surface` or `text` without setting them gets them made from its own colours: `raised` is `surface` mixed 5% toward `text` (80% toward white in a light theme), `raised_hover` 8% toward `text` (3% in a light theme). Colours a parent theme sets itself are kept |
+| `selected` | Selected row |
 | `line`, `line_strong` | Hairlines and rules; field and keycap borders |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
@@ -133,10 +134,13 @@ built-in settings that a theme file cannot override.
 | `info`, `violet`, `green` | Inbound events, state and waiting accents, and cache reads; cache writes; output tokens (and JSON syntax tokens in the theme editor) |
 | `code` | Inline code in a document |
 | `shadow` | Popover shadow |
+| `menu`, `menu_line` | A menu's ground and its edge. A theme that changes `surface` or `text` without setting them gets them made from its own colours: `menu` is `surface` mixed 14% toward `text` (80% toward white in a light theme), `menu_line` 22% toward `text` (17% in a light theme). Colours a parent theme sets itself are kept |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
 | `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
-| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel; for its selection, keycaps and the status row's hover |
+| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel and the closed Chat toggle; for its selection, keycaps, the status row's hover, a menu item's hover and the Chat toggle open or hovered |
+| `well` | The shaded block the pinned tabs sit in |
+| `layout_agent`, `layout_pane` | Opacity of the text colour for an agent's pane, and for any other pane, in a tab's picture of its layout |
 
 ### Terminal colours (`terminal`)
 
@@ -159,7 +163,7 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `page_title` | Settings page titles |
 | `workspace` | Workspace name in the panel |
 | `row`, `row_selected` | Rows and menus; the selected row |
-| `status` | Status row, pane headers |
+| `status` | Status row, pane headers; the counts on agent and swarm rows |
 | `meta` | Secondary details on rows |
 | `label` | Uppercase section labels (AGENTS, CONNECTIONS) |
 | `key` | Keycaps and numbers, in `mono` |
@@ -168,6 +172,7 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `group_title` | A major section of a grouped list; the direction an opened agent shows in Plans |
 | `doc_title`, `doc_heading`, `doc_body` | A document's title, section heading and text in a reading view |
 | `quote` | The question a person asked, atop an answer |
+| `view_title` | A view's title in its header, as a quick view's |
 | `card_title`, `step_mark` | A card's title, such as an account's in Usage; the `!` in a waiting mark |
 | `scene_title`, `scene_line` | The app's name and tagline in the opening scene. Setup screens reuse the tagline style for their subtitles. |
 | `setup_title` | Titles on first-run and New profile screens |
@@ -177,11 +182,13 @@ on every system). Each `text` style is a `size` and a `weight`:
 - `space`: named by value in pixels: `s2`, `s4`, `s6`, `s8`, `s10`, `s12`,
   `s14`, `s16`, `s18`, `s20`, `s24` and `s28`.
 - `radius`: by use — `key`, `icon_button`, `menu_item`, `row`, `slot`,
-  `pane`, `popover`, `pill`, and for conversations `bubble`, `card` and
-  `composer`.
+  `pane`, `popover`, `pill`, for conversations `bubble`, `card` and
+  `composer`, `over` for the card over a stopped agent's last output, `well`
+  for the pinned tabs' block and `tab_cell` for a cell of a tab's picture.
 - `size`: every component dimension, from `titlebar` and `panel_width` to
   `row`, `pane_header`, `status_row`, `slot`, `keycap`, `hairline` and the
-  Settings panel.
+  Settings panel; `menu_row`, `menu_padding` and `menu_icon` are a menu's
+  item height, the room inside its edge and an item's icon.
 
 ### Timing (`motion`)
 

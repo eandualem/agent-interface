@@ -15,6 +15,7 @@ use std::{
     sync::Mutex,
 };
 
+use gpui::Rgba;
 use toml::{Table, Value};
 
 use super::design::{self, Design, GROUPS};
@@ -266,6 +267,38 @@ fn table(id: &str, chain: &mut Vec<String>) -> Result<(Table, bool, String), Err
     overlay(&text, id, chain)
 }
 
+/// Colours a theme need not set: each name, the colours it is made from,
+/// and how it is made from the theme's lightness, ground, surface and text.
+type Made = (&'static str, &'static [&'static str], Make);
+
+type Make = fn(bool, Rgba, Rgba, Rgba) -> Rgba;
+
+const MADE: [Made; 5] = [
+    ("chrome", &["ground", "surface", "text"], vscode::chrome),
+    ("menu", &["surface", "text"], vscode::menu),
+    ("menu_line", &["surface", "text"], vscode::menu_line),
+    ("raised", &["surface", "text"], vscode::raised),
+    ("raised_hover", &["surface", "text"], vscode::raised_hover),
+];
+
+fn colour(table: &Table, key: &str) -> Option<Rgba> {
+    table
+        .get("color")
+        .and_then(|colour| colour.get(key))
+        .and_then(Value::as_str)
+        .and_then(design::hex)
+}
+
+/// A colour made from `table`'s own ground, surface and text.
+fn made_from(table: &Table, light: bool, make: Make) -> Option<Rgba> {
+    Some(make(
+        light,
+        colour(table, "ground")?,
+        colour(table, "surface")?,
+        colour(table, "text")?,
+    ))
+}
+
 /// Read theme JSON over the theme it extends.
 fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool, String), Error> {
     let at = |path: &[&str], message: String| {
@@ -298,29 +331,18 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
             error
         }
     })?;
-    // A window colour some theme in the chain set is kept; one made from a
+    // A made colour some theme in the chain set is kept; one made from a
     // base's or a parent's own colours is made again from this theme's.
-    let made_chrome = matches!(extends, "dark" | "light") || {
-        let colour = |key: &str| {
-            table
-                .get("color")
-                .and_then(|colour| colour.get(key))
-                .and_then(Value::as_str)
-                .and_then(design::hex)
-        };
-        match (
-            colour("chrome"),
-            colour("ground"),
-            colour("surface"),
-            colour("text"),
-        ) {
-            (Some(chrome), Some(ground), Some(surface), Some(text)) => {
-                design::to_hex(chrome)
-                    == design::to_hex(vscode::chrome(light, ground, surface, text))
-            }
-            _ => true,
-        }
-    };
+    let remade: Vec<&Made> = MADE
+        .iter()
+        .filter(|(name, _, make)| {
+            matches!(extends, "dark" | "light")
+                || match (colour(&table, name), made_from(&table, light, *make)) {
+                    (Some(set), Some(made)) => design::to_hex(set) == design::to_hex(made),
+                    _ => true,
+                }
+        })
+        .collect();
     let mut name = None;
     for (key, value) in object {
         match key.as_str() {
@@ -360,28 +382,19 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
             }
         }
     }
-    // A theme that changes its ground, surface or text without saying its
-    // window colour, such as one written before `chrome`, gets one made
-    // from its own colours rather than the base's.
-    if made_chrome
-        && let Some(serde_json::Value::Object(colours)) = object.get("color")
-        && !colours.contains_key("chrome")
-        && ["ground", "surface", "text"]
-            .iter()
-            .any(|key| colours.contains_key(*key))
-        && let Some(Value::Table(colour)) = table.get_mut("color")
-    {
-        let get = |key: &str| {
-            colour
-                .get(key)
-                .and_then(Value::as_str)
-                .and_then(design::hex)
-        };
-        if let (Some(ground), Some(surface), Some(text)) =
-            (get("ground"), get("surface"), get("text"))
-        {
-            let chrome = vscode::chrome(light, ground, surface, text);
-            colour.insert("chrome".into(), Value::String(design::to_hex(chrome)));
+    // A theme that changes the colours one is made from without setting it,
+    // such as one written before it, gets it made from its own colours
+    // rather than the base's.
+    if let Some(serde_json::Value::Object(colours)) = object.get("color") {
+        for (name, from, make) in remade {
+            if colours.contains_key(*name) || !from.iter().any(|key| colours.contains_key(*key)) {
+                continue;
+            }
+            if let Some(made) = made_from(&table, light, *make)
+                && let Some(Value::Table(colour)) = table.get_mut("color")
+            {
+                colour.insert((*name).into(), Value::String(design::to_hex(made)));
+            }
         }
     }
     let name = name.unwrap_or_else(|| {
@@ -399,18 +412,32 @@ type MergeError = (Vec<String>, String);
 /// Tokens since removed, as group and name. A theme written for an earlier
 /// version may still set them (a customized 0.4.2 theme always carries
 /// `color.edge`, the pane outline); they change nothing.
-const RETIRED: [(&str, &str); 33] = [
+const RETIRED: [(&str, &str); 50] = [
     ("color", "edge"),
+    ("size", "access_list"),
+    ("size", "access_row"),
+    ("size", "activity_axis"),
+    ("size", "activity_hint"),
+    ("size", "activity_label"),
+    ("size", "browser_head"),
     ("size", "browser_header"),
     ("size", "browser_heading"),
+    ("size", "browser_label"),
     ("size", "browser_list"),
     ("size", "browser_row"),
     ("size", "browser_sheet"),
     ("size", "choice_button"),
+    ("size", "composer_dock"),
+    ("size", "composer_field"),
     ("size", "connections_split"),
+    ("size", "interaction_lifecycle_row"),
     ("size", "interaction_reader"),
     ("size", "interaction_reader_chat"),
     ("size", "interaction_split"),
+    ("size", "list_actions"),
+    ("size", "list_card"),
+    ("size", "list_compact"),
+    ("size", "list_rows"),
     ("size", "minimap_height"),
     ("size", "minimap_width"),
     ("size", "panel_shadow_blur"),
@@ -425,12 +452,15 @@ const RETIRED: [(&str, &str); 33] = [
     ("size", "plan_step"),
     ("size", "plan_tag"),
     ("size", "question_row"),
+    ("size", "quick_agents"),
+    ("size", "quick_agents_narrow"),
     ("size", "reader_label"),
     ("size", "record_age"),
     ("size", "record_who"),
     ("size", "reference_row"),
     ("size", "section_label"),
     ("size", "shelf_card"),
+    ("size", "tag_card_label"),
     ("size", "view_choice"),
     ("text", "step_key"),
 ];
@@ -669,6 +699,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(child.colors.chrome, parent.colors.chrome);
+    }
+
+    #[test]
+    fn a_theme_without_menu_colours_takes_them_from_its_own() {
+        let own = resolve_text(
+            "mine",
+            r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
+        )
+        .unwrap();
+        assert_eq!(design::to_hex(own.colors.menu), "#242424");
+        assert_eq!(design::to_hex(own.colors.menu_line), "#383838");
+        let set = resolve_text(
+            "mine",
+            r##"{ "color": { "surface": "#000000", "text": "#ffffff", "menu": "#123456" } }"##,
+        )
+        .unwrap();
+        assert_eq!(design::to_hex(set.colors.menu), "#123456");
+        assert_eq!(set.colors.menu_line, own.colors.menu_line);
+    }
+
+    #[test]
+    fn a_theme_without_raised_colours_takes_them_from_its_own() {
+        let own = resolve_text(
+            "mine",
+            r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
+        )
+        .unwrap();
+        assert_eq!(design::to_hex(own.colors.raised), "#0d0d0d");
+        assert_eq!(design::to_hex(own.colors.raised_hover), "#141414");
     }
 
     #[test]

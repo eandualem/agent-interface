@@ -336,8 +336,9 @@ fn split_resize_and_window_resize_reach_tmux(cx: &mut TestAppContext) {
     assert!(after_drag_right.0 < initial_right.0);
 
     // Resize the window smaller and verify BOTH left and right panes shrink in tmux.
-    // Still wide enough that the right pane's marker below fits on one row.
-    vcx.simulate_resize(size(px(900.0), px(480.0)));
+    // Still wide enough beside the panel that the right pane's marker below
+    // fits on one row.
+    vcx.simulate_resize(size(px(938.0), px(480.0)));
     vcx.refresh().expect("refresh after window resize");
     let deadline = Instant::now() + SCENARIO_TIMEOUT;
     loop {
@@ -390,16 +391,26 @@ fn split_resize_and_window_resize_reach_tmux(cx: &mut TestAppContext) {
         vcx.simulate_keystrokes("enter");
         wait_for_terminal_text(window, &mut vcx, pane_id, &expected_marker);
 
-        let screen_lines = normalize(&terminal_screen_text(window, &vcx, pane_id));
-        let tmux_lines = normalize(
-            &tmux
-                .run(&["capture-pane", "-p", "-t", &format!("={sess}:")])
-                .expect("capture resized pane"),
-        );
-        assert_eq!(
-            screen_lines, tmux_lines,
-            "rendered {sess} screen must match tmux capture-pane cleanly after resize"
-        );
+        // The prompt after the marker can be in tmux before it is on the screen.
+        let deadline = Instant::now() + SCENARIO_TIMEOUT;
+        let screen_lines = loop {
+            vcx.run_until_parked();
+            let _ = vcx.refresh();
+            let screen_lines = normalize(&terminal_screen_text(window, &vcx, pane_id));
+            let tmux_lines = normalize(
+                &tmux
+                    .run(&["capture-pane", "-p", "-t", &format!("={sess}:")])
+                    .expect("capture resized pane"),
+            );
+            if screen_lines == tmux_lines {
+                break screen_lines;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "rendered {sess} screen must match tmux capture-pane cleanly after resize: screen={screen_lines:?}, tmux={tmux_lines:?}"
+            );
+            std::thread::yield_now();
+        };
         assert_eq!(
             screen_lines
                 .iter()

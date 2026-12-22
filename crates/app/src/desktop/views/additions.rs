@@ -94,14 +94,11 @@ pub(super) fn button(
     cx: &mut Context<ViewPane>,
 ) -> Option<Stateful<Div>> {
     pane.connection.as_ref()?;
-    let (id, label) = match kind {
-        Kind::Skill => ("add-skill", "Add skill…"),
-        Kind::Document => ("add-document", "Add document…"),
+    let button = match kind {
+        Kind::Skill => ui::icon_label_button("add-skill", "plus", "Add skill", ui::Button::Quiet),
+        Kind::Document => ui::segment("add-document", "Add document…", false),
     };
-    Some(
-        ui::segment(id, label, false)
-            .on_click(cx.listener(move |pane, _, _, cx| choose(pane, kind, cx))),
-    )
+    Some(button.on_click(cx.listener(move |pane, _, _, cx| choose(pane, kind, cx))))
 }
 
 /// What became of the last addition of this kind.
@@ -125,7 +122,7 @@ pub(super) fn note(pane: &ViewPane, kind: Kind) -> Option<Div> {
     )
 }
 
-fn choose(pane: &mut ViewPane, kind: Kind, cx: &mut Context<ViewPane>) {
+pub(super) fn choose(pane: &mut ViewPane, kind: Kind, cx: &mut Context<ViewPane>) {
     if pane.additions.running {
         return;
     }
@@ -171,9 +168,7 @@ fn add(pane: &mut ViewPane, kind: Kind, path: std::path::PathBuf, cx: &mut Conte
                 && matches!(pane.reports.query, ReportQuery::Documents(..))
                 && pane.additions.outcome.as_ref().is_some_and(Result::is_ok)
             {
-                pane.reports.query = ReportQuery::Documents(None, None);
-                pane.reports.agent = None;
-                pane.reports.previous.clear();
+                super::document_list::show_added(pane, cx);
             }
             pane.refetch(false, cx);
         });

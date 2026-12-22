@@ -12,8 +12,8 @@ pub enum Request {
     Team,
     /// Agent chooser rows from the roster independently of swarm discovery.
     Members,
-    /// Recorded deliveries, events and optional state history.
-    Activity,
+    /// The agents, their state history and what they ran over a span.
+    Activity(super::Span),
     /// The provider's skill catalog and bounded agent previews.
     Skills,
     /// The provider's policy library and bounded agent previews.
@@ -36,9 +36,20 @@ pub struct Read {
 /// cancellation discards the complete observation. Call on an I/O worker.
 /// It only reads: nothing here navigates or acts.
 pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool) -> Read {
+    read_knowing(connection, request, None, live)
+}
+
+/// [`read`], given the Activity the last read of the same request brought,
+/// whose state history is then added to instead of read whole.
+pub fn read_knowing(
+    connection: &Connection,
+    request: &Request,
+    known: Option<&super::Activity>,
+    live: &dyn Fn() -> bool,
+) -> Read {
     let api = Api::new(connection, live);
     // Every request in this closed set is a read of the profile's own API.
-    let result = super::read_using(&api, request);
+    let result = super::read_using(&api, request, known);
     let error = &api.error;
     // A generation nobody wants any more is cancelled, whatever failed in it.
     let result = if !live() {

@@ -1,47 +1,25 @@
-//! What the Documents and Sheets lists share: pinned items as cards on a
-//! grid, everything else in one table under a toolbar that searches and
-//! filters it, and the archive the person keeps by hand.
+//! What the Documents and Sheets lists share: a column at the left that
+//! searches the list and picks a shelf or a writer, pinned items as cards,
+//! then every other item on one line, grouped by the day it last changed.
 //!
 //! Nothing here is hidden or archived because of its age; only the person
 //! moves an item to the archive, and restoring it brings it back as it was.
 
+use crate::desktop::components::Scrolling as _;
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
+use chrono::{DateTime, Datelike, Local as Zone, NaiveDate, TimeZone};
 use gpui::{
-    AnyElement, Div, Entity, IntoElement, ParentElement, ScrollHandle, SharedString, Stateful,
-    Styled, canvas, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, IntoElement, ParentElement, ScrollHandle, SharedString,
+    Stateful, Styled, canvas, div, prelude::*, px, relative,
 };
 
+use super::selection::{Selectable, row_text};
 use crate::desktop::{
     components::{self as ui, icon, text},
-    design::{colors, tokens},
+    design::{colors, tokens, with_lifted},
     name::NameField,
 };
-
-/// A column the table can be sorted by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Column {
-    /// The title, A to Z first.
-    Title,
-    /// Who wrote or keeps it, A to Z first.
-    Who,
-    /// A sheet's rows, most first.
-    Rows,
-    /// When it last changed, newest first.
-    At,
-}
-
-impl Column {
-    /// The arrow a header shows while it sorts: up for ascending.
-    fn arrow(self, reversed: bool) -> &'static str {
-        let ascending = match self {
-            // A to Z, and youngest first, read as ascending.
-            Self::Title | Self::Who | Self::At => !reversed,
-            Self::Rows => reversed,
-        };
-        if ascending { "↑" } else { "↓" }
-    }
-}
 
 /// One document or workbook as the list shows it.
 #[derive(Clone, Debug)]
@@ -54,7 +32,7 @@ pub(super) struct Entry {
     /// That author's stable ID: two authors who had the same name at
     /// different times stay apart.
     pub author: String,
-    /// When it last changed, in seconds since the epoch.
+    /// When it last changed, in seconds since the epoch; 0 when unknown.
     pub at: f64,
     /// "new" or "updated" until it is opened.
     pub tag: Option<&'static str>,
@@ -67,6 +45,57 @@ pub(super) struct Entry {
     /// What it is about in one line, as its author wrote it: a document's
     /// summary or a workbook's description.
     pub line: Option<String>,
+    /// What the tip on its time says after the exact time: a document's
+    /// correction, a workbook's rows and tabs.
+    pub detail: String,
+}
+
+/// Which of the list's items show, before the search and the writer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Shelf {
+    /// Every item not archived.
+    #[default]
+    All,
+    /// Those not opened since they were published or changed.
+    Changed,
+    /// Those the person archived.
+    Archived,
+}
+
+/// The order of the list's rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Sort {
+    /// Newest first, grouped by day.
+    #[default]
+    Newest,
+    Title,
+    Writer,
+    /// A sheet's rows, most first.
+    Rows,
+}
+
+impl Sort {
+    /// Its name in the sort menu, `reversed` or not.
+    fn label(self, reversed: bool) -> &'static str {
+        match (self, reversed) {
+            (Self::Newest, false) => "Newest first",
+            (Self::Newest, true) => "Oldest first",
+            (Self::Title, false) => "Title A–Z",
+            (Self::Title, true) => "Title Z–A",
+            (Self::Writer, false) => "Writer A–Z",
+            (Self::Writer, true) => "Writer Z–A",
+            (Self::Rows, false) => "Most rows",
+            (Self::Rows, true) => "Fewest rows",
+        }
+    }
+}
+
+/// A menu the list opens over itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Menu {
+    Sort,
+    /// The shelves and writers, in a pane too narrow for their column.
+    Choices,
 }
 
 /// What the person chose to see.
@@ -75,20 +104,19 @@ pub(super) struct Filter {
     pub query: String,
     /// One author's items only.
     pub agent: Option<Agent>,
-    /// Only new or updated items.
-    pub changed: bool,
-    /// The archived items instead of the others.
-    pub archived: bool,
-    /// The column sorted by, and whether against its first direction; none
-    /// for the default, newest first.
-    pub sort: Option<(Column, bool)>,
+    pub shelf: Shelf,
+    /// The order, and whether against its first direction.
+    pub sort: (Sort, bool),
     /// The item the keyboard is on, by its key.
     pub cursor: Option<String>,
-    /// Every agent has its chip, not only the few with the most items.
-    pub every_agent: bool,
+    /// The menu open over the list.
+    pub menu: Option<Menu>,
+    /// The menu a press outside just closed, so that press does not open it
+    /// again on its button.
+    dismissed: Option<(Menu, std::time::Instant)>,
 }
 
-/// An author in the toolbar: its stable ID, and the name its chip shows.
+/// A writer in the list's column: its stable ID, and the name it shows.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Agent {
     pub name: String,
@@ -104,151 +132,220 @@ impl Agent {
     }
 }
 
+/// A choice in the list's column.
+#[derive(Clone, Debug)]
+pub(super) enum Pick {
+    Shelf(Shelf),
+    Writer(Agent),
+}
+
 impl Filter {
-    /// A header's click: off, its first direction, the other, then off.
-    pub fn cycle(&mut self, column: Column) {
-        self.sort = match self.sort {
-            Some((current, false)) if current == column => Some((column, true)),
-            Some((current, true)) if current == column => None,
-            _ => Some((column, false)),
+    /// A shelf clears the writer; a writer, picked again, is cleared, and
+    /// shows from every item not archived. The search stays.
+    pub fn pick(&mut self, pick: Pick) {
+        match pick {
+            Pick::Shelf(shelf) => {
+                self.shelf = shelf;
+                self.agent = None;
+            }
+            Pick::Writer(agent) => {
+                let again = self
+                    .agent
+                    .as_ref()
+                    .is_some_and(|chosen| chosen.id == agent.id);
+                self.agent = (!again).then_some(agent);
+                self.shelf = Shelf::All;
+            }
+        }
+        self.cursor = None;
+        self.menu = None;
+    }
+
+    /// Order by `sort`; the one in use, picked again, turns around.
+    pub fn order_by(&mut self, sort: Sort) {
+        self.sort = (sort, self.sort.0 == sort && !self.sort.1);
+        self.menu = None;
+    }
+
+    /// Open `menu`, or close it when it is open.
+    pub fn toggle(&mut self, menu: Menu) {
+        let dismissed = ui::just_dismissed(&mut self.dismissed, menu);
+        self.menu = (self.menu != Some(menu) && !dismissed).then_some(menu);
+    }
+
+    /// Close the menu after a press outside it.
+    pub fn close(&mut self) {
+        if let Some(menu) = self.menu.take() {
+            self.dismissed = Some((menu, std::time::Instant::now()));
+        }
+    }
+
+    /// Start another list: no search, writer, shelf or menu. The order
+    /// stays.
+    pub fn reset(&mut self) {
+        *self = Self {
+            sort: self.sort,
+            ..Self::default()
         };
     }
 
-    /// Whether `entry` passes; `query` is the search, trimmed and lower
-    /// case, made once for the whole list.
-    fn matches(&self, entry: &Entry, query: &str) -> bool {
+    /// A wide list draws no choices button: a choices menu opened while
+    /// it was slim goes with it, or it would take the keys unseen.
+    fn widen(&mut self) {
+        if self.menu == Some(Menu::Choices) {
+            self.menu = None;
+        }
+    }
+
+    /// Give an open menu the keys first: Escape closes it, and no other key
+    /// reaches the list under it. Whether it took `key`.
+    pub fn menu_key(&mut self, key: &gpui::Keystroke) -> bool {
+        if self.menu.is_none() || key.modifiers.modified() {
+            return false;
+        }
+        if key.key == "escape" {
+            self.menu = None;
+        }
+        true
+    }
+
+    /// Whether `agent` is the writer chosen.
+    pub fn chose(&self, agent: &Agent) -> bool {
         self.agent
             .as_ref()
-            .is_none_or(|agent| agent.id == entry.author)
-            && (!self.changed || entry.tag.is_some())
+            .is_some_and(|chosen| chosen.id == agent.id)
+    }
+
+    /// Whether `entry` passes the shelf, the writer and `query`, the search
+    /// trimmed and in lower case.
+    fn passes(&self, entry: &Entry, query: &str) -> bool {
+        entry.archived == (self.shelf == Shelf::Archived)
+            && (self.shelf != Shelf::Changed || entry.tag.is_some())
+            && self
+                .agent
+                .as_ref()
+                .is_none_or(|agent| agent.id == entry.author)
             && (query.is_empty()
                 || [&entry.title, &entry.who, &entry.about]
                     .into_iter()
                     .chain(&entry.line)
                     .any(|field| field.to_lowercase().contains(query)))
     }
-
-    fn filtered(&self) -> bool {
-        !self.query.trim().is_empty() || self.agent.is_some() || self.changed
-    }
 }
 
 /// Which entries go where, by index into the entries.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Shown {
-    /// Cards, in the table's order. None in the archived view.
+    /// Cards: only on every item, while nothing is searched.
     pub pinned: Vec<usize>,
-    /// Table rows, filtered and sorted.
-    pub rows: Vec<usize>,
-    /// How many the table holds before its filters.
-    pub total: usize,
-    /// Each agent in the table before its filters, with a count, by name.
-    pub agents: Vec<(Agent, usize)>,
-    /// How many in the table before its filters are new or updated.
-    pub changed: usize,
+    /// The other items in order, under each group's heading; one group
+    /// with no heading unless newest first.
+    pub groups: Vec<(String, Vec<usize>)>,
+    /// Every writer of an item not archived, with their latest, newest
+    /// first; the one chosen stays even with nothing, so it can be cleared.
+    pub writers: Vec<(Agent, f64)>,
+    /// Whether an item not archived is new or updated.
+    pub changed: bool,
     /// How many are archived.
     pub archived: usize,
-    /// Whether a filter or the search narrowed the table.
-    pub filtered: bool,
 }
 
-/// Place `entries` under `filter`: pinned ones as cards, the rest in the
-/// table, and archived ones only in the archived view.
-pub(super) fn show(entries: &[Entry], filter: &Filter) -> Shown {
-    let mut order: Vec<usize> = (0..entries.len())
-        .filter(|&i| entries[i].archived == filter.archived)
+/// Place `entries` under `filter`, grouped by day as seen on `today`.
+pub(super) fn show(entries: &[Entry], filter: &Filter, today: NaiveDate) -> Shown {
+    let query = filter.query.trim().to_lowercase();
+    let mut matched: Vec<usize> = (0..entries.len())
+        .filter(|&i| filter.passes(&entries[i], &query))
         .collect();
-    // Titles compare without case; each is lowered once, not per comparison.
-    let titles: Vec<String> = match filter.sort {
-        Some((Column::Title, _)) => entries.iter().map(|e| e.title.to_lowercase()).collect(),
-        _ => Vec::new(),
+    let (sort, reversed) = filter.sort;
+    // Names compare without case; each is lowered once, not per comparison.
+    let names: Vec<String> = match sort {
+        Sort::Title => entries.iter().map(|e| e.title.to_lowercase()).collect(),
+        Sort::Writer => entries.iter().map(|e| e.who.to_lowercase()).collect(),
+        Sort::Newest | Sort::Rows => Vec::new(),
     };
-    let compare = |ia: usize, ib: usize| {
+    matched.sort_by(|&ia, &ib| {
         let (a, b) = (&entries[ia], &entries[ib]);
         let newest = b.at.total_cmp(&a.at).then_with(|| a.key.cmp(&b.key));
-        let Some((column, reversed)) = filter.sort else {
-            return newest;
-        };
-        let first = match column {
-            Column::Title => titles[ia].cmp(&titles[ib]),
-            Column::Who => a.who.cmp(&b.who),
-            Column::Rows => b.rows.cmp(&a.rows),
-            Column::At => b.at.total_cmp(&a.at),
+        let first = match sort {
+            Sort::Newest => newest,
+            Sort::Title | Sort::Writer => names[ia].cmp(&names[ib]),
+            Sort::Rows => b.rows.cmp(&a.rows),
         };
         (if reversed { first.reverse() } else { first }).then(newest)
-    };
-    order.sort_by(|&a, &b| compare(a, b));
-    let (pinned, rest): (Vec<usize>, Vec<usize>) = order
+    });
+    let cards = filter.shelf == Shelf::All && query.is_empty();
+    let (pinned, rest): (Vec<usize>, Vec<usize>) = matched
         .into_iter()
-        .partition(|&i| !filter.archived && entries[i].pinned);
-    let mut agents: Vec<(Agent, usize)> = Vec::new();
+        .partition(|&i| cards && entries[i].pinned);
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for i in rest {
+        let heading = match sort {
+            Sort::Newest => day(entries[i].at, today),
+            _ => String::new(),
+        };
+        match groups.last_mut() {
+            Some((last, rows)) if *last == heading => rows.push(i),
+            _ => groups.push((heading, vec![i])),
+        }
+    }
+    let mut writers: Vec<(Agent, f64)> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
-    for &i in &rest {
-        let entry = &entries[i];
-        let slot = *index.entry(entry.author.as_str()).or_insert_with(|| {
-            let slot = agents.len();
-            agents.push((Agent::of(entry), 0));
-            slot
-        });
-        agents[slot].1 += 1;
+    for entry in entries.iter().filter(|entry| !entry.archived) {
+        match index.get(entry.author.as_str()) {
+            // The name a writer has now is the one on its latest item.
+            Some(&slot) if entry.at > writers[slot].1 => {
+                writers[slot] = (Agent::of(entry), entry.at);
+            }
+            Some(_) => {}
+            None => {
+                index.insert(&entry.author, writers.len());
+                writers.push((Agent::of(entry), entry.at));
+            }
+        }
     }
-    agents.sort();
-    // A chosen agent with nothing left here keeps its chip, so the filter
-    // that empties the table stays in sight and can be cleared.
+    writers.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     if let Some(agent) = &filter.agent
-        && !agents.iter().any(|(listed, _)| listed.id == agent.id)
+        && !writers.iter().any(|(listed, _)| listed.id == agent.id)
     {
-        agents.push((agent.clone(), 0));
-        agents.sort();
+        writers.push((agent.clone(), 0.0));
     }
-    let query = filter.query.trim().to_lowercase();
     Shown {
-        total: rest.len(),
-        changed: rest.iter().filter(|&&i| entries[i].tag.is_some()).count(),
-        archived: entries.iter().filter(|entry| entry.archived).count(),
-        rows: rest
-            .into_iter()
-            .filter(|&i| filter.matches(&entries[i], &query))
-            .collect(),
         pinned,
-        agents,
-        filtered: filter.filtered(),
+        groups,
+        writers,
+        changed: entries.iter().any(|e| !e.archived && e.tag.is_some()),
+        archived: entries.iter().filter(|e| e.archived).count(),
     }
 }
 
 impl Shown {
     /// Cards, then rows: the order the keyboard moves in.
     pub fn order(&self) -> impl Iterator<Item = usize> + '_ {
-        self.pinned.iter().chain(&self.rows).copied()
+        self.pinned
+            .iter()
+            .chain(self.groups.iter().flat_map(|(_, rows)| rows))
+            .copied()
     }
 
-    /// The agents whose chips the toolbar shows, by name, and how many more
-    /// it folds into one chip. Past [`AGENT_CHIPS`] and one to spare, only
-    /// the agents with the most items show, and always the one chosen, so a
-    /// long roster keeps the toolbar on one row.
-    pub fn chips(&self, filter: &Filter) -> (Vec<&(Agent, usize)>, usize) {
-        if filter.every_agent || self.agents.len() <= AGENT_CHIPS + 1 {
-            return (self.agents.iter().collect(), 0);
+    /// What the list says when it shows nothing; `none_yet` when there is
+    /// nothing at all.
+    pub fn nothing(&self, filter: &Filter, none_yet: &'static str) -> &'static str {
+        if !filter.query.trim().is_empty() || filter.agent.is_some() {
+            return "Nothing matches";
         }
-        let mut most: Vec<&(Agent, usize)> = self.agents.iter().collect();
-        // Stable: agents with as many items stay in name order.
-        most.sort_by_key(|agent| std::cmp::Reverse(agent.1));
-        most.truncate(AGENT_CHIPS);
-        let shown: Vec<&(Agent, usize)> = self
-            .agents
-            .iter()
-            .filter(|listed| {
-                most.iter().any(|kept| kept.0 == listed.0)
-                    || filter.agent.as_ref() == Some(&listed.0)
-            })
-            .collect();
-        let folded = self.agents.len() - shown.len();
-        (shown, folded)
+        match filter.shelf {
+            Shelf::Archived => "Nothing archived",
+            Shelf::Changed => "All read",
+            Shelf::All if self.archived > 0 => "All archived",
+            Shelf::All => none_yet,
+        }
+    }
+
+    /// Whether it shows nothing.
+    pub fn is_empty(&self) -> bool {
+        self.pinned.is_empty() && self.groups.is_empty()
     }
 }
-
-/// The most agents with a chip of their own before the rest fold into one.
-pub(super) const AGENT_CHIPS: usize = 4;
 
 /// The key `by` places from `cursor` in `order`; from nothing, the first
 /// (or, going up, the last). It stops at either end.
@@ -260,6 +357,77 @@ pub(super) fn step(order: &[&str], cursor: Option<&str>, by: isize) -> Option<St
         None => 0,
     };
     Some(order[at].to_owned())
+}
+
+// ---------------------------------------------------------------- times
+
+/// Today in the local calendar. The view is drawn again at midnight, when
+/// its day groups and times turn.
+pub(super) fn today() -> NaiveDate {
+    super::clock::rolls_in(super::clock::Local::now().until_midnight());
+    Zone::now().date_naive()
+}
+
+fn local(at: f64) -> Option<DateTime<Zone>> {
+    (at > 0.0)
+        .then(|| Zone.timestamp_opt(at as i64, 0).single())
+        .flatten()
+}
+
+/// The group an item changed `at` falls in, seen on `today`: "Today",
+/// "Yesterday", "Last week", "Earlier in December", "November",
+/// "November 2025"; none when the time is unknown.
+pub(super) fn day(at: f64, today: NaiveDate) -> String {
+    let Some(when) = local(at) else {
+        return String::new();
+    };
+    let date = when.date_naive();
+    match (today - date).num_days() {
+        ..=0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=7 => "Last week".into(),
+        _ if (date.year(), date.month()) == (today.year(), today.month()) => {
+            format!("Earlier in {}", when.format("%B"))
+        }
+        _ if date.year() == today.year() => when.format("%B").to_string(),
+        _ => when.format("%B %Y").to_string(),
+    }
+}
+
+/// When `at` was, as a row says it: the time up to yesterday, then the
+/// day, with the year once it is another year's.
+pub(super) fn stamp(at: f64, today: NaiveDate) -> String {
+    let Some(when) = local(at) else {
+        return String::new();
+    };
+    let date = when.date_naive();
+    if (today - date).num_days() <= 1 {
+        when.format("%H:%M").to_string()
+    } else if date.year() == today.year() {
+        when.format("%-d %b").to_string()
+    } else {
+        when.format("%-d %b %Y").to_string()
+    }
+}
+
+/// When a version was kept, as the reader's Versions say it: "Today, 04:48",
+/// "Yesterday, 21:26", then the day as a row says it.
+pub(super) fn version_stamp(at: f64, today: NaiveDate) -> String {
+    let Some(when) = local(at) else {
+        return String::new();
+    };
+    match (today - when.date_naive()).num_days() {
+        ..=0 => format!("Today, {}", when.format("%H:%M")),
+        1 => format!("Yesterday, {}", when.format("%H:%M")),
+        _ => stamp(at, today),
+    }
+}
+
+/// The exact time of `at`, for a time's tip.
+pub(super) fn exact(at: f64) -> String {
+    local(at).map_or_else(String::new, |when| {
+        when.format("%-d %B %Y, %H:%M").to_string()
+    })
 }
 
 /// The age of `at` as a list says it: "4 h ago", "yesterday", "3 weeks ago".
@@ -295,40 +463,10 @@ fn worded(seconds: f64) -> String {
     }
 }
 
-// ---------------------------------------------------------------- drawing
+// ---------------------------------------------------------------- measuring
 
-/// A section's label: a bold word and a note after it.
-pub(super) fn label(name: impl Into<SharedString>, note: impl Into<SharedString>) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_baseline()
-            .gap(px(t.space.s10))
-            .pt(px(t.space.s20))
-            .pb(px(t.space.s10))
-            .text_color(c.muted)
-            .overflow_hidden()
-            .whitespace_nowrap(),
-        &t.text.meta,
-    )
-    .child(
-        text(div().text_color(c.text), &t.text.row_selected)
-            .font_weight(t.text.workspace.weight())
-            .child(name.into()),
-    )
-    .child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(note.into()),
-    )
-}
-
-/// The width the card grid was last drawn at, so the next frame can put as
-/// many columns in it as fit.
+/// The width a list was last drawn at, so the next frame can lay it out
+/// for it.
 #[derive(Clone, Default)]
 pub(super) struct Width(Rc<Cell<f32>>);
 
@@ -338,24 +476,46 @@ impl Width {
         self.0.get()
     }
 
-    /// Whether the table is too narrow for its author and row-count columns,
-    /// which it then leaves out so the title and actions keep their room.
-    pub(super) fn compact(&self) -> bool {
+    /// Whether the list is too narrow for its column: the shelves and
+    /// writers then open from a button over the list, and cards lie on
+    /// their side.
+    pub(super) fn slim(&self) -> bool {
         let width = self.0.get();
-        width > 0.0 && width < tokens().size.list_compact
+        width > 0.0 && width < tokens().size.list_slim
     }
 
-    /// How many cards at least `list_card` wide fit in one row.
-    fn columns(&self) -> usize {
-        let (t, width) = (tokens(), self.0.get());
-        let gap = t.space.s12;
-        (((width + gap) / (t.size.list_card + gap)).floor() as usize).max(1)
+    /// Whether a slim list is too narrow for a card's picture beside its
+    /// words, so its cards leave the picture out.
+    pub(super) fn bare(&self) -> bool {
+        self.slim() && self.get() < tokens().size.list_slim_bare
+    }
+
+    /// How many cards a row of the list's page holds: `wide`, or, on their
+    /// side in a slim list, two where two fit their title, writer and date,
+    /// else one.
+    fn columns(&self, wide: usize) -> usize {
+        if !self.slim() {
+            wide
+        } else if self.get() >= tokens().size.list_slim_pair {
+            2
+        } else {
+            1
+        }
     }
 }
 
-/// Records the width it is drawn at into `width`, and redraws `owner` on
-/// the next frame when it changed.
+/// Records the width it is drawn at into `width`, and on the next frame
+/// when it changed redraws `owner`.
 pub(super) fn measure<V: 'static>(width: &Width, owner: &Entity<V>) -> impl IntoElement {
+    measure_then(width, owner, |_| {})
+}
+
+/// [`measure`], calling `resized` on `owner` before it is redrawn.
+pub(super) fn measure_then<V: 'static>(
+    width: &Width,
+    owner: &Entity<V>,
+    resized: impl FnOnce(&mut V) + 'static,
+) -> impl IntoElement {
     let measured = width.0.clone();
     let owner = owner.downgrade();
     canvas(
@@ -368,7 +528,10 @@ pub(super) fn measure<V: 'static>(width: &Width, owner: &Entity<V>) -> impl Into
                 let owner = owner.clone();
                 window.on_next_frame(move |_, cx| {
                     if let Some(owner) = owner.upgrade() {
-                        owner.update(cx, |_, cx| cx.notify());
+                        owner.update(cx, |view, cx| {
+                            resized(view);
+                            cx.notify();
+                        });
                     }
                 });
             }
@@ -466,22 +629,356 @@ impl Reveal {
     }
 }
 
-/// The pinned cards on a grid: as many columns as fit, each card the same
-/// width, so a lone card never stretches across the row. The table below
-/// measures the width.
-pub(super) fn grid(width: &Width, cards: Vec<AnyElement>) -> impl IntoElement {
-    let t = tokens();
-    let columns = width.columns();
-    let mut grid = div()
+// ---------------------------------------------------------------- the frame
+
+/// The list under its bar: `side`, its column, when the pane is wide enough,
+/// beside `main`; measured into `width`. Widened, `list` loses a choices
+/// menu.
+pub(super) fn body<V: 'static>(
+    width: &Width,
+    owner: &Entity<V>,
+    list: fn(&mut V) -> &mut Filter,
+    side: Option<Div>,
+    main: impl IntoElement,
+) -> Div {
+    let measured = width.clone();
+    let resized = move |view: &mut V| {
+        if !measured.slim() {
+            list(view).widen();
+        }
+    };
+    div()
         .relative()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .child(measure_then(width, owner, resized))
+        .children(side)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(main),
+        )
+}
+
+/// The column at the list's left: its search, then `choices` under it,
+/// scrolling on their own.
+pub(super) fn side(search: Div, choices: Vec<AnyElement>) -> Div {
+    let t = tokens();
+    div()
+        .flex_shrink_0()
+        .w(px(t.size.list_side))
+        .flex()
+        .flex_col()
+        .border_r(px(t.size.hairline))
+        .border_color(ui::rule())
+        .child(
+            div()
+                .flex_shrink_0()
+                .pt(px(t.space.s12))
+                .px(px(t.space.s12))
+                .pb(px(t.space.s4))
+                .child(search),
+        )
+        .child(
+            div()
+                .id("list-side")
+                .flex_1()
+                .min_h_0()
+                .scrolls_y()
+                .px(px(t.space.s12))
+                .pt(px(t.space.s4))
+                .pb(px(t.space.s20))
+                .flex()
+                .flex_col()
+                .children(choices),
+        )
+}
+
+/// In a slim list, its search in the bar, before the button that opens
+/// the choices.
+pub(super) fn slim_find(search: Div) -> Div {
+    let t = tokens();
+    div()
+        .flex_shrink(1.)
+        .w(px(t.size.list_slim_search))
+        .min_w(px(t.size.list_slim_search / 2.0))
+        .child(search)
+}
+
+/// The list's search field, with its hint while empty.
+pub(super) fn find(
+    field: &Entity<NameField>,
+    hint: &'static str,
+    focused: bool,
+    cx: &gpui::App,
+) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::field_frame(focused)
+        .w_full()
+        .child(icon("search", t.size.icon - 1.0, c.muted))
+        .child(super::connections::hinted(field, hint, cx))
+}
+
+/// The search field of a list that keeps it in its own head, such as
+/// Responses, with its hint while empty.
+pub(super) fn search(
+    field: &Entity<NameField>,
+    hint: &'static str,
+    focused: bool,
+    reveal: &Reveal,
+    cx: &gpui::App,
+) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::field_frame(focused)
+        .relative()
+        .child(reveal.marker(Target::Search))
+        .flex_shrink(1.)
+        .w(px(t.size.list_search))
+        .min_w(px(t.size.list_search / 2.0))
+        .h(px(t.size.list_head - t.space.s6))
+        .child(icon("search", t.size.icon - 1.0, c.muted))
+        .child(super::connections::hinted(field, hint, cx))
+}
+
+/// A shelf or writer in the list's column, led by `glyph`.
+pub(super) fn choice(
+    id: impl Into<SharedString>,
+    glyph: Option<&str>,
+    label: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let tint = if selected { c.text } else { c.muted };
+    ui::nav_row(id, selected)
+        .gap(px(t.space.s8))
+        .text_color(if selected { c.text } else { c.text_2 })
+        .when(selected, |el| el.font_weight(t.text.row_selected.weight()))
+        .children(glyph.map(|glyph| icon(glyph, t.size.icon, tint)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(label.into()),
+        )
+}
+
+/// A writer in the list's column, with when they last wrote.
+pub(super) fn writer(
+    id: impl Into<SharedString>,
+    agent: &Agent,
+    at: f64,
+    today: NaiveDate,
+    selected: bool,
+) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    choice(id, None, agent.name.clone(), selected).child(
+        text(
+            div()
+                .flex_shrink_0()
+                .font_family(t.font.mono.clone())
+                .font_weight(t.text.meta.weight())
+                .text_color(c.muted),
+            &t.text.meta,
+        )
+        .child(stamp(at, today)),
+    )
+}
+
+/// A label over a part of the list's column.
+pub(super) fn side_label(label: &'static str) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex_shrink_0()
+            .h(px(t.size.row))
+            .mt(px(t.space.s10))
+            .pt(px(t.space.s8))
+            .px(px(t.space.s10))
+            .text_color(c.muted),
+        &t.text.label,
+    )
+    .child(label.to_uppercase())
+}
+
+/// The button of a slim list that opens its shelves and writers, saying
+/// which is chosen; `choices` while it is open.
+pub(super) fn choices_button<V: 'static>(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    filter: &Filter,
+    choices: Vec<AnyElement>,
+    list: fn(&mut V) -> &mut Filter,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let mut button = text(
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s6))
+            .h(px(t.size.chip + t.space.s6))
+            .px(px(t.space.s10))
+            .rounded(px(t.radius.row))
+            .border(px(t.size.hairline))
+            .border_color(ui::rule_strong())
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .text_color(c.text)
+            .hover(|el| el.bg(colors().hover)),
+        &t.text.status,
+    )
+    .child(label.into())
+    .child(icon("chevron-down", t.size.icon - 2.0, c.muted))
+    .debug_selector(move || id.into())
+    .on_click(cx.listener(move |view, _, _, cx| {
+        list(view).toggle(Menu::Choices);
+        cx.notify();
+    }));
+    if filter.menu == Some(Menu::Choices) {
+        let menu = ui::menu()
+            .absolute()
+            .top(px(t.size.chip + t.space.s10))
+            .right_0()
+            .id(SharedString::from(format!("{id}-menu")))
+            .occlude()
+            .max_h(px(t.size.list_menu))
+            .scrolls_y()
+            .on_mouse_down_out(cx.listener(move |view, _, _, cx| {
+                list(view).close();
+                cx.notify();
+            }))
+            // A choice closes the menu; its press goes no further, or the
+            // button under the menu would open it again.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .children(choices);
+        button = button
+            .relative()
+            .child(gpui::deferred(menu).with_priority(1));
+    }
+    button
+}
+
+/// The button in the bar that orders the list, and its menu while open;
+/// `rows` offers the order by a sheet's rows.
+pub(super) fn sort_button<V: 'static>(
+    id: &'static str,
+    filter: &Filter,
+    rows: bool,
+    list: fn(&mut V) -> &mut Filter,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let label = filter.sort.0.label(filter.sort.1);
+    let mut button = ui::icon_button(id, "arrow-up-down")
+        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
+        .on_click(cx.listener(move |view, _, _, cx| {
+            list(view).toggle(Menu::Sort);
+            cx.notify();
+        }));
+    if filter.menu == Some(Menu::Sort) {
+        let mut menu = ui::menu()
+            .absolute()
+            .top(px(t.size.icon_button + t.space.s4))
+            .right_0()
+            .id(SharedString::from(format!("{id}-menu")))
+            .occlude()
+            .on_mouse_down_out(cx.listener(move |view, _, _, cx| {
+                list(view).close();
+                cx.notify();
+            }));
+        for sort in [Sort::Newest, Sort::Title, Sort::Writer]
+            .into_iter()
+            .chain(rows.then_some(Sort::Rows))
+        {
+            let current = filter.sort.0 == sort;
+            menu = menu.child(
+                ui::menu_item(
+                    SharedString::from(format!("{id}-{sort:?}")),
+                    current.then(|| icon("check", t.size.icon, c.text)),
+                    sort.label(current && filter.sort.1),
+                    None,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    list(view).order_by(sort);
+                    cx.notify();
+                })),
+            );
+        }
+        button = button
+            .relative()
+            .child(gpui::deferred(menu).with_priority(1));
+    }
+    button
+}
+
+/// A list's scrolling page, with the board's margins; narrower in a slim
+/// list.
+pub(super) fn page(
+    id: &'static str,
+    reveal: &Reveal,
+    slim: bool,
+) -> crate::desktop::components::Scrolls {
+    let t = tokens();
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .scrolls_y()
+        .track_scroll(&reveal.scroll)
+        .pl(px(if slim { t.space.s18 } else { t.space.s24 }))
+        .pr(px(if slim { t.space.s18 } else { t.space.s28 }))
+        .pb(px(t.space.s24 + t.space.s16))
+        .flex()
+        .flex_col()
+}
+
+/// A heading over cards or rows: "Pinned", or a day's group. Without a
+/// label it keeps the room.
+pub(super) fn head(label: impl Into<SharedString>) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex_shrink_0()
+            .h(px(t.size.list_group))
+            .flex()
+            .items_end()
+            .pl(px(t.space.s2))
+            .pb(px(t.space.s6))
+            .text_color(c.muted),
+        &t.text.status,
+    )
+    .child(label.into())
+}
+
+/// How much smaller a card on its side, in a slim list, shows its page or
+/// its rows, as the boards do.
+pub(super) const SLIM_SCALE: f32 = 0.43;
+
+/// The pinned cards on a grid of `wide` columns, or two or one in a slim list,
+/// each card the same width, so a lone card never stretches across the row.
+pub(super) fn grid(width: &Width, wide: usize, cards: Vec<AnyElement>) -> Div {
+    let t = tokens();
+    let columns = width.columns(wide);
+    let mut grid = div()
         .w_full()
         .flex_shrink_0()
         .flex()
         .flex_col()
-        .gap(px(t.space.s12));
+        .gap(px(t.space.s14))
+        .pb(px(t.space.s8));
     let mut cards = cards.into_iter().peekable();
     while cards.peek().is_some() {
-        let mut row = div().flex().gap(px(t.space.s12));
+        let mut row = div().flex().gap(px(t.space.s14));
         for _ in 0..columns {
             row = row.child(
                 div().flex_1().min_w_0().flex().children(
@@ -496,8 +993,187 @@ pub(super) fn grid(width: &Width, cards: Vec<AnyElement>) -> impl IntoElement {
     grid
 }
 
-/// A card's frame. Its pin and archive show over the top right corner while
-/// the pointer is on it or it has the keyboard.
+/// The card holding a group's rows.
+pub(super) fn rows(rows: Vec<AnyElement>) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .rounded(px(t.radius.popover))
+        .border(px(t.size.hairline))
+        .border_color(ui::rule())
+        .bg(c.raised)
+        .overflow_hidden()
+        .children(rows)
+}
+
+/// A row's frame: a rule above it unless `first`, and a ground while the
+/// pointer is on it or it has the keyboard.
+pub(super) fn row(id: impl Into<SharedString>, focused: bool, first: bool) -> Stateful<Div> {
+    let t = tokens();
+    let id: SharedString = id.into();
+    text(
+        div()
+            .id(id.clone())
+            .group(id)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s10))
+            .h(px(t.size.list_row))
+            .pl(px(t.space.s16))
+            .pr(px(t.space.s14))
+            .whitespace_nowrap()
+            .when(!first, |el| {
+                el.border_t(px(t.size.hairline)).border_color(ui::rule())
+            })
+            .cursor_pointer()
+            .when(focused, |el| el.bg(lit()))
+            .hover(|el| el.bg(lit())),
+        &t.text.row,
+    )
+}
+
+/// The ground of a row, or a card, under the pointer or the keyboard.
+fn lit() -> gpui::Rgba {
+    colors().raised_hover
+}
+
+/// A card title's line height, as the boards set it: lower than text's own,
+/// so two lines leave the footer its room.
+pub(super) const TITLE_LEADING: f32 = 1.4;
+
+/// The ground of a document card's cover, where its page is pictured: the
+/// page's, a step off the card's.
+pub(super) fn page_ground() -> gpui::Rgba {
+    let c = colors();
+    if crate::desktop::design::is_light() {
+        c.surface
+    } else {
+        c.selected
+    }
+}
+
+/// A row's line: its title and tag, what it is about, its writer unless
+/// `writer` is off, and when it changed. Its words can be selected in
+/// `view`; a press that only clicks still reaches the row.
+pub(super) fn line<V: Selectable>(
+    view: &V,
+    entry: &Entry,
+    today: NaiveDate,
+    writer: bool,
+    cx: &Context<V>,
+) -> Vec<AnyElement> {
+    let (t, c) = (tokens(), colors());
+    let cut = || div().min_w_0().overflow_hidden().text_ellipsis();
+    let mut line = vec![
+        cut()
+            .max_w(relative(0.74))
+            .text_color(c.text)
+            .when(entry.tag.is_some(), |el| {
+                el.font_weight(t.text.row_selected.weight())
+            })
+            .child(row_text(view, &entry.title, cx))
+            .into_any_element(),
+    ];
+    line.extend(entry.tag.map(|label| tag(label).into_any_element()));
+    line.push(
+        cut()
+            .flex_1()
+            .text_color(c.muted)
+            .children(entry.line.as_deref().map(|line| row_text(view, line, cx)))
+            .into_any_element(),
+    );
+    if writer {
+        line.push(
+            cut()
+                .flex_shrink_0()
+                .w(px(t.size.list_who))
+                .pl(px(t.space.s12))
+                .text_color(c.text_2)
+                .child(row_text(view, &entry.who, cx))
+                .into_any_element(),
+        );
+    }
+    line.push(
+        div()
+            .flex_shrink_0()
+            .w(px(t.size.list_when))
+            .flex()
+            .justify_end()
+            .child(time(entry, today))
+            .into_any_element(),
+    );
+    line
+}
+
+/// When an item changed, with the exact time, its detail and what it is
+/// about in a tip: a card shows no line of what it is about.
+fn time(entry: &Entry, today: NaiveDate) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let when = [exact(entry.at), entry.detail.clone()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let tip = SharedString::from(
+        [Some(when), entry.line.clone()]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    text(
+        div()
+            .id(SharedString::from(format!("list-when-{}", entry.key)))
+            .flex_shrink_0()
+            .font_family(t.font.mono.clone())
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .when(!tip.is_empty(), |el| {
+        el.tooltip(move |_, cx| {
+            cx.new(|_| ui::Tip::new(tip.clone()).max_width(tokens().size.list_tip))
+                .into()
+        })
+    })
+    .child(stamp(entry.at, today))
+}
+
+/// A card's last line: who, which can be selected in `view`, the tag
+/// unless the card shows it by its title, and when.
+pub(super) fn footer<V: Selectable>(
+    view: &V,
+    entry: &Entry,
+    today: NaiveDate,
+    tagged: bool,
+    cx: &Context<V>,
+) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s8))
+            .whitespace_nowrap()
+            .text_color(c.muted),
+        &t.text.status,
+    )
+    .child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(row_text(view, &entry.who, cx)),
+    )
+    .children(entry.tag.filter(|_| tagged).map(tag))
+    .child(time(entry, today).ml_auto())
+}
+
+/// A card's frame.
 pub(super) fn card(id: impl Into<SharedString>, focused: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let id: SharedString = id.into();
@@ -508,34 +1184,44 @@ pub(super) fn card(id: impl Into<SharedString>, focused: bool) -> Stateful<Div> 
         .size_full()
         .flex()
         .flex_col()
-        .rounded(px(t.radius.popover))
-        .bg(c.panel)
+        .rounded(px(t.radius.card))
+        .bg(if focused { lit() } else { c.raised })
         .border(px(t.size.hairline))
         .border_color(if focused {
             ui::rule_strong()
         } else {
             ui::rule()
         })
-        .hover(|el| el.border_color(ui::rule_strong()))
+        .hover(|el| el.bg(lit()).border_color(ui::rule_strong()))
         .cursor_pointer()
         .overflow_hidden()
 }
 
-/// A card's title on up to two lines, and its new or updated tag.
-pub(super) fn card_head(title: impl Into<SharedString>, tag: Option<&'static str>) -> Div {
-    let (t, c) = (tokens(), colors());
+/// A card's or row's actions over its top right corner, on a menu's ground:
+/// hidden, and taking no room, until it is hovered or has the keyboard.
+pub(super) fn overlay(
+    group: SharedString,
+    focused: bool,
+    actions: Vec<Stateful<Div>>,
+    card: bool,
+) -> Div {
+    let t = tokens();
+    let lifted = with_lifted(colors);
     div()
+        .absolute()
+        .top(px(if card { t.space.s8 } else { t.space.s4 }))
+        .right(px(t.space.s8))
         .flex()
-        .items_start()
-        .gap(px(t.space.s8))
-        .child(
-            text(
-                div().flex_1().min_w_0().text_color(c.text).line_clamp(2),
-                &t.text.card_title,
-            )
-            .child(title.into()),
-        )
-        .children(tag.map(self::tag))
+        .gap(px(t.space.s2))
+        .p(px(t.space.s2))
+        .rounded(px(t.radius.row))
+        .bg(lifted.surface)
+        .border(px(t.size.hairline))
+        .border_color(lifted.line)
+        .when(!focused, |el| {
+            el.invisible().group_hover(group, |style| style.visible())
+        })
+        .children(actions)
 }
 
 /// "new" or "updated" on an item not opened since: a small accent tint,
@@ -566,47 +1252,6 @@ pub(super) fn one_line(text: Option<&str>) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-/// A card's line under its title: what the item is about, on up to two
-/// lines, when its author wrote it.
-pub(super) fn card_line(entry: &Entry) -> Option<Div> {
-    let (t, c) = (tokens(), colors());
-    let line = entry.line.as_ref()?;
-    Some(text(div().text_color(c.text_2).line_clamp(2), &t.text.status).child(line.clone()))
-}
-
-/// A card's last line: who, a dot, when, then `aside` on the right.
-pub(super) fn byline(
-    who: impl Into<SharedString>,
-    when: impl Into<SharedString>,
-    aside: impl IntoIterator<Item = AnyElement>,
-) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .mt_auto()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s6))
-            .text_color(c.muted)
-            .whitespace_nowrap()
-            .overflow_hidden(),
-        &t.text.meta,
-    )
-    .child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .font_family(t.font.mono.clone())
-            .text_color(c.text_2)
-            .child(who.into()),
-    )
-    .child("·")
-    .child(when.into())
-    .child(div().flex_1())
-    .children(aside)
-}
-
 /// A small icon button that a press on does not reach the card or row
 /// under it.
 pub(super) fn action(
@@ -624,34 +1269,11 @@ pub(super) fn action(
         .justify_center()
         .rounded(px(t.radius.icon_button))
         .cursor_pointer()
-        .hover(|el| el.bg(ui::rule_strong()))
+        // On the overlay, which has a menu's ground.
+        .hover(|el| el.bg(with_lifted(colors).hover))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
-        .child(icon(name, t.size.icon, c.text_2))
-}
-
-/// A row's Who cell: who it is from, cut short to fit.
-pub(super) fn who_cell(who: String) -> Div {
-    let t = tokens();
-    Part::Who.frame().child(
-        text(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .font_family(t.font.mono.clone()),
-            &t.text.status,
-        )
-        .child(who),
-    )
-}
-
-/// A row's When cell: how long ago `at` was.
-pub(super) fn when_cell(at: f64) -> Div {
-    Part::When
-        .frame()
-        .child(text(div(), &tokens().text.status).child(age(at)))
+        .child(icon(name, t.size.icon - 1.0, c.text_2))
 }
 
 /// Pin, or Unpin when `pinned`, for the `kind` item `id` shown in `place`.
@@ -671,365 +1293,32 @@ pub(super) fn pin_action(kind: &str, place: &str, id: &str, pinned: bool) -> Sta
     }
 }
 
-/// Pin and archive over a card's corner: hidden, and taking no room,
-/// until the card is hovered or has the keyboard.
-pub(super) fn card_actions(group: SharedString, focused: bool, actions: Vec<Stateful<Div>>) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .absolute()
-        .top(px(t.space.s8))
-        .right(px(t.space.s8))
-        .flex()
-        .gap(px(t.space.s2))
-        .p(px(t.space.s2))
-        .rounded(px(t.radius.slot))
-        .bg(c.selected)
-        .border(px(t.space.s2))
-        .border_color(c.panel)
-        .when(!focused, |el| {
-            el.invisible().group_hover(group, |style| style.visible())
-        })
-        .children(actions)
-}
-
-/// The table's frame: the toolbar as its first row, then the header and the
-/// rows, or an empty state.
-pub(super) fn table<V: 'static>(width: &Width, owner: &Entity<V>) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .relative()
-        .child(measure(width, owner))
-        .flex()
-        .flex_col()
-        .flex_shrink_0()
-        .rounded(px(t.radius.popover))
-        .bg(c.panel)
-        .border(px(t.size.hairline))
-        .border_color(ui::rule())
-        .overflow_hidden()
-}
-
-/// The toolbar's frame.
-pub(super) fn toolbar() -> Div {
-    let t = tokens();
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(t.space.s8))
-        .py(px(t.space.s8))
-        .pl(px(t.space.s12))
-        .pr(px(t.space.s10))
-        .border_b(px(t.size.hairline))
-        .border_color(ui::rule())
-}
-
-/// The search field, with its hint while empty.
-pub(super) fn search(
-    field: &Entity<NameField>,
-    hint: &'static str,
-    focused: bool,
-    reveal: &Reveal,
-    cx: &gpui::App,
-) -> Div {
-    let (t, c) = (tokens(), colors());
-    ui::field_frame(focused)
-        .relative()
-        .child(reveal.marker(Target::Search))
-        .flex_shrink(1.)
-        .w(px(t.size.list_search))
-        .min_w(px(t.size.list_search / 2.0))
-        .h(px(t.size.list_head - t.space.s6))
-        .child(icon("search", t.size.icon - 1.0, c.muted))
-        .child(super::connections::hinted(field, hint, cx))
-}
-
-/// The search field first in a list's toolbar: from half its width, so the
-/// list's buttons can stay beside it in a narrow list, up to all of it
-/// where there is room.
-pub(super) fn toolbar_search(
-    field: &Entity<NameField>,
-    hint: &'static str,
-    focused: bool,
-    reveal: &Reveal,
-    cx: &gpui::App,
-) -> Div {
-    let t = tokens();
-    search(field, hint, focused, reveal, cx)
-        .flex_grow(1.)
-        .flex_basis(px(t.size.list_search / 2.0))
-        .max_w(px(t.size.list_search))
-}
-
-/// The toolbar's filter chips. Sized to their natural width, they take a
-/// line of their own when the search beside them leaves too little room,
-/// and wrap within it, instead of stacking one chip per line.
-pub(super) fn chips() -> Div {
-    div()
-        .flex_auto()
-        .min_w_0()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(tokens().space.s6))
-}
-
-/// The toolbar's chips and the list's own buttons, after its search. In a
-/// compact list the buttons stay beside the search and the chips take the
-/// line below, rather than leaving the buttons a line of their own.
-pub(super) fn filters(toolbar: Div, chips: Div, buttons: Div, compact: bool) -> Div {
-    if compact {
-        toolbar.child(buttons).child(chips.w_full())
-    } else {
-        toolbar.child(chips).child(buttons)
-    }
-}
-
-/// A filter in the toolbar with its count; in the accent while it is on.
-pub(super) fn filter_chip(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    count: usize,
-    on: bool,
-) -> Stateful<Div> {
-    let c = colors();
-    chip_frame(id, on).child(label.into()).child(
-        div()
-            .text_color(if on { c.accent_text } else { c.muted })
-            .child(count.to_string()),
+/// Restore, on an archived item.
+pub(super) fn restore_action(kind: &str, place: &str, id: &str) -> Stateful<Div> {
+    action(
+        SharedString::from(format!("{kind}-{place}-restore-{id}")),
+        "archive-restore",
+        "Restore",
     )
 }
 
-/// The chip the agents past the first few fold into: how many more there
-/// are, or, once they all show, the way back to the few.
-pub(super) fn fold_chip(id: impl Into<SharedString>, folded: usize) -> Stateful<Div> {
-    chip_frame(id, false).child(if folded == 0 {
-        "Fewer agents".to_owned()
-    } else {
-        format!("{folded} more")
-    })
-}
-
-fn chip_frame(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+/// The line a list shows when it shows nothing.
+pub(super) fn nothing(line: &'static str) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
-            .id(id.into())
-            .flex()
             .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s6))
-            .h(px(t.size.chip + t.space.s2))
-            .px(px(t.space.s8))
-            .rounded(px(t.radius.pill))
-            .border(px(t.size.hairline))
-            .cursor_pointer(),
-        &t.text.status,
-    )
-    .when(on, |el| {
-        el.bg(c.accent_soft)
-            .border_color(c.focus)
-            .text_color(c.accent_text)
-    })
-    .when(!on, |el| {
-        el.border_color(ui::rule_strong())
-            .text_color(c.text_2)
-            .hover(|el| el.bg(colors().selected))
-    })
-}
-
-/// "N archived" at the toolbar's right; filled while the archived view shows.
-pub(super) fn archived_button(
-    id: impl Into<SharedString>,
-    count: usize,
-    on: bool,
-) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .id(id.into())
-            .ml_auto()
+            .pt(px(t.size.list_empty))
+            .px(px(t.space.s24))
             .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s6))
-            .h(px(t.size.list_head - t.space.s6))
-            .px(px(t.space.s10))
-            .rounded(px(t.radius.row))
-            .cursor_pointer()
-            .text_color(if on { c.text } else { c.muted })
-            .when(on, |el| el.bg(c.selected))
-            .hover(|el| el.text_color(colors().text)),
-        &t.text.status,
-    )
-    .child(icon(
-        "archive",
-        t.size.icon - 1.0,
-        if on { c.text } else { c.muted },
-    ))
-    .child(format!("{count} archived"))
-}
-
-/// One column of a table row or its header.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Part {
-    /// The title: takes the rest of the width.
-    Name,
-    Who,
-    Rows,
-    When,
-    Actions,
-}
-
-impl Part {
-    /// A cell's frame.
-    pub(super) fn frame(self) -> Div {
-        let t = tokens();
-        let fixed = |width: f32| div().flex_shrink_0().w(px(width)).min_w_0().flex();
-        match self {
-            Self::Name => div().flex_1().min_w_0().flex(),
-            Self::Who => fixed(t.size.list_who),
-            Self::Rows => fixed(t.size.list_rows).justify_end(),
-            Self::When => fixed(t.size.list_when),
-            Self::Actions => fixed(t.size.list_actions).justify_end(),
-        }
-    }
-}
-
-/// A table row's frame: a hairline above it, and a ground while the
-/// pointer is on it or it has the keyboard.
-pub(super) fn row(id: impl Into<SharedString>, focused: bool) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
-    let id: SharedString = id.into();
-    text(
-        div()
-            .id(id.clone())
-            .group(id)
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s14))
-            .min_h(px(t.size.list_row))
-            .pl(px(t.space.s14))
-            .pr(px(t.space.s10))
-            .border_t(px(t.size.hairline))
-            .border_color(ui::rule())
-            .cursor_pointer()
-            .text_color(c.text_2)
-            .when(focused, |el| el.bg(c.hover))
-            .hover(|el| el.bg(colors().hover)),
+            .justify_center()
+            .text_color(c.muted),
         &t.text.row,
     )
+    .child(line)
 }
 
-/// The header row: each sortable column's name, with an arrow while it sorts.
-pub(super) fn header_row() -> Div {
-    let t = tokens();
-    div()
-        .flex()
-        .items_center()
-        .gap(px(t.space.s14))
-        .min_h(px(t.size.list_head))
-        .pl(px(t.space.s14))
-        .pr(px(t.space.s10))
-}
-
-/// A column's sort button.
-pub(super) fn header(
-    id: impl Into<SharedString>,
-    name: &'static str,
-    column: Column,
-    sort: Option<(Column, bool)>,
-) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
-    let on = sort.filter(|(sorted, _)| *sorted == column);
-    text(
-        div()
-            .id(id.into())
-            .flex()
-            .items_center()
-            .gap(px(t.space.s4))
-            .h(px(t.size.chip + t.space.s2))
-            .px(px(t.space.s4))
-            .ml(px(-t.space.s4))
-            .rounded(px(t.radius.key))
-            .cursor_pointer()
-            .text_color(if on.is_some() { c.text } else { c.muted })
-            .hover(|el| el.text_color(colors().text).bg(colors().selected)),
-        &t.text.label,
-    )
-    .child(name)
-    .children(on.map(|(column, reversed)| column.arrow(reversed)))
-}
-
-/// A row's quiet line after its title.
-pub(super) fn quiet(line: impl Into<SharedString>) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .text_color(c.muted),
-        &t.text.status,
-    )
-    .child(line.into())
-}
-
-/// A row's title.
-pub(super) fn row_title(title: impl Into<SharedString>) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .flex_shrink(1.)
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .text_color(c.text),
-        &t.text.row_selected,
-    )
-    .child(title.into())
-}
-
-/// Pin and archive at a row's end, shown while the row is hovered or has
-/// the keyboard; their column keeps its width either way.
-pub(super) fn row_actions(group: SharedString, focused: bool, actions: Vec<Stateful<Div>>) -> Div {
-    let t = tokens();
-    div()
-        .flex()
-        .gap(px(t.space.s2))
-        .when(!focused, |el| {
-            el.invisible().group_hover(group, |style| style.visible())
-        })
-        .children(actions)
-}
-
-/// Restore, on an archived row.
-pub(super) fn restore(id: impl Into<SharedString>) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .id(id.into())
-            .flex()
-            .items_center()
-            .h(px(t.size.icon_button + t.space.s2))
-            .px(px(t.space.s8))
-            .rounded(px(t.radius.icon_button))
-            .border(px(t.size.hairline))
-            .border_color(ui::rule_strong())
-            .cursor_pointer()
-            .text_color(c.text)
-            .hover(|el| el.bg(colors().selected))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-        &t.text.status,
-    )
-    .child("Restore")
-}
-
-/// The table's empty state: a title and one line.
+/// An empty state: a title and one line.
 pub(super) fn empty(title: impl Into<SharedString>, line: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     div()
@@ -1047,31 +1336,6 @@ pub(super) fn empty(title: impl Into<SharedString>, line: impl Into<SharedString
                 &t.text.row,
             )
             .child(line.into()),
-        )
-}
-
-/// A list's scrolling page: one column as wide as the lists grow, with
-/// the board's side margins.
-pub(super) fn page(id: &'static str, column: Div, reveal: &Reveal) -> Stateful<Div> {
-    let t = tokens();
-    div()
-        .id(id)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(&reveal.scroll)
-        .px(px(t.space.s24))
-        .pt(px(t.space.s8))
-        .pb(px(t.space.s24))
-        .flex()
-        .items_start()
-        .justify_center()
-        .child(
-            column
-                .w_full()
-                .max_w(px(ui::column_inner()))
-                .flex()
-                .flex_col(),
         )
 }
 
@@ -1097,43 +1361,6 @@ pub(super) fn over_bottom(page: impl IntoElement, note: Option<Stateful<Div>>) -
                 .justify_center()
                 .child(note)
         }))
-}
-
-/// What an empty table says: why nothing shows, and what to do about it.
-pub(super) fn empty_reason(
-    shown: &Shown,
-    archived: bool,
-    noun: &'static str,
-    nothing_yet: &'static str,
-) -> (String, String) {
-    if shown.filtered {
-        (
-            format!("No {noun} matches"),
-            "Try another agent, or clear what you typed.".into(),
-        )
-    } else if archived {
-        (
-            "Nothing is archived".into(),
-            format!("A {noun} comes here only when you archive it yourself."),
-        )
-    } else if !shown.pinned.is_empty() || shown.archived > 0 {
-        match (shown.pinned.is_empty(), shown.archived > 0) {
-            (false, false) => (
-                "Everything is pinned".into(),
-                format!("Each {noun} is in Pinned above."),
-            ),
-            (true, _) => (
-                "Everything is archived".into(),
-                "Restore any of them from Archived.".into(),
-            ),
-            (false, true) => (
-                "Everything is pinned or archived".into(),
-                format!("Each other {noun} is in Archived."),
-            ),
-        }
-    } else {
-        (format!("No {noun}s yet"), nothing_yet.into())
-    }
 }
 
 /// The note after an archive, with Undo.
@@ -1198,7 +1425,7 @@ pub(super) fn question(
     body: &'static str,
     cancel: Stateful<Div>,
     confirm: Stateful<Div>,
-) -> Stateful<Div> {
+) -> crate::desktop::components::Scrolls {
     let (t, c) = (tokens(), colors());
     // Over the whole list, so nothing behind the question takes a click
     // while it is open.
@@ -1209,7 +1436,7 @@ pub(super) fn question(
         .inset_0()
         // In a short pane the question scrolls, so its buttons stay
         // reachable.
-        .overflow_y_scroll()
+        .scrolls_y()
         .pt(px(t.space.s24))
         .pb(px(t.space.s24))
         .px(px(t.space.s16))
@@ -1249,19 +1476,22 @@ pub(super) fn question(
 mod tests {
     use super::*;
 
-    fn entry(
-        key: &str,
-        title: &str,
-        who: &str,
-        author: &str,
-        at: f64,
-        pinned: bool,
-        archived: bool,
-    ) -> Entry {
+    #[test]
+    fn a_slim_list_stands_its_cards_one_to_a_row_when_two_would_not_fit() {
+        let columns = |at: f32| Width(Rc::new(Cell::new(at))).columns(4);
+        assert_eq!(columns(437.0), 1);
+        assert_eq!(columns(800.0), 2);
+        assert_eq!(columns(1000.0), 4);
+        assert_eq!(columns(0.0), 4, "not yet measured");
+        let bare = |at: f32| Width(Rc::new(Cell::new(at))).bare();
+        assert!(bare(300.0) && !bare(437.0) && !bare(0.0));
+    }
+
+    fn entry(key: &str, title: &str, author: &str, at: f64, pinned: bool, archived: bool) -> Entry {
         Entry {
             key: key.into(),
             title: title.into(),
-            who: who.into(),
+            who: author.into(),
             author: author.into(),
             at,
             tag: None,
@@ -1270,167 +1500,209 @@ mod tests {
             rows: None,
             about: String::new(),
             line: None,
+            detail: String::new(),
+        }
+    }
+
+    /// Seconds since the epoch of a local time.
+    fn at(year: i32, month: u32, day: u32, hour: u32) -> f64 {
+        Zone.with_ymd_and_hms(year, month, day, hour, 0, 0)
+            .single()
+            .expect("an unambiguous local time")
+            .timestamp() as f64
+    }
+
+    fn today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 22).unwrap()
+    }
+
+    #[test]
+    fn days_group_and_stamp_as_the_list_reads_them() {
+        let today = today();
+        for (when, group, stamped) in [
+            (at(2026, 12, 22, 9), "Today", "09:00"),
+            (at(2026, 12, 21, 23), "Yesterday", "23:00"),
+            (at(2026, 12, 15, 9), "Last week", "15 Dec"),
+            (at(2026, 12, 3, 9), "Earlier in December", "3 Dec"),
+            (at(2026, 11, 30, 9), "November", "30 Nov"),
+            (at(2025, 12, 30, 9), "December 2025", "30 Dec 2025"),
+            (0.0, "", ""),
+        ] {
+            assert_eq!(
+                (day(when, today).as_str(), stamp(when, today).as_str()),
+                (group, stamped)
+            );
+        }
+        for (when, version) in [
+            (at(2026, 12, 22, 4), "Today, 04:00"),
+            (at(2026, 12, 21, 21), "Yesterday, 21:00"),
+            (at(2026, 12, 18, 9), "18 Dec"),
+        ] {
+            assert_eq!(version_stamp(when, today), version);
         }
     }
 
     #[test]
-    fn show_partitions_pinned_and_archived_sorts_filters_and_keeps_empty_selected_author_chip() {
-        let mut e0 = entry("k0", "Beta Spec", "alice", "a1", 100.0, true, false);
-        e0.tag = Some("new");
-        let mut e1 = entry("k1", "alpha notes", "bob", "b1", 200.0, false, false);
-        e1.rows = Some(10);
-        e1.line = Some("contains searchword".into());
-        let mut e2 = entry("k2", "Gamma", "alice", "a1", 300.0, false, false);
-        e2.rows = Some(50);
-        e2.tag = Some("updated");
-        e2.about = "abouttag".into();
-        let e3 = entry("k3", "Old Pinned Archive", "carol", "c1", 400.0, true, true);
-        let entries = vec![e0, e1, e2, e3];
-
-        // Default unarchived view: pinned card isolated, rows newest-first, archived counted separately.
+    fn pins_take_part_in_search_writer_and_shelves() {
+        let today = today();
+        let mut pinned = entry(
+            "p",
+            "Pinned plan",
+            "alice",
+            at(2026, 12, 22, 8),
+            true,
+            false,
+        );
+        pinned.tag = Some("updated");
+        let mut entries = vec![
+            pinned,
+            entry("a", "Alpha", "bob", at(2026, 12, 22, 9), false, false),
+            entry("b", "Beta", "alice", at(2026, 12, 20, 9), false, false),
+            entry("c", "Gone", "carol", at(2026, 12, 21, 9), true, true),
+        ];
+        entries[2].line = Some("a searchword here".into());
         let mut filter = Filter::default();
-        let shown = show(&entries, &filter);
+
+        // Every item: the pin as a card, the rest by day, newest first.
+        let shown = show(&entries, &filter, today);
         assert_eq!(shown.pinned, vec![0]);
-        assert_eq!(shown.rows, vec![2, 1]);
-        assert_eq!(shown.total, 2);
-        assert_eq!(shown.changed, 1);
+        assert_eq!(
+            shown.groups,
+            vec![("Today".into(), vec![1]), ("Last week".into(), vec![2])]
+        );
+        assert_eq!(shown.order().collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert!(shown.changed);
         assert_eq!(shown.archived, 1);
-        assert_eq!(shown.order().collect::<Vec<_>>(), vec![0, 2, 1]);
+        // Writers newest first, pinned items counted, archived ones not.
+        let names: Vec<&str> = shown.writers.iter().map(|(a, _)| a.id.as_str()).collect();
+        assert_eq!(names, vec!["bob", "alice"]);
 
-        // Archived view puts even pinned archived entries in rows (never pinned cards).
-        filter.archived = true;
-        let arch = show(&entries, &filter);
-        assert!(arch.pinned.is_empty());
-        assert_eq!(arch.rows, vec![3]);
+        // A search makes the pin an ordinary row among the matches.
+        filter.query = "  PLAN ".into();
+        let shown = show(&entries, &filter, today);
+        assert!(shown.pinned.is_empty());
+        assert_eq!(shown.order().collect::<Vec<_>>(), vec![0]);
+        filter.query = "searchword".into();
+        assert_eq!(
+            show(&entries, &filter, today).order().collect::<Vec<_>>(),
+            vec![2]
+        );
 
-        // Sort cycling: off -> ascending -> descending -> default newest-first.
-        filter.archived = false;
-        filter.cycle(Column::Title);
-        assert_eq!(show(&entries, &filter).rows, vec![1, 2]); // "alpha notes" < "Gamma" case-insensitively
-        filter.cycle(Column::Title);
-        assert_eq!(show(&entries, &filter).rows, vec![2, 1]);
-        filter.cycle(Column::Title);
-        assert_eq!(show(&entries, &filter).rows, vec![2, 1]);
-
-        // Search matches across title, who, about, and summary line; changed filter isolates tagged rows.
-        filter.query = "SEARCHWORD".into();
-        assert_eq!(show(&entries, &filter).rows, vec![1]);
-        filter.query = "abouttag".into();
-        filter.changed = true;
-        assert_eq!(show(&entries, &filter).rows, vec![2]);
-
-        // Choosing an author with no table rows retains that author chip with count 0 so the filter can be cleared.
+        // A writer keeps its pins as cards; the shelf of new items holds the pin.
         filter.query.clear();
-        filter.changed = false;
-        filter.agent = Some(Agent {
-            name: "ghost".into(),
-            id: "g9".into(),
-        });
-        let empty = show(&entries, &filter);
-        assert!(empty.rows.is_empty());
-        assert!(
-            empty
-                .agents
-                .iter()
-                .any(|(agent, count)| agent.id == "g9" && *count == 0)
+        filter.pick(Pick::Writer(Agent::of(&entries[0])));
+        let shown = show(&entries, &filter, today);
+        assert_eq!((shown.pinned.clone(), shown.order().count()), (vec![0], 2));
+        filter.pick(Pick::Shelf(Shelf::Changed));
+        assert_eq!(filter.agent, None);
+        assert_eq!(
+            show(&entries, &filter, today).order().collect::<Vec<_>>(),
+            vec![0]
+        );
+
+        // The archive shows only archived items, pinned or not, as rows.
+        filter.pick(Pick::Shelf(Shelf::Archived));
+        let shown = show(&entries, &filter, today);
+        assert_eq!(
+            (shown.pinned.is_empty(), shown.order().collect::<Vec<_>>()),
+            (true, vec![3])
         );
     }
 
     #[test]
-    fn chips_fold_past_limit_keeping_chosen_agent_and_step_clamps_navigation() {
-        // 6 distinct authors (> AGENT_CHIPS + 1 = 5): top 4 by count show, plus any chosen low-count author.
-        let mut entries = Vec::new();
-        let counts = [
-            ("a1", 5),
-            ("a2", 4),
-            ("a3", 3),
-            ("a4", 2),
-            ("a5", 1),
-            ("a6", 1),
+    fn a_writer_picked_again_clears_and_a_chosen_writer_with_nothing_stays() {
+        let today = today();
+        let entries = vec![entry(
+            "a",
+            "Alpha",
+            "bob",
+            at(2026, 12, 22, 9),
+            false,
+            false,
+        )];
+        let ghost = Agent {
+            name: "ghost".into(),
+            id: "g9".into(),
+        };
+        let mut filter = Filter {
+            shelf: Shelf::Archived,
+            ..Filter::default()
+        };
+        filter.pick(Pick::Writer(ghost.clone()));
+        assert_eq!(filter.shelf, Shelf::All);
+        let shown = show(&entries, &filter, today);
+        assert!(shown.is_empty());
+        assert_eq!(shown.writers.last(), Some(&(ghost.clone(), 0.0)));
+        filter.pick(Pick::Writer(ghost));
+        assert_eq!(filter.agent, None);
+    }
+
+    #[test]
+    fn sorting_again_turns_the_order_around_in_one_group() {
+        let today = today();
+        let mut entries = vec![
+            entry("a", "beta", "bob", at(2026, 12, 22, 9), false, false),
+            entry("b", "Alpha", "alice", at(2026, 12, 1, 9), false, false),
         ];
-        for (idx, (id, n)) in counts.iter().enumerate() {
-            for j in 0..*n {
-                entries.push(entry(
-                    &format!("{id}-{j}"),
-                    "doc",
-                    id,
-                    id,
-                    (idx * 10 + j) as f64,
-                    false,
-                    false,
-                ));
-            }
-        }
+        entries[0].rows = Some(3);
+        entries[1].rows = Some(9);
         let mut filter = Filter::default();
-        let shown = show(&entries, &filter);
-        let (chips, folded) = shown.chips(&filter);
-        fn chip_ids(chips: Vec<&(Agent, usize)>) -> Vec<&str> {
-            chips
-                .into_iter()
-                .map(|(agent, _)| agent.id.as_str())
-                .collect()
-        }
-        assert_eq!(chip_ids(chips), vec!["a1", "a2", "a3", "a4"]);
-        assert_eq!(folded, 2);
+        filter.order_by(Sort::Title);
+        assert_eq!(
+            show(&entries, &filter, today).groups,
+            vec![(String::new(), vec![1, 0])]
+        );
+        filter.order_by(Sort::Title);
+        assert_eq!(
+            show(&entries, &filter, today).groups,
+            vec![(String::new(), vec![0, 1])]
+        );
+        filter.order_by(Sort::Rows);
+        assert_eq!(
+            show(&entries, &filter, today).groups,
+            vec![(String::new(), vec![1, 0])]
+        );
+    }
 
-        filter.agent = Some(Agent {
-            name: "a6".into(),
-            id: "a6".into(),
-        });
-        let (chips, folded) = shown.chips(&filter);
-        assert_eq!(chip_ids(chips), vec!["a1", "a2", "a3", "a4", "a6"]);
-        assert_eq!(folded, 1);
+    #[test]
+    fn an_open_menu_takes_the_keys_and_another_list_starts_afresh() {
+        let key = |name: &str| gpui::Keystroke {
+            key: name.into(),
+            ..Default::default()
+        };
+        let mut filter = Filter {
+            query: "plan".into(),
+            shelf: Shelf::Archived,
+            ..Filter::default()
+        };
+        filter.order_by(Sort::Title);
+        assert!(!filter.menu_key(&key("e")));
+        filter.toggle(Menu::Sort);
+        assert!(filter.menu_key(&key("e")));
+        filter.widen();
+        assert_eq!(filter.menu, Some(Menu::Sort));
+        assert!(filter.menu_key(&key("escape")));
+        assert_eq!(filter.menu, None);
+        // Widened, the list draws no choices button: its menu takes no keys.
+        filter.toggle(Menu::Choices);
+        filter.widen();
+        assert!(!filter.menu_key(&key("e")));
 
-        filter.every_agent = true;
-        let (chips, folded) = shown.chips(&filter);
-        assert_eq!(chip_ids(chips), vec!["a1", "a2", "a3", "a4", "a5", "a6"]);
-        assert_eq!(folded, 0);
+        filter.reset();
+        let order = Filter {
+            sort: (Sort::Title, false),
+            ..Filter::default()
+        };
+        assert_eq!(filter, order);
+    }
 
-        // step clamps at both ends and handles empty order and initial None cursor.
+    #[test]
+    fn step_stops_at_either_end() {
         let order = ["a", "b", "c"];
         assert_eq!(step(&[], None, 1), None);
         assert_eq!(step(&order, None, 1).as_deref(), Some("a"));
         assert_eq!(step(&order, None, -1).as_deref(), Some("c"));
         assert_eq!(step(&order, Some("a"), -5).as_deref(), Some("a"));
-        assert_eq!(step(&order, Some("b"), 1).as_deref(), Some("c"));
         assert_eq!(step(&order, Some("c"), 5).as_deref(), Some("c"));
-    }
-
-    #[test]
-    fn show_counts_authors_keeping_first_seen_name_and_sorted_order() {
-        let entries = vec![
-            entry("k1", "Older rename", "alice-old", "a1", 100.0, false, false),
-            entry("k2", "Newer rename", "alice-new", "a1", 300.0, false, false),
-            entry("k3", "Same name later", "dana", "d2", 250.0, false, false),
-            entry("k4", "Same name earlier", "dana", "d1", 200.0, false, false),
-            entry("k5", "Bob one", "bob", "b1", 150.0, false, false),
-            entry("k6", "Bob two", "bob", "b1", 175.0, false, false),
-            entry("k7", "Pinned other", "zoe", "z1", 500.0, true, false),
-            entry(
-                "k8",
-                "Pinned same",
-                "alice-pinned",
-                "a1",
-                600.0,
-                true,
-                false,
-            ),
-            entry("k9", "Archived", "yara", "y1", 700.0, false, true),
-        ];
-
-        let shown = show(&entries, &Filter::default());
-        let agent = |name: &str, id: &str| Agent {
-            name: name.into(),
-            id: id.into(),
-        };
-        assert_eq!(
-            shown.agents,
-            vec![
-                (agent("alice-new", "a1"), 2),
-                (agent("bob", "b1"), 2),
-                (agent("dana", "d1"), 1),
-                (agent("dana", "d2"), 1),
-            ]
-        );
     }
 }

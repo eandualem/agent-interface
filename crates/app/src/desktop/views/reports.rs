@@ -1,5 +1,6 @@
 //! Read authored answers and documents in the same native pane as other views.
 
+use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::{
     ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,
 };
@@ -141,34 +142,28 @@ fn first(query: &ReportQuery) -> ReportQuery {
     }
 }
 
-/// A record feed's name and the first page it reads.
+/// A quick view's name, which its header leads with.
+fn quick_title(pane: &ViewPane) -> &'static str {
+    match (pane.shown, &pane.reports.query) {
+        (Shown::Plans, _) => "Plans",
+        (_, ReportQuery::Waiting) => "Decisions",
+        _ => "Responses",
+    }
+}
+
 /// The bar a workspace view shares, without the view's own controls: in a
 /// pane, the button that leaves the view for the new-pane chooser, then the
-/// documents and the sheets as tabs; a quick view shows its feed's name and
-/// `about`, what waits there.
+/// documents and the sheets as tabs; a quick view, whose header names it,
+/// says `about`, what waits there.
 fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     if pane.quick {
-        let title = match (pane.shown, &pane.reports.query) {
-            (Shown::Plans, _) => "Plans",
-            (_, ReportQuery::Waiting) => "Decisions",
-            _ => "Responses",
-        };
-        let about = about.unwrap_or_default();
         return div()
-            .flex()
             .min_w_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(title))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(about),
-            );
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(about.unwrap_or_default());
     }
     let documents =
         pane.shown == Shown::Records && matches!(pane.reports.query, ReportQuery::Documents(..));
@@ -180,7 +175,7 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
         .overflow_x_scroll()
         .gap(px(t.space.s2))
         .child(
-            ui::choice_pill("reports-Documents", "Documents", documents)
+            tab("reports-Documents", "Documents", documents)
                 .debug_selector(|| "reports-Documents".into())
                 .on_click(cx.listener(|pane, _, _, cx| {
                     if pane.shown == Shown::Records
@@ -194,7 +189,7 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
                 })),
         )
         .child(
-            ui::choice_pill("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
+            tab("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
                 .debug_selector(|| "reports-Sheets".into())
                 .on_click(cx.listener(|pane, _, window, cx| {
                     if pane.shown == Shown::Sheets {
@@ -230,10 +225,39 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
         .child(place)
 }
 
+/// Documents or Sheets in a pane's bar, `on` while it shows.
+fn tab(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(t.size.view_tab))
+            .px(px(t.space.s10))
+            .rounded(px(t.radius.tab))
+            .whitespace_nowrap()
+            .cursor_pointer(),
+        if on {
+            &t.text.row_selected
+        } else {
+            &t.text.row
+        },
+    )
+    .text_color(if on { c.text } else { c.text_2 })
+    .when(on, |el| el.bg(ui::wash(true)))
+    // Registered when on too, so a tab turned off while unhovered keeps no
+    // stale hover.
+    .hover(move |el| el.bg(ui::wash(on)))
+    .child(label)
+}
+
 /// How far the bar reaches across its pane.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reach {
-    /// The views' centred column, over a list, a plan, or an opened document or sheet.
+    /// The pane's two edges at the lists' margins, over a list or an opened
+    /// document or sheet.
     Column,
     /// The pane's two edges, over a reader whose own toolbar is the second row
     /// (such as a response reader).
@@ -241,38 +265,25 @@ enum Reach {
 }
 
 /// The frame of the bar: one row with a rule under it across the pane. The
-/// leave button's glyph and the last control stand on the two edges of what
-/// is under the bar: the views' centred column, or the second row's own
-/// margins when what is open fills the pane.
-fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
+/// leave button and the last control stand at the lists' margins, or the
+/// leave button's glyph on the second row's own margins when what is open
+/// fills the pane. A quick view's bar is its header, led by its name: `quick`.
+fn bar_frame(row: gpui::Div, reach: Reach, quick: Option<&'static str>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    // A quick view's bar is its header, across the whole view and clear of
-    // the buttons laid over its end.
-    if quick {
-        return div()
-            .flex()
-            .flex_shrink_0()
-            .border_b(px(t.size.hairline))
-            .border_color(ui::rule())
-            .child(ui::text(
-                row.flex()
-                    .items_center()
-                    .gap_x(px(t.space.s8))
-                    .w_full()
-                    .h(px(t.size.quick_header))
-                    .pl(px(t.space.s16))
-                    .pr(px(t.size.quick_actions))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(c.muted),
-                &t.text.status,
-            ));
+    if let Some(title) = quick {
+        return ui::quick_header(title).child(
+            row.flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(t.space.s8)),
+        );
     }
     // The leave button overhangs the edge by its own inset.
     let inset = (t.size.icon_button - t.size.icon) / 2.0;
-    let (width, margin) = match reach {
-        Reach::Column => (Some(t.size.list_width), t.space.s24),
-        Reach::Pane => (None, t.space.s12),
+    let (left, right) = match reach {
+        Reach::Column => (t.space.s10, t.space.s14),
+        Reach::Pane => (t.space.s12 - inset, t.space.s12),
     };
     div()
         .flex()
@@ -288,11 +299,10 @@ fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
                 .gap_x(px(t.space.s8))
                 .gap_y(px(t.space.s6))
                 .w_full()
-                .when_some(width, |row, width| row.max_w(px(width)))
-                .min_h(px(t.size.view_bar))
+                .min_h(px(t.size.quick_header))
                 .py(px(t.space.s6))
-                .pl(px(margin - inset))
-                .pr(px(margin))
+                .pl(px(left))
+                .pr(px(right))
                 .text_color(c.muted),
             &t.text.status,
         ))
@@ -300,7 +310,8 @@ fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
 
 /// The bar alone, over a reader whose own toolbar follows as the second row.
 fn top_bar(pane: &ViewPane, reach: Reach, cx: &mut Context<ViewPane>) -> gpui::Div {
-    bar_frame(div().child(bar(pane, None, cx)), reach, pane.quick)
+    let quick = pane.quick.then(|| quick_title(pane));
+    bar_frame(div().child(bar(pane, None, cx)), reach, quick)
 }
 
 /// A section with its own view, such as Sheets: the same bar above it.
@@ -339,7 +350,11 @@ pub(super) fn column_bar_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(bar_frame(header, Reach::Column, pane.quick))
+        .child(bar_frame(
+            header,
+            Reach::Column,
+            pane.quick.then(|| quick_title(pane)),
+        ))
         .child(
             div()
                 .w_full()
@@ -369,7 +384,7 @@ pub(super) fn quick_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(bar_frame(header, Reach::Column, true))
+        .child(bar_frame(header, Reach::Column, Some(quick_title(pane))))
         .child(
             div()
                 .w_full()
@@ -430,19 +445,13 @@ pub(super) fn step(pane: &mut ViewPane, page: &ReportPage, by: isize, cx: &mut C
 }
 
 /// A reader's frame: the header and toolbar across the top, then the record
-/// with its footer, and its conversation on the right. The word that opens
-/// and closes it sits at the toolbar's end, where it covers nothing.
+/// with its footer.
 pub(super) fn reader_frame(
     pane: &ViewPane,
     toolbar: gpui::Div,
     content: impl IntoElement,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let chat = pane
-        .conversation
-        .clone()
-        .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx)));
-    let toolbar = toolbar.children(chat);
     div()
         .size_full()
         .flex()
@@ -456,8 +465,7 @@ pub(super) fn reader_frame(
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(div().flex_1().min_w_0().flex().flex_col().child(content))
-                .children(pane.conversation.clone()),
+                .child(div().flex_1().min_w_0().flex().flex_col().child(content)),
         )
         .into_any_element()
 }
@@ -527,7 +535,7 @@ fn runtime(pane: &ViewPane, item: &ReportItem) -> Option<gpui::Div> {
     (!runtime.is_empty()).then(|| ui::badge(runtime.clone()))
 }
 
-/// An open answer, read-only, with its conversation beside it.
+/// An open answer, read-only.
 fn reader(
     pane: &ViewPane,
     page: &ReportPage,
@@ -549,12 +557,16 @@ fn reader(
     let authored = |text: &str, look: &markdown::Look, cx: &mut Context<ViewPane>| {
         markdown::render_in(&markdown::authored(text), look, pane, cx)
     };
-    let mut column = ui::reader_column().gap(px(t.space.s16)).children(
-        pane.reports
-            .waiting
-            .link_failure()
-            .map(|failure| ui::notice("triangle-alert", failure.to_owned(), None)),
-    );
+    let mut column =
+        ui::reader_column()
+            .gap(px(t.space.s16))
+            .children(pane.reports.waiting.link_failure().map(|failure| {
+                ui::notice_with(
+                    "triangle-alert",
+                    super::selection::text(pane, failure, cx),
+                    None,
+                )
+            }));
     match &item.content {
         ReportContent::Document(_) => unreachable!("document has an isolated reader"),
         ReportContent::Response {
@@ -566,9 +578,13 @@ fn reader(
             ..
         } => {
             if let Some(id) = *superseded_by {
-                column = column.child(ui::notice(
+                column = column.child(ui::notice_with(
                     "history",
-                    format!("{} published a correction to this answer.", item.author),
+                    super::selection::text(
+                        pane,
+                        &format!("{} published a correction to this answer.", item.author),
+                        cx,
+                    ),
                     Some(
                         div()
                             .id("read-correction")
@@ -628,13 +644,9 @@ fn reader(
                     ));
         }
     }
-    let note = "authored answer · read-only";
     let mut hints = vec![("esc", "back")];
     if !pane.from_interactions {
         hints.push(("[ ]", "newer · older"));
-    }
-    if pane.conversation.is_some() {
-        hints.push(("C", "conversation"));
     }
     let content = div()
         .size_full()
@@ -646,7 +658,7 @@ fn reader(
                 .w_full()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scrolls_y()
                 .flex()
                 .justify_center()
                 .items_start()
@@ -655,7 +667,7 @@ fn reader(
                 .pb(px(t.space.s24))
                 .child(column),
         )
-        .child(ui::view_footer(&hints, note));
+        .child(ui::view_footer(&hints, ""));
     reader_frame(pane, reader_toolbar(pane, page, item, cx), content, cx)
 }
 
@@ -728,12 +740,29 @@ pub(super) fn controls_saying(
                 )
             })
             .when(by_agent, |toolbar| {
+                let chosen = pane.reports.agent.clone();
+                let icon = |name: &str| ui::icon(name, t.size.icon - 2.0, c.muted).flex_shrink_0();
+                // At the narrowest pane a long agent's name gives way to
+                // Close: it is cut short, and said whole on hover.
+                let name = div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(agent.to_owned());
                 toolbar.child(
-                    ui::chip("reports-agent", "", pane.reports.agent.is_some())
+                    ui::chip("reports-agent", "", chosen.is_some())
+                        .flex_shrink(1.)
+                        .min_w_0()
                         .gap(px(t.space.s6))
-                        .child(ui::icon("user", t.size.icon - 2.0, c.muted))
-                        .child(agent.to_owned())
-                        .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+                        .child(icon("user"))
+                        .child(name)
+                        .child(icon("chevron-down"))
+                        .when_some(chosen, |chip, chosen| {
+                            chip.tooltip(move |_, cx| {
+                                cx.new(|_| ui::Tip::new(chosen.clone())).into()
+                            })
+                        })
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.reports.choosing_agent = !pane.reports.choosing_agent;
                             cx.notify();
@@ -756,7 +785,7 @@ pub(super) fn controls_saying(
                 ))
             }),
         Reach::Column,
-        pane.quick,
+        pane.quick.then(|| quick_title(pane)),
     );
     let mut agent_choices = div().flex().flex_col().flex_shrink_0();
     if pane.reports.choosing_agent && by_agent {
@@ -771,7 +800,7 @@ pub(super) fn controls_saying(
         let mut choices = div()
             .id("report-agents")
             .max_h(px(180.))
-            .overflow_y_scroll()
+            .scrolls_y()
             .flex()
             .flex_col()
             .px(px(t.space.s12));

@@ -1,6 +1,11 @@
 //! One geometry for the ledger and its time rail. Labels hold time still;
 //! message times land at row centres, and long gaps take compressed space.
 
+/// How far a mark keeps inside the row it shares.
+const INSET: f32 = 3.;
+/// Marks nearer than a tick and a pixel would read as one.
+const STEP: f32 = 3.;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Time {
     Label,
@@ -40,13 +45,19 @@ impl<T> Line<T> {
         }
     }
 
-    /// Several messages share a collapsed row. Keep each mark inside it.
-    pub fn mark(&self, at: f64) -> f32 {
+    /// Several messages share a collapsed row, newest first. Each mark sits
+    /// at its time inside the row; marks of one moment stay apart, in order.
+    pub fn marks(&self, times: &[f64]) -> Vec<f32> {
+        let ys = times.iter().map(|&at| self.mark(at)).collect();
+        spread(ys, INSET, self.height - INSET)
+    }
+
+    fn mark(&self, at: f64) -> f32 {
         if self.newest == self.oldest {
             return self.height / 2.;
         }
-        3. + ((self.newest - at) / (self.newest - self.oldest)).clamp(0., 1.) as f32
-            * (self.height - 6.).max(0.)
+        let share = ((self.newest - at) / (self.newest - self.oldest)).clamp(0., 1.) as f32;
+        INSET + share * (self.height - 2. * INSET).max(0.)
     }
 }
 
@@ -181,8 +192,55 @@ fn interpolate(a: (f32, f64), b: (f32, f64), at: f64) -> f32 {
     a.0 + ((a.1 - at) / (a.1 - b.1)).clamp(0., 1.) as f32 * (b.0 - a.0)
 }
 
+/// Pushes ordered marks a step apart within `top..=bottom`; a row too short
+/// for that shares itself out by index.
+fn spread(mut ys: Vec<f32>, top: f32, bottom: f32) -> Vec<f32> {
+    let n = ys.len();
+    if n < 2 {
+        return ys;
+    }
+    let last = (n - 1) as f32;
+    if last * STEP > bottom - top {
+        let room = (bottom - top).max(0.);
+        return (0..n).map(|i| top + i as f32 * room / last).collect();
+    }
+    let mut floor = top;
+    for y in &mut ys {
+        *y = y.max(floor);
+        floor = *y + STEP;
+    }
+    let mut ceiling = bottom;
+    for y in ys.iter_mut().rev() {
+        *y = y.min(ceiling);
+        ceiling = *y - STEP;
+    }
+    ys
+}
+
 pub(super) fn gap_height(seconds: f64, unit: f32, max: f32) -> f32 {
     (unit * (seconds.max(0.) / 60.).sqrt() as f32)
         .round()
         .min(max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_of_one_moment_spread_in_order_inside_their_row() {
+        let mut line = Line::new((), Time::Label, 40.);
+        line.newest = 100.;
+        line.oldest = 40.;
+        // Two of three share a second; the third is at the row's oldest end.
+        let ys = line.marks(&[70., 70., 40.]);
+        assert_eq!(ys, vec![20., 23., 37.]);
+        // Coincident marks at the row's end keep inside it.
+        assert_eq!(line.marks(&[40., 40.]), vec![34., 37.]);
+        // More marks than the row has steps for share it by index.
+        let crowded = line.marks(&[70.; 20]);
+        assert_eq!(crowded.first(), Some(&3.));
+        assert_eq!(crowded.last(), Some(&37.));
+        assert!(crowded.windows(2).all(|w| w[0] < w[1]));
+    }
 }

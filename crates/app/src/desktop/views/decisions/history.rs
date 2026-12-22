@@ -1,5 +1,6 @@
 //! Answered, withdrawn, and replaced decision history rendering.
 
+use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::{
     decisions::{Decision, DecisionPage, DecisionState, Event},
     epoch_seconds,
@@ -229,7 +230,7 @@ pub(super) fn history(
                 .id("waiting-history")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scrolls_y()
                 .child(list.child(paging)),
         )
         .child(ui::column_footer(
@@ -554,7 +555,7 @@ fn answered(
                         .text_color(c.text_2)
                         .child(format!("Open {} in Interactions", decision.asked_by.name()))
                         .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.chat_with(author_id.clone(), window, cx);
+                            pane.messages_with(author_id.clone(), window, cx);
                         })),
                 ),
         );

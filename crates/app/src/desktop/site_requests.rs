@@ -2,7 +2,9 @@
 //! one list per verified profile connection, read again whenever the push
 //! stream says the requests or a browser changed, with Sign in, Decline,
 //! and Done or Cancel on the owner's sign-in for each. Waiting on You draws
-//! them with [`card`]; Access › Browsers answers them too.
+//! them with [`card`]; Access › Browsers answers them too. The same reads
+//! keep which of this machine's signed-in browsers an agent holds, so each is
+//! listed under its agent.
 use super::{
     components as ui,
     design::{colors, tokens},
@@ -30,8 +32,23 @@ const READ_AGAIN: Duration = Duration::from_secs(5);
 
 /// What one read returns: the open requests, the owner's sign-ins for
 /// those being signed in, by request ID, whether every one of those
-/// sign-ins could be read, and the names of other machines asking.
+/// sign-ins could be read, the names of other machines asking, and this
+/// machine's browsers that agents hold, none when they could not be read.
 type Read = Result<(Vec<Request>, HashMap<String, SignIn>, bool, Machines), Error>;
+
+/// A signed-in browser on this machine that an agent holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Held {
+    /// The browser, by ID.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// The agent holding it.
+    pub agent: String,
+    /// Since when, as the service gives it: what tells one hold from the
+    /// next.
+    pub since: String,
+}
 
 /// Machine names by ID.
 type Machines = HashMap<String, String>;
@@ -62,6 +79,14 @@ pub(super) struct SiteRequests {
     pub notes: HashMap<String, String>,
     /// Whether the last read worked; none before the first.
     pub current: Option<bool>,
+    /// This machine's signed-in browsers that agents hold, by name.
+    pub held: Vec<Held>,
+    /// Whether `held` was ever read.
+    pub held_read: bool,
+    /// Reads begun so far, and the one of them `held` is from: a read begun
+    /// after a hold was seen elsewhere says whether that hold is still there.
+    pub asked: u64,
+    pub held_as_of: u64,
     /// The requests with an answer on its way.
     sending: HashSet<String>,
     /// The names of other machines asking, by ID.
@@ -95,9 +120,7 @@ impl SiteRequests {
         let alive = agent_interface_roster::StreamCancel::new();
         let running = alive.clone();
         let c = service.clone();
-        // `true` when only a browser changed, which matters only while a
-        // request is being signed in for.
-        let (tx, mut rx) = mpsc::unbounded::<bool>();
+        let (tx, mut rx) = mpsc::unbounded::<()>();
         let _ = std::thread::Builder::new()
             .name("site-requests".into())
             .spawn(move || {
@@ -106,15 +129,15 @@ impl SiteRequests {
                     let mut opened = false;
                     let watched = c.watch_access_with_cancel(&running, &mut |change| {
                         opened = true;
-                        let _ = match change {
-                            Change::Read | Change::Requests { .. } => tx.unbounded_send(false),
-                            Change::Changed { .. } => tx.unbounded_send(true),
-                            Change::Access { .. } => Ok(()),
-                        };
+                        // A browser that changed may be held, or let go, or
+                        // be the one a request is signed in for.
+                        if !matches!(change, Change::Access { .. }) {
+                            let _ = tx.unbounded_send(());
+                        }
                     });
                     if !running.is_live() || watched == Err(Error::Unsupported) {
                         // A service without the stream is read once.
-                        let _ = tx.unbounded_send(false);
+                        let _ = tx.unbounded_send(());
                         break;
                     }
                     let refused = watched.is_err_and(|e| e != Error::Unavailable);
@@ -122,7 +145,7 @@ impl SiteRequests {
                         wait = RETRY;
                     }
                     // Read meanwhile; the stream reads again once it opens.
-                    let _ = tx.unbounded_send(false);
+                    let _ = tx.unbounded_send(());
                     if !super::connections::sleep_backoff(
                         &running,
                         &mut wait,
@@ -134,18 +157,8 @@ impl SiteRequests {
                 }
             });
         let events = cx.spawn(async move |this, cx| {
-            while let Some(browser_only) = rx.next().await {
-                let applied = this.update(cx, |requests, cx| {
-                    let signing_in = requests
-                        .open
-                        .iter()
-                        .any(|r| r.state == RequestState::SigningIn);
-                    // A read under way may bring a sign-in whose browser
-                    // just changed, so it is read again after.
-                    if !browser_only || signing_in || requests.reading {
-                        requests.refresh(cx);
-                    }
-                });
+            while rx.next().await.is_some() {
+                let applied = this.update(cx, |requests, cx| requests.refresh(cx));
                 if applied.is_err() {
                     break;
                 }
@@ -156,6 +169,10 @@ impl SiteRequests {
             sign_ins: HashMap::new(),
             notes: HashMap::new(),
             current: None,
+            held: Vec::new(),
+            held_read: false,
+            asked: 0,
+            held_as_of: 0,
             sending: HashSet::new(),
             machines: HashMap::new(),
             answered: 0,
@@ -170,21 +187,27 @@ impl SiteRequests {
 
     /// Read the requests again. A read that fails keeps them shown and is
     /// tried again shortly.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.reading {
             self.dirty = true;
             return;
         }
         self.reading = true;
         self._read_again = None;
-        let (c, answered) = (self.service.clone(), self.answered);
-        let read = cx.background_executor().spawn(async move { read(&c) });
+        self.asked += 1;
+        let (c, answered, asked) = (self.service.clone(), self.answered, self.asked);
+        // The held browsers are read on their own: only their list says
+        // whether a hold ended.
+        let read = cx
+            .background_executor()
+            .spawn(async move { (read(&c), held(&c)) });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let (result, held) = read.await;
             let _ = this.update(cx, |requests, cx| {
                 requests.reading = false;
                 // Begun before an answer, it may show the request unanswered.
                 if requests.answered == answered {
+                    requests.read_held(held, asked, cx);
                     requests.read(result, cx);
                 } else {
                     requests.dirty = true;
@@ -195,6 +218,20 @@ impl SiteRequests {
             });
         })
         .detach();
+    }
+
+    /// Keep the held browsers read by the read begun as `asked`. Those that
+    /// could not be read stay as last known, and are read again shortly: no
+    /// event follows a hold that already changed. A list that is the same
+    /// is told of too: it may be the one a watch waits for.
+    fn read_held(&mut self, held: Option<Vec<Held>>, asked: u64, cx: &mut Context<Self>) {
+        let Some(held) = held else {
+            return self.read_again(cx);
+        };
+        self.held_as_of = asked;
+        self.held_read = true;
+        self.held = held;
+        cx.notify();
     }
 
     fn read(&mut self, result: Read, cx: &mut Context<Self>) {
@@ -369,6 +406,42 @@ fn read(c: &Connection) -> Read {
         machines = listed.into_iter().map(|m| (m.id, m.name)).collect();
     }
     Ok((open, sign_ins, whole, machines))
+}
+
+/// This machine's signed-in browsers that agents hold, by name; none when
+/// they cannot be read. Only one on this machine can be watched: Core gives
+/// the owner its Chrome's endpoint on that machine's loopback.
+fn held(c: &Connection) -> Option<Vec<Held>> {
+    let local = &c.identity().installation_id;
+    let browsers = match c.browsers(Some(local)) {
+        Ok(browsers) => browsers,
+        // A service without browsers, or one that doesn't show them to this
+        // app, has none held here.
+        Err(Error::Unsupported | Error::Refused(403 | 404)) => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    // An entry that could not be read may be a hold: without it the list
+    // does not say that one ended.
+    if browsers.incomplete {
+        return None;
+    }
+    let mut held: Vec<Held> = browsers
+        .items
+        .into_iter()
+        // Asked for this machine's only; one of another is never listed.
+        .filter(|browser| &browser.machine == local)
+        .filter_map(|browser| {
+            let holder = browser.holder?;
+            Some(Held {
+                agent: holder.agent?,
+                since: holder.since,
+                id: browser.id,
+                name: browser.name,
+            })
+        })
+        .collect();
+    held.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+    Some(held)
 }
 
 /// The card's heading: who asks for which site.
@@ -607,7 +680,8 @@ mod tests {
         let core = FakeCore::start("site-requests");
         // The sign-in is in a named browser renewing a site it gave, not
         // in the machine's default browser, which is held.
-        let held: Value = serde_json::from_str(HELD).unwrap();
+        let mut held: Value = serde_json::from_str(HELD).unwrap();
+        held["browser"]["machine"] = json!(core.connection().identity().installation_id);
         let mut studio: Value = serde_json::from_str(SIGNING_IN).unwrap();
         studio["browser"]["id"] = json!("studio");
         studio["browser"]["is_default"] = json!(false);
@@ -638,6 +712,16 @@ mod tests {
             assert_eq!(ids, [SIGNING, PENDING]);
             assert_eq!(requests.sign_ins[SIGNING].id, SIGN_IN);
             assert_eq!(requests.current, Some(true));
+            // The machine's default browser, which an agent holds.
+            assert_eq!(
+                requests.held,
+                [super::Held {
+                    id: "signed-in-browser".into(),
+                    name: "Signed-in browser".into(),
+                    agent: "writer".into(),
+                    since: held["browser"]["holder"]["since"].as_str().unwrap().into(),
+                }]
+            );
         });
 
         // A failed browser detail read marks the list stale while keeping the
@@ -654,6 +738,25 @@ mod tests {
         entity.read_with(cx, |requests, _| {
             assert_eq!(requests.sign_ins[SIGNING].id, SIGN_IN);
         });
+
+        // A list with an entry that cannot be read does not say a hold
+        // ended: what was held stays.
+        let browsers = |items: Value| {
+            core.route_prefix(
+                "GET",
+                "/api/browsers?machine=",
+                FakeReply::ok(json!({ "items": items })),
+            );
+        };
+        browsers(json!([{ "id": 7 }, studio["browser"]]));
+        let asked = entity.read_with(cx, |requests, _| requests.asked);
+        entity.update(cx, |requests, cx| requests.refresh(cx));
+        wait(cx, &entity, |r| !r.reading && r.asked > asked);
+        entity.read_with(cx, |requests, _| {
+            assert_eq!(requests.held.len(), 1);
+            assert!(requests.held_as_of <= asked);
+        });
+        browsers(json!([held["browser"], studio["browser"]]));
 
         // Done from here gives the site to the agent that asked alone; a
         // refused one keeps its card with Core's reason.
@@ -687,6 +790,22 @@ mod tests {
         core.wait_for_request(cursor, "DELETE", &decline);
         entity.read_with(cx, |requests, _| {
             assert!(!requests.notes.contains_key(PENDING));
+        });
+
+        // A service that shows this app no requests still says what is held:
+        // only the list of browsers does.
+        core.route(
+            "GET",
+            "/api/browser-requests?state=open",
+            FakeReply::raw(404, ""),
+        );
+        let asked = entity.read_with(cx, |requests, _| requests.asked);
+        entity.update(cx, |requests, cx| requests.refresh(cx));
+        wait(cx, &entity, |r| !r.reading && r.asked > asked);
+        entity.read_with(cx, |requests, _| {
+            assert!(requests.open.is_empty());
+            assert_eq!(requests.held.len(), 1);
+            assert!(requests.held_as_of > asked);
         });
         drop(entity);
         cx.run_until_parked();

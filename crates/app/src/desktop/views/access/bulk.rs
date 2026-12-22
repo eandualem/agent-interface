@@ -7,6 +7,7 @@ use super::{
     agents::{labelled, meta},
     line, model, section,
 };
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
     components::{self as ui, Button},
     design::{colors, tokens},
@@ -437,7 +438,7 @@ impl Pane {
                     .id("access-bulk")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scrolls_y()
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s16))

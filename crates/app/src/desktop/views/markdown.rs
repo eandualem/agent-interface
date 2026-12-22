@@ -4,6 +4,7 @@
 //! `pulldown-cmark` into blocks, drawn in the document styles. Web addresses
 //! read as their site and open when clicked; it loads no images.
 
+use crate::desktop::components::Scrolling as _;
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{
@@ -820,7 +821,7 @@ fn column<V: Selectable>(
                 div()
                     .id(("markdown-table", std::hash::Hasher::finish(&key) as usize))
                     .w_full()
-                    .overflow_x_scroll()
+                    .scrolls_x()
                     .child(table)
                     .into_any_element()
             }

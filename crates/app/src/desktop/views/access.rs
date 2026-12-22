@@ -3,6 +3,7 @@
 //! Core, and the pane shows what Core returns, a refusal and its
 //! reason included.
 use super::{NameEvent, NameField, colors, tokens, ui};
+use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::{
     MachineState,
     profiles::{
@@ -261,6 +262,10 @@ pub(super) struct Pane {
     query: Entity<NameField>,
     /// The chosen agent, by name.
     selected: Option<String>,
+    /// Whether a pane too narrow for the list beside the detail shows the
+    /// chosen agent in place of the list: the side the person works in,
+    /// kept at any width.
+    narrow_detail: bool,
     /// Swarms shown with their members.
     open_swarms: HashSet<String>,
     /// The width the agents and their detail were last drawn at.
@@ -325,9 +330,10 @@ pub(super) struct Pane {
     /// them is under way.
     cleanup_due: bool,
     reading_cleanup: bool,
-    /// Advanced whenever sites read are forgotten (a browser deleted, a
-    /// stream resync), so a read begun before is dropped.
-    sites_forgotten: u64,
+    /// Advanced whenever the browsers change apart from a read of them (one
+    /// pushed, one deleted, a stream resync), so a read begun before, which
+    /// shows them as they were, is dropped.
+    browsers_changed: u64,
     /// The new browser's name and address.
     name_field: Entity<NameField>,
     opens_field: Entity<NameField>,
@@ -337,7 +343,7 @@ pub(super) struct Pane {
     github: Entity<github::GitHub>,
     _poll: Option<Task<()>>,
     _stream: BrowserStream,
-    _fields: [Subscription; 5],
+    _fields: [Subscription; 7],
 }
 
 /// The worker that follows `browser.changed`, stopped when the pane goes.
@@ -564,6 +570,14 @@ impl Pane {
                 }
             },
         );
+        // A narrow pane draws the side whose field has the keys, however
+        // they got there: Find on the list, adding to the chosen agent.
+        let into_find = query.read(cx).focus.clone();
+        let into_find = cx.on_focus_in(&into_find, window, |pane, _, cx| {
+            pane.narrow_detail = false;
+            cx.notify();
+        });
+        let into_add = Self::keeps_detail(&add_field, window, cx);
         // Enter in the new browser's fields opens it, or keeps a new name;
         // Escape cancels the sheet.
         let new_field = |field: &Entity<NameField>, window: &mut Window, cx: &mut Context<Self>| {
@@ -595,6 +609,8 @@ impl Pane {
                         if let Some(new) = &mut pane.browsing.new {
                             new.error = None;
                         }
+                        // A Watch being read would close Access over it.
+                        pane.browsing.watch_asked += 1;
                         cx.notify();
                     }
                 },
@@ -609,6 +625,7 @@ impl Pane {
                 NameEvent::Cancel => pane.close_add_site(window, cx),
                 NameEvent::Changed(_) => {
                     pane.browsing.site_draft += 1;
+                    pane.browsing.watch_asked += 1;
                     if let Some((_, error)) = &mut pane.browsing.adding_site {
                         *error = None;
                     }
@@ -641,6 +658,7 @@ impl Pane {
             filter: model::Filter::All,
             query,
             selected: None,
+            narrow_detail: false,
             open_swarms: HashSet::new(),
             width: Default::default(),
             all_main: false,
@@ -676,14 +694,14 @@ impl Pane {
             cleanup: Vec::new(),
             cleanup_due: true,
             reading_cleanup: false,
-            sites_forgotten: 0,
+            browsers_changed: 0,
             name_field,
             opens_field,
             site_field,
             github,
             _poll: None,
             _stream: stream,
-            _fields: [changed, added, named, opened, sited],
+            _fields: [changed, added, into_find, into_add, named, opened, sited],
         };
         // Defer the initial read until after the caller applies the real window
         // visibility: a pane created in a hidden window starts with visible = true
@@ -761,7 +779,7 @@ impl Pane {
             return;
         }
         self.reading = true;
-        let (writes, forgotten) = (self.writes, self.sites_forgotten);
+        let (writes, forgotten) = (self.writes, self.browsers_changed);
         let started_seq = self.next_fetch_seq();
         let before_signs = self.launch_signs();
         let connection = self.connection.clone();
@@ -807,10 +825,10 @@ impl Pane {
                 };
                 let before = small(pane);
                 let mut changed = false;
-                if pane.writes != writes || pane.sites_forgotten != forgotten {
+                if pane.writes != writes || pane.browsers_changed != forgotten {
                     // Read before a change's reply was applied, or before
-                    // sites were forgotten that this read may bring back: the
-                    // read that follows shows the newer state.
+                    // a pushed change or sites forgotten that this read may
+                    // bring back: the read that follows shows the newer state.
                     pane.again = true;
                 } else if pane.model.is_none() {
                     match overview {
@@ -828,6 +846,9 @@ impl Pane {
                                 model.browsers_read = false;
                             }
                             model.requests = requests;
+                            if let Some(detail) = &detail {
+                                pane.browsing.endpoint_read(detail, started_seq);
+                            }
                             if detail.is_some() {
                                 changed |= pane.browsing.read(detail);
                             } else if requested_detail {
@@ -884,6 +905,9 @@ impl Pane {
                     for name in &replaced {
                         pane.forget_forms(name);
                         changed = true;
+                    }
+                    if let Some(detail) = &detail {
+                        pane.browsing.endpoint_read(detail, started_seq);
                     }
                     if detail.is_some() {
                         changed |= pane.browsing.read(detail);
@@ -1035,7 +1059,7 @@ impl Pane {
             return;
         }
         self.reading_sites = true;
-        let (writes, forgotten) = (self.writes, self.sites_forgotten);
+        let (writes, forgotten) = (self.writes, self.browsers_changed);
         let connection = self.connection.clone();
         let read = cx.background_executor().spawn(async move {
             ids.into_iter()
@@ -1058,7 +1082,7 @@ impl Pane {
                 // sites forgotten since may belong to a browser made again
                 // under its ID; the next poll reads them again.
                 let changed = pane.writes == writes
-                    && pane.sites_forgotten == forgotten
+                    && pane.browsers_changed == forgotten
                     && pane
                         .model
                         .as_mut()
@@ -1506,30 +1530,54 @@ impl Pane {
         }
     }
 
-    /// Keep the chosen agent while it is listed; otherwise choose the first
-    /// one the list shows.
+    /// After a read: keep the chosen agent while it still exists, so a read
+    /// never takes the detail away mid-edit; otherwise choose as a filter
+    /// does.
     fn keep_selection(&mut self, cx: &mut Context<Self>) {
+        self.keep_chosen(true, cx);
+    }
+
+    /// Keep the chosen agent while the list keeps it, its row unfolded;
+    /// otherwise choose the first agent the list draws, or none.
+    fn keep_listed(&mut self, cx: &mut Context<Self>) {
+        self.keep_chosen(false, cx);
+    }
+
+    fn keep_chosen(&mut self, existing: bool, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|name| model.agent(name).is_some())
+        // A read leaves the list as the person left it, a swarm they closed
+        // over the chosen agent too.
+        if existing
+            && self
+                .selected
+                .as_deref()
+                .is_some_and(|name| model.agent(name).is_some())
         {
             return;
         }
-        let groups = model::matching(model, model::Filter::All, "");
-        // Main agents in the list's own order, those running first.
-        let (main, _) = model::by_attention(&groups.main, |name| self.agents.get(name).online);
-        self.newest_due = true;
-        self.selected = groups
-            .orchestrators
+        let listing = self.listing(model, cx);
+        let rows = listing.rows();
+        let kept = self.selected.as_deref().and_then(|name| {
+            rows.iter()
+                .find(|(agent, _)| agent.name == name)
+                .map(|(_, folded)| *folded)
+        });
+        match kept {
+            Some(None) => return,
+            Some(Some(swarm)) => {
+                self.open_swarms.insert(swarm.to_owned());
+                return;
+            }
+            None => {}
+        }
+        let first = rows
             .iter()
-            .chain(&groups.coordinators)
-            .chain(&main)
-            .chain(&groups.reviewers)
-            .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
-            .next()
-            .map(|agent| agent.name.clone());
+            .find(|(_, folded)| folded.is_none())
+            .map(|(agent, _)| agent.name.clone());
+        self.newest_due = true;
+        self.selected = first;
+        // An agent the person didn't choose leaves a narrow pane on the list.
+        self.narrow_detail = false;
         self.restart.clear_draft();
         self.revoking = None;
         self.menu = None;
@@ -1582,6 +1630,9 @@ impl Pane {
             return;
         }
         self.sending = Some(key);
+        // A Watch being read would close Access over the change, and its
+        // answer may be of what the change ends.
+        self.browsing.watch_asked += 1;
         self.notice = None;
         self.menu = None;
         self.revoking = None;
@@ -2126,6 +2177,13 @@ impl Pane {
                 let deleted_id = (key == "access-browser-delete")
                     .then(|| pane.browsing.pending_browser_delete.take())
                     .flatten();
+                // A take-back that was refused, or whose reply was lost, is
+                // sent no longer: the list says whether its hold still
+                // stands, and that hold can be watched again.
+                if key == "access-browser-take-back" && !matches!(result, Ok(Applied::Released(..)))
+                {
+                    pane.browsing.pending_take_back = None;
+                }
                 // Done or Cancel ended its request, as Core confirmed, even
                 // if the next read of the requests fails.
                 if matches!(result, Ok(Applied::Browser(_) | Applied::Settled))
@@ -2533,8 +2591,28 @@ impl Pane {
         if !self.in_field(window, cx) {
             self.return_focus = window.focused(cx);
         }
+        // The side holding the field is the one a narrow pane draws, so a
+        // resize never takes the field with the keys out of the window.
+        if self.shown == Shown::Agents {
+            self.narrow_detail = field != self.query.read(cx).focus;
+        }
         window.focus(&field, cx);
         cx.notify();
+    }
+
+    /// Keeps a narrow pane on the chosen agent while `field`, one of the
+    /// agent's, has the keys, however they got there: a click or Tab into it
+    /// while the pane is wide never passes through [`Self::enter_field`].
+    fn keeps_detail(
+        field: &Entity<NameField>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let focus = field.read(cx).focus.clone();
+        cx.on_focus_in(&focus, window, |pane, _, cx| {
+            pane.narrow_detail = true;
+            cx.notify();
+        })
     }
 
     /// Whether one of the pane's own fields has keyboard focus.
@@ -2580,6 +2658,7 @@ impl Pane {
             });
         }
         self.shown = shown;
+        self.browsing.watch_asked += 1;
         self.menu = None;
         self.revoking = None;
         self.adding = None;
@@ -2600,14 +2679,16 @@ impl Pane {
     }
 
     /// Keys while the pane is selected: Escape closes what is open or returns
-    /// from the browsers to the agents. Returns whether the key was one of
-    /// them.
+    /// to the agents, from the browsers or a narrow pane's chosen agent.
+    /// Returns whether the key was one of them.
     pub(super) fn key(
         &mut self,
         key: &gpui::Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // As a press of the pointer: a Watch being read is no longer answered.
+        self.browsing.watch_asked += 1;
         if key.modifiers.modified() {
             if self.shown == Shown::GitHub && !self.selection.borrow().has_selection() {
                 return self
@@ -2628,31 +2709,39 @@ impl Pane {
             return true;
         }
         if key.key == "escape" {
-            if self.menu.take().is_some() {
+            // On a narrow pane's list, what is open over the agent isn't
+            // drawn, and Escape leaves Access as it would.
+            let hidden = self.shown == Shown::Agents
+                && self.stacked()
+                && self.bulk.is_none()
+                && !self.alone();
+            if !hidden && self.menu.take().is_some() {
                 cx.notify();
                 return true;
             }
-            if self.ssh_section_open() && self.ssh_field().is_some() {
+            if !hidden && self.ssh_section_open() && self.ssh_field().is_some() {
                 self.close_ssh(window, cx);
                 return true;
             }
-            if self.shown == Shown::Agents && self.restart.confirming.is_some() {
+            if !hidden && self.shown == Shown::Agents && self.restart.confirming.is_some() {
                 self.cancel_restart_now(window, cx);
                 return true;
             }
-            if self.revoking.take().is_some() {
+            if !hidden && self.revoking.take().is_some() {
                 cx.notify();
                 return true;
             }
             // Only a form that is drawn: one in a closed row stays kept.
-            if self
-                .adding
-                .is_some_and(|adding| self.fold == Some(agents::Fold::of(adding)))
+            if !hidden
+                && self
+                    .adding
+                    .is_some_and(|adding| self.fold == Some(agents::Fold::of(adding)))
             {
                 self.cancel_add(window, cx);
                 return true;
             }
             match self.shown {
+                Shown::Agents if self.alone() => self.back_to_list(window, cx),
                 Shown::Agents => return false,
                 Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
                 Shown::Browsers | Shown::GitHub => self.show(Shown::Agents, window, cx),
@@ -2719,7 +2808,7 @@ impl Pane {
                 .flex_col()
                 .flex_shrink_0()
                 .max_h(gpui::relative(0.3))
-                .overflow_y_scroll()
+                .scrolls_y()
                 .children(bands),
         )
     }
@@ -3160,69 +3249,7 @@ impl BrowserStream {
         );
         let task = cx.spawn(async move |this, cx| {
             while let Some(change) = changes.next().await {
-                let applied = this.update(cx, |pane, cx| {
-                    match change {
-                        served::Change::Changed { id, browser, .. } => {
-                            if let Some(model) = pane.model.as_mut() {
-                                match browser {
-                                    Some(browser) => model.apply_browser(*browser),
-                                    None => {
-                                        model.remove_browser(&id);
-                                        pane.sites_forgotten += 1;
-                                        pane.browsing.forget_detail(&id);
-                                    }
-                                }
-                            }
-                        }
-                        // Only a newer record is read, and the chosen agent's
-                        // at the same revision too, as its launch settings
-                        // can change without a new one. The poll keeps
-                        // the rest of the list.
-                        served::Change::Access { agent, revision } => {
-                            let same = pane.has_launch_settings()
-                                && pane.selected.as_deref() == Some(agent.as_str());
-                            if pane
-                                .model
-                                .as_ref()
-                                .and_then(|model| model.agent(&agent))
-                                .is_some_and(|shown| {
-                                    shown.access.revision < revision
-                                        || (same && shown.access.revision == revision)
-                                })
-                            {
-                                pane.read_record_again(agent, cx);
-                            }
-                            return;
-                        }
-                        // Read again with the list.
-                        served::Change::Requests { .. } => {}
-                        // Events may have been missed: the chosen agent's
-                        // record is read again with the list.
-                        served::Change::Read => {
-                            if let Some(name) = pane.selected.clone() {
-                                pane.read_record_again(name, cx);
-                            }
-                            // A browser deleted and made again under its ID
-                            // meanwhile starts its sites revision over.
-                            if let Some(model) = pane.model.as_mut() {
-                                model.sites.clear();
-                            }
-                            pane.sites_forgotten += 1;
-                            if let Some(id) =
-                                pane.browsing.detail.as_ref().map(|d| d.browser.id.clone())
-                            {
-                                pane.browsing.forget_detail(&id);
-                            }
-                        }
-                    }
-                    pane.newest_due = true;
-                    pane.keep_new(cx);
-                    pane.read(cx);
-                    // Kept while hidden and drawn on show.
-                    if pane.visible.get() {
-                        cx.notify();
-                    }
-                });
+                let applied = this.update(cx, |pane, cx| pane.pushed(change, cx));
                 if applied.is_err() {
                     break;
                 }
@@ -3231,6 +3258,75 @@ impl BrowserStream {
         Self {
             live,
             _changes: task,
+        }
+    }
+}
+
+impl Pane {
+    /// Take a change the service pushed: the list is read again after any
+    /// but an agent's record, which is read alone when it is newer.
+    fn pushed(&mut self, change: served::Change, cx: &mut Context<Self>) {
+        match change {
+            served::Change::Changed { id, browser, .. } => {
+                if let Some(model) = self.model.as_mut() {
+                    match browser {
+                        Some(browser) => model.apply_browser(*browser),
+                        None => {
+                            model.remove_browser(&id);
+                            self.browsing.forget_detail(&id);
+                        }
+                    }
+                }
+                // A list read begun before this shows the browser as it was,
+                // its hold too: that read is dropped for the one that follows.
+                self.browsers_changed += 1;
+                self.end_watch_of_a_hold_ended();
+            }
+            // Only a newer record is read, and the chosen agent's
+            // at the same revision too, as its launch settings
+            // can change without a new one. The poll keeps
+            // the rest of the list.
+            served::Change::Access { agent, revision } => {
+                let same =
+                    self.has_launch_settings() && self.selected.as_deref() == Some(agent.as_str());
+                if self
+                    .model
+                    .as_ref()
+                    .and_then(|model| model.agent(&agent))
+                    .is_some_and(|shown| {
+                        shown.access.revision < revision
+                            || (same && shown.access.revision == revision)
+                    })
+                {
+                    self.read_record_again(agent, cx);
+                }
+                return;
+            }
+            // Read again with the list.
+            served::Change::Requests { .. } => {}
+            // Events may have been missed: the chosen agent's
+            // record is read again with the list.
+            served::Change::Read => {
+                if let Some(name) = self.selected.clone() {
+                    self.read_record_again(name, cx);
+                }
+                // A browser deleted and made again under its ID
+                // meanwhile starts its sites revision over.
+                if let Some(model) = self.model.as_mut() {
+                    model.sites.clear();
+                }
+                self.browsers_changed += 1;
+                if let Some(id) = self.browsing.detail.as_ref().map(|d| d.browser.id.clone()) {
+                    self.browsing.forget_detail(&id);
+                }
+            }
+        }
+        self.newest_due = true;
+        self.keep_new(cx);
+        self.read(cx);
+        // Kept while hidden and drawn on show.
+        if self.visible.get() {
+            cx.notify();
         }
     }
 }
@@ -3288,7 +3384,11 @@ impl Pane {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c.surface)
+            // Whatever the person presses next, a Watch still being read
+            // must not close Access under it.
+            .capture_any_mouse_down(cx.listener(|pane, _, _, _| {
+                pane.browsing.watch_asked += 1;
+            }))
             .child(body)
             .children(
                 self.error

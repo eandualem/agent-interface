@@ -149,6 +149,16 @@ pub struct Detail {
     /// and only while it runs.
     #[serde(default)]
     pub devtools: Option<String>,
+    /// Its open pages, in Chrome's order, for the owner only and only while
+    /// it runs: none while unknown, as from a service before them, empty
+    /// when it has none. One that cannot be read is unknown: the record
+    /// is read without it.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub pages: Option<Vec<super::agent_browser::BrowserPage>>,
+    /// The DevTools target its holder last attached to: a hint for which
+    /// page to show, which may have closed since.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub target: Option<String>,
     /// The agents that may use it anywhere; who may use each site is in
     /// `sites`.
     #[serde(default)]

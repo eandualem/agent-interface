@@ -56,6 +56,7 @@ pub(super) struct Confirming {
     /// Whether the guarded restart POST is currently in flight.
     pub sending: bool,
     _events: Subscription,
+    _focus: Subscription,
 }
 
 /// State of an accepted restart job tracked strictly by its returned job ID.
@@ -573,6 +574,27 @@ impl Pane {
         self.read_record(bound.agent, cx);
     }
 
+    /// The registration a restart that applies `agent`'s saved changes is
+    /// offered for: only while its card offers the choices and none is under
+    /// way.
+    pub(super) fn restart_offer(&self, agent: &Agent) -> Option<String> {
+        let ctx = agent.access.restart_context.as_deref()?;
+        let pending_revocation = self
+            .model
+            .as_ref()
+            .is_some_and(|model| model.has_pending_revocation(agent));
+        let kind = classify(
+            agent,
+            self.restart.status_for(agent),
+            self.restart.is_refreshing(agent),
+            pending_revocation,
+        );
+        let offered = kind == CardKind::Choices
+            && self.restart.confirming_for(agent).is_none()
+            && !self.restart_busy_for(&agent.name);
+        offered.then(|| ctx.registration_id.clone())
+    }
+
     /// Render the restart / revocation band above the folds in the selected
     /// agent's detail view. Returns `None` when nothing needs attention (or
     /// when `restart_context` is absent on an older Core).
@@ -808,11 +830,11 @@ impl Pane {
                 "Restart now stops the running launch and starts a fresh session with all pending changes listed above. Agent Interface Core requires a reason of 1 to 500 characters.",
             ))
             .child(
-                ui::field_frame(true).child(hinted(
-                    &confirming.reason,
-                    "Reason for restarting",
-                    cx,
-                )),
+                ui::field_frame(true)
+                    .h_auto()
+                    .min_h(px(t.size.jump_field))
+                    .py(px(t.space.s4))
+                    .child(hinted(&confirming.reason, "Reason for restarting", cx)),
             )
             .child(
                 ui::text(
@@ -1087,7 +1109,7 @@ impl Pane {
             registration_id: ctx.registration_id.clone(),
         };
         let captured = ctx.clone();
-        let reason = cx.new(|cx| NameField::bare("", window, cx).without_cancel_on_blur());
+        let reason = cx.new(|cx| NameField::chat(window, cx).without_cancel_on_blur());
         let focus = reason.read(cx).focus.clone();
         let events =
             cx.subscribe_in(
@@ -1104,6 +1126,7 @@ impl Pane {
                     }
                 },
             );
+        let focused = Self::keeps_detail(&reason, window, cx);
         self.restart.confirming = Some(Confirming {
             bound,
             context: captured,
@@ -1111,6 +1134,7 @@ impl Pane {
             error: None,
             sending: false,
             _events: events,
+            _focus: focused,
         });
         self.enter_field(focus, window, cx);
     }

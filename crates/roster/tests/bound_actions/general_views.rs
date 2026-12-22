@@ -1,5 +1,8 @@
 use super::*;
-use agent_interface_roster::views::bound::{self, Request};
+use agent_interface_roster::views::{
+    Span,
+    bound::{self, Request},
+};
 
 fn prefix(path: &'static str, reply: Value) -> Step {
     Step {
@@ -11,7 +14,11 @@ fn prefix(path: &'static str, reply: Value) -> Step {
 #[test]
 fn optional_enrichment_binding_refusals_discard_the_whole_general_view() {
     let roster = json!({"items":[{"name":"worker"},{"name":"scout"},{"name":"later"}]});
-    for request in [Request::Skills, Request::Policies, Request::Activity] {
+    for request in [
+        Request::Skills,
+        Request::Policies,
+        Request::Activity(Span::Hour),
+    ] {
         let mut steps = match request {
             Request::Skills => vec![
                 Step::get("/api/skills", json!({"items":[]})),
@@ -24,7 +31,7 @@ fn optional_enrichment_binding_refusals_discard_the_whole_general_view() {
                 Step::get("/api/agents/worker/instructions", json!({"sources":[]})),
                 Step::get("/api/agents/scout/instructions", json!({"sources":[]})),
             ],
-            Request::Activity => vec![prefix("/api/agents/states?since=", json!({}))],
+            Request::Activity(_) => vec![prefix("/api/agents/states?since=", json!({}))],
             _ => unreachable!(),
         };
         steps.last_mut().unwrap().reply =

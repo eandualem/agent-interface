@@ -17,19 +17,13 @@ pub(super) enum Metadata {
 
 pub(super) struct Open {
     metadata: Metadata,
-    pub candidates: Arc<[String]>,
     pub artifact: Option<Artifact>,
     pub snapshot: Option<Snapshot>,
     live: Arc<AtomicBool>,
 }
 
 impl Open {
-    fn new(
-        metadata: Metadata,
-        connection: &Connection,
-        artifact_id: Option<&str>,
-        candidates: Arc<[String]>,
-    ) -> Self {
+    fn new(metadata: Metadata, connection: &Connection, artifact_id: Option<&str>) -> Self {
         let kind = match &metadata {
             Metadata::Policy(_) => Kind::Policy,
             Metadata::Skill(_) => Kind::Skill,
@@ -38,47 +32,23 @@ impl Open {
             .and_then(|id| Artifact::from_catalog(connection.clone(), kind, id.to_owned()).ok());
         Self {
             metadata,
-            candidates,
             artifact,
             snapshot: None,
             live: Arc::new(AtomicBool::new(true)),
         }
     }
 
-    pub fn capture_policy(
-        connection: &Connection,
-        source: Source,
-        candidates: Arc<[String]>,
-    ) -> Self {
+    pub fn capture_policy(connection: &Connection, source: Source) -> Self {
         let artifact_id = source.artifact_id.clone();
-        Self::new(
-            Metadata::Policy(source),
-            connection,
-            artifact_id.as_deref(),
-            candidates,
-        )
+        Self::new(Metadata::Policy(source), connection, artifact_id.as_deref())
     }
 
-    pub fn capture_skill(connection: &Connection, record: Option<&Skill>, team: &[String]) -> Self {
+    pub fn capture_skill(connection: &Connection, record: Option<&Skill>) -> Self {
         let record = record.cloned();
-        let mut candidates = record
-            .as_ref()
-            .map(|record| record.reaches.clone())
-            .unwrap_or_default();
-        for name in team {
-            if !candidates.contains(name) {
-                candidates.push(name.clone());
-            }
-        }
         let artifact_id = record
             .as_ref()
             .and_then(|record| record.artifact_id.clone());
-        Self::new(
-            Metadata::Skill(record),
-            connection,
-            artifact_id.as_deref(),
-            candidates.into(),
-        )
+        Self::new(Metadata::Skill(record), connection, artifact_id.as_deref())
     }
 
     pub fn kind(&self) -> Kind {
@@ -209,19 +179,6 @@ pub(super) fn read(
     })
 }
 
-pub(super) fn key(snapshot: &Snapshot) -> String {
-    let kind = match snapshot.artifact.kind() {
-        Kind::Policy => "policy",
-        Kind::Skill => "skill",
-    };
-    format!(
-        "{}\n{kind}\n{}\n{}",
-        super::seen::origin_key(snapshot.artifact.identity()),
-        snapshot.artifact.id(),
-        snapshot.revision_id
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,15 +262,13 @@ mod tests {
         source.path = path.to_string_lossy().as_ref().into();
         for id in [None, Some("../unsafe".into())] {
             source.artifact_id = id;
-            let open =
-                Open::capture_policy(&connection, source.clone(), library.members.clone().into());
+            let open = Open::capture_policy(&connection, source.clone());
             assert_eq!(
                 read(Kind::Policy, open.artifact.clone(), None, &open.ticket()).err(),
                 Some("This policy has no provider snapshot available.")
             );
         }
-        let base =
-            Open::capture_policy(&connection, library.base[0].clone(), library.members.into());
+        let base = Open::capture_policy(&connection, library.base[0].clone());
         assert!(base.artifact.is_none());
         assert_eq!(
             base.policy().unwrap().text.as_deref(),
@@ -344,14 +299,14 @@ mod tests {
         };
         for id in [None, Some("../unsafe".into())] {
             record.artifact_id = id;
-            let open = Open::capture_skill(&connection, Some(&record), &[]);
+            let open = Open::capture_skill(&connection, Some(&record));
             assert_eq!(
                 read(Kind::Skill, open.artifact.clone(), None, &open.ticket()).err(),
                 Some("This skill has no provider snapshot available.")
             );
         }
         record.artifact_id = Some("artifact-1".into());
-        let open = Open::capture_skill(&connection, Some(&record), &[]);
+        let open = Open::capture_skill(&connection, Some(&record));
         assert_eq!(
             read(Kind::Skill, open.artifact.clone(), None, &open.ticket()).err(),
             Some("The original profile binding was refused. Reconnect to that profile.")

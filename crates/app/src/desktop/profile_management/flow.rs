@@ -1328,7 +1328,7 @@ impl Flow {
         mark: impl IntoElement,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> crate::desktop::components::Scrolls {
         let Parts {
             key,
             title,

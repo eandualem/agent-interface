@@ -506,11 +506,25 @@ impl Connection {
     /// one. The provider's start route takes the name only, so a replacement under
     /// the same name would start instead. Runs on an I/O worker.
     pub fn start_agent(&self, name: &str, resume: bool) -> crate::lifecycle::Outcome {
+        self.start(name, serde_json::json!({ "resume": resume, "wait": false }))
+    }
+
+    /// Start this stopped agent in a new conversation in another CLI,
+    /// `runtime`, as the agent's machine lists it. Core saves the CLI on the
+    /// agent, so later starts and resumes use it too. Runs on an I/O worker.
+    pub fn start_agent_in(&self, name: &str, runtime: &str) -> crate::lifecycle::Outcome {
+        self.start(
+            name,
+            serde_json::json!({ "resume": false, "wait": false, "runtime": runtime }),
+        )
+    }
+
+    fn start(&self, name: &str, body: serde_json::Value) -> crate::lifecycle::Outcome {
         use crate::lifecycle::{Outcome, start_response};
         if !crate::valid_agent(name) {
             return Outcome::Refused("This session is not a registered agent.".into());
         }
-        let body = serde_json::json!({ "resume": resume, "wait": false });
+        let resume = body["resume"] == true;
         let Ok(body) = serde_json::to_vec(&body) else {
             return Outcome::Unknown;
         };

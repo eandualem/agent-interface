@@ -38,7 +38,7 @@ pub(super) fn open_window<V: gpui::Render + 'static>(
 
 /// Draw the test window and settle any frame-scheduled tasks.
 pub(super) fn draw_window(visual: &mut VisualTestContext) {
-    visual.refresh().expect("refresh test window");
+    visual.update(|window, _| window.refresh());
     visual.run_until_parked();
 }
 
@@ -337,6 +337,21 @@ impl BoundViewHarness {
 
     pub fn draw(&mut self) {
         draw_window(&mut self.visual);
+    }
+
+    /// Click the middle of the element drawn under `selector`, then draw.
+    #[cfg(debug_assertions)]
+    pub fn click(&mut self, selector: &'static str) {
+        let at = self.visual.debug_bounds(selector).expect(selector).center();
+        self.visual.simulate_click(at, gpui::Modifiers::none());
+        self.draw();
+    }
+
+    /// How many POST requests arrived at or after `since`.
+    #[cfg(debug_assertions)]
+    pub fn posts(&self, since: usize) -> usize {
+        let requests = self.core.requests().split_off(since);
+        requests.iter().filter(|req| req.method == "POST").count()
     }
 
     pub fn update<R>(

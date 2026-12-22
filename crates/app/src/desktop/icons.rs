@@ -94,6 +94,7 @@ icons!(
     "wrench",
     "bug",
     "git-branch",
+    "git-merge",
     "package",
     "layers",
     "chevrons-up-down",
@@ -129,6 +130,8 @@ icons!(
     "trash-2",
     "pin-off",
     "grip-vertical",
+    "archive-restore",
+    "arrow-up-down",
 );
 
 /// Icons a workspace can show, in the order the picker offers them.

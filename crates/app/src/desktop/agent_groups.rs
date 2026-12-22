@@ -33,6 +33,28 @@ pub(super) struct Started {
     /// Its browser's rows: each page's label and id, or one row without a
     /// page while its pages are unknown; empty without a browser.
     pub browsers: Vec<(String, Option<String>)>,
+    /// The rows of the signed-in browsers it holds: each one's label, the
+    /// hold (the browser's ID and since when) and its page's id, or one row
+    /// without a page for a browser whose pages are unknown.
+    pub held: Vec<(String, (String, String), Option<String>)>,
+}
+
+impl Started {
+    /// Whether it has a browser of either kind.
+    fn browses(&self) -> bool {
+        !self.browsers.is_empty() || !self.held.is_empty()
+    }
+
+    /// How many browsers it has: its own, and each signed-in one it holds,
+    /// whatever their pages.
+    fn browser_count(&self) -> usize {
+        let held: HashSet<&str> = self
+            .held
+            .iter()
+            .map(|(_, (id, _), _)| id.as_str())
+            .collect();
+        usize::from(!self.browsers.is_empty()) + held.len()
+    }
 }
 
 /// What an agent's row counts of everything under it, open or folded.
@@ -132,6 +154,10 @@ pub(super) enum Row {
         swarm: Option<String>,
         label: String,
         page: Option<String>,
+        /// The hold of a signed-in browser, as its ID and since when, which
+        /// tells it from a later hold of the same browser; none for its own
+        /// browser.
+        named: Option<(String, String)>,
     },
     /// A swarm under its expanded initiator, with every member for its tab.
     Swarm {
@@ -270,10 +296,10 @@ pub(super) fn tree(
             members: members.len(),
             members_working: members.values().any(|state| state.working()),
             members_need_you: members.values().any(|state| state.needs_you()),
-            browsers: usize::from(!mine.browsers.is_empty())
-                + theirs.values().filter(|s| !s.browsers.is_empty()).count(),
+            browsers: mine.browser_count()
+                + theirs.values().map(Started::browser_count).sum::<usize>(),
         };
-        let children = !mine.reviews.is_empty() || !mine.browsers.is_empty() || !own.is_empty();
+        let children = !mine.reviews.is_empty() || mine.browses() || !own.is_empty();
         let open = children && expanded.contains(name);
         let here = machine(name);
         let self_away = *state == AgentState::Offline && here.is_some();
@@ -281,7 +307,7 @@ pub(super) fn tree(
         // Anything drawn under it keeps it among the rest: a review, running
         // or queued, or a browser, its own or a member's, or a member that is
         // not itself away.
-        let shows = |started: &Started| !started.reviews.is_empty() || !started.browsers.is_empty();
+        let shows = |started: &Started| !started.reviews.is_empty() || started.browses();
         let lifted = shows(&mine)
             || theirs.values().any(shows)
             || members.iter().any(|(member, state)| {
@@ -381,6 +407,19 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
                 swarm: swarm.map(str::to_owned),
                 label,
                 page,
+                named: None,
+            }),
+    );
+    rows.extend(
+        started
+            .held
+            .into_iter()
+            .map(|(label, hold, page)| Row::Browser {
+                agent: agent.to_owned(),
+                swarm: swarm.map(str::to_owned),
+                label,
+                page,
+                named: Some(hold),
             }),
     );
 }
@@ -613,6 +652,7 @@ mod tests {
             "zeta" => Started {
                 reviews: vec![review("rev-1", true, true)],
                 browsers: vec![("Chrome".into(), None)],
+                held: Vec::new(),
             },
             "sw-coder" => Started {
                 reviews: vec![review("rev-2", true, true), review("research", true, false)],
@@ -620,6 +660,7 @@ mod tests {
                     ("Docs".into(), Some("PAGE1".into())),
                     ("example.com".into(), Some("PAGE2".into())),
                 ],
+                held: vec![("Work".into(), ("work".into(), "T1".into()), None)],
             },
             _ => Started::default(),
         };
@@ -675,7 +716,8 @@ mod tests {
         assert_eq!(counts.reviews, 1); // only `review: true && running: true`
         assert_eq!(counts.members, 1); // `sub-lead` stayed top-level, so only `sw-coder` folded
         assert!(counts.members_need_you);
-        assert_eq!(counts.browsers, 1);
+        // The member's own browser and the signed-in one it holds.
+        assert_eq!(counts.browsers, 2);
 
         // Expanded `alpha` yields: Agent -> Swarm -> Member(short="coder") -> Reviews -> Browser.
         assert!(matches!(&rows[1], Row::Swarm { name, .. } if name == "sw"));
@@ -690,6 +732,10 @@ mod tests {
         );
         assert!(
             matches!(&rows[6], Row::Browser { label, page: Some(page), .. } if label == "example.com" && page == "PAGE2")
+        );
+        // Then the signed-in browser it holds, by its name.
+        assert!(
+            matches!(&rows[7], Row::Browser { agent, label, page: None, named: Some((id, _)), .. } if agent == "sw-coder" && label == "Work" && id == "work")
         );
 
         // Collapsing swarm hides its members and their children.

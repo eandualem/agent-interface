@@ -1,11 +1,14 @@
 //! Drawing the Accounts and Agents tabs.
 use super::super::selection;
-use super::{Change, Modelling, Pane, Plan, StrategyTarget, Tab, words};
+use super::{
+    Change, Modelling, Pane, PaneAccount, PaneChoice, PaneUse, Plan, Popup, StrategyTarget, Tab,
+    words,
+};
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
 };
-use agent_interface_roster::ProfileMachine;
 use agent_interface_roster::profiles::runtime_accounts::{
     Account, AgentStrategy, Binding, CliStrategy, Coverage, Pool, QuotaState, Selection, Snapshot,
     Strategy, StrategyOrigin, Trigger, ValidTarget,
@@ -29,15 +32,6 @@ impl Render for Pane {
         if self.visible.get() {
             self.unseen = false;
         }
-        let key = self
-            .selected_account()
-            .map(|account| (self.chosen.clone(), account.id.clone()));
-        if self.detail_scroll.0 != key {
-            self.detail_scroll = (key, gpui::ScrollHandle::new());
-        }
-        if std::mem::take(&mut self.scroll_remove_notice) && self.remove_notice_inline().is_some() {
-            self.detail_scroll.1.scroll_to_bottom();
-        }
         let entity = cx.entity().downgrade();
         // A new width draws once more, in the layout it calls for: a view
         // notified while the window draws gets no next frame of its own.
@@ -48,21 +42,13 @@ impl Render for Pane {
                 let changed = entity
                     .update(cx, |pane, _| {
                         let min_width = match pane.tab {
-                            Tab::Accounts => {
-                                t.size.accounts_narrow
-                                    + if pane.several() {
-                                        t.size.accounts_machines
-                                    } else {
-                                        0.0
-                                    }
-                            }
+                            Tab::Accounts => t.size.accounts_narrow,
                             Tab::Agents => {
                                 t.size.accounts_starts * 2.0
-                                    + t.size.accounts_cell
-                                    + t.size.accounts_left
-                                    + t.size.accounts_used
-                                    + 4.0 * t.space.s16
-                                    + 2.0 * t.space.s20
+                                    + t.size.usage_account
+                                    + t.size.usage_used
+                                    + 2.0 * t.space.s12
+                                    + 2.0 * (t.space.s20 + t.space.s14)
                             }
                         };
                         let narrow = width < min_width;
@@ -88,22 +74,21 @@ impl Render for Pane {
 }
 
 impl Pane {
-    /// The refusal text when it belongs to the account detail currently drawn,
-    /// so it renders inline at the footer instead of the top strip.
+    /// The refusal text when it belongs to the account now open, so it
+    /// renders in that account's row instead of the top strip.
     fn remove_notice_inline(&self) -> Option<&str> {
         let (machine, account) = self.notice_remove.as_ref()?;
         let shown = self.tab == Tab::Accounts
             && *machine == self.chosen
             && !self.offline(&self.chosen)
+            && self.account_opened()
             && self
                 .selected_account()
-                .is_some_and(|shown| shown.id == *account)
-            && (!self.narrow || self.account_opened());
+                .is_some_and(|shown| shown.id == *account);
         self.notice.as_deref().filter(|_| shown)
     }
 
     fn content(&self, cx: &mut Context<Self>) -> Div {
-        let c = colors();
         // What a change came to stays in view when the read after it fails,
         // and a refusal stays beside restarts that failed.
         let top_notice = self
@@ -160,8 +145,6 @@ impl Pane {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(c.surface)
-            .child(self.scope())
             .children(self.machines.error.map(|message| {
                 let retry = div()
                     .id("accounts-retry-machines")
@@ -205,7 +188,7 @@ impl Pane {
                     .debug_selector(|| "accounts-notice".into())
                     .flex_shrink_0()
                     .max_h(relative(0.34))
-                    .overflow_y_scroll()
+                    .scrolls_y()
                     .child(ui::column_strip(ui::notice_with(
                         "triangle-alert",
                         selection::text(self, &text, cx),
@@ -220,7 +203,7 @@ impl Pane {
     /// The alerts that stand, each with Show account where its machine is
     /// listed and Dismiss where Core lets it be dismissed: over both tabs, since they are about every machine. At
     /// most a third of the pane, scrolling.
-    fn alerts_strip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn alerts_strip(&self, cx: &mut Context<Self>) -> crate::desktop::components::Scrolls {
         div()
             .id("accounts-alerts")
             .debug_selector(|| "accounts-alerts".into())
@@ -228,7 +211,7 @@ impl Pane {
             .flex_col()
             .flex_shrink_0()
             .max_h(relative(0.34))
-            .overflow_y_scroll()
+            .scrolls_y()
             .children(self.alerts.list.iter().map(|alert| {
                 let held = self.held_of(&alert.machine_id).snapshot.as_ref();
                 let text = words::alert(
@@ -380,14 +363,16 @@ fn heading(label: impl Into<SharedString>) -> Div {
     .child(label.into())
 }
 
-/// A bar `height` high, filled to `fraction`.
-fn bar(fraction: f32, color: Rgba, height: f32) -> Div {
-    let c = colors();
+/// What is left, or a share: a thin bar `width` wide, filled to `fraction`.
+fn meter(fraction: f32, color: Rgba, width: f32) -> Div {
+    let (t, c) = (tokens(), colors());
+    let height = t.space.s4;
     div()
-        .w_full()
+        .flex_shrink_0()
+        .w(px(width))
         .h(px(height))
         .rounded(px(height / 2.0))
-        .bg(c.field)
+        .bg(Rgba { a: 0.12, ..c.text })
         .overflow_hidden()
         .child(
             div()
@@ -398,218 +383,453 @@ fn bar(fraction: f32, color: Rgba, height: f32) -> Div {
         )
 }
 
-/// No reading: a dashed track `height` high, never an empty bar that would
-/// read as 0%.
-fn track(height: f32) -> Div {
-    let (t, c) = (tokens(), colors());
-    div().w_full().h(px(height)).flex().items_center().child(
-        div()
-            .w_full()
-            .h(px(0.0))
-            .border_t(px(t.size.hairline))
-            .border_dashed()
-            .border_color(c.faint),
-    )
-}
+/// An agent pane's account on hover: each window's bar, what is left of
+/// it and when it is full again, and under them the limits of some models
+/// alone; its words when no window has a figure.
+pub(in crate::desktop) struct AccountTip(pub PaneAccount);
 
-/// An account row's caption, its session part in the attention colour
-/// when low.
-fn caption_text(caption: &words::Caption) -> gpui::StyledText {
-    let Some(session) = &caption.session else {
-        return gpui::StyledText::new(caption.text.clone());
-    };
-    let text = if caption.text.is_empty() {
-        session.clone()
-    } else {
-        format!("{} · {session}", caption.text)
-    };
-    let start = text.len() - session.len();
-    let styled = gpui::StyledText::new(text.clone());
-    if !caption.session_low {
-        return styled;
-    }
-    styled.with_highlights([(
-        start..text.len(),
-        gpui::HighlightStyle {
-            color: Some(colors().attention_text.into()),
-            ..gpui::HighlightStyle::default()
-        },
-    )])
-}
-
-/// A window nobody reports: a dashed ring with a question mark.
-fn unknown_glyph() -> Div {
-    let (t, c) = (tokens(), colors());
-    ui::text(
-        div()
-            .flex_shrink_0()
-            .size(px(t.size.icon))
-            .rounded_full()
-            .border(px(t.size.hairline + 0.5))
-            .border_dashed()
-            .border_color(c.muted)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(c.muted),
-        &t.text.label,
-    )
-    .child("?")
-}
-
-/// An agent's mark: its initial on a small tile.
-fn mark(name: &str) -> Div {
-    let (t, c) = (tokens(), colors());
-    ui::text(
-        div()
-            .flex_shrink_0()
-            .size(px(t.space.s20))
-            .rounded(px(t.radius.row - 2.0))
-            .bg(c.selected)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(c.text),
-        &t.text.key,
-    )
-    .font_weight(gpui::FontWeight::SEMIBOLD)
-    .child(words::initial(name))
-}
-
-/// The colour a bar is filled with.
-fn fill_color(low: bool) -> Rgba {
-    let c = colors();
-    if low { c.attention } else { c.accent }
-}
-
-impl Pane {
-    /// Keep both labels visible even when the narrow list gives way to detail.
-    fn scope(&self) -> Div {
+impl Render for AccountTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
-        let profile = self.connection.profile_name();
-        let machine = self.machine_scope();
-        let switch_tip = "Choose Open Usage under another profile in Settings → Profiles.";
-        let label = |id: &'static str, text: String, detail: String| {
-            ui::text(
-                div().id(id).min_w_0().truncate().text_color(c.text_2),
-                &t.text.label,
-            )
-            .child(text)
-            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(detail.clone())).into())
-        };
-        let profile_tip = format!("{profile} · {}", self.connection.identity().profile_id);
-        let (machine_label, machine_tip) = if self.tab == Tab::Agents && self.several() {
-            (machine.clone(), machine)
-        } else {
-            (
-                format!("Machine · {machine}"),
-                format!("{machine} · {}", self.chosen),
-            )
-        };
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .h(px(t.size.view_bar))
-            .px(px(t.space.s14))
-            .border_b(px(t.size.hairline))
-            .border_color(ui::rule())
-            .child(label(
-                "usage-profile",
-                format!("Profile · {profile}"),
-                profile_tip,
-            ))
-            .child(label("usage-machine", machine_label, machine_tip))
-            .child(div().flex_1())
-            .child(
-                ui::link(div().id("usage-switch-profile"))
-                    .debug_selector(|| "usage-switch-profile".into())
-                    .child("Switch profile…")
-                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(switch_tip)).into())
-                    .on_click(|_, _, cx| crate::desktop::settings_window::show_profiles(cx)),
-            )
-    }
-
-    fn accounts_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let body = self.machine_accounts(cx);
-        let t = tokens();
-        // Narrow, the machines are pills over the list, and give way to the
-        // account once one is opened.
-        if self.narrow {
-            return div()
-                .flex_1()
-                .min_w_0()
-                .w_full()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .when(self.several() && !self.account_opened(), |el| {
-                    el.child(self.machine_pills(cx))
-                })
-                .child(body)
-                .into_any_element();
+        let account = &self.0;
+        if account.uses.is_empty() {
+            return ui::menu().min_w_0().child(account.tip.clone());
         }
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .child(
+        let line =
+            |used: &PaneUse| {
+                let (fill, figure) = if used.low {
+                    (c.attention, c.attention_text)
+                } else {
+                    (c.text_2, c.text)
+                };
                 div()
-                    .w(px(t.size.accounts_machines))
-                    .flex_shrink_0()
-                    .h_full()
+                    .h(px(t.size.keycap))
                     .flex()
-                    .flex_col()
-                    .border_r(px(t.size.hairline))
-                    .border_color(ui::rule())
+                    .items_center()
+                    .gap(px(t.space.s10))
+                    .whitespace_nowrap()
                     .child(
-                        heading("MACHINES")
-                            .h(px(t.size.view_toolbar))
-                            .px(px(t.space.s18)),
+                        div()
+                            .w(px(t.size.account_use_name))
+                            .flex_shrink_0()
+                            .child(used.name),
+                    )
+                    .child(meter(used.left, fill, 0.0).flex_1())
+                    .child(
+                        div()
+                            .w(px(t.size.account_use_left))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .text_color(figure)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(format!("{}%", (used.left * 100.0).round())),
                     )
                     .child(
                         div()
-                            .id("accounts-machines")
-                            .flex_1()
-                            .min_h_0()
+                            .w(px(t.size.account_use_again))
+                            .flex_shrink_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(t.space.s2))
-                            .px(px(t.space.s8))
-                            .overflow_y_scroll()
-                            .children(
-                                self.listed()
-                                    .iter()
-                                    .map(|machine| self.machine_row(machine, cx)),
-                            ),
+                            .items_center()
+                            .gap(px(t.space.s4))
+                            .children((!used.again.is_empty()).then(|| {
+                                ui::icon("refresh-cw", t.space.s10, c.muted).flex_shrink_0()
+                            }))
+                            .child(used.again.clone()),
                     )
-                    .child(
-                        ui::text(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(t.space.s18))
-                                .py(px(t.space.s14))
-                                .text_color(colors().muted),
-                            &t.text.meta,
-                        )
-                        .child(selection::text(
-                            self,
-                            words::MACHINES_FOOT,
-                            cx,
-                        )),
-                    ),
+            };
+        ui::text(
+            ui::menu()
+                .w(px(t.size.account_pop))
+                .px(px(t.space.s12))
+                .py(px(t.space.s10))
+                .gap(px(t.size.account_use_gap))
+                .text_color(c.muted),
+            &t.text.status,
+        )
+        .children(account.uses.iter().map(line))
+        .children(account.scoped.iter().map(|said| div().child(said.clone())))
+    }
+}
+
+/// One of the CLI's accounts in a pane's account menu, by `id`: its name,
+/// a bar of what is left with the figure, and a check on the one the agent
+/// runs on or moves to; when it is full again on hover.
+pub(in crate::desktop) fn pane_choice(id: SharedString, choice: &PaneChoice) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let bar = t.size.account_pick_bar;
+    let filled = match choice.left {
+        Some(left) => meter(left, c.muted, bar),
+        None => track(bar),
+    };
+    let figure = choice
+        .left
+        .map(|left| format!("{}%", (left * 100.0).round()));
+    let check = choice
+        .on
+        .then(|| ui::icon("check", t.size.icon, c.accent_text));
+    let again = choice.again.clone();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(t.space.s10))
+        .h(px(t.size.menu_row))
+        .px(px(t.space.s8))
+        .rounded(px(t.radius.menu_item))
+        .cursor_pointer()
+        .hover(|el| el.bg(ui::wash(true)))
+        .whitespace_nowrap()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(choice.name.clone()),
+        )
+        .child(filled)
+        .child(
+            ui::text(
+                div()
+                    .w(px(t.size.account_pick_left))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .text_color(c.muted),
+                &t.text.status,
             )
-            .child(body)
+            .children(figure),
+        )
+        .child(
+            div()
+                .w(px(t.size.icon))
+                .flex_shrink_0()
+                .flex()
+                .children(check),
+        )
+        .when(!choice.again.is_empty(), |el| {
+            el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(again.clone())).into())
+        })
+}
+
+/// No reading: a dashed track `width` wide, never an empty bar that would
+/// read as 0%.
+fn track(width: f32) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex_shrink_0()
+        .w(px(width))
+        .h(px(t.space.s4))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .h(px(0.0))
+                .border_t(px(t.size.hairline))
+                .border_dashed()
+                .border_color(c.faint),
+        )
+}
+
+/// A value that opens a menu: its words, then a chevron.
+fn select(id: String, label: impl Into<SharedString>, quiet: bool) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let selector = id.clone();
+    ui::text(
+        div()
+            .id(SharedString::from(id))
+            .debug_selector(move || selector)
+            .role(gpui::accesskit::Role::Button)
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(t.space.s4))
+            .h(px(t.size.icon_button))
+            .pl(px(t.space.s8))
+            .pr(px(t.space.s6))
+            .rounded(px(t.radius.icon_button))
+            .text_color(if quiet { c.muted } else { c.text }),
+        &t.text.status,
+    )
+    .child(div().min_w_0().truncate().child(label.into()))
+    .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+}
+
+/// `element` with a tooltip, wrapped where it is long.
+fn tipped(element: Stateful<Div>, tip: impl Into<SharedString>) -> Stateful<Div> {
+    let tip: SharedString = tip.into();
+    element.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone()).max_width(320.)).into())
+}
+
+/// A menu of the view's own under the control that opens it, kept inside
+/// the window.
+fn dropdown(menu: impl IntoElement) -> impl IntoElement {
+    dropdown_from(gpui::Anchor::TopLeft, menu)
+}
+
+/// The menu of a control at a line's end: it opens leftward from the
+/// control's right edge, so it stays over the view rather than past it.
+fn dropdown_at_end(menu: impl IntoElement) -> impl IntoElement {
+    dropdown_from(gpui::Anchor::TopRight, menu)
+}
+
+fn dropdown_from(corner: gpui::Anchor, menu: impl IntoElement) -> impl IntoElement {
+    let t = tokens();
+    gpui::deferred(
+        div()
+            .absolute()
+            .top(relative(1.))
+            .mt(px(t.space.s4))
+            .map(|el| match corner {
+                gpui::Anchor::TopRight => el.right_0(),
+                _ => el.left_0(),
+            })
+            .child(
+                gpui::anchored()
+                    .anchor(corner)
+                    .snap_to_window_with_margin(px(t.space.s8))
+                    .child(menu),
+            ),
+    )
+    .with_priority(1)
+}
+
+impl Pane {
+    /// Open `popup`, or close it when it is the one open.
+    fn toggle_popup(&mut self, popup: Popup, cx: &mut Context<Self>) {
+        let dismissed = ui::just_dismissed(&mut self.popup_dismissed, popup.clone());
+        self.menu = None;
+        self.planning = None;
+        self.popup = if self.popup.as_ref() == Some(&popup) || dismissed {
+            None
+        } else {
+            Some(popup)
+        };
+        cx.notify();
+    }
+
+    /// The frame of one of the view's own menus, closed by a press outside.
+    fn popup_menu(
+        &self,
+        popup: Popup,
+        cx: &mut Context<Self>,
+    ) -> crate::desktop::components::Scrolls {
+        let t = tokens();
+        ui::menu()
+            .id("usage-popup")
+            .w(px(t.size.accounts_cell))
+            .occlude()
+            .max_h(px(t.size.access_menu))
+            .scrolls_y()
+            .on_mouse_down_out(cx.listener(move |pane, _, _, cx| {
+                pane.popup = None;
+                pane.popup_dismissed = Some((popup.clone(), std::time::Instant::now()));
+                cx.notify();
+            }))
+    }
+
+    /// In the Usage header: the machine shown, which opens the profile's
+    /// machines and the way to another profile.
+    pub(in crate::desktop) fn machine_select(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        let local = self.chosen == self.local();
+        let offline = self.offline(&self.chosen);
+        let open = self.popup == Some(Popup::Machines);
+        let trigger = ui::text(
+            div()
+                .id("usage-machine")
+                .debug_selector(|| "usage-machine".into())
+                .role(gpui::accesskit::Role::Button)
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(t.space.s6))
+                .h(px(t.size.icon_button))
+                .pl(px(t.space.s8))
+                .pr(px(t.space.s6))
+                .rounded(px(t.radius.icon_button))
+                .cursor_pointer()
+                .text_color(if offline { c.muted } else { c.text_2 })
+                .when(open, |el| el.bg(c.selected))
+                .hover(|el| el.bg(colors().selected)),
+            &t.text.body,
+        )
+        .child(ui::icon(
+            words::machine_icon(local),
+            t.size.icon - 1.0,
+            c.muted,
+        ))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(self.machine_name(&self.chosen)),
+        )
+        .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+        .on_click(cx.listener(|pane, _, _, cx| pane.toggle_popup(Popup::Machines, cx)));
+        let trigger = tipped(
+            trigger,
+            format!(
+                "{} \u{b7} profile {}",
+                self.machine_scope(),
+                self.connection.profile_name()
+            ),
+        );
+        div()
+            .relative()
+            .min_w_0()
+            .child(trigger)
+            .when(open, |el| el.child(dropdown(self.machines_menu(cx))))
             .into_any_element()
     }
 
-    /// Narrow, whether the shown account takes the list's place: not while
-    /// another one asked for waits for its read, nor with its machine away,
-    /// when the page in its place has no way back.
+    /// The profile's machines, each with its accounts or when it was last
+    /// seen and how many of its accounts need the person; then the profile.
+    fn machines_menu(&self, cx: &mut Context<Self>) -> crate::desktop::components::Scrolls {
+        let (t, c) = (tokens(), colors());
+        let mut menu = self.popup_menu(Popup::Machines, cx);
+        for machine in self.listed() {
+            let offline = self.offline(&machine.id);
+            let held = self.held_of(&machine.id);
+            let sub = if offline {
+                let now = chrono::Local::now();
+                words::offline_row(words::seen(machine.last_seen.as_deref(), &now).as_deref())
+            } else if let Some(n) = self.accounts_on(&machine.id) {
+                words::accounts_count(n)
+            } else if held.unreadable {
+                "can't be read now".into()
+            } else {
+                String::new()
+            };
+            let attention = self.attention_on(&machine.id);
+            let state = if offline {
+                Some(offline_mark().into_any_element())
+            } else {
+                (attention > 0).then(|| attention_count(attention).into_any_element())
+            };
+            let selected = machine.id == self.chosen;
+            let id = machine.id.clone();
+            let selector = format!("accounts-machine-{id}");
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .role(gpui::accesskit::Role::MenuItem)
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(t.space.s10))
+                    .h(px(t.size.row))
+                    .px(px(t.space.s10))
+                    .rounded(px(t.radius.menu_item))
+                    .cursor_pointer()
+                    .when(selected, |el| el.bg(c.selected))
+                    .hover(|el| el.bg(colors().selected))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.popup = None;
+                        cx.notify();
+                        pane.choose_machine(id.clone(), cx)
+                    }))
+                    .child(ui::icon(
+                        words::machine_icon(machine.id == self.local()),
+                        t.size.icon,
+                        if offline { c.muted } else { c.text_2 },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if offline { c.muted } else { c.text })
+                            .child(self.machine_name(&machine.id)),
+                    )
+                    .child(
+                        ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                            .child(sub),
+                    )
+                    .children(state),
+            );
+        }
+        let switch = ui::menu_item(
+            "usage-switch-profile",
+            Some(ui::icon("users", t.size.icon, c.muted)),
+            "Switch profile\u{2026}",
+            None,
+        )
+        .debug_selector(|| "usage-switch-profile".into())
+        .on_click(cx.listener(|pane, _, _, cx| {
+            pane.popup = None;
+            cx.notify();
+            crate::desktop::settings_window::show_profiles(cx)
+        }));
+        menu.child(ui::menu_rule())
+            .child(div().id("usage-profile").child(ui::menu_heading(format!(
+                "PROFILE \u{b7} {}",
+                self.connection.profile_name().to_uppercase()
+            ))))
+            .child(switch)
+    }
+
+    /// In the Usage header, after the machine: Refresh where Core holds
+    /// readings, and Add account where it can sign one in.
+    pub(in crate::desktop) fn header_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let c = colors();
+        let mut actions = Vec::new();
+        if self.tab != Tab::Accounts {
+            return actions;
+        }
+        // Refresh asks Core to read the machine's accounts from their
+        // providers (`POST /api/runtime-accounts/refresh`, reusing recent
+        // readings) and reads the machine again.
+        let reads = !self.offline(&self.chosen)
+            && self.snapshot().is_some_and(|snapshot| {
+                snapshot
+                    .runtimes
+                    .iter()
+                    .any(|pool| pool.capabilities.quota && !pool.items.is_empty())
+            });
+        if reads {
+            let refreshing = self.shown().reading || self.shown().asking;
+            let button = ui::icon_button("account-refresh", "refresh-cw")
+                .debug_selector(|| "account-refresh".into())
+                .when(refreshing, |el| el.opacity(c.pane_dim))
+                .on_click(cx.listener(|pane, _, _, cx| pane.refresh(cx)));
+            actions.push(
+                tipped(
+                    button,
+                    if refreshing {
+                        "Refreshing\u{2026}"
+                    } else {
+                        "Refresh what is left"
+                    },
+                )
+                .into_any_element(),
+            );
+        }
+        if self.can_sign_in() {
+            // The picker opens on the machine shown, an unavailable target
+            // included.
+            let writable = self.chosen != self.local() || self.writable(&self.chosen);
+            actions.push(
+                ui::icon_label_button("usage-add-account", "plus", "Add account", Button::Quiet)
+                    .debug_selector(|| "accounts-add".into())
+                    .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
+                    .when(writable, |el| {
+                        el.on_click(
+                            cx.listener(|pane, _, window, cx| pane.add_account(None, window, cx)),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        actions
+    }
+
+    /// Whether the selected account's row is open.
     fn account_opened(&self) -> bool {
-        self.narrow
-            && self.opened
+        self.opened
             && self.showing.is_none()
             && !self.offline(&self.chosen)
             && self.selected_account().is_some()
@@ -631,139 +851,9 @@ impl Pane {
             .map_or(0, |snapshot| snapshot.attention_count)
     }
 
-    /// A machine in the machine column: its name, its accounts or when it
-    /// was last seen, and how many accounts need the person.
-    fn machine_row(&self, machine: &ProfileMachine, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (t, c) = (tokens(), colors());
-        let local = machine.id == self.local();
-        let offline = self.offline(&machine.id);
-        let held = self.held_of(&machine.id);
-        let selected = machine.id == self.chosen;
-        let sub = if offline {
-            let now = chrono::Local::now();
-            words::offline_row(words::seen(machine.last_seen.as_deref(), &now).as_deref())
-        } else if let Some(n) = self.accounts_on(&machine.id) {
-            words::accounts_count(n)
-        } else if held.unreadable {
-            "can't be read now".into()
-        } else {
-            String::new()
-        };
-        let attention = self.attention_on(&machine.id);
-        let state = if offline {
-            Some(offline_mark().into_any_element())
-        } else {
-            (attention > 0).then(|| attention_count(attention).into_any_element())
-        };
-        let id = machine.id.clone();
-        let selector = format!("accounts-machine-{id}");
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .h(px(t.size.accounts_machine_row))
-            .px(px(t.space.s10))
-            .rounded(px(t.radius.row))
-            .cursor_pointer()
-            .when(selected, |el| el.bg(c.selected))
-            .when(!selected, |el| el.hover(|el| el.bg(colors().hover)))
-            .on_click(cx.listener(move |pane, _, _, cx| pane.choose_machine(id.clone(), cx)))
-            .child(ui::icon(
-                words::machine_icon(local),
-                t.size.icon,
-                if offline { c.muted } else { c.text_2 },
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s2))
-                    .child(
-                        ui::text(
-                            div()
-                                .truncate()
-                                .text_color(if offline { c.muted } else { c.text }),
-                            &t.text.row_selected,
-                        )
-                        .child(self.machine_name(&machine.id)),
-                    )
-                    .child(ui::text(div().truncate().text_color(c.muted), &t.text.meta).child(sub)),
-            )
-            .children(state)
-    }
-
-    /// Narrow, the machines as a row of pills, with Add account at its end.
-    fn machine_pills(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (t, c) = (tokens(), colors());
-        let pills = self.listed().into_iter().map(|machine| {
-            let offline = self.offline(&machine.id);
-            let attention = self.attention_on(&machine.id);
-            let note = if offline {
-                Some(
-                    ui::text(div().text_color(c.muted), &t.text.meta)
-                        .child("offline")
-                        .into_any_element(),
-                )
-            } else {
-                (attention > 0).then(|| attention_count(attention).into_any_element())
-            };
-            let id = machine.id.clone();
-            let selector = format!("accounts-pill-{id}");
-            ui::choice_pill(
-                SharedString::from(selector.clone()),
-                self.machine_name(&machine.id),
-                machine.id == self.chosen,
-            )
-            .debug_selector(move || selector)
-            .gap(px(t.space.s6))
-            .children(note)
-            .on_click(cx.listener(move |pane, _, _, cx| pane.choose_machine(id.clone(), cx)))
-        });
-        div()
-            .id("accounts-pills")
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s4))
-            .h(px(t.size.view_bar))
-            .px(px(t.space.s14))
-            .border_b(px(t.size.hairline))
-            .border_color(ui::rule())
-            .overflow_x_scroll()
-            .children(pills)
-            .child(div().flex_1())
-            .children(self.add_link(cx))
-    }
-
-    /// Open the picker on the machine shown, including an unavailable target.
-    fn add_link(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if !self.can_sign_in() {
-            return None;
-        }
-        let writable = self.chosen != self.local() || self.writable(&self.chosen);
-        Some(
-            ui::link(div().id("accounts-add"))
-                .debug_selector(|| "accounts-add".into())
-                .child("+ Add account")
-                .when(!writable, |el| {
-                    el.opacity(colors().pane_dim).cursor_default()
-                })
-                .when(writable, |el| {
-                    el.on_click(
-                        cx.listener(|pane, _, window, cx| pane.add_account(None, window, cx)),
-                    )
-                }),
-        )
-    }
-
-    /// The machine shown: its accounts and the one opened, or why they
-    /// can't be shown.
-    fn machine_accounts(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The machine shown: each CLI's accounts on a card, or why they can't
+    /// be shown.
+    fn accounts_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         if self.offline(&self.chosen) {
             return self.offline_page(cx);
@@ -784,381 +874,223 @@ impl Pane {
                 waiting(self, cx, shown.error.as_deref())
             };
         };
-        if self.account_opened()
-            && let Some(account) = self.selected_account()
-        {
-            let back = ui::back_button("accounts-back", self.machine_name(&self.chosen))
-                .debug_selector(|| "accounts-back".into())
-                .on_click(cx.listener(|pane, _, _, cx| {
-                    pane.opened = false;
-                    cx.notify();
-                }));
+        if snapshot.runtimes.is_empty() {
             return div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .h(px(t.size.view_bar))
-                        .px(px(t.space.s14))
-                        .border_b(px(t.size.hairline))
-                        .border_color(ui::rule())
-                        .child(back),
-                )
-                .child(self.detail(account, snapshot, cx))
-                .into_any_element();
-        }
-        // Narrow, the list takes the width; the account opens in its place.
-        let list = div().id("accounts-list");
-        #[cfg(test)]
-        let list = self.measure(list, format!("{}-list", snapshot.machine));
-        let mut list = list
-            .min_w_0()
-            .p(px(t.space.s8))
-            .border_color(ui::rule())
-            .when(!self.narrow, |el| {
-                el.flex_shrink_0()
-                    .w(px(t.size.accounts_list))
-                    .h_full()
-                    .border_r(px(t.size.hairline))
-            })
-            .when(self.narrow, |el| {
-                el.flex_1().min_h_0().w_full().max_w_full()
-            })
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s2))
-            .overflow_y_scroll();
-        if self.several() && !self.narrow {
-            list = list.child(self.list_header(cx));
-        }
-        for pool in words::ordered(snapshot) {
-            let label = words::runtime_label(&pool.runtime);
-            let add = |id: String| {
-                let runtime = pool.runtime.clone();
-                ui::link(div().id(SharedString::from(id))).on_click(cx.listener(
-                    move |pane: &mut Self, _: &gpui::ClickEvent, window, cx| {
-                        pane.add_account(Some(runtime.clone()), window, cx)
-                    },
-                ))
-            };
-            let can = self.signs_in(&self.chosen, &pool.runtime);
-            let plus = (can && !pool.items.is_empty()).then(|| {
-                add(format!("account-add-{}", pool.runtime))
-                    .pr(px(t.space.s10))
-                    .child("+ Add account")
-            });
-            list = list.child(
-                heading(label.to_uppercase())
-                    .h(px(t.size.row))
-                    .pt(px(t.space.s6))
-                    .pl(px(t.space.s10))
-                    .flex()
-                    .justify_between()
-                    .children(plus),
-            );
-            if pool.items.is_empty() {
-                list = list.child(empty_pool(self, cx, pool).when(can, |el| {
-                    el.child(
-                        add(format!("account-sign-in-{}", pool.runtime))
-                            .pl(px(t.size.icon + t.space.s8))
-                            .child("Add account"),
-                    )
-                }));
-            }
-            for account in &pool.items {
-                list = list.child(self.account_row(account, pool, cx));
-            }
-            if !pool.items.is_empty() {
-                // Under the names, past each row's mark.
-                list = list.children(pool_reason(self, cx, pool).map(|reason| {
-                    reason
-                        .pl(px(t.space.s10 + t.size.icon + t.space.s8))
-                        .pr(px(t.space.s10))
-                        .pb(px(t.space.s6))
-                }));
-            }
-        }
-        // A single list belongs directly in the vertical stack. A horizontal
-        // flex parent would let long, unwrapped captions set its minimum width.
-        let stack = div().flex_1().min_h_0().min_w_0().flex().flex_col();
-        if self.narrow {
-            return stack.w_full().child(list).into_any_element();
-        }
-        let detail = match self.selected_account() {
-            Some(account) => self.detail(account, snapshot, cx).into_any_element(),
-            None => div()
                 .flex_1()
                 .child(ui::empty_state(
                     ui::empty_tile("users", c.selected, c.muted),
                     "No accounts yet",
-                    format!(
-                        "Accounts signed in on {} show here.",
-                        words::on_machine(
-                            &self.machine_name(&snapshot.machine),
-                            snapshot.machine == self.local()
-                        )
-                    ),
+                    div(),
                 ))
-                .into_any_element(),
-        };
-        let columns = div()
+                .into_any_element();
+        }
+        let page = div().id("accounts-list");
+        #[cfg(test)]
+        let page = self.measure(page, format!("{}-list", snapshot.machine));
+        let side = if self.narrow { t.space.s8 } else { t.space.s20 };
+        let mut page = page
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .w_full()
             .flex()
-            .child(list)
-            .child(detail);
-        stack.child(columns).into_any_element()
+            .flex_col()
+            .gap(px(t.space.s6))
+            .px(px(side))
+            .pt(px(t.space.s12))
+            .pb(px(t.space.s20))
+            .scrolls_y();
+        if !self.narrow {
+            let column = |width: f32, label: &'static str| {
+                div().flex_shrink_0().w(px(width)).child(heading(label))
+            };
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(t.space.s12))
+                    .px(px(t.space.s14))
+                    .child(div().flex_1())
+                    .child(div().flex_shrink_0().w(px(t.size.usage_group)))
+                    .child(column(t.size.usage_left, "SESSION LEFT"))
+                    .child(column(t.size.usage_left, "WEEK LEFT"))
+                    .child(column(t.size.usage_resets, "RESETS"))
+                    .child(div().flex_shrink_0().w(px(t.size.icon_button))),
+            );
+        }
+        for pool in words::ordered(snapshot) {
+            page = page.child(self.pool_section(pool, snapshot, cx));
+        }
+        page.into_any_element()
     }
 
-    /// Over the list, with several machines: the machine shown, its tag and
-    /// Add account.
-    fn list_header(&self, cx: &mut Context<Self>) -> Div {
+    /// A CLI on the Accounts tab: its name, with a way to add an account
+    /// to it, over a card of its accounts.
+    fn pool_section(&self, pool: &Pool, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let local = self.chosen == self.local();
-        let tag = self
-            .listed_machine(&self.chosen)
-            .map(|machine| machine.name)
-            .filter(|name| !name.trim().is_empty());
+        let label = words::runtime_label(&pool.runtime);
+        let can = self.signs_in(&self.chosen, &pool.runtime);
+        let add = || {
+            let runtime = pool.runtime.clone();
+            move |pane: &mut Self,
+                  _: &gpui::ClickEvent,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| {
+                pane.add_account(Some(runtime.clone()), window, cx)
+            }
+        };
+        let plus = (can && !pool.items.is_empty()).then(|| {
+            let selector = format!("account-add-{}", pool.runtime);
+            tipped(
+                ui::icon_button(selector.clone(), "plus")
+                    .debug_selector(move || selector)
+                    .on_click(cx.listener(add())),
+                format!("Add {} {label} account", words::article(label)),
+            )
+        });
+        let mut card = ui::group_card();
+        if pool.items.is_empty() {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(t.space.s12))
+                    .min_h(px(t.size.slot_row))
+                    .px(px(t.space.s14))
+                    .child(
+                        ui::text(div().flex_1().min_w_0().text_color(c.muted), &t.text.row)
+                            .child("No account"),
+                    )
+                    .when(can, |el| {
+                        el.child(
+                            ui::button(
+                                format!("account-sign-in-{}", pool.runtime),
+                                "Add account",
+                                Button::Quiet,
+                            )
+                            .on_click(cx.listener(add())),
+                        )
+                    }),
+            );
+        }
+        for (at, account) in pool.items.iter().enumerate() {
+            card = card.child(self.account_block(account, pool, snapshot, at == 0, cx));
+        }
         div()
+            .flex()
+            .flex_shrink_0()
+            .flex_col()
+            .gap(px(t.space.s2))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(t.space.s12))
+                    .h(px(t.size.row))
+                    .pl(px(t.space.s2))
+                    .pr(px(t.space.s14))
+                    .child(
+                        ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.row)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(label.to_owned()),
+                    )
+                    .children(plus),
+            )
+            .child(card)
+            // What limits the CLI's accounts here, under its card.
+            .children(
+                pool_reason(self, cx, pool)
+                    .map(|reason| reason.px(px(t.space.s14)).pt(px(t.space.s4))),
+            )
+    }
+
+    /// One "left" cell of an account's line: the figure, then its meter.
+    fn left_cell(&self, id: String, reading: Option<&words::Reading>) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        let cell = div()
+            .id(SharedString::from(id))
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s8))
-            .h(px(t.size.view_toolbar))
-            .px(px(t.space.s10))
-            .child(ui::icon(
-                words::machine_icon(local),
-                t.size.icon - 2.0,
-                c.text_2,
-            ))
+            .w(px(t.size.usage_left));
+        let Some(reading) = reading else {
+            return cell.into_any_element();
+        };
+        let (figure, fill) = match reading.level {
+            words::Level::Fine => (c.text, c.muted),
+            words::Level::Low => (c.accent_text, c.accent),
+            words::Level::Out => (c.attention_text, c.attention),
+            words::Level::Stale => (c.muted, c.faint),
+            words::Level::Off => (c.muted, c.faint),
+        };
+        let cell = cell
             .child(
-                ui::text(div().flex_shrink_0().text_color(c.text), &t.text.card_title)
-                    .child(self.machine_name(&self.chosen)),
+                ui::text(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .justify_end()
+                        .w(px(t.space.s28 + t.space.s6))
+                        .font_family(t.font.mono.clone())
+                        .text_color(figure),
+                    &t.text.meta,
+                )
+                .child(reading.figure.clone()),
             )
-            .children(tag.map(|tag| ui::machine_tag(&tag, false)))
-            .child(div().flex_1())
-            .children(self.add_link(cx))
-    }
-
-    /// An offline machine: what can't be done until it is back, when it
-    /// was last seen, and Try again.
-    fn offline_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let name = self.machine_name(&self.chosen);
-        let seen = words::last_seen(
-            self.listed_machine(&self.chosen)
-                .and_then(|machine| machine.last_seen)
-                .as_deref(),
-            &chrono::Local::now(),
-            self.accounts_on(&self.chosen),
-        );
-        trouble(
-            self,
-            cx,
-            "server",
-            format!("{name} is offline"),
-            Some((words::OFFLINE_BODY, seen)),
-        )
-    }
-
-    fn account_row(&self, account: &Account, pool: &Pool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (t, c) = (tokens(), colors());
-        // The one window the row reads, which its warning is about.
-        let tight = words::tightest(&account.quota);
-        let quota = &*tight.quota;
-        let left = words::week_left(quota);
-        let reported = words::has_week(quota) || words::has_session(quota);
-        let selected = self.selected.as_deref() == Some(account.id.as_str());
-        let id = account.id.clone();
-        let glyph = if words::needs_attention(quota) {
-            attention_glyph().into_any_element()
-        } else if !reported && quota.observed_at.is_some() {
-            unknown_glyph().into_any_element()
-        } else if left.fraction.is_some() && quota.fresh && quota.state == QuotaState::Healthy {
-            ui::icon("circle-check", t.size.icon, c.ok).into_any_element()
-        } else {
-            div()
-                .size(px(t.size.icon))
-                .flex_shrink_0()
-                .into_any_element()
-        };
-        let stale = !quota.fresh && quota.state != QuotaState::Limited;
-        let figure = if !reported {
-            c.muted
-        } else if left.low {
-            c.attention_text
-        } else if stale {
-            c.text_2
-        } else {
-            c.text
-        };
-        // Never an empty bar: no reading is a dashed track.
-        let meter = match left.fraction {
-            Some(fraction) if quota.state != QuotaState::SignedOut => {
-                let fill = if left.low {
-                    c.attention
-                } else if stale {
-                    c.faint
-                } else {
-                    c.accent
-                };
-                bar(fraction, fill, t.space.s4)
-            }
-            _ => track(t.space.s4),
-        };
-        let now = chrono::Utc::now();
-        let caption = words::caption(account, now);
-        let tag = words::row_tag(account, pool).map(|(tag, attention)| {
-            ui::tag(
-                tag,
-                if attention {
-                    Tone::Attention
-                } else {
-                    Tone::Tag
-                },
-            )
-        });
-        let is_default = pool.default_account_id.as_deref() == Some(account.id.as_str());
-        let label = if is_default {
-            format!("{}, Default", account.label)
-        } else {
-            account.label.clone()
-        };
-        let row = div()
-            .id(SharedString::from(format!("account-{}", account.id)))
-            .role(gpui::accesskit::Role::Button)
-            .aria_label(label.clone())
-            .tooltip(move |_, cx| {
-                cx.new(|_| ui::Tip::new(label.clone()).max_width(260.))
-                    .into()
+            .children(match (reading.fraction, reading.level) {
+                (Some(fraction), _) => Some(meter(fraction, fill, t.size.usage_meter)),
+                (None, words::Level::Off) => None,
+                // Never an empty bar, which would read as 0%.
+                (None, _) => Some(track(t.size.usage_meter)),
             });
-        let name = div().id(SharedString::from(format!("account-name-{}", account.id)));
-        let status = div().id(SharedString::from(format!("account-status-{}", account.id)));
-        #[cfg(test)]
-        let (row, name, status) = {
-            let selector = format!("account-row-{}", account.id);
-            let key = format!("{}-{}-{}", self.chosen, pool.runtime, account.id);
-            (
-                self.measure(row.debug_selector(move || selector), format!("{key}-row")),
-                self.measure(name, format!("{key}-name")),
-                self.measure(status, format!("{key}-status")),
-            )
-        };
-        row.flex_shrink_0()
-            .min_w_0()
-            .w_full()
-            .max_w_full()
-            .min_h(px(t.size.accounts_row))
-            .py(px(t.space.s6))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(t.space.s6))
-            .px(px(t.space.s10))
-            .rounded(px(t.radius.row))
-            .cursor_pointer()
-            .when(selected, |el| el.bg(c.selected))
-            .when(!selected, |el| el.hover(|el| el.bg(colors().hover)))
-            .on_click(cx.listener(move |pane, _, _, cx| pane.select(id.clone(), cx)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .min_w_0()
-                    .w_full()
-                    .child(glyph)
-                    .child(
-                        name.flex_1().min_w_0().child(
-                            ui::text(div().text_color(c.text), &t.text.row_selected)
-                                .child(account.label.clone()),
-                        ),
-                    ),
-            )
-            .child(
-                status
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(t.space.s6))
-                    .children(tag)
-                    .children(
-                        words::state_tag(quota)
-                            .filter(|_| is_default)
-                            .map(|state| ui::tag(state, Tone::Attention)),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        ui::text(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(t.font.mono.clone())
-                                .text_color(figure),
-                            &t.text.meta,
-                        )
-                        .child(words::row_figure(&account.quota)),
-                    ),
-            )
-            .child(meter)
-            .child(
-                ui::text(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(c.muted),
-                    &t.text.meta,
-                )
-                .child(caption_text(&caption)),
-            )
-            // Some models' own limit, beside the account's.
-            .children(words::scoped(&account.quota, now).into_iter().map(|line| {
-                ui::text(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(c.attention_text),
-                    &t.text.meta,
-                )
-                .child(line)
-            }))
+        tipped(cell, reading.tip.clone()).into_any_element()
     }
 
-    fn detail(
+    /// An account on its CLI's card: its lines of what is left, the menu
+    /// of what can be done with it, and, opened, who it is and who used it.
+    fn account_block(
         &self,
         account: &Account,
+        pool: &Pool,
         snapshot: &Snapshot,
+        first: bool,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let (t, c) = (tokens(), colors());
         let now = chrono::Utc::now();
-        let writable = self.writable(&self.chosen);
-        let pool = snapshot
-            .runtimes
-            .iter()
-            .find(|pool| pool.runtime == account.runtime);
-        let local = snapshot.machine == self.local();
-        let place = self
-            .listed_machine(&self.chosen)
-            .map(|machine| machine.name)
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| self.machine_name(&self.chosen));
+        let lines = words::lines(account, now);
+        let quota = &account.quota;
+        let signed_out = quota.state == QuotaState::SignedOut;
+        let open = self.account_opened() && self.selected.as_deref() == Some(account.id.as_str());
+        let is_default = pool.default_account_id.as_deref() == Some(account.id.as_str());
+        let mark = match quota.state {
+            QuotaState::SignedOut => ui::icon("x", t.size.icon - 1.0, c.muted).into_any_element(),
+            // Whether it is signed in isn't known.
+            QuotaState::Unknown => div()
+                .flex_shrink_0()
+                .size(px(t.size.icon - 1.0))
+                .into_any_element(),
+            _ => ui::icon("check", t.size.icon - 1.0, c.ok).into_any_element(),
+        };
         let field = self
             .renaming
             .as_ref()
             .filter(|renaming| renaming.account == account.id)
             .map(|renaming| renaming.field.clone());
-        let refreshing = self.shown().reading || self.shown().asking;
+        let name = div().id(SharedString::from(format!("account-name-{}", account.id)));
+        #[cfg(test)]
+        let name = self.measure(
+            name,
+            format!("{}-{}-{}-name", self.chosen, pool.runtime, account.id),
+        );
         let name = match field {
-            Some(field) => div()
+            // Its presses stay its own: the row under it opens on a click.
+            Some(field) => name
+                .occlude()
                 .flex()
                 .flex_1()
                 .min_w_0()
@@ -1177,77 +1109,363 @@ impl Pane {
                             pane.finish_rename(label, cx)
                         }),
                     ),
-                )
-                .into_any_element(),
-            None => ui::text(
-                div().min_w_0().max_w_full().text_color(c.text),
-                &t.text.card_title,
-            )
-            .child(selection::text(self, &account.label, cx))
-            .into_any_element(),
-        };
-        let renaming = self.renaming.is_some();
-        let title = div()
-            .flex()
-            .flex_wrap()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .min_h(px(t.size.view_toolbar))
-            .child(name)
-            .children(
-                pool.and_then(|pool| words::role_long(account, pool))
-                    .map(|tag| ui::tag(tag, Tone::Tag)),
-            )
-            .children(words::state_tag(&account.quota).map(|tag| ui::tag(tag, Tone::Attention)))
-            .child(div().flex_1())
-            .when(!renaming, |el| {
-                let rename = account.clone();
-                el.child(
-                    ui::button("account-rename", "Rename", Button::Quiet)
-                        .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
-                        .when(writable, |el| {
-                            el.on_click(cx.listener(move |pane, _, window, cx| {
-                                pane.rename(&rename, window, cx)
-                            }))
+                ),
+            None => name
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(
+                    ui::text(
+                        div().min_w_0().truncate().text_color(if signed_out {
+                            c.text_2
+                        } else {
+                            c.text
                         }),
+                        &t.text.row_selected,
+                    )
+                    .child(account.label.clone()),
                 )
-                // Only where Core holds readings: Refresh asks Core to refresh
-                // the machine's accounts (`POST /api/runtime-accounts/refresh`,
-                // reusing recent readings) and reads the machine again.
-                .when(pool.is_some_and(|pool| pool.capabilities.quota), |el| {
-                    el.child(
-                        ui::button(
-                            "account-refresh",
-                            if refreshing {
-                                "Refreshing…"
-                            } else {
-                                "Refresh"
-                            },
-                            Button::Quiet,
-                        )
-                        .on_click(cx.listener(|pane, _, _, cx| pane.refresh(cx))),
-                    )
+                .children(is_default.then(|| ui::tag("Default", Tone::Plain))),
+        };
+        let lead = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(t.space.s8))
+            .child(mark)
+            .child(name);
+        let menu_open = self.popup == Some(Popup::Account(account.id.clone()));
+        let more = {
+            let id = account.id.clone();
+            let selector = format!("account-more-{}", account.id);
+            let button = ui::icon_button(selector.clone(), "ellipsis")
+                .debug_selector(move || selector)
+                .role(gpui::accesskit::Role::Button)
+                .aria_label("Account actions")
+                // The row under it opens on a click; this one is the menu's.
+                .occlude()
+                .when(menu_open, |el| el.bg(c.selected))
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.toggle_popup(Popup::Account(id.clone()), cx)
+                }));
+            div()
+                .relative()
+                .flex_shrink_0()
+                .child(tipped(button, "Account actions"))
+                .when(menu_open, |el| {
+                    el.child(dropdown_at_end(
+                        self.account_menu(account, pool, snapshot, cx),
+                    ))
                 })
-            })
-            .when(
-                pool.is_some_and(|pool| {
-                    pool.default_account_id.as_deref() != Some(account.id.as_str())
-                }) && account.quota.state != QuotaState::SignedOut,
-                |el| {
-                    let id = account.id.clone();
-                    el.child(
-                        ui::button("account-make-default", "Make default", Button::Secondary)
-                            .debug_selector(|| "account-make-default".into())
-                            .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
-                            .when(writable, |el| {
-                                el.on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.send(pane.machine(), Change::MakeDefault(id.clone()), cx)
-                                }))
-                            }),
-                    )
-                },
+        };
+        let group = |at: usize, line: &words::Line| {
+            let alerted = line.id.as_deref().is_some_and(|group| {
+                words::limit_alerted(&self.alerts.list, &self.chosen, account, group)
+            });
+            let cell = ui::text(
+                div()
+                    .id(SharedString::from(format!(
+                        "account-group-{}-{at}",
+                        account.id
+                    )))
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if alerted || signed_out {
+                        c.attention_text
+                    } else {
+                        c.muted
+                    }),
+                &t.text.status,
+            )
+            .child(line.group.clone());
+            match &line.group_tip {
+                Some(tip) => tipped(cell, tip.clone()),
+                None => cell,
+            }
+        };
+        let head = div().id(SharedString::from(format!("account-{}", account.id)));
+        #[cfg(test)]
+        let head = {
+            let selector = format!("account-row-{}", account.id);
+            self.measure(
+                head.debug_selector(move || selector),
+                format!("{}-{}-{}-row", self.chosen, pool.runtime, account.id),
+            )
+        };
+        let label = if is_default {
+            format!("{}, Default", account.label)
+        } else {
+            account.label.clone()
+        };
+        let id = account.id.clone();
+        let mut head = head
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(label)
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .min_w_0()
+            .w_full()
+            .cursor_pointer()
+            .when(open, |el| el.bg(c.hover))
+            .hover(|el| el.bg(colors().hover))
+            .on_click(cx.listener(move |pane, _, _, cx| pane.toggle_account(id.clone(), cx)));
+        if self.narrow {
+            // No meters: each line's figures and its reset under the name,
+            // each with the tooltip it has when wide.
+            let status = div().id(SharedString::from(format!("account-status-{}", account.id)));
+            #[cfg(test)]
+            let status = self.measure(
+                status,
+                format!("{}-{}-{}-status", self.chosen, pool.runtime, account.id),
             );
+            let figure = |at: usize, name: &'static str, reading: &words::Reading| {
+                let color = match reading.level {
+                    words::Level::Fine => c.text_2,
+                    words::Level::Low => c.accent_text,
+                    words::Level::Out => c.attention_text,
+                    words::Level::Stale | words::Level::Off => c.muted,
+                };
+                tipped(
+                    div()
+                        .id(SharedString::from(format!(
+                            "account-{name}-{}-{at}",
+                            account.id
+                        )))
+                        .flex_shrink_0()
+                        .text_color(color)
+                        .child(format!("{name} {}", reading.figure)),
+                    reading.tip.clone(),
+                )
+            };
+            let resets = |at: usize, line: &words::Line| {
+                let cell = div()
+                    .id(SharedString::from(format!(
+                        "account-resets-{}-{at}",
+                        account.id
+                    )))
+                    .flex_shrink_0()
+                    .child(format!("resets {}", line.resets));
+                if line.resets_tip.is_empty() {
+                    cell
+                } else {
+                    tipped(cell, line.resets_tip.clone())
+                }
+            };
+            head = head
+                .py(px(t.space.s8))
+                .px(px(t.space.s10))
+                .gap(px(t.space.s4))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .min_w_0()
+                        .child(lead)
+                        .child(more),
+                )
+                .child(
+                    ui::text(
+                        status
+                            .flex()
+                            .flex_col()
+                            .gap(px(t.space.s2))
+                            .min_w_0()
+                            .pl(px(t.size.icon - 1.0 + t.space.s8))
+                            .text_color(c.muted),
+                        &t.text.meta,
+                    )
+                    .children(lines.iter().enumerate().map(|(at, line)| {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x(px(t.space.s8))
+                            .min_w_0()
+                            .when(!line.group.is_empty(), |el| el.child(group(at, line)))
+                            .children(
+                                line.session
+                                    .as_ref()
+                                    .filter(|reading| !reading.figure.is_empty())
+                                    .map(|reading| figure(at, "session", reading)),
+                            )
+                            .children(
+                                line.week
+                                    .as_ref()
+                                    .filter(|reading| !reading.figure.is_empty())
+                                    .map(|reading| figure(at, "week", reading)),
+                            )
+                            .children((!line.resets.is_empty()).then(|| resets(at, line)))
+                    })),
+                );
+        } else {
+            let single = lines.len() == 1;
+            head = head.when(!single, |el| el.py(px(t.space.s4)));
+            let mut lead = Some(lead);
+            let mut more = Some(more);
+            for (at, line) in lines.iter().enumerate() {
+                let resets = ui::text(
+                    div()
+                        .id(SharedString::from(format!(
+                            "account-resets-{}-{at}",
+                            account.id
+                        )))
+                        .flex_shrink_0()
+                        .w(px(t.size.usage_resets))
+                        .truncate()
+                        .font_family(t.font.mono.clone())
+                        .text_color(c.muted),
+                    &t.text.meta,
+                )
+                .child(line.resets.clone());
+                let resets = if line.resets_tip.is_empty() {
+                    resets
+                } else {
+                    tipped(resets, line.resets_tip.clone())
+                };
+                head = head.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(t.space.s12))
+                        .min_h(px(if single { t.size.slot_row } else { t.size.slot }))
+                        .px(px(t.space.s14))
+                        .child(lead.take().unwrap_or_else(|| div().flex_1().min_w_0()))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(t.size.usage_group))
+                                .flex()
+                                .child(group(at, line)),
+                        )
+                        .child(self.left_cell(
+                            format!("account-session-{}-{at}", account.id),
+                            line.session.as_ref(),
+                        ))
+                        .child(self.left_cell(
+                            format!("account-week-{}-{at}", account.id),
+                            line.week.as_ref(),
+                        ))
+                        .child(resets)
+                        .child(
+                            more.take()
+                                .unwrap_or_else(|| div().flex_shrink_0().w(px(t.size.icon_button))),
+                        ),
+                );
+            }
+        }
+        let reported = !signed_out
+            && lines
+                .iter()
+                .any(|line| line.session.is_some() || line.week.is_some());
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .min_w_0()
+            .when(!first, |el| {
+                el.border_t(px(t.size.hairline)).border_color(c.line)
+            })
+            .child(head)
+            .when(open, |el| {
+                el.child(self.account_open(account, snapshot, reported, cx))
+            })
+    }
+
+    /// What can be done with an account, from its row.
+    fn account_menu(
+        &self,
+        account: &Account,
+        pool: &Pool,
+        snapshot: &Snapshot,
+        cx: &mut Context<Self>,
+    ) -> crate::desktop::components::Scrolls {
+        let c = colors();
+        let writable = self.writable(&self.chosen);
+        let signed_out = account.quota.state == QuotaState::SignedOut;
+        let renewable = snapshot.renewable(&account.runtime, snapshot.machine == self.local());
+        let item = |id: &'static str, label: &'static str| {
+            ui::menu_item(id, None, label, None)
+                .debug_selector(move || id.into())
+                .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
+        };
+        let mut menu = self.popup_menu(Popup::Account(account.id.clone()), cx);
+        if pool.default_account_id.as_deref() != Some(account.id.as_str()) && !signed_out {
+            let id = account.id.clone();
+            menu = menu.child(
+                item("account-make-default", "Make default").when(writable, |el| {
+                    el.on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.popup = None;
+                        pane.send(pane.machine(), Change::MakeDefault(id.clone()), cx)
+                    }))
+                }),
+            );
+        }
+        let rename = account.clone();
+        menu = menu.child(item("account-rename", "Rename").when(writable, |el| {
+            el.on_click(cx.listener(move |pane, _, window, cx| {
+                pane.popup = None;
+                pane.rename(&rename, window, cx)
+            }))
+        }));
+        if renewable {
+            let renew = account.clone();
+            menu = menu.child(
+                item(
+                    "account-sign-in-again",
+                    if signed_out {
+                        "Sign in again"
+                    } else {
+                        "Renew login"
+                    },
+                )
+                .when(writable, |el| {
+                    el.on_click(cx.listener(move |pane, _, window, cx| {
+                        pane.popup = None;
+                        cx.notify();
+                        pane.sign_in_again(&renew, window, cx)
+                    }))
+                }),
+            );
+        }
+        let id = account.id.clone();
+        menu.child(ui::menu_rule()).child(
+            item("account-remove", "Remove")
+                .text_color(c.attention_text)
+                .when(writable, |el| {
+                    el.on_click(cx.listener(move |pane, _, _, cx| {
+                        // Asked once more in the account's row, opened.
+                        pane.popup = None;
+                        pane.select(id.clone(), cx);
+                        pane.removing = Some(id.clone());
+                        cx.notify();
+                    }))
+                }),
+        )
+    }
+
+    /// Under an open account's lines: who it is signed in as, what to do
+    /// when it is signed out, who used it this week, and its removal.
+    fn account_open(
+        &self,
+        account: &Account,
+        snapshot: &Snapshot,
+        reported: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (t, c) = (tokens(), colors());
+        let writable = self.writable(&self.chosen);
+        let local = snapshot.machine == self.local();
+        let place = self
+            .listed_machine(&self.chosen)
+            .map(|machine| machine.name)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| self.machine_name(&self.chosen));
         // Who it is signed in as, and on which machine.
         let login = words::login(account);
         let hinted = account
@@ -1261,161 +1479,21 @@ impl Pane {
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s8))
-                .pb(px(t.space.s6))
                 .text_color(c.muted),
             &t.text.meta,
         )
-        .child(
+        .children(login.map(|login| {
             div()
                 .flex_shrink_0()
                 .when(hinted, |el| el.font_family(t.font.mono.clone()))
-                .child(selection::text(self, login, cx)),
-        )
-        .child("on")
+                .child(selection::text(self, login, cx))
+        }))
+        .children(login.map(|_| "on"))
         .child(ui::machine_tag(&place, false))
         .children(words::added_from(account.origin));
-        let quota = &account.quota;
-        let signed_out = quota.state == QuotaState::SignedOut;
-        let window = |label: &str, left: words::Left, reset: String| {
-            let label = SharedString::from(label.to_owned());
-            let stale = signed_out || (!quota.fresh && quota.state != QuotaState::Limited);
-            let reported = left.fraction.is_some();
-            let figure = if !reported && !left.low {
-                c.muted
-            } else if left.low && !signed_out {
-                c.attention_text
-            } else if stale {
-                c.text_2
-            } else {
-                c.text
-            };
-            let text = match left.fraction {
-                Some(fraction) if signed_out || stale => {
-                    format!("{}% left", (fraction * 100.0).round() as i64)
-                }
-                _ => left.text.clone(),
-            };
-            let fill = if left.low && !signed_out {
-                c.attention
-            } else if stale {
-                c.faint
-            } else {
-                c.accent
-            };
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s8))
-                .px(px(t.space.s14))
-                .py(px(t.space.s12))
-                .rounded(px(t.radius.card))
-                .bg(c.panel)
-                .child(
-                    ui::text(
-                        // The reset goes under the label where a tile is
-                        // too narrow for both; the figures of a row stay
-                        // level whichever of its tiles do that.
-                        div()
-                            .flex()
-                            .flex_grow(1.)
-                            .flex_wrap()
-                            .content_start()
-                            .gap_x(px(t.space.s8))
-                            .text_color(c.muted),
-                        &t.text.status,
-                    )
-                    .child(div().flex_1().whitespace_nowrap().child(label))
-                    .child(
-                        ui::text(div().max_w_full(), &t.text.meta)
-                            .child(selection::text(self, &reset, cx)),
-                    ),
-                )
-                .child(
-                    ui::text(div().text_color(figure), &t.text.figure)
-                        .child(selection::text(self, &text, cx)),
-                )
-                .child(match left.fraction {
-                    Some(fraction) => bar(fraction, fill, t.space.s8),
-                    None => track(t.space.s8),
-                })
-        };
-        // Only the windows the subscription has: a reading or a reset.
-        // Signed out, only the week as last known, faded.
-        let mut tiles = div()
-            .flex()
-            .when(self.narrow, |el| el.flex_col())
-            .gap(px(t.space.s10));
-        if signed_out {
-            if let Some(pct) = quota.week_left() {
-                tiles = tiles.child(window(
-                    "This week",
-                    words::Left {
-                        text: String::new(),
-                        fraction: Some((pct / 100.0) as f32),
-                        low: false,
-                    },
-                    words::last_known(quota),
-                ));
-            }
-        } else {
-            if words::has_session(quota) {
-                tiles = tiles.child(window(
-                    "This session",
-                    words::session_left(quota),
-                    words::session_reset(quota, now),
-                ));
-            }
-            if words::has_week(quota) {
-                tiles = tiles.child(window(
-                    "This week",
-                    words::week_left(quota),
-                    words::week_reset(quota),
-                ));
-            }
-        }
-        // Every window Core reports, under the provider's name for each
-        // group when it names one.
-        let groups = words::groups(quota, now).filter(|_| !signed_out);
-        let reported = match &groups {
-            Some(groups) => !groups.is_empty(),
-            None => words::has_week(quota) || words::has_session(quota),
-        };
-        if let Some(groups) = groups {
-            tiles = div().flex().flex_col().gap(px(t.space.s10));
-            for group in groups {
-                let mut row = div()
-                    .flex()
-                    .when(self.narrow, |el| el.flex_col())
-                    .gap(px(t.space.s10));
-                for tile in group.tiles {
-                    row = row.child(window(&tile.label, tile.left, tile.reset));
-                }
-                tiles = tiles.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(t.space.s6))
-                        .children(group.label.map(|label| {
-                            ui::text(div().text_color(c.muted), &t.text.status)
-                                .child(selection::text(self, &label, cx))
-                        }))
-                        .child(row),
-                );
-            }
-        }
-        let left = if !signed_out && !reported {
-            ui::text(div().text_color(c.text_2), &t.text.body).child(selection::text(
-                self,
-                &words::nothing_reported(account),
-                cx,
-            ))
-        } else {
-            tiles
-        };
-        let under = words::under(account, reported);
-        let under = under.map(|text| note(self, cx, &text));
+        let signed_out = account.quota.state == QuotaState::SignedOut;
+        let removing = self.removing.as_deref() == Some(account.id.as_str());
+        let under = words::under(account, reported).map(|text| note(self, cx, &text));
         let callout = signed_out.then(|| {
             let renewable = snapshot.renewable(&account.runtime, local);
             let can_add = self.signs_in(&self.chosen, &account.runtime);
@@ -1433,12 +1511,13 @@ impl Pane {
                 None,
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(t.space.s14))
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(t.size.accounts_starts))
                             .flex()
                             .flex_col()
                             .gap(px(t.space.s2))
@@ -1480,25 +1559,39 @@ impl Pane {
                         )
                     }),
             )
-            .mb(px(t.space.s10))
         });
         div()
             .id(SharedString::from(format!("account-detail-{}", account.id)))
-            .track_scroll(&self.detail_scroll.1)
-            .when(self.narrow, |el| el.w_full())
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px(px(t.space.s20))
-            .pb(px(t.space.s14))
             .flex()
             .flex_col()
-            .overflow_y_scroll()
-            .child(title)
+            .flex_shrink_0()
+            .min_w_0()
+            .gap(px(t.space.s6))
+            .pl(px(if self.narrow {
+                t.space.s10
+            } else {
+                t.space.s14 + t.size.icon - 1.0 + t.space.s8
+            }))
+            .pr(px(t.space.s14))
+            .pt(px(t.space.s4))
+            .pb(px(t.space.s12))
+            .bg(c.hover)
+            // A removal is confirmed, and refused, right under the row whose
+            // menu asked for it, however long the account's agents run.
+            .children(self.remove_notice_inline().map(|text| {
+                div()
+                    .id("account-remove-notice")
+                    .debug_selector(|| "account-remove-notice".into())
+                    .flex_shrink_0()
+                    .child(ui::notice_with(
+                        "triangle-alert",
+                        selection::text(self, text, cx),
+                        None,
+                    ))
+            }))
+            .when(removing, |el| el.child(self.footer(account, snapshot, cx)))
             .child(whose)
             .children(callout)
-            .child(heading("WHAT IS LEFT"))
-            .child(left)
             .children(under)
             .child(
                 div()
@@ -1506,8 +1599,8 @@ impl Pane {
                     .flex_wrap()
                     .items_center()
                     .gap(px(t.space.s10))
-                    .mt(px(t.space.s18))
-                    .child(heading("USAGE THIS WEEK"))
+                    .mt(px(t.space.s6))
+                    .child(heading("USED THIS WEEK"))
                     .child(
                         ui::link(div().id("account-choose-agents-head"))
                             .child("Assign accounts")
@@ -1517,20 +1610,7 @@ impl Pane {
                     ),
             )
             .child(self.used_by(account, snapshot, cx))
-            .child(div().flex_1().min_h(px(t.space.s18)))
-            .children(self.remove_notice_inline().map(|text| {
-                div()
-                    .id("account-remove-notice")
-                    .debug_selector(|| "account-remove-notice".into())
-                    .flex_shrink_0()
-                    .mb(px(t.space.s10))
-                    .child(ui::notice_with(
-                        "triangle-alert",
-                        selection::text(self, text, cx),
-                        None,
-                    ))
-            }))
-            .child(self.footer(account, snapshot, cx))
+            .when(!removing, |el| el.child(self.footer(account, snapshot, cx)))
     }
 
     fn used_by(&self, account: &Account, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
@@ -1543,6 +1623,7 @@ impl Pane {
         }
         let mut rows = div().flex().flex_col();
         for (share, pct) in words::shares(account) {
+            let status = self.agents.get(&share.agent);
             rows = rows.child(
                 ui::text(
                     div()
@@ -1552,20 +1633,23 @@ impl Pane {
                         .h(px(t.size.quick_list_row)),
                     &t.text.status,
                 )
-                .child(mark(&share.agent))
-                .child(ui::mono_with(selection::text(self, &share.agent, cx)).text_color(c.text))
+                .child(ui::agent_symbol(ui::shown_state(
+                    status.state,
+                    status.stale,
+                )))
+                .child(div().min_w_0().text_color(c.text).child(selection::text(
+                    self,
+                    &share.agent,
+                    cx,
+                )))
                 .children(
                     words::share_note(share, account, snapshot)
                         .map(|note| ui::text(div().text_color(c.muted), &t.text.meta).child(note)),
                 )
                 .child(div().flex_1())
-                .children(pct.map(|pct| {
-                    div().w(px(t.size.accounts_share)).child(bar(
-                        (pct / 100.0) as f32,
-                        c.accent,
-                        t.size.meter,
-                    ))
-                }))
+                .children(
+                    pct.map(|pct| meter((pct / 100.0) as f32, c.muted, t.size.accounts_share)),
+                )
                 .child(
                     ui::text(
                         div()
@@ -1578,7 +1662,10 @@ impl Pane {
                     )
                     .child(selection::text(
                         self,
-                        &pct.map_or_else(|| "—".to_owned(), |pct| format!("{}%", pct.round())),
+                        &pct.map_or_else(
+                            || "\u{2014}".to_owned(),
+                            |pct| format!("{}%", pct.round()),
+                        ),
                         cx,
                     )),
                 ),
@@ -1590,6 +1677,8 @@ impl Pane {
         rows
     }
 
+    /// At the foot of an open account, where its login is kept; at its
+    /// head instead, its removal waiting to be confirmed.
     fn footer(&self, account: &Account, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let local = snapshot.machine == self.local();
@@ -1604,110 +1693,84 @@ impl Pane {
                 .text_color(c.muted),
             &t.text.meta,
         );
-        if self.removing.as_deref() == Some(account.id.as_str()) {
-            let id = account.id.clone();
-            // Named, and sent to, the machine the account is on.
-            let on = self.chosen.clone();
-            let from = words::on_machine(&self.machine_name(&on), local);
-            return row
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(t.size.accounts_starts))
-                        .text_color(c.text)
-                        .child(selection::text(
-                            self,
-                            &format!(
-                                "Remove {}? Its login is deleted from {from}.",
-                                account.label
-                            ),
-                            cx,
-                        )),
-                )
-                .child(
-                    ui::button("account-remove-cancel", "Cancel", Button::Quiet).on_click(
-                        cx.listener(|pane, _, _, cx| {
-                            pane.removing = None;
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(
-                    ui::button("account-remove-confirm", "Remove", Button::Danger)
-                        .debug_selector(|| "account-remove-confirm".into())
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.send(on.clone(), Change::Remove(id.clone()), cx)
-                        })),
-                );
+        if self.removing.as_deref() != Some(account.id.as_str()) {
+            return row.child(selection::text(self, &words::kept_on(snapshot, local), cx));
         }
         let id = account.id.clone();
-        let writable = self.writable(&self.chosen);
-        let renewable = snapshot.renewable(&account.runtime, local);
-        let renew = account.clone();
+        // Named, and sent to, the machine the account is on.
+        let on = self.chosen.clone();
+        let from = words::on_machine(&self.machine_name(&on), local);
         row.child(
             div()
                 .flex_1()
-                .child(selection::text(self, &words::kept_on(snapshot, local), cx)),
-        )
-        .when(
-            renewable && account.quota.state != QuotaState::SignedOut,
-            |el| {
-                el.child(
-                    ui::link(div().id("account-sign-in-again"))
-                        .child("Renew login")
-                        .when(!writable, |el| el.opacity(c.pane_dim))
-                        .when(writable, |el| {
-                            el.on_click(cx.listener(move |pane, _, window, cx| {
-                                pane.sign_in_again(&renew, window, cx)
-                            }))
-                        }),
-                )
-            },
+                .min_w(px(t.size.accounts_starts))
+                .text_color(c.text)
+                .child(selection::text(
+                    self,
+                    &format!(
+                        "Remove {}? Its login is deleted from {from}.",
+                        account.label
+                    ),
+                    cx,
+                )),
         )
         .child(
-            div()
-                .id("account-remove")
-                .debug_selector(|| "account-remove".into())
-                .text_color(c.attention_text)
-                .when(!writable, |el| el.opacity(c.pane_dim))
-                .when(writable, |el| {
-                    el.cursor_pointer()
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.removing = Some(id.clone());
-                            cx.notify();
-                        }))
-                })
-                .child("Remove"),
+            ui::button("account-remove-cancel", "Cancel", Button::Quiet).on_click(cx.listener(
+                |pane, _, _, cx| {
+                    pane.removing = None;
+                    cx.notify();
+                },
+            )),
+        )
+        .child(
+            ui::button("account-remove-confirm", "Remove", Button::Danger)
+                .debug_selector(|| "account-remove-confirm".into())
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.send(on.clone(), Change::Remove(id.clone()), cx)
+                })),
         )
     }
 
+    /// An offline machine: what can't be done until it is back, when it
+    /// was last seen, and Try again.
+    fn offline_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let name = self.machine_name(&self.chosen);
+        let seen = words::last_seen(
+            self.listed_machine(&self.chosen)
+                .and_then(|machine| machine.last_seen)
+                .as_deref(),
+            &chrono::Local::now(),
+            self.accounts_on(&self.chosen),
+        );
+        trouble(
+            self,
+            cx,
+            "server",
+            format!("{name} is offline"),
+            Some((words::OFFLINE_BODY, seen)),
+        )
+    }
+
+    /// The machine shown: each CLI's agents on a card, under what the CLI
+    /// does when an account runs out and the account its agents start on.
     fn agents_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
-        let several = self.several();
-        let machines: Vec<ProfileMachine> = if several {
-            self.listed()
-        } else {
-            self.listed().into_iter().take(1).collect()
-        };
-        let mut table = div()
+        let machine = self.chosen.clone();
+        let held = self.shown();
+        let offline = self.offline(&machine);
+        let side = if self.narrow { t.space.s8 } else { t.space.s20 };
+        let mut page = div()
             .id("accounts-agents")
             .flex_1()
             .min_h_0()
-            .px(px(t.space.s20))
-            .py(px(t.space.s14))
+            .min_w_0()
             .flex()
             .flex_col()
-            .overflow_y_scroll()
-            .child(
-                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status).child(
-                    words::agents_lead(
-                        machines
-                            .iter()
-                            .map(|machine| self.held_of(&machine.id).snapshot.as_ref()),
-                        several,
-                    ),
-                ),
-            )
+            .gap(px(t.space.s6))
+            .px(px(side))
+            .pt(px(t.space.s12))
+            .pb(px(t.space.s20))
+            .scrolls_y()
             .when(!self.strategies.migration_notices.is_empty(), |el| {
                 el.child(
                     div()
@@ -1717,7 +1780,6 @@ impl Pane {
                         .flex_col()
                         .flex_shrink_0()
                         .gap(px(t.space.s4))
-                        .mt(px(t.space.s8))
                         .children(self.strategies.migration_notices.iter().enumerate().map(
                             |(index, line)| {
                                 let selector =
@@ -1735,144 +1797,388 @@ impl Pane {
                         )),
                 )
             });
-        let mut any = false;
-        for machine in machines {
-            let held = self.held_of(&machine.id);
-            if several {
-                let count = held.snapshot.as_ref().map(|snapshot| snapshot.agents.len());
-                table = table.child(self.machine_section(&machine, count, cx));
-            }
-            let cli_rows: Vec<&CliStrategy> = self
-                .strategies
-                .cli_list
+        let name = self.machine_name(&machine);
+        // What was read before it went offline is said to be so.
+        let why = match (&held.snapshot, offline) {
+            (None, true) => Some(words::offline_agents(&name)),
+            (None, false) => held.error.clone(),
+            (Some(_), true) => Some(words::offline_cached(&name)),
+            (Some(_), false) => None,
+        };
+        page = page.children(why.map(|why| note(self, cx, &why)));
+        let strategies: Vec<&CliStrategy> = self
+            .strategies
+            .cli_list
+            .iter()
+            .filter(|entry| entry.machine_id == machine)
+            .collect();
+        let strategy = |runtime: &str| {
+            strategies
                 .iter()
-                .filter(|entry| entry.machine_id == machine.id)
-                .collect();
-            if !cli_rows.is_empty() {
-                table = table.child(self.cli_strategies_section(&cli_rows, cx));
-            }
-            let offline = self.offline(&machine.id);
-            let Some(snapshot) = &held.snapshot else {
-                let why = if offline {
-                    Some(words::offline_agents(&self.machine_name(&machine.id)))
-                } else {
-                    held.error.clone()
-                };
-                table = table.children(why.map(|why| note(self, cx, &why)));
-                continue;
-            };
-            // What was read before it went offline, said to be so.
-            if offline {
-                table = table.child(note(
-                    self,
-                    cx,
-                    &words::offline_cached(&self.machine_name(&machine.id)),
-                ));
-            }
-            let mut shown = false;
+                .copied()
+                .find(|entry| entry.source_runtime == runtime)
+        };
+        let mut sections = Vec::new();
+        if let Some(snapshot) = &held.snapshot {
             for pool in words::ordered(snapshot) {
                 let agents: Vec<&Binding> = snapshot
                     .agents
                     .iter()
                     .filter(|binding| binding.runtime == pool.runtime)
                     .collect();
-                if agents.is_empty() {
+                let entry = strategy(&pool.runtime);
+                if agents.is_empty() && entry.is_none() {
                     continue;
                 }
-                if !shown && !self.narrow {
-                    table = table.child(
-                        columns(
-                            heading("AGENT"),
-                            heading("MODE"),
-                            heading("ACCOUNT AT NEXT START"),
-                            heading("LEFT NOW"),
-                            heading("USED THIS WEEK"),
-                        )
-                        .h(px(t.size.row))
-                        .mt(px(t.space.s10)),
-                    );
-                }
-                (any, shown) = (true, true);
-                table = table.child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(t.space.s10))
-                        .flex_wrap()
-                        .min_h(px(t.size.row))
-                        .pt(px(t.space.s6))
-                        .border_t(px(t.size.hairline))
-                        .border_color(ui::rule())
-                        .child(heading(words::runtime_label(&pool.runtime).to_uppercase()))
-                        .child(ui::text(div().text_color(c.muted), &t.text.meta).child(
-                            selection::text(self, &words::default_note(pool, snapshot), cx),
-                        )),
-                );
-                for binding in agents {
-                    table = table.child(self.agent_row(&machine.id, binding, pool, snapshot, cx));
-                }
+                sections.push(self.cli_section(
+                    &machine,
+                    &pool.runtime,
+                    entry,
+                    Some((pool, snapshot, agents)),
+                    cx,
+                ));
             }
-            if several && !shown {
-                let on =
-                    words::on_machine(&self.machine_name(&machine.id), machine.id == self.local());
-                table = table.child(note(
+        }
+        // A CLI Core keeps a strategy for and no accounts.
+        for entry in &strategies {
+            let pooled = held.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .runtimes
+                    .iter()
+                    .any(|pool| pool.runtime == entry.source_runtime)
+            });
+            if !pooled {
+                sections.push(self.cli_section(
+                    &machine,
+                    &entry.source_runtime,
+                    Some(entry),
+                    None,
+                    cx,
+                ));
+            }
+        }
+        if sections.is_empty() {
+            if held.snapshot.is_some() {
+                let on = words::on_machine(&name, machine == self.local());
+                page = page.child(note(
                     self,
                     cx,
                     &format!("No agents for these CLIs on {on}."),
                 ));
             }
+            return page.into_any_element();
         }
-        if !any && !several {
-            table = table.child(note(self, cx, "No agents for these CLIs yet."));
+        if !self.narrow {
+            // That both modes share accounts, and when a change applies.
+            let lead = words::agents_lead(held.snapshot.as_ref());
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(t.space.s12))
+                    .px(px(t.space.s14))
+                    .child(div().flex_1())
+                    .child(tipped(
+                        div()
+                            .id("accounts-agents-account")
+                            .flex_shrink_0()
+                            .w(px(t.size.usage_account))
+                            .pl(px(t.space.s8))
+                            .child(heading("ACCOUNT")),
+                        lead,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .justify_end()
+                            .w(px(t.size.usage_used))
+                            .child(heading("USED THIS WEEK")),
+                    ),
+            );
         }
-        table.into_any_element()
+        page.children(sections).into_any_element()
     }
 
-    /// A machine's heading on the Agents tab.
-    fn machine_section(
+    /// A CLI on the Agents tab: what it does when an account runs out and
+    /// the account its agents start on, over a card of its agents, those
+    /// that used nothing this week folded away.
+    fn cli_section(
         &self,
-        machine: &ProfileMachine,
-        agents: Option<usize>,
+        machine: &str,
+        runtime: &str,
+        entry: Option<&CliStrategy>,
+        pool: Option<(&Pool, &Snapshot, Vec<&Binding>)>,
         cx: &mut Context<Self>,
     ) -> Div {
         let (t, c) = (tokens(), colors());
-        let offline = self.offline(&machine.id);
-        let name = self.machine_name(&machine.id);
-        let count = match agents {
-            Some(1) => "1 agent".to_owned(),
-            Some(n) => format!("{n} agents"),
-            None => String::new(),
+        let label = words::runtime_label(runtime);
+        let key = StrategyTarget::Cli {
+            machine_id: machine.to_owned(),
+            source_runtime: runtime.to_owned(),
         };
-        let note = if machine.id == self.local() || count.is_empty() {
-            count
-        } else {
-            format!("{count} · an agent can only use accounts on its own machine")
-        };
-        div()
+        let modelling = self
+            .modelling
+            .as_ref()
+            .filter(|modelling| modelling.target == key);
+        let mut title = div()
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(t.space.s8))
-            .h(px(t.size.view_toolbar))
-            .mt(px(t.space.s14))
-            .child(ui::icon(
-                words::machine_icon(machine.id == self.local()),
-                t.size.icon,
-                if offline { c.muted } else { c.text_2 },
-            ))
+            .gap_x(px(t.space.s12))
+            .min_h(px(t.size.row))
+            .pl(px(t.space.s2))
+            .pr(px(t.space.s14))
+            .when(self.narrow, |el| el.flex_wrap())
             .child(
-                ui::text(
-                    div().text_color(if offline { c.muted } else { c.text }),
-                    &t.text.group_title,
+                ui::text(div().flex_shrink_0().text_color(c.text), &t.text.row)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(selection::text(self, label, cx)),
+            );
+        if let Some(entry) = entry.filter(|_| modelling.is_none()) {
+            let plannable = self.cli_plannable(machine, runtime);
+            let open = plannable && self.planning.as_ref() == Some(&key);
+            let saving = self.strategies.saving.as_ref() == Some(&key);
+            let mut tip = words::cli_strategy_line(entry);
+            if self.offline(machine) {
+                tip = format!(
+                    "{tip} {}",
+                    words::cli_offline_readonly(&self.machine_name(machine))
+                );
+            }
+            let trigger = self.strategy_trigger(
+                format!("cli-strategy-{machine}-{runtime}"),
+                &key,
+                plannable,
+                entry.target_unavailable.is_some(),
+                if saving {
+                    "Saving\u{2026}".to_owned()
+                } else {
+                    words::strategy_short(&entry.strategy, entry.target.as_ref())
+                },
+                tip,
+                cx,
+            );
+            title = title.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap(px(t.space.s2))
+                    .child(
+                        ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status)
+                            .child("when it runs out"),
+                    )
+                    .child(div().relative().min_w_0().child(trigger).when(open, |el| {
+                        let switchable = self.cli_switchable(machine, runtime);
+                        el.child(self.strategy_menu(
+                            StrategyMenu {
+                                target: key.clone(),
+                                heading: format!(
+                                    "{} \u{b7} WHEN AN ACCOUNT RUNS OUT",
+                                    label.to_uppercase()
+                                ),
+                                source_runtime: &entry.source_runtime,
+                                strategy: &entry.strategy,
+                                trigger: entry.trigger,
+                                grace_seconds: entry.grace_seconds,
+                                valid_targets: &entry.valid_targets,
+                                allow_switch: switchable,
+                                allow_timing: switchable
+                                    && super::valid_cli_target(entry, &entry.strategy),
+                                clear_label: Some("Clear setting"),
+                                grace_heading: "TIME TO SAVE WORK FIRST",
+                            },
+                            cx,
+                        ))
+                    })),
+            );
+        }
+        title = title.child(div().flex_1());
+        if let Some((pool, snapshot, _)) = &pool {
+            title = title
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .when(!self.narrow, |el| el.w(px(t.size.usage_account)))
+                        .child(self.default_select(machine, pool, snapshot, cx)),
                 )
-                .child(selection::text(self, &name, cx)),
-            )
-            .child(ui::machine_tag(&machine.name, offline))
-            .child(
-                ui::text(div().min_w_0().truncate().text_color(c.muted), &t.text.meta)
-                    .child(selection::text(self, &note, cx)),
-            )
+                .when(!self.narrow, |el| {
+                    el.child(div().flex_shrink_0().w(px(t.size.usage_used)))
+                });
+        }
+        let mut card = ui::group_card();
+        let mut rows = 0;
+        if let Some((pool, snapshot, agents)) = &pool {
+            // Those that used nothing this week and have nothing of their
+            // own set fold away, where that leaves a shorter list.
+            let quiet = |binding: &&&Binding| {
+                words::unused_this_week(binding, pool)
+                    && binding.pinned_account_id.is_none()
+                    && !binding.pending_until_restart
+                    && !binding.mode_pending_until_restart
+                    && !self
+                        .restarts
+                        .contains_key(&(binding.registration_id.clone(), binding.runtime.clone()))
+                    && !self
+                        .strategy(&binding.registration_id)
+                        .is_some_and(words::own_rule_shown)
+                    && self.modelling.as_ref().is_none_or(|modelling| {
+                        modelling.target != StrategyTarget::Agent(binding.registration_id.clone())
+                    })
+            };
+            let folded = agents.iter().filter(quiet).count();
+            let used = agents.len() - folded;
+            let folds = folded >= 2 && (used > 0 || folded > 3);
+            let place = (machine.to_owned(), runtime.to_owned());
+            let unfolded = self.unfolded.contains(&place);
+            for binding in agents {
+                if folds && !unfolded && quiet(&binding) {
+                    continue;
+                }
+                card = card.child(self.agent_row(machine, binding, pool, snapshot, rows == 0, cx));
+                rows += 1;
+            }
+            if folds {
+                let selector = format!("agents-fold-{machine}-{runtime}");
+                let words = match (unfolded, used) {
+                    (true, _) => format!("{folded} unused this week"),
+                    (false, 0) => format!("{folded} agents, unused this week"),
+                    (false, _) => format!("{folded} more, unused this week"),
+                };
+                card = card.child(
+                    ui::text(
+                        div()
+                            .id(SharedString::from(selector.clone()))
+                            .debug_selector(move || selector)
+                            .role(gpui::accesskit::Role::Button)
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(t.space.s6))
+                            .min_h(px(t.size.slot_row))
+                            .px(px(t.space.s14))
+                            .when(rows > 0, |el| {
+                                el.border_t(px(t.size.hairline)).border_color(c.line)
+                            })
+                            .cursor_pointer()
+                            .text_color(c.muted)
+                            .hover(|el| el.bg(colors().hover)),
+                        &t.text.body,
+                    )
+                    .child(ui::icon(
+                        if unfolded {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        t.size.icon - 1.0,
+                        c.muted,
+                    ))
+                    .child(words)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        if !pane.unfolded.remove(&place) {
+                            pane.unfolded.insert(place.clone());
+                        }
+                        cx.notify();
+                    })),
+                );
+                rows += 1;
+            }
+        }
+        if rows == 0 {
+            card = card.child(
+                ui::text(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .min_h(px(t.size.slot_row))
+                        .px(px(t.space.s14))
+                        .text_color(c.muted),
+                    &t.text.row,
+                )
+                .child("No agents on this CLI"),
+            );
+        }
+        div()
+            .flex()
+            .flex_shrink_0()
+            .flex_col()
+            .gap(px(t.space.s2))
+            .child(title)
+            .children(modelling.map(|modelling| {
+                div()
+                    .px(px(t.space.s2))
+                    .pb(px(t.space.s6))
+                    .child(self.strategy_model_field(modelling, cx))
+            }))
+            .child(card)
+    }
+
+    /// The account a CLI's agents start on unless one is chosen for them,
+    /// which opens the CLI's accounts to choose another.
+    fn default_select(
+        &self,
+        machine: &str,
+        pool: &Pool,
+        snapshot: &Snapshot,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = colors();
+        let popup = Popup::Default(machine.to_owned(), pool.runtime.clone());
+        let label = words::runtime_label(&pool.runtime);
+        let words = match pool.default_account_id.as_deref() {
+            Some(id) => words::label(snapshot, id).to_owned(),
+            None if pool.items.is_empty() => "No account".to_owned(),
+            None => "No default".to_owned(),
+        };
+        let can = self.writable(machine) && !pool.items.is_empty();
+        let open = can && self.popup.as_ref() == Some(&popup);
+        let trigger = select(
+            format!("cli-default-{machine}-{}", pool.runtime),
+            words,
+            false,
+        )
+        .when(!can, |el| el.opacity(c.pane_dim))
+        .when(can, |el| {
+            let popup = popup.clone();
+            el.cursor_pointer()
+                .hover(|el| el.bg(colors().selected))
+                .on_click(cx.listener(move |pane, _, _, cx| pane.toggle_popup(popup.clone(), cx)))
+        });
+        div().relative().min_w_0().child(trigger).when(open, |el| {
+            let on = machine.to_owned();
+            let mut menu = self.popup_menu(popup, cx).child(ui::menu_heading(format!(
+                "{} \u{b7} DEFAULT ACCOUNT",
+                label.to_uppercase()
+            )));
+            for account in &pool.items {
+                let checked = pool.default_account_id.as_deref() == Some(account.id.as_str());
+                // One signed out can't be started on.
+                if account.quota.state == QuotaState::SignedOut && !checked {
+                    continue;
+                }
+                let (on, id) = (on.clone(), account.id.clone());
+                menu = menu.child(
+                    menu_choice(
+                        format!("default-{}", account.id),
+                        checked,
+                        account.label.clone(),
+                    )
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.popup = None;
+                        cx.notify();
+                        if !checked {
+                            pane.send(on.clone(), Change::MakeDefault(id.clone()), cx)
+                        }
+                    })),
+                );
+            }
+            el.child(dropdown(menu))
+        })
     }
 
     fn agent_row(
@@ -1881,8 +2187,9 @@ impl Pane {
         binding: &Binding,
         pool: &Pool,
         snapshot: &Snapshot,
+        first: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         let cell = words::agent_cell(binding, snapshot);
         let key = (
@@ -1890,62 +2197,83 @@ impl Pane {
             binding.registration_id.clone(),
             binding.runtime.clone(),
         );
-        let pinnable = self.pinnable(machine, &binding.registration_id, &binding.runtime);
-        let open = pinnable && self.menu.as_ref() == Some(&key);
         let writable = self.writable(machine);
+        let pinnable = self.pinnable(machine, &binding.registration_id, &binding.runtime);
+        let restarting = self
+            .restarts
+            .contains_key(&(binding.registration_id.clone(), binding.runtime.clone()));
+        let restart = binding
+            .next_account_id
+            .clone()
+            .filter(|_| super::restartable(snapshot, binding) && !restarting && writable)
+            .map(|next_account_id| Change::Restart {
+                selection: Selection {
+                    registration_id: binding.registration_id.clone(),
+                    runtime: binding.runtime.clone(),
+                    mode: binding.mode.clone(),
+                    next_account_id,
+                },
+            });
+        let own = self.strategy(&binding.registration_id);
+        let plan_key = StrategyTarget::Agent(binding.registration_id.clone());
+        let plannable = own.is_some() && self.plannable(&binding.registration_id);
+        // Its own line only where it differs from its CLI's, or needs the
+        // person; otherwise its account's menu leads to it.
+        let own_shown = own.filter(|own| words::own_rule_shown(own));
+        let modelling = self
+            .modelling
+            .as_ref()
+            .filter(|modelling| modelling.target == plan_key);
+        let planning = plannable && self.planning.as_ref() == Some(&plan_key);
+        let actionable = pinnable || restart.is_some() || plannable;
+        let open = actionable && self.menu.as_ref() == Some(&key);
         let selector = format!(
             "agent-account-{}-{}-{}",
             machine, binding.registration_id, binding.runtime
         );
-        let button = div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .role(gpui::accesskit::Role::Button)
+        // Named where it is not simply the default: chosen for it, or
+        // another until it restarts.
+        let moving = binding.pending_until_restart || restarting;
+        let named = cell.pinned || moving;
+        let button = if named {
+            let label = binding
+                .pinned_account_id
+                .as_deref()
+                .or(binding.next_account_id.as_deref())
+                .map_or_else(
+                    || cell.primary.clone(),
+                    |id| words::label(snapshot, id).to_owned(),
+                );
+            select(selector, label, false)
+        } else {
+            // It follows the default: nothing to read, only a way in.
+            let debug = selector.clone();
+            div()
+                .id(SharedString::from(selector))
+                .debug_selector(move || debug)
+                .role(gpui::accesskit::Role::Button)
+                .flex()
+                .items_center()
+                .h(px(t.size.icon_button))
+                .px(px(t.space.s8))
+                .rounded(px(t.radius.icon_button))
+                .child(ui::icon("chevron-down", t.size.icon - 2.0, c.faint))
+        };
+        let button = button
             .aria_label(format!(
-                "{} · {} · {}",
+                "{} \u{b7} {} \u{b7} {}",
                 binding.agent, cell.primary, cell.secondary
             ))
-            .flex()
-            .min_w_0()
-            .items_center()
-            .gap(px(t.space.s8))
-            .min_h(px(t.size.icon_button + t.space.s2))
-            .py(px(t.space.s4))
-            .pl(px(t.space.s10))
-            .pr(px(t.space.s8))
-            .rounded(px(t.radius.row))
-            .border(px(t.size.hairline))
-            .border_color(if open { c.focus } else { c.line_strong })
-            .bg(c.panel)
-            .child(ui::icon(
-                if cell.pinned { "pin" } else { "repeat" },
-                t.size.icon - 2.0,
-                c.muted,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        ui::text(div().text_color(c.text), &t.text.status)
-                            .child(cell.primary.clone()),
-                    )
-                    .child(
-                        ui::text(div().text_color(c.muted), &t.text.meta)
-                            .child(cell.secondary.clone()),
-                    ),
-            )
-            .when(pinnable, |el| {
-                el.child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
-            });
-        let button = if pinnable {
+            .when(open, |el| el.bg(c.selected));
+        let button = if actionable {
             let key = key.clone();
             button
                 .cursor_pointer()
+                .hover(|el| el.bg(colors().selected))
                 .on_click(cx.listener(move |pane, _, _, cx| {
                     let dismissed = ui::just_dismissed(&mut pane.dismissed, key.clone());
+                    pane.popup = None;
+                    pane.planning = None;
                     pane.menu = if pane.menu.as_ref() == Some(&key) || dismissed {
                         None
                     } else {
@@ -1956,217 +2284,127 @@ impl Pane {
         } else {
             button.opacity(c.pane_dim)
         };
-        let restart = binding
-            .next_account_id
-            .clone()
-            .filter(|_| super::restartable(snapshot, binding))
-            .map(|next_account_id| Change::Restart {
-                selection: Selection {
-                    registration_id: binding.registration_id.clone(),
-                    runtime: binding.runtime.clone(),
-                    mode: binding.mode.clone(),
-                    next_account_id,
-                },
-            });
-        let restarting = self
-            .restarts
-            .contains_key(&(binding.registration_id.clone(), binding.runtime.clone()));
-        // A restart held shows until its job ends, whatever the binding
-        // says meanwhile.
-        let moves = (cell.moves.is_some() || restarting).then(|| {
-            ui::text(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .flex_wrap()
-                    .text_color(if binding.pending_until_restart {
-                        c.attention_text
-                    } else {
-                        c.muted
-                    }),
-                &t.text.meta,
-            )
-            .when_some(cell.moves.clone(), |el, moves| {
-                el.child(div().min_w_0().child(moves))
-            })
-            .when(self.narrow, |el| el.flex_col().items_start())
-            .when(restarting, |el| {
-                el.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(c.muted)
-                        .child("Restarting…"),
-                )
-            })
-            .when(
-                !restarting
-                    && binding.mode_pending_until_restart
-                    && super::can_move(snapshot, binding),
-                |el| {
-                    el.child(
-                        div()
-                            .min_w_0()
-                            .text_color(c.muted)
-                            .child(words::mode_holds_restart(&binding.agent)),
-                    )
-                },
-            )
-            .when_some(
-                restart.filter(|_| !restarting && writable),
-                |el, restart| {
-                    let on = machine.to_owned();
-                    el.child(
-                        ui::link(div().id(SharedString::from(format!(
-                            "agent-restart-{}",
-                            binding.registration_id
-                        ))))
-                        .flex_shrink_0()
-                        .child("Restart now")
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.send(on.clone(), restart.clone(), cx)
-                        })),
-                    )
-                },
-            )
-        });
-        let trigger = div().relative().child(button).when(open, |el| {
-            el.child(self.pin_menu(machine, binding, pool, snapshot, cx))
-        });
         let account = div()
             .flex()
-            .flex_col()
-            .min_w_0()
-            .gap(px(t.space.s2))
-            .child(trigger)
-            .children(
-                words::mode_reason(
-                    pool,
-                    &binding.mode,
-                    &self.machine_name(machine),
-                    machine == self.local(),
-                )
-                .filter(|_| !pool.items.is_empty())
-                .map(|why| {
-                    ui::text(div().text_color(c.muted), &t.text.meta)
-                        .child(selection::text(self, &why, cx))
-                }),
-            )
-            .children(moves)
-            .children(
-                self.strategy(&binding.registration_id)
-                    .map(|entry| self.strategy_cell(entry, binding, cx)),
-            );
-        // What is left this week on the account it runs on, else the one
-        // it starts on next.
-        let on = words::quota_account(binding).and_then(|id| snapshot.account(id));
-        let left = on.map(|account| words::week_left(&words::tightest(&account.quota).quota));
-        let left = div()
-            .flex()
+            .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s8))
-            .min_w_0()
-            .children(
-                left.as_ref()
-                    .and_then(|left| left.fraction)
-                    .map(|fraction| {
-                        div().flex_1().child(bar(
-                            fraction,
-                            fill_color(left.as_ref().is_some_and(|left| left.low)),
-                            t.size.meter,
-                        ))
-                    }),
-            )
+            .when(!self.narrow, |el| el.w(px(t.size.usage_account)))
             .child(
-                ui::text(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(t.font.mono.clone())
-                        .text_color(if left.as_ref().is_some_and(|left| left.low) {
-                            c.attention_text
-                        } else {
-                            c.text_2
-                        }),
-                    &t.text.meta,
-                )
-                .child(selection::text(
-                    self,
-                    &left.map_or_else(|| "—".to_owned(), |left| left.text),
-                    cx,
-                )),
-            );
+                div()
+                    .relative()
+                    .min_w_0()
+                    .child(button)
+                    .when(open, |el| {
+                        el.child(self.pin_menu(machine, binding, pool, snapshot, restart, cx))
+                    })
+                    // Opened from the account's menu, its own line not shown.
+                    .when_some(
+                        own.filter(|_| planning && own_shown.is_none() && modelling.is_none()),
+                        |el, own| el.child(self.agent_strategy_menu(own, binding, cx)),
+                    ),
+            )
+            .when(moving, |el| {
+                el.child(ui::tag(
+                    if restarting {
+                        "restarting\u{2026}"
+                    } else {
+                        "after restart"
+                    },
+                    Tone::Quiet,
+                ))
+            });
         let share = words::agent_share(binding, snapshot);
-        let agent = div()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s10))
-            .min_w_0()
-            .child(mark(&binding.agent))
-            .child(ui::mono_with(selection::text(self, &binding.agent, cx)).text_color(c.text));
-        let mode = ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(
+        let used = ui::text(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .justify_end()
+                .when(!self.narrow, |el| el.w(px(t.size.usage_used)))
+                .font_family(t.font.mono.clone())
+                .text_color(c.text),
+            &t.text.meta,
+        )
+        .child(selection::text(
             self,
-            &words::agent_mode(binding),
+            &share.map_or_else(String::new, |pct| format!("{}%", pct.round())),
             cx,
         ));
-        let used = div()
+        // What the row no longer spells out: its mode, what limits it, what
+        // is left on the account it draws on, and where it moves.
+        let on = words::quota_account(binding).and_then(|id| snapshot.account(id));
+        let left = on.map(|account| {
+            let read = words::tightest(&account.quota);
+            format!(
+                "{} \u{b7} {} {}",
+                account.label,
+                words::week_left(&read.quota).text.to_lowercase(),
+                read.this()
+            )
+        });
+        let tip = [
+            Some(words::agent_mode(binding)),
+            words::mode_reason(
+                pool,
+                &binding.mode,
+                &self.machine_name(machine),
+                machine == self.local(),
+            )
+            .filter(|_| !pool.items.is_empty()),
+            left,
+            cell.moves.clone(),
+            (!restarting
+                && binding.mode_pending_until_restart
+                && super::can_move(snapshot, binding))
+            .then(|| words::mode_holds_restart(&binding.agent)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+        let status = self.agents.get(&binding.agent);
+        let line = div()
             .flex()
             .items_center()
-            .gap(px(t.space.s10))
-            .children(share.map(|pct| {
-                div()
-                    .flex_1()
-                    .child(bar((pct / 100.0) as f32, c.text_2, t.size.meter))
-            }))
-            .child(
-                ui::text(
-                    div()
-                        .w(px(t.space.s28 + t.space.s12))
-                        .flex()
-                        .justify_end()
-                        .font_family(t.font.mono.clone())
-                        .text_color(c.text_2),
-                    &t.text.meta,
-                )
-                .child(selection::text(
-                    self,
-                    &share.map_or_else(|| "—".to_owned(), |pct| format!("{}%", pct.round())),
-                    cx,
-                )),
-            );
-        if self.narrow {
-            let stat = |label: &'static str, value: Div| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(ui::text(div().text_color(c.muted), &t.text.meta).child(label))
-                    .child(value.flex_1())
-            };
-            return div()
-                .flex()
-                .flex_col()
-                .flex_shrink_0()
-                .py(px(t.space.s10))
-                .gap(px(t.space.s6))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(t.space.s10))
-                        .child(agent)
-                        .child(mode),
-                )
-                .child(account)
-                .child(stat("Left now", left))
-                .child(stat("Used this week", used));
-        }
-        columns(agent, mode, account, left, used)
+            .gap(px(t.space.s12))
             .min_h(px(t.size.slot_row))
-            .py(px(t.space.s4))
+            .min_w_0()
+            .when(self.narrow, |el| el.flex_wrap().py(px(t.space.s6)))
+            .child(ui::agent_symbol(ui::shown_state(
+                status.state,
+                status.stale,
+            )))
+            .child(
+                ui::text(div().min_w_0().truncate().text_color(c.text), &t.text.row)
+                    .child(selection::text(self, &binding.agent, cx)),
+            )
+            .when_some(own_shown.filter(|_| modelling.is_none()), |el, own| {
+                el.child(self.strategy_cell(own, binding, cx))
+            })
+            .child(div().flex_1())
+            .child(account)
+            .child(used);
+        let row = div()
+            .id(SharedString::from(format!(
+                "agent-row-{}-{}-{}",
+                machine, binding.registration_id, binding.runtime
+            )))
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .min_w_0()
+            .px(px(t.space.s14))
+            .when(!first, |el| {
+                el.border_t(px(t.size.hairline)).border_color(c.line)
+            })
+            .child(line)
+            .children(modelling.map(|modelling| {
+                div()
+                    .pb(px(t.space.s10))
+                    .child(self.strategy_model_field(modelling, cx))
+            }));
+        tipped(row, tip)
     }
-
     /// The menu choosing an agent's account: the default, or always one
     /// account of its own machine.
     fn pin_menu(
@@ -2175,6 +2413,7 @@ impl Pane {
         binding: &Binding,
         pool: &Pool,
         snapshot: &Snapshot,
+        restart: Option<Change>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
@@ -2183,6 +2422,7 @@ impl Pane {
             binding.registration_id.clone(),
             binding.runtime.clone(),
         );
+        let pinnable = self.pinnable(machine, &binding.registration_id, &binding.runtime);
         let pinned = binding.pinned_account_id.as_deref();
         let choice = menu_choice;
         let pin = |account: Option<String>| {
@@ -2214,7 +2454,7 @@ impl Pane {
             })
         };
         let mut items = Vec::new();
-        if !pool.items.is_empty() || pinned.is_some() {
+        if pinnable && (!pool.items.is_empty() || pinned.is_some()) {
             let follow = pool.default_account_id.as_deref().map_or_else(
                 || "Use default (none set)".to_owned(),
                 |id| format!("Use default · {}", words::label(snapshot, id)),
@@ -2223,7 +2463,7 @@ impl Pane {
                 choice("pin-follow-default".into(), pinned.is_none(), follow).on_click(pin(None)),
             );
         }
-        for account in &pool.items {
+        for account in pool.items.iter().filter(|_| pinnable) {
             items.push(
                 choice(
                     format!("pin-{}", account.id),
@@ -2234,7 +2474,7 @@ impl Pane {
             );
         }
         // Signing in is offered only where Core can do it for this CLI.
-        let add = self.signs_in(machine, &pool.runtime).then(|| {
+        let add = (pinnable && self.signs_in(machine, &pool.runtime)).then(|| {
             let runtime = pool.runtime.clone();
             let label = words::runtime_label(&pool.runtime);
             let on = machine.to_owned();
@@ -2256,6 +2496,37 @@ impl Pane {
             }))
         });
         let separate_add = add.is_some() && !items.is_empty();
+        // What else the row leads to: its restart onto the account it moves
+        // to, and what it does when its account runs out.
+        let restart = restart.map(|restart| {
+            let on = machine.to_owned();
+            let selector = format!("agent-restart-{}", binding.registration_id);
+            ui::menu_item(
+                selector.clone(),
+                Some(ui::icon("refresh-cw", t.size.icon, c.muted)),
+                "Restart now",
+                None,
+            )
+            .debug_selector(move || selector)
+            .on_click(cx.listener(move |pane: &mut Pane, _, _, cx| {
+                pane.menu = None;
+                pane.send(on.clone(), restart.clone(), cx)
+            }))
+        });
+        let plan = (self.strategy(&binding.registration_id).is_some()
+            && self.plannable(&binding.registration_id))
+        .then(|| {
+            let target = StrategyTarget::Agent(binding.registration_id.clone());
+            ui::menu_item("pin-strategy", None, "When it runs out\u{2026}", None)
+                .debug_selector(|| "pin-strategy".into())
+                .on_click(cx.listener(move |pane: &mut Pane, _, _, cx| {
+                    pane.menu = None;
+                    pane.planning = Some(target.clone());
+                    cx.notify();
+                }))
+        });
+        let separate_more =
+            (restart.is_some() || plan.is_some()) && (add.is_some() || !items.is_empty());
         let close = key.clone();
         // Kept inside the window: the last agent's row sits near its foot.
         gpui::deferred(
@@ -2270,14 +2541,10 @@ impl Pane {
                         .child(
                             ui::menu()
                                 .id("accounts-pin-menu")
-                                .w(px(if self.narrow {
-                                    t.size.accounts_list - t.space.s20
-                                } else {
-                                    t.size.accounts_cell
-                                }))
+                                .w(px(t.size.accounts_cell))
                                 .occlude()
                                 .max_h(px(t.size.access_menu))
-                                .overflow_y_scroll()
+                                .scrolls_y()
                                 .on_mouse_down_out(cx.listener(move |pane, _, _, cx| {
                                     pane.menu = None;
                                     pane.dismissed =
@@ -2291,17 +2558,22 @@ impl Pane {
                                 .children(items)
                                 .when(separate_add, |el| el.child(ui::menu_rule()))
                                 .children(add)
-                                .child(
-                                    ui::text(
-                                        div()
-                                            .px(px(t.space.s10))
-                                            .py(px(t.space.s6))
-                                            .max_w(px(t.size.accounts_cell))
-                                            .text_color(c.muted),
-                                        &t.text.meta,
+                                .when(separate_more, |el| el.child(ui::menu_rule()))
+                                .children(restart)
+                                .children(plan)
+                                .when(pinnable, |el| {
+                                    el.child(
+                                        ui::text(
+                                            div()
+                                                .px(px(t.space.s10))
+                                                .py(px(t.space.s6))
+                                                .max_w(px(t.size.accounts_cell))
+                                                .text_color(c.muted),
+                                            &t.text.meta,
+                                        )
+                                        .child(words::pin_note(&binding.agent)),
                                     )
-                                    .child(words::pin_note(&binding.agent)),
-                                ),
+                                }),
                         ),
                 ),
         )
@@ -2352,30 +2624,10 @@ struct StrategyMenu<'a> {
 }
 
 impl Pane {
-    /// Per-CLI strategies returned by Core for one machine, shown before that
-    /// machine's agent list.
-    fn cli_strategies_section(&self, rows: &[&CliStrategy], cx: &mut Context<Self>) -> Div {
-        let t = tokens();
-        div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .mt(px(t.space.s8))
-            .pt(px(t.space.s6))
-            .border_t(px(t.size.hairline))
-            .border_color(ui::rule())
-            .gap(px(t.space.s4))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_h(px(t.size.row))
-                    .child(heading("BY CLI \u{b7} WHEN AN ACCOUNT GIVES OUT")),
-            )
-            .children(rows.iter().map(|entry| self.cli_strategy_row(entry, cx)))
-    }
-
-    /// Dropdown trigger button for a CLI or agent strategy row.
+    /// What a CLI or an agent does when its account runs out, in a few
+    /// words that open the menu changing it where it can be changed; `tip`
+    /// says the whole of it.
+    #[allow(clippy::too_many_arguments)]
     fn strategy_trigger(
         &self,
         selector: String,
@@ -2383,133 +2635,33 @@ impl Pane {
         plannable: bool,
         attention: bool,
         text: String,
+        tip: String,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (t, c) = (tokens(), colors());
-        ui::text(
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .role(gpui::accesskit::Role::Button)
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(px(t.space.s4))
-                .text_color(if attention { c.attention_text } else { c.muted }),
-            &t.text.meta,
-        )
-        .child(div().min_w_0().child(text))
-        .when(plannable, |el| {
-            let key = key.clone();
-            el.cursor_pointer()
-                .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    let dismissed = ui::just_dismissed(&mut pane.planning_dismissed, key.clone());
-                    pane.menu = None;
-                    pane.planning = if pane.planning.as_ref() == Some(&key) || dismissed {
-                        None
-                    } else {
-                        Some(key.clone())
-                    };
-                    cx.notify();
-                }))
-        })
-    }
-
-    /// One `(machine_id, source_runtime)` CLI strategy row.
-    fn cli_strategy_row(&self, entry: &CliStrategy, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
-        let key = StrategyTarget::Cli {
-            machine_id: entry.machine_id.clone(),
-            source_runtime: entry.source_runtime.clone(),
-        };
-        let plannable = self.cli_plannable(&entry.machine_id, &entry.source_runtime);
-        let open = plannable && self.planning.as_ref() == Some(&key);
-        let saving = self.strategies.saving.as_ref() == Some(&key);
-        let offline = self.offline(&entry.machine_id);
-        let label = words::runtime_label(&entry.source_runtime);
-        let cell = if let Some(modelling) = self
-            .modelling
-            .as_ref()
-            .filter(|modelling| modelling.target == key)
-        {
-            self.strategy_model_field(modelling, cx)
-        } else {
-            let line = self.strategy_trigger(
-                format!("cli-strategy-{}-{}", entry.machine_id, entry.source_runtime),
-                &key,
-                plannable,
-                entry.target_unavailable.is_some(),
-                if saving {
-                    "Saving\u{2026}".to_owned()
-                } else {
-                    words::cli_strategy_line(entry)
-                },
-                cx,
-            );
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .gap(px(t.space.s2))
-                .child(div().relative().child(line).when(open, |el| {
-                    let switchable = self.cli_switchable(&entry.machine_id, &entry.source_runtime);
-                    el.child(self.strategy_menu(
-                        StrategyMenu {
-                            target: key,
-                            heading: format!(
-                                "{} \u{b7} WHEN AN ACCOUNT GIVES OUT",
-                                label.to_uppercase()
-                            ),
-                            source_runtime: &entry.source_runtime,
-                            strategy: &entry.strategy,
-                            trigger: entry.trigger,
-                            grace_seconds: entry.grace_seconds,
-                            valid_targets: &entry.valid_targets,
-                            allow_switch: switchable,
-                            allow_timing: switchable
-                                && super::valid_cli_target(entry, &entry.strategy),
-                            clear_label: Some("Clear setting"),
-                            grace_heading: "TIME TO SAVE WORK FIRST",
-                        },
-                        cx,
-                    ))
-                }))
-                .when(offline, |el| {
-                    el.child(
-                        ui::text(div().min_w_0().text_color(c.muted), &t.text.meta).child(
-                            selection::text(
-                                self,
-                                &words::cli_offline_readonly(&self.machine_name(&entry.machine_id)),
-                                cx,
-                            ),
-                        ),
-                    )
-                })
-        };
-        let row = div()
-            .flex()
-            .flex_shrink_0()
-            .min_w_0()
-            .py(px(t.space.s4))
-            .gap(px(t.space.s12));
-        let cli_name = ui::text(div().flex_shrink_0().text_color(c.text), &t.text.status)
-            .child(selection::text(self, label, cx));
-        if self.narrow {
-            row.flex_col()
-                .gap(px(t.space.s2))
-                .child(cli_name)
-                .child(cell)
-        } else {
-            row.items_start()
-                .child(
-                    div()
-                        .w(px(t.size.accounts_starts))
-                        .flex_shrink_0()
-                        .child(cli_name),
-                )
-                .child(div().flex_1().min_w_0().child(cell))
-        }
+        let c = colors();
+        let open = plannable && self.planning.as_ref() == Some(key);
+        let trigger = select(selector, text, true)
+            .when(attention, |el| el.text_color(c.attention_text))
+            .when(open, |el| el.bg(c.selected))
+            .when(!plannable, |el| el.opacity(c.pane_dim))
+            .when(plannable, |el| {
+                let key = key.clone();
+                el.cursor_pointer()
+                    .hover(|el| el.bg(colors().selected))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        let dismissed =
+                            ui::just_dismissed(&mut pane.planning_dismissed, key.clone());
+                        pane.menu = None;
+                        pane.popup = None;
+                        pane.planning = if pane.planning.as_ref() == Some(&key) || dismissed {
+                            None
+                        } else {
+                            Some(key.clone())
+                        };
+                        cx.notify();
+                    }))
+            });
+        tipped(trigger, tip)
     }
 
     fn strategy_model_field(&self, modelling: &Modelling, cx: &mut Context<Self>) -> Div {
@@ -2545,8 +2697,8 @@ impl Pane {
             )
     }
 
-    /// What the agent does when its account gives out, under its account:
-    /// a line that opens the menu changing it, where it can be changed.
+    /// What the agent does when its account runs out, beside its name where
+    /// that is its own: words that open the menu changing it.
     fn strategy_cell(
         &self,
         entry: &AgentStrategy,
@@ -2557,52 +2709,58 @@ impl Pane {
         let plannable = self.plannable(&entry.registration_id);
         let open = plannable && self.planning.as_ref() == Some(&key);
         let saving = self.strategies.saving.as_ref() == Some(&key);
-        if let Some(modelling) = self
-            .modelling
-            .as_ref()
-            .filter(|modelling| modelling.target == key)
-        {
-            return self.strategy_model_field(modelling, cx);
-        }
+        let (text, attention) = words::strategy_row(entry);
         let line = self.strategy_trigger(
             format!("agent-strategy-{}", entry.registration_id),
             &key,
             plannable,
-            entry.target_unavailable.is_some(),
+            attention,
             if saving {
                 "Saving\u{2026}".to_owned()
             } else {
-                words::strategy_line(entry)
+                text
             },
+            words::strategy_line(entry),
             cx,
         );
-        div().relative().child(line).when(open, |el| {
-            let clear_label = (self.strategies.cli_supported
-                && entry.origin == Some(StrategyOrigin::Agent))
-            .then_some("Use the CLI\u{2019}s setting");
-            el.child(self.strategy_menu(
-                StrategyMenu {
-                    target: key,
-                    heading: format!(
-                        "{} \u{b7} WHEN ITS ACCOUNT GIVES OUT",
-                        entry.agent.to_uppercase()
-                    ),
-                    source_runtime: &binding.runtime,
-                    strategy: &entry.strategy,
-                    trigger: entry.trigger,
-                    grace_seconds: entry.grace_seconds,
-                    valid_targets: &entry.valid_targets,
-                    allow_switch: true,
-                    allow_timing: !matches!(
-                        entry.strategy,
-                        Strategy::NotifyOnly | Strategy::StopAndWait
-                    ),
-                    clear_label,
-                    grace_heading: "TIME TO SAVE ITS WORK FIRST",
-                },
-                cx,
-            ))
+        div().relative().min_w_0().child(line).when(open, |el| {
+            el.child(self.agent_strategy_menu(entry, binding, cx))
         })
+    }
+
+    /// The menu changing what an agent does when its account runs out.
+    fn agent_strategy_menu(
+        &self,
+        entry: &AgentStrategy,
+        binding: &Binding,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let clear_label = (self.strategies.cli_supported
+            && entry.origin == Some(StrategyOrigin::Agent))
+        .then_some("Use the CLI\u{2019}s setting");
+        self.strategy_menu(
+            StrategyMenu {
+                target: StrategyTarget::Agent(entry.registration_id.clone()),
+                heading: format!(
+                    "{} \u{b7} WHEN ITS ACCOUNT RUNS OUT",
+                    entry.agent.to_uppercase()
+                ),
+                source_runtime: &binding.runtime,
+                strategy: &entry.strategy,
+                trigger: entry.trigger,
+                grace_seconds: entry.grace_seconds,
+                valid_targets: &entry.valid_targets,
+                allow_switch: true,
+                allow_timing: !matches!(
+                    entry.strategy,
+                    Strategy::NotifyOnly | Strategy::StopAndWait
+                ),
+                clear_label,
+                grace_heading: "TIME TO SAVE ITS WORK FIRST",
+            },
+            cx,
+        )
+        .into_any_element()
     }
 
     /// The shared menu changing an agent's or CLI's strategy: what it does,
@@ -2707,14 +2865,10 @@ impl Pane {
         }
         let mut menu = ui::menu()
             .id("accounts-strategy-menu")
-            .w(px(if self.narrow {
-                t.size.accounts_list - t.space.s20
-            } else {
-                t.size.accounts_cell
-            }))
+            .w(px(t.size.accounts_cell))
             .occlude()
             .max_h(px(t.size.access_menu))
-            .overflow_y_scroll()
+            .scrolls_y()
             .on_mouse_down_out(cx.listener({
                 let key = key.clone();
                 move |pane, _, _, cx| {
@@ -2798,66 +2952,6 @@ impl Pane {
         )
         .with_priority(1)
     }
-}
-
-/// Wide layout only. Narrow rows stack the same values.
-fn columns(
-    agent: impl IntoElement,
-    starts: impl IntoElement,
-    account: impl IntoElement,
-    left: impl IntoElement,
-    share: impl IntoElement,
-) -> Div {
-    let t = tokens();
-    let column = |width: f32| div().flex_basis(px(width)).flex_shrink(1.0).min_w_0();
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(t.space.s16))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(t.size.accounts_starts))
-                .overflow_hidden()
-                .child(agent),
-        )
-        .child(column(t.size.accounts_starts).child(starts))
-        .child(column(t.size.accounts_cell).child(account))
-        .child(column(t.size.accounts_left).child(left))
-        .child(column(t.size.accounts_used).child(share))
-}
-
-/// A CLI with no account: what stands in for its rows.
-fn empty_pool(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex()
-        .flex_col()
-        .flex_shrink_0()
-        .justify_center()
-        .gap(px(t.space.s2))
-        .min_h(px(t.size.slot_row))
-        .px(px(t.space.s10))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s8))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .size(px(t.size.icon))
-                        .rounded_full()
-                        .border(px(t.size.hairline))
-                        .border_dashed()
-                        .border_color(c.muted),
-                )
-                .child(
-                    ui::text(div().text_color(c.text_2), &t.text.row).child("No managed accounts"),
-                ),
-        )
-        .children(pool_reason(pane, cx, pool).map(|reason| reason.pl(px(t.size.icon + t.space.s8))))
 }
 
 /// What Core says limits a CLI's accounts on the machine shown, and what

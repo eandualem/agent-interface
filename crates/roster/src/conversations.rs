@@ -96,6 +96,9 @@ pub const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
 /// The most images one message carries.
 pub const IMAGES_PER_MESSAGE: usize = 4;
 
+/// The most cells one message points at.
+pub const CELLS_PER_MESSAGE: usize = 100;
+
 /// How long an image may take to go up or come back. A joined machine gives
 /// a transfer 90 seconds, enough for the largest image on a slow link.
 const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(90);

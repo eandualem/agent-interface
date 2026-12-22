@@ -95,11 +95,7 @@ impl Pane {
         Some(
             card_frame("access-browser-requests")
                 .border_color(c.attention_text)
-                .child(part(
-                    "REQUESTS",
-                    Some("agents asking you to sign in"),
-                    lines,
-                )),
+                .child(part("Sign-ins", None, lines)),
         )
     }
 
@@ -384,9 +380,9 @@ impl Pane {
             lines = lines.child(self.add_site_line(&browser.id, cx));
         }
         Some(part(
-            "SITES",
+            "Sites",
             Some(if self.browsing.detail_fresh {
-                "who may use it as you, site by site"
+                "who may act as you, site by site"
             } else {
                 "waiting for a fresh read"
             }),
@@ -411,12 +407,12 @@ impl Pane {
         }
         Some(
             card_frame("access-browser-first-site").child(part(
-                "SIGNED-IN BROWSER",
-                Some("the one agents ask you for sites in"),
+                "Signed-in browser",
+                None,
                 div()
                     .flex()
                     .flex_col()
-                    .child(item().child("This machine has none yet. Add a site to make it."))
+                    .child(item().child("None on this machine yet."))
                     .child(self.add_site_line(THIS_MACHINE, cx)),
             )),
         )
@@ -657,7 +653,7 @@ impl Pane {
         if let Some(note) = idle_note(detail, now) {
             lines = lines.child(note_line(note));
         }
-        Some(part("WAITING", Some("next to hold it, in turn"), lines))
+        Some(part("Waiting", None, lines))
     }
 }
 

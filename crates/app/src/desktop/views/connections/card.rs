@@ -5,6 +5,7 @@
 use super::live::{self, Change, DecisionKind, Form, ShareAction};
 use super::rules::{self, Action, Tone};
 use super::*;
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::views::markdown;
 use agent_interface_roster::profiles::peers as api;
 use agent_interface_roster::views::decisions::Target;
@@ -619,11 +620,11 @@ impl Pane {
         let scroll = self.list_scroll(list.clone(), window, cx);
         let mut owners = div()
             .id(list)
-            .track_scroll(&scroll)
             .flex()
             .flex_col()
             .max_h(px(t.size.keep_owners))
-            .overflow_y_scroll()
+            .scrolls_y()
+            .track_scroll(&scroll)
             .px(px(t.space.s14))
             .pb(px(t.space.s10));
         match self.agents.names().filter(|names| !names.is_empty()) {

@@ -217,6 +217,107 @@ mod view_tests {
         }
     }
 
+    /// The roster's reply listing the card's agent in `state`.
+    #[cfg(debug_assertions)]
+    fn roster_builder(state: &str) -> FakeReply {
+        let list = json!([{
+            "name": "builder",
+            "registration_id": REG,
+            "runtime": "claude",
+            "dir": "/repo/builder",
+            "tags": [],
+            "online": state != "offline",
+            "state": state
+        }]);
+        FakeReply::ok(json!({ "items": list, "agents": list }))
+    }
+
+    /// A card on a running agent, read and drawn.
+    #[cfg(debug_assertions)]
+    fn open_running_card(label: &str, cx: &mut gpui::TestAppContext) -> BoundViewHarness {
+        let mut harness = BoundViewHarness::open(
+            label,
+            bound_agent_view(),
+            |core| {
+                let inspect = format!("/api/agents/builder/inspect?expected_registration_id={REG}");
+                core.route("GET", &inspect, FakeReply::ok(inspect_builder()));
+                core.route("GET", "/api/agents", roster_builder("idle"));
+            },
+            cx,
+        );
+        harness.wait_until(|pane, cx| {
+            pane.agents.registered("builder") == Some(true)
+                && pane
+                    .bound_agent
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).snapshot.is_some())
+        });
+        harness.draw();
+        harness
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn an_agent_gone_offline_ends_its_cards_stop_question(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_running_card("bound-agent-stop-offline", cx);
+        harness.click("bound-agent-stop");
+        // The roster hears of it; the card has not read the agent again.
+        harness
+            .core
+            .route("GET", "/api/agents", roster_builder("offline"));
+        harness.wait_until(|pane, _| pane.agents.get("builder").state == AgentState::Offline);
+        harness.draw();
+        assert!(
+            harness
+                .visual
+                .debug_bounds("bound-agent-stop-confirm")
+                .is_none(),
+            "an agent gone offline must not still be asked about"
+        );
+        harness.finish();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn stopping_from_the_card_takes_a_confirm(cx: &mut gpui::TestAppContext) {
+        let stop_path = format!("/api/agents/builder/stop?expected_registration_id={REG}");
+        let mut harness = open_running_card("bound-agent-stop", cx);
+        let stopped = json!({"ok": true, "session": "builder"});
+        harness
+            .core
+            .route("POST", &stop_path, FakeReply::ok(stopped));
+
+        let since = harness.core.requests().len();
+        harness.click("bound-agent-stop");
+        assert_eq!(harness.posts(since), 0, "Stop alone only asks");
+
+        // Another tab is chosen, then this one again.
+        harness.update(|pane, _, cx| {
+            let _ = pane.set_visible(false, true, cx);
+            let _ = pane.set_visible(true, false, cx);
+            pane.wake(cx);
+        });
+        harness.draw();
+        assert!(
+            harness
+                .visual
+                .debug_bounds("bound-agent-stop-confirm")
+                .is_none(),
+            "a card shown again must not still ask"
+        );
+
+        harness.click("bound-agent-stop");
+        harness.click("bound-agent-stop-confirm");
+        harness.drive_until_request(since, "POST", &stop_path);
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent
+                .as_ref()
+                .is_some_and(|c| !c.read(cx).action_in_flight)
+        });
+        assert_eq!(harness.posts(since), 1);
+        harness.finish();
+    }
+
     #[gpui::test]
     fn bound_agent_card_switches_section_to_policies_fetching_instructions(
         cx: &mut gpui::TestAppContext,
