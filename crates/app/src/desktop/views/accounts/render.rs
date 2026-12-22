@@ -469,7 +469,7 @@ pub(in crate::desktop) fn pane_choice(id: SharedString, choice: &PaneChoice) -> 
     let check = choice
         .on
         .then(|| ui::icon("check", t.size.icon, c.accent_text));
-    let again = format!("Full again {}", choice.again);
+    let again = choice.again.clone();
     div()
         .id(id)
         .flex()

@@ -521,20 +521,40 @@ pub(super) fn again<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) 
 where
     Tz::Offset: std::fmt::Display,
 {
-    let Some(at) = at
+    until(at, now).map(|(said, _)| said).unwrap_or_default()
+}
+
+/// The same as a sentence, as an account in a pane's account menu says it
+/// on hover: "Full again in 2h 36m", "Full again Sat"; nothing once past or
+/// unknown.
+pub(super) fn full_again<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    match until(at, now) {
+        Some((day, true)) => format!("Full again {day}"),
+        Some((time, false)) => format!("Full again in {time}"),
+        None => String::new(),
+    }
+}
+
+/// When a window is full again, and whether that is said as a day rather
+/// than a time from now.
+fn until<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) -> Option<(String, bool)>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let at = at
         .and_then(parse)
         .map(|at| at.with_timezone(&now.timezone()))
-        .filter(|at| at >= now)
-    else {
-        return String::new();
-    };
+        .filter(|at| at >= now)?;
     let minutes = at.clone().signed_duration_since(now).num_minutes();
-    match (minutes / 60, minutes % 60) {
-        (hours, _) if hours >= 24 => at.format("%a").to_string(),
-        (0, minutes) => format!("{minutes}m"),
-        (hours, 0) => format!("{hours}h"),
-        (hours, minutes) => format!("{hours}h {minutes}m"),
-    }
+    Some(match (minutes / 60, minutes % 60) {
+        (hours, _) if hours >= 24 => (at.format("%a").to_string(), true),
+        (0, minutes) => (format!("{minutes}m"), false),
+        (hours, 0) => (format!("{hours}h"), false),
+        (hours, minutes) => (format!("{hours}h {minutes}m"), false),
+    })
 }
 
 /// Where an account stands, when the person should know: "Signed out",

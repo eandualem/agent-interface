@@ -2874,7 +2874,8 @@ pub(in crate::desktop) struct PaneChoice {
     pub name: String,
     /// The part left of the window it is read by, when known.
     pub left: Option<f32>,
-    /// When that window is full again: "2h 36m", "Sat".
+    /// When that window is full again, said on hover:
+    /// "Full again in 2h 36m", "Full again Sat".
     pub again: String,
     /// The account the agent moves to at its next start, else the one it
     /// runs on.
@@ -2995,7 +2996,7 @@ pub(in crate::desktop) fn pane_account(
                 id: item.id.clone(),
                 name: item.label.clone(),
                 left: words::week_left(&read.quota).fraction,
-                again: words::again(read.quota.week_resets_at.as_deref(), &today),
+                again: words::full_again(read.quota.week_resets_at.as_deref(), &today),
                 on: item.id == runs,
             }
         })

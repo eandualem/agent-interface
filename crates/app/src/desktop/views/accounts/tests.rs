@@ -217,6 +217,11 @@ fn a_window_is_full_again_in_hours_within_a_day_and_on_a_day_after() {
     // The day is the person's own: west of UTC, that midnight is Friday.
     let west = now.with_timezone(&chrono::FixedOffset::west_opt(5 * 3600).unwrap());
     assert_eq!(words::again(Some("2026-12-26T00:00:00Z"), &west), "Fri");
+    // As a sentence on an account in the menu: a time from now, or a day.
+    let full = |at: &str| words::full_again(Some(at), &now);
+    assert_eq!(full("2026-12-22T12:36:00Z"), "Full again in 2h 36m");
+    assert_eq!(full("2026-12-26T00:00:00Z"), "Full again Sat");
+    assert_eq!(full("2026-12-22T09:00:00Z"), "");
 }
 
 #[test]
