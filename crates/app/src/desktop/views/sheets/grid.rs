@@ -302,72 +302,9 @@ impl Sheets {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.selection_bar(open))
             .child(table)
             .child(self.page_controls(cx))
             .into_any_element()
-    }
-
-    /// Over the grid: the selected cells as a label and how many there are,
-    /// and that the workbook is read-only.
-    fn selection_bar(&self, open: &Open) -> gpui::Div {
-        let (t, c) = (tokens(), colors());
-        let (label, count) = match (self.selection, self.anchor(open)) {
-            (Some(selection), Some(anchor)) => {
-                let (rows, columns) = selection.bounds();
-                let cells = rows.count() * columns.count();
-                let label = anchor
-                    .rsplit_once('!')
-                    .map_or(anchor.clone(), |(_, cells)| cells.to_owned());
-                let count = if cells == 1 {
-                    "1 cell selected".to_owned()
-                } else {
-                    format!("{cells} cells selected")
-                };
-                (label, count)
-            }
-            _ => (
-                String::new(),
-                "Copy displayed values, or select cells to copy or discuss".to_owned(),
-            ),
-        };
-        ui::text(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s10))
-                .h(px(t.size.view_toolbar - t.space.s4))
-                .px_0()
-                .border_b(px(t.size.hairline))
-                .border_color(c.line)
-                .text_color(c.muted),
-            &t.text.status,
-        )
-        .when(!label.is_empty(), |el| {
-            el.child(
-                ui::text(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(px(t.size.chip))
-                        .min_w(px(t.space.s28 * 2.0 + t.space.s8))
-                        .px(px(t.space.s8))
-                        .rounded(px(t.radius.key))
-                        .bg(c.field)
-                        .border(px(t.size.hairline))
-                        .border_color(c.line_strong)
-                        .font_family(t.font.mono.clone())
-                        .text_color(c.text),
-                    &t.text.meta,
-                )
-                .child(label),
-            )
-        })
-        .child(count)
-        .child(div().flex_1())
-        .child(ui::icon("lock", t.size.icon - 1.0, c.muted))
-        .child("Read-only")
     }
 
     fn row(&self, row: usize, looks: &[Look], cx: &mut Context<Self>) -> gpui::Div {
@@ -535,8 +472,9 @@ impl Sheets {
         line
     }
 
-    /// Under the grid: the workbook's tabs, which rows and columns show, and
-    /// the arrows to the rows before and after them.
+    /// Under the grid: the workbook's tabs and, when the tab is larger than
+    /// its page, which rows and columns show and the arrows to the rows and
+    /// columns before and after them.
     pub(super) fn page_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
         let Some(open) = &self.open else {
             return div();
@@ -549,6 +487,7 @@ impl Sheets {
         let more_columns = next_col < open.grid.total_columns;
         let previous_row = open.pages.rows.last().copied().unwrap_or(0);
         let previous_col = open.pages.columns.last().copied().unwrap_or(0);
+        let paged = !self.whole_tab();
         // Tabs that do not fit scroll sideways rather than hide; keep a minimum
         // basis so pagination wraps onto a second line before crushing the tabs.
         let mut tabs = div()
@@ -570,23 +509,20 @@ impl Sheets {
                         .flex()
                         .flex_shrink_0()
                         .items_center()
-                        .h(px(t.size.action))
-                        .px(px(t.space.s12))
-                        .rounded(px(t.radius.icon_button))
+                        .h(px(t.size.reader_control))
+                        .px(px(t.space.s10))
+                        .rounded(px(t.radius.tab))
                         .cursor_pointer()
                         .whitespace_nowrap(),
-                    &t.text.status,
+                    &t.text.body,
                 )
+                .text_color(if on { c.text } else { c.text_2 })
                 .when(on, |el| {
-                    el.bg(c.surface)
-                        .text_color(c.text)
-                        .border(px(t.size.hairline))
-                        .border_color(c.line_strong)
+                    el.bg(ui::wash(true)).font_weight(gpui::FontWeight::MEDIUM)
                 })
-                .when(!on, |el| {
-                    el.text_color(c.muted)
-                        .hover(|el| el.text_color(colors().text))
-                })
+                // Registered when on too, so a tab turned off while unhovered
+                // keeps no stale hover.
+                .hover(move |el| el.bg(ui::wash(on)))
                 .child(tab.name.clone())
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(open) = &s.open {
@@ -611,20 +547,22 @@ impl Sheets {
                         .child("Copied"),
                 )
             })
-            .child(
-                ui::text(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .font_family(t.font.mono.clone())
-                        .text_color(c.muted),
-                    &t.text.key,
+            .when(paged, |el| {
+                el.child(
+                    ui::text(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .font_family(t.font.mono.clone())
+                            .text_color(c.muted),
+                        &t.text.key,
+                    )
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .child(paging_label(open)),
                 )
-                .font_weight(gpui::FontWeight::NORMAL)
-                .child(paging_label(open)),
-            )
+            })
             .when(row > 0, |el| {
                 el.child(
                     ui::action("sheet-rows-prev", "chevron-left", "Earlier rows").on_click(
@@ -660,12 +598,12 @@ impl Sheets {
                 .items_center()
                 .gap(px(t.space.s4))
                 .min_h(px(t.size.sheet_tabs))
-                .px(px(t.space.s10))
-                .py(px(t.space.s4))
+                .px(px(t.space.s12))
+                .py(px(t.space.s6))
                 .overflow_hidden()
-                .bg(c.panel)
+                .bg(c.surface)
                 .border_t(px(t.size.hairline))
-                .border_color(c.line),
+                .border_color(c.line_strong),
             &t.text.status,
         )
         .child(tabs)

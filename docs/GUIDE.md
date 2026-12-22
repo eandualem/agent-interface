@@ -2609,8 +2609,10 @@ range. Click a column's name or a row number to select that column or row on the
 displayed page, and Shift-click another to select several. Arrow keys and Tab move the selection.
 **⌘C** (Ctrl+C on Linux) copies the selection as tab-separated rows, and
 double-clicking a cell copies its value; **Copied** shows briefly under the grid.
-Row and column paging keep large
-workbooks bounded; labels retain canonical A1 coordinates under saved views.
+The workbook's tabs sit under the grid. Row and column paging keep large
+workbooks bounded: when a tab has more rows or columns than one page, the rows
+and columns shown and the arrows to the others sit beside the tabs; labels
+retain canonical A1 coordinates under saved views.
 
 The workbook's conversation with its author sits on the right, as it does
 beside Documents and Responses. Open it, write your message and press Enter.
