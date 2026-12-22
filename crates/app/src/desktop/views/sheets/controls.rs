@@ -812,7 +812,7 @@ impl Sheets {
         id: String,
         title: String,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> crate::desktop::components::Scrolls {
         use super::super::listing;
         listing::question(
             format!("Archive “{title}”?"),

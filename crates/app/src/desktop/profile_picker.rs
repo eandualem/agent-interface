@@ -9,6 +9,7 @@ use super::{
     name::NameField,
     pro,
 };
+use crate::desktop::components::Scrolling as _;
 use crate::profiles::{
     Client, Error,
     selection::{Selected, Selection},
@@ -676,7 +677,7 @@ impl Render for ProfilePicker {
             .flex()
             .flex_col()
             .max_h(px(t.size.menu_row * 8.0))
-            .overflow_y_scroll()
+            .scrolls_y()
             .track_scroll(&self.scroll);
         if self.catalog.loading {
             rows = rows.child(

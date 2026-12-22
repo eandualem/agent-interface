@@ -1,6 +1,7 @@
 //! The navigation panel: workspace block, tabs, agents and the
 //! workspace switcher. Layout and colours come from the design tokens.
 
+use crate::desktop::components::Scrolling as _;
 use std::{collections::HashMap, rc::Rc};
 
 use gpui::{AnyElement, Context, EntityId, SharedString, Window, div, prelude::*, px};
@@ -1242,13 +1243,12 @@ impl Browser {
             .flex()
             .flex_col()
             .map(|column| {
-                if cramped {
-                    column.overflow_y_scroll()
-                } else {
+                if !cramped {
                     // Unscrolled while all fits, whatever a shorter panel left.
                     self.tabs_column_scroll.set_offset(gpui::Point::default());
-                    column.overflow_hidden()
+                    return column.overflow_hidden().scrolls_when(false);
                 }
+                column.scrolls_y()
             })
             .track_scroll(&self.tabs_column_scroll)
             .child(room.measure);
@@ -1312,7 +1312,7 @@ impl Browser {
                 // scrolls.
                 well("pinned-tabs")
                     .h(px(well_height - well_edges))
-                    .overflow_y_scroll()
+                    .scrolls_y()
                     .track_scroll(&self.pins_scroll)
                     .children(
                         space.tabs[..pinned]
@@ -1342,7 +1342,7 @@ impl Browser {
                     .gap(px(t.size.hairline))
                     // The right edge leaves the board's 4px scrollbar gutter.
                     .px(px(t.space.s4))
-                    .overflow_y_scroll()
+                    .scrolls_y()
                     .track_scroll(&self.tabs_scroll)
                     .children(
                         space

@@ -1,5 +1,6 @@
 //! Read authored answers and documents in the same native pane as other views.
 
+use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::{
     ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,
 };
@@ -657,7 +658,7 @@ fn reader(
                 .w_full()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scrolls_y()
                 .flex()
                 .justify_center()
                 .items_start()
@@ -799,7 +800,7 @@ pub(super) fn controls_saying(
         let mut choices = div()
             .id("report-agents")
             .max_h(px(180.))
-            .overflow_y_scroll()
+            .scrolls_y()
             .flex()
             .flex_col()
             .px(px(t.space.s12));

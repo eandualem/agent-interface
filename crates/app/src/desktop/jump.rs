@@ -1,6 +1,7 @@
 //! Jump (Command-K): search tabs, panes, agents and commands across every
 //! workspace, and go to the chosen one.
 
+use crate::desktop::components::Scrolling as _;
 use gpui::{
     Context, Entity, Pixels, Point, ScrollHandle, SharedString, Subscription, Window, div,
     prelude::*, px,
@@ -373,7 +374,7 @@ impl Browser {
             .flex()
             .flex_col()
             .max_h(px(t.size.window_min_height - t.size.titlebar * 2.0))
-            .overflow_y_scroll()
+            .scrolls_y()
             .track_scroll(&scroll);
         let mut group = "";
         for (position, hit) in hits.iter().enumerate() {

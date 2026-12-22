@@ -212,3 +212,11 @@ hr { border: 0 !important; height: 1px; background-color: var(--ai-line) !import
 .ai-json.ai-json .ai-json-number { color: var(--ai-violet) !important; }
 .ai-json.ai-json .ai-json-bool { color: var(--ai-ok) !important; }
 .ai-json.ai-json .ai-json-null { color: var(--ai-attention) !important; }
+/* The page says that it scrolls, and where it is: a thin thumb while there
+   is more than fits, as the app's own areas have. */
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb {
+  border: 4px solid transparent; border-radius: 6px;
+  background: color-mix(in srgb, var(--ai-text) 30%, transparent); background-clip: content-box;
+}

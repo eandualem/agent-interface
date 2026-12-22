@@ -2,6 +2,7 @@
 //! the chosen one open in place, and the new browser as the top card.
 
 use super::*;
+use crate::desktop::components::Scrolling as _;
 
 impl Pane {
     pub(in crate::desktop::views::access) fn browsers_view(&self, cx: &mut Context<Self>) -> Div {
@@ -88,7 +89,7 @@ impl Pane {
                     .id("access-browsers")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scrolls_y()
                     .flex()
                     .flex_col()
                     .items_center()

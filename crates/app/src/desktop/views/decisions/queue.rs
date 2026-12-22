@@ -1,5 +1,6 @@
 //! Open-decision queue rendering, option cards, detail blocks, trace rows, and submit bar.
 
+use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::decisions::{
     self, AnswerDraft, Block, Decision, DecisionPage, DecisionState, Link, Target,
 };
@@ -226,7 +227,7 @@ pub(super) fn queue(
                 .id("waiting-queue")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scrolls_y()
                 .child(list),
         )
         // Nothing to submit: no bar, unless answers are on their way or

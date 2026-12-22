@@ -1,5 +1,6 @@
 //! Rendering and row-building helpers for the new-pane chooser.
 
+use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::Member;
 use gpui::{AnyElement, Context, Div, SharedString, StyledText, Window, div, prelude::*, px};
 
@@ -39,7 +40,7 @@ impl NewPane {
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
-            .overflow_y_scroll()
+            .scrolls_y()
             .track_scroll(&self.scroll);
         let connections_by_selection: std::collections::HashMap<
             (u8, &str, &str),

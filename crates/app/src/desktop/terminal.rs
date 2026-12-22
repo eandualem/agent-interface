@@ -7,6 +7,7 @@ mod retry;
 mod session_end_tests;
 mod stopped;
 
+use crate::desktop::components::Scrolling as _;
 pub(super) use retry::Observation;
 use retry::*;
 use stopped::Launch;
@@ -1656,7 +1657,7 @@ impl Render for LiveTerminal {
                     div()
                         .id("ended-message")
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .scrolls_y()
                         // A remote failure is said whole, even after a restart.
                         .children(
                             if remote {

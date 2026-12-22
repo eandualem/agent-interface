@@ -5,6 +5,7 @@
 //! Nothing here is hidden or archived because of its age; only the person
 //! moves an item to the archive, and restoring it brings it back as it was.
 
+use crate::desktop::components::Scrolling as _;
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use chrono::{DateTime, Datelike, Local as Zone, NaiveDate, TimeZone};
@@ -688,7 +689,7 @@ pub(super) fn side(search: Div, choices: Vec<AnyElement>) -> Div {
                 .id("list-side")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scrolls_y()
                 .px(px(t.space.s12))
                 .pt(px(t.space.s4))
                 .pb(px(t.space.s20))
@@ -850,7 +851,7 @@ pub(super) fn choices_button<V: 'static>(
             .id(SharedString::from(format!("{id}-menu")))
             .occlude()
             .max_h(px(t.size.list_menu))
-            .overflow_y_scroll()
+            .scrolls_y()
             .on_mouse_down_out(cx.listener(move |view, _, _, cx| {
                 list(view).close();
                 cx.notify();
@@ -922,13 +923,17 @@ pub(super) fn sort_button<V: 'static>(
 
 /// A list's scrolling page, with the board's margins; narrower in a slim
 /// list.
-pub(super) fn page(id: &'static str, reveal: &Reveal, slim: bool) -> Stateful<Div> {
+pub(super) fn page(
+    id: &'static str,
+    reveal: &Reveal,
+    slim: bool,
+) -> crate::desktop::components::Scrolls {
     let t = tokens();
     div()
         .id(id)
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
+        .scrolls_y()
         .track_scroll(&reveal.scroll)
         .pl(px(if slim { t.space.s18 } else { t.space.s24 }))
         .pr(px(if slim { t.space.s18 } else { t.space.s28 }))
@@ -1420,7 +1425,7 @@ pub(super) fn question(
     body: &'static str,
     cancel: Stateful<Div>,
     confirm: Stateful<Div>,
-) -> Stateful<Div> {
+) -> crate::desktop::components::Scrolls {
     let (t, c) = (tokens(), colors());
     // Over the whole list, so nothing behind the question takes a click
     // while it is open.
@@ -1431,7 +1436,7 @@ pub(super) fn question(
         .inset_0()
         // In a short pane the question scrolls, so its buttons stay
         // reachable.
-        .overflow_y_scroll()
+        .scrolls_y()
         .pt(px(t.space.s24))
         .pb(px(t.space.s24))
         .px(px(t.space.s16))

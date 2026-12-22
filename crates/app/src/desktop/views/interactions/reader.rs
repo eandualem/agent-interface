@@ -1,6 +1,7 @@
 //! The original text is selectable plain text, never reconstructed from its
 //! preview and never rewritten by the separately anchored discussion.
 use super::*;
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::views::{clock::Local, markdown};
 use crate::desktop::{
     components as ui,
@@ -243,7 +244,7 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
                 .id("interaction-reader")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scrolls_y()
                 .p(px(t.space.s18))
                 .child(column),
         )

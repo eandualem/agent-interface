@@ -1,5 +1,6 @@
 //! Native selection of an existing session on one captured source server.
 
+use crate::desktop::components::Scrolling as _;
 use std::{cell::Cell, path::PathBuf};
 
 use futures::{StreamExt, channel::mpsc};
@@ -194,7 +195,7 @@ impl Render for SessionChooser {
             .flex_col()
             .gap(px(t.size.hairline))
             .p(px(t.space.s8))
-            .overflow_y_scroll()
+            .scrolls_y()
             .track_scroll(&self.scroll);
         for (index, name) in names.into_iter().enumerate() {
             let chosen = Some(index) == self.choices.index();

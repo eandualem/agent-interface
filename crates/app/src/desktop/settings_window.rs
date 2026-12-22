@@ -2,6 +2,7 @@
 //! applies to every open window at once and is saved in the settings file.
 //! Built from the design components.
 
+use crate::desktop::components::Scrolling as _;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, Global, MouseButton, SharedString, WeakEntity,
     Window, WindowHandle, div, prelude::*, px,
@@ -2031,7 +2032,7 @@ impl Render for SettingsWindow {
             .id("settings-pages")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scrolls_y()
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
@@ -2130,7 +2131,8 @@ impl Render for SettingsWindow {
             // The editor scrolls itself and fills the page; any other page
             // is as tall as it needs, and scrolls past Settings' height.
             .when(editing, |el| el.flex_1().flex().flex_col())
-            .when(!editing, |el| el.flex_initial().overflow_y_scroll())
+            .when(!editing, |el| el.flex_initial())
+            .scrolls_when(!editing)
             .child(content)
             .when_some(self.error.clone(), |el, error| {
                 el.child(

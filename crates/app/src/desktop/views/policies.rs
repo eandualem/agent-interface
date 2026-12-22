@@ -10,6 +10,7 @@
 mod manage;
 pub(super) use manage::Mode;
 
+use crate::desktop::components::Scrolling as _;
 use agent_interface_roster::views::{Category, PolicyLibrary, Scope, Source, SourceKind};
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
@@ -412,7 +413,7 @@ fn menu(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) ->
     let mut menu = ui::menu()
         .id("policies-audiences")
         .max_h_full()
-        .overflow_y_scroll()
+        .scrolls_y()
         .occlude()
         .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
             pane.audience_menu = false;

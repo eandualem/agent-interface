@@ -3,6 +3,7 @@
 //! narrower than the lists' slim width the way back is its arrow alone and
 //! the writer goes, so the title keeps its room.
 
+use crate::desktop::components::Scrolling as _;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{AnyElement, Context, Entity, SharedString, canvas, div, prelude::*, px};
@@ -431,7 +432,11 @@ pub(super) fn menu_row(
 /// The frame of a menu opened from the bar, under its button and at its
 /// right edge, `width` wide and at most as tall as the `room` allows,
 /// scrolling beyond; in a narrow pane narrower and moved right to stay in it.
-pub(super) fn bar_menu(id: &'static str, width: f32, room: &Room) -> gpui::Stateful<gpui::Div> {
+pub(super) fn bar_menu(
+    id: &'static str,
+    width: f32,
+    room: &Room,
+) -> crate::desktop::components::Scrolls {
     let t = tokens();
     let (width, shift) = room.fit(id, width);
     // The width fitted, not the popovers' least.
@@ -445,7 +450,7 @@ pub(super) fn bar_menu(id: &'static str, width: f32, room: &Room) -> gpui::State
         // Inside the menu's border, the hairline short of its right edge.
         .child(room.watch(id, shift - t.size.hairline))
         .id(id)
-        .overflow_y_scroll()
+        .scrolls_y()
         .occlude()
 }
 

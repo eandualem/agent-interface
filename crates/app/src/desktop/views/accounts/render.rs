@@ -4,6 +4,7 @@ use super::{
     Change, Modelling, Pane, PaneAccount, PaneChoice, PaneUse, Plan, Popup, StrategyTarget, Tab,
     words,
 };
+use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
@@ -187,7 +188,7 @@ impl Pane {
                     .debug_selector(|| "accounts-notice".into())
                     .flex_shrink_0()
                     .max_h(relative(0.34))
-                    .overflow_y_scroll()
+                    .scrolls_y()
                     .child(ui::column_strip(ui::notice_with(
                         "triangle-alert",
                         selection::text(self, &text, cx),
@@ -202,7 +203,7 @@ impl Pane {
     /// The alerts that stand, each with Show account where its machine is
     /// listed and Dismiss where Core lets it be dismissed: over both tabs, since they are about every machine. At
     /// most a third of the pane, scrolling.
-    fn alerts_strip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn alerts_strip(&self, cx: &mut Context<Self>) -> crate::desktop::components::Scrolls {
         div()
             .id("accounts-alerts")
             .debug_selector(|| "accounts-alerts".into())
@@ -210,7 +211,7 @@ impl Pane {
             .flex_col()
             .flex_shrink_0()
             .max_h(relative(0.34))
-            .overflow_y_scroll()
+            .scrolls_y()
             .children(self.alerts.list.iter().map(|alert| {
                 let held = self.held_of(&alert.machine_id).snapshot.as_ref();
                 let text = words::alert(
@@ -610,14 +611,18 @@ impl Pane {
     }
 
     /// The frame of one of the view's own menus, closed by a press outside.
-    fn popup_menu(&self, popup: Popup, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn popup_menu(
+        &self,
+        popup: Popup,
+        cx: &mut Context<Self>,
+    ) -> crate::desktop::components::Scrolls {
         let t = tokens();
         ui::menu()
             .id("usage-popup")
             .w(px(t.size.accounts_cell))
             .occlude()
             .max_h(px(t.size.access_menu))
-            .overflow_y_scroll()
+            .scrolls_y()
             .on_mouse_down_out(cx.listener(move |pane, _, _, cx| {
                 pane.popup = None;
                 pane.popup_dismissed = Some((popup.clone(), std::time::Instant::now()));
@@ -682,7 +687,7 @@ impl Pane {
 
     /// The profile's machines, each with its accounts or when it was last
     /// seen and how many of its accounts need the person; then the profile.
-    fn machines_menu(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn machines_menu(&self, cx: &mut Context<Self>) -> crate::desktop::components::Scrolls {
         let (t, c) = (tokens(), colors());
         let mut menu = self.popup_menu(Popup::Machines, cx);
         for machine in self.listed() {
@@ -894,7 +899,7 @@ impl Pane {
             .px(px(side))
             .pt(px(t.space.s12))
             .pb(px(t.space.s20))
-            .overflow_y_scroll();
+            .scrolls_y();
         if !self.narrow {
             let column = |width: f32, label: &'static str| {
                 div().flex_shrink_0().w(px(width)).child(heading(label))
@@ -1379,7 +1384,7 @@ impl Pane {
         pool: &Pool,
         snapshot: &Snapshot,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> crate::desktop::components::Scrolls {
         let c = colors();
         let writable = self.writable(&self.chosen);
         let signed_out = account.quota.state == QuotaState::SignedOut;
@@ -1765,7 +1770,7 @@ impl Pane {
             .px(px(side))
             .pt(px(t.space.s12))
             .pb(px(t.space.s20))
-            .overflow_y_scroll()
+            .scrolls_y()
             .when(!self.strategies.migration_notices.is_empty(), |el| {
                 el.child(
                     div()
@@ -2539,7 +2544,7 @@ impl Pane {
                                 .w(px(t.size.accounts_cell))
                                 .occlude()
                                 .max_h(px(t.size.access_menu))
-                                .overflow_y_scroll()
+                                .scrolls_y()
                                 .on_mouse_down_out(cx.listener(move |pane, _, _, cx| {
                                     pane.menu = None;
                                     pane.dismissed =
@@ -2863,7 +2868,7 @@ impl Pane {
             .w(px(t.size.accounts_cell))
             .occlude()
             .max_h(px(t.size.access_menu))
-            .overflow_y_scroll()
+            .scrolls_y()
             .on_mouse_down_out(cx.listener({
                 let key = key.clone();
                 move |pane, _, _, cx| {

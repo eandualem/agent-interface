@@ -1,5 +1,6 @@
 //! Core view chrome: headers, grouped lists, toolbars, footers, chips, meters, and chooser primitives.
 
+use crate::desktop::components::Scrolling as _;
 use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
 
 use super::super::design::{colors, tokens};
@@ -211,14 +212,17 @@ pub fn tag_with(label: impl IntoElement, tone: Tone) -> Div {
 
 /// The scrolling page of a grouped list: padded, with a centred column no
 /// wider than reads well. Add sections to the returned column.
-pub fn grouped_page(id: impl Into<SharedString>, column: Div) -> Stateful<Div> {
+pub fn grouped_page(
+    id: impl Into<SharedString>,
+    column: Div,
+) -> crate::desktop::components::Scrolls {
     let t = tokens();
     div()
         .id(id.into())
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .overflow_y_scroll()
+        .scrolls_y()
         .px(px(t.space.s20))
         .pt(px(t.space.s8))
         .pb(px(t.space.s24))

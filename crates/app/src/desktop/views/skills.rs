@@ -3,6 +3,7 @@
 //! directories. Runtime skills are read-only, without a reader target.
 //! Rows never name an agent; they say how a skill is delivered.
 
+use crate::desktop::components::Scrolling as _;
 use std::{collections::HashSet, sync::Arc};
 
 use agent_interface_roster::views::{
@@ -665,7 +666,7 @@ fn runtime_split(
             .min_w_0()
             .h_full()
             .min_h_0()
-            .overflow_y_scroll()
+            .scrolls_y()
             .px(px(t.space.s28))
             .pt(px(t.space.s18))
             .pb(px(t.space.s28))

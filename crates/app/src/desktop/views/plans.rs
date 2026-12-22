@@ -3,6 +3,7 @@
 //! agent in one line and opens one in its place (`plan_tree`). This view
 //! only reads them.
 
+use crate::desktop::components::Scrolling as _;
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use agent_interface_roster::{
@@ -1213,7 +1214,7 @@ pub(super) fn body(
             .id("plans-quick")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scrolls_y()
             .track_scroll(frame.sight.handle())
             .px(px(t.space.s20))
             .pb(px(t.space.s20))

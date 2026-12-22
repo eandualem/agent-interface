@@ -1,6 +1,7 @@
 //! The content area beside the panel, its empty states, and the layer that
 //! places popovers over the window.
 
+use crate::desktop::components::Scrolling as _;
 use std::collections::HashMap;
 
 use agent_interface_model::Node;
@@ -320,7 +321,7 @@ impl Browser {
             .id("popover")
             .debug_selector(|| "popover".into())
             .max_h(height)
-            .overflow_y_scroll()
+            .scrolls_y()
             .occlude();
         let at = self
             .menu_at
