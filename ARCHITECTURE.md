@@ -3506,7 +3506,12 @@ room the page leaves free restarts nothing. While the screencast restarts, the v
 and the page keeps taking input. If Chrome refuses the restart, the picture
 stays, but input is dropped until the first frame of the new connection.
 
-Frame quality stays at JPEG 80. Measured on 14 Dec 2026 against headless
+Frames and screenshots are JPEG 90. At one frame pixel per device pixel, 80
+leaves marks around letters and smooths fine grain in photos. On 2880x1800
+frames (23 Dec 2026, Chrome 159 on a Mac, one run each), 95 looks the same as
+90 on text and code but sends 27% more bytes there and 82% more for a photo,
+and took a moving page from 60 to 43 frames per second; PNG gave 10 on photos
+and video. An earlier comparison, on 14 Dec 2026, ran against headless
 Chrome on an Apple silicon Mac at Core's size (`--window-size=1440,987`,
 page 1440x900 CSS px, scale 1), on a page of four columns of 13 px text
 with a text field. For each setting: one still frame's size; the time from
@@ -3526,12 +3531,11 @@ of 40) on an AMD EPYC 9355P Linux host.
 | 80 | 720x450 | 91 KB | 8 / 27 ms | 57, 98 KB | 32% | 1.3 ms |
 | 90 | 960x600 | 196 KB | 19 / 27 ms | 57, 209 KB | 53% | 2.5 ms |
 
-Text in a quality 80 frame looks the same as at 90 when shown at one frame
-pixel per device pixel, while 90 costs about a quarter more bytes and Chrome
-CPU, and key-to-frame times stay within one frame interval at every
-quality. Limiting the frame to what the pane draws is the larger saving: a
-pane drawing 960x600 device pixels gets about half the bytes, half the
-decode time and nearly half of Chrome's CPU.
+90 costs about a quarter more bytes than 80 and up to a sixth more Chrome
+CPU, and stays within a frame interval of it from key to frame. Limiting the
+frame to what the pane draws is the larger saving: a pane drawing 960x600
+device pixels gets about half the bytes, half the decode time and nearly
+half of Chrome's CPU.
 
 The agent's browser takes the pane's size, as a terminal does, so the agent
 works on the same page the person watches, at one CSS pixel per point. When

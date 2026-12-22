@@ -67,8 +67,9 @@ pub fn watchable(endpoint: &str) -> bool {
     endpoint::parse(endpoint).is_some()
 }
 
-/// JPEG quality of the frames, agent-browser's own default.
-const QUALITY: u32 = 80;
+/// JPEG quality of the frames and screenshots. 80 leaves marks around letters;
+/// 95 looks the same on text but slows a moving page (ARCHITECTURE.md).
+const QUALITY: u32 = 90;
 /// How long a read waits before the client checks for an acknowledgement
 /// to send or a request to stop. Short, so the next frame is asked for soon
 /// after the view draws one.
