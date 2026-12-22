@@ -816,7 +816,7 @@ impl Conversation {
                             .text_color(c.muted),
                         &t.text.body,
                     )
-                    .child(error.message())
+                    .child(selection::text(self, error.message(), cx))
                 }))
                 .into_any_element();
         }
@@ -834,34 +834,6 @@ impl Conversation {
         }
         let mut thread = div()
             .id("conversation-thread")
-            .track_focus(&self.thread_focus)
-            // A press in the thread takes focus from the composer, so the
-            // copy and select-all keys act on the thread's text.
-            .capture_any_mouse_down(cx.listener(|conversation, _, window, cx| {
-                window.focus(&conversation.thread_focus, cx);
-            }))
-            .on_key_down(
-                cx.listener(|conversation, event: &gpui::KeyDownEvent, _, cx| {
-                    if conversation
-                        .selection
-                        .borrow_mut()
-                        .key(&event.keystroke, cx)
-                    {
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .on_action(
-                cx.listener(|conversation, _: &crate::desktop::Copy, _, cx| {
-                    conversation.selection.borrow().copy(cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|conversation, _: &crate::desktop::SelectAll, _, cx| {
-                    conversation.selection.borrow_mut().select_all();
-                    cx.notify();
-                }),
-            )
             .track_scroll(&self.scroll)
             .w_full()
             .flex_1()
@@ -1080,7 +1052,6 @@ impl Conversation {
             .flex()
             .flex_col()
             .child(thread)
-            .child(selection::events(cx))
             .when(away, |el| {
                 el.child(ui::thread_latest(
                     div()
@@ -1149,6 +1120,40 @@ impl Conversation {
                 },
             ))
             .on_drop(cx.listener(Self::drop_note))
+    }
+
+    /// Around what the chat says outside its message box: a press there
+    /// takes focus from the message box, so the copy and select-all keys act
+    /// on the text selected in it.
+    fn reading(&self, el: gpui::Div, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        el.id("conversation-reading")
+            .track_focus(&self.thread_focus)
+            .capture_any_mouse_down(cx.listener(|conversation, _, window, cx| {
+                window.focus(&conversation.thread_focus, cx);
+            }))
+            .on_key_down(
+                cx.listener(|conversation, event: &gpui::KeyDownEvent, _, cx| {
+                    if conversation
+                        .selection
+                        .borrow_mut()
+                        .key(&event.keystroke, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|conversation, _: &crate::desktop::Copy, _, cx| {
+                    conversation.selection.borrow().copy(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|conversation, _: &crate::desktop::SelectAll, _, cx| {
+                    conversation.selection.borrow_mut().select_all();
+                    cx.notify();
+                }),
+            )
+            .child(selection::events(cx))
     }
 
     /// Draw the shared thread and composer.
@@ -1236,21 +1241,51 @@ impl Conversation {
         } else {
             self.failed_read()
         };
-        let alert = failed.map(|(error, earlier)| {
-            ui::thread_alert(
-                error.message(),
+        let note = if self.blocked {
+            Some("Waiting to send".to_owned())
+        } else if let Some(busy) = self.images_busy(cx) {
+            Some(busy.to_owned())
+        } else if let Some(note) = self.place_note() {
+            Some(note)
+        } else if let Some(note) = self.image_note.clone() {
+            Some(note)
+        } else {
+            draft_notice
+        };
+        // What the chat says selects and copies as its messages do: drawn
+        // again while a part that changed clears the selection.
+        let (header, thread, alert, note) = loop {
+            self.selection.borrow_mut().begin();
+            let header = (!docked && !self.unchosen()).then(|| selection::text(&*self, &agent, cx));
+            let thread = (!docked).then(|| self.thread(cx));
+            let alert = failed.map(|(error, earlier)| {
+                ui::thread_alert(
+                    selection::text(&*self, error.message(), cx),
+                    div()
+                        .id("conversation-reread")
+                        .child("Try again")
+                        .on_click(cx.listener(move |conversation, _, _, cx| {
+                            if earlier {
+                                conversation.load_earlier(cx);
+                            } else {
+                                conversation.retry_refresh(cx);
+                            }
+                        })),
+                )
+            });
+            let note = note.as_deref().map(|note| {
                 div()
-                    .id("conversation-reread")
-                    .child("Try again")
-                    .on_click(cx.listener(move |conversation, _, _, cx| {
-                        if earlier {
-                            conversation.load_earlier(cx);
-                        } else {
-                            conversation.retry_refresh(cx);
-                        }
-                    })),
-            )
-        });
+                    // In the message box, a press on it still takes the keys.
+                    .capture_any_mouse_down(cx.listener(|conversation, _, window, cx| {
+                        window.focus(&conversation.thread_focus, cx);
+                    }))
+                    .child(selection::text(&*self, note, cx))
+                    .into_any_element()
+            });
+            if !self.selection.borrow_mut().finish() {
+                break (header, thread, alert, note);
+            }
+        };
         let focused = self.field.read(cx).focus.is_focused(window);
         // Once the message wraps, the field spans the box until it is
         // emptied: wider, it may fit one line again, and must not flip back.
@@ -1275,17 +1310,7 @@ impl Conversation {
                             .child(placeholder),
                     )
                 }),
-            if self.blocked {
-                Some("Waiting to send".into())
-            } else if let Some(busy) = self.images_busy(cx) {
-                Some(busy.into())
-            } else if let Some(note) = self.place_note() {
-                Some(SharedString::from(note))
-            } else if let Some(note) = self.image_note.clone() {
-                Some(SharedString::from(note))
-            } else {
-                draft_notice.map(SharedString::from)
-            },
+            note,
             attachable.then(|| {
                 ui::attach_button("conversation-attach")
                     .role(gpui::accesskit::Role::Button)
@@ -1321,15 +1346,27 @@ impl Conversation {
                         .max_w(px(t.size.composer_dock))
                         .flex()
                         .flex_col()
-                        .children(alert.map(|alert| alert.mx_0()))
+                        .child(
+                            self.reading(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .children(alert.map(|alert| alert.mx_0())),
+                                cx,
+                            ),
+                        )
                         .child(composer),
                 )
                 .children(viewer)
                 .into_any_element();
         }
-        let card = ui::conversation_card()
+        let said = div()
+            .w_full()
+            .flex_1()
+            .flex()
+            .flex_col()
             .child(ui::conversation_header(
-                if self.unchosen() { "" } else { &agent },
+                header,
                 ui::icon_button("conversation-close", "chevron-down")
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Put the chat away")
@@ -1337,16 +1374,10 @@ impl Conversation {
                         cx.listener(|conversation, _, window, cx| conversation.close(window, cx)),
                     ),
             ))
-            .child(loop {
-                // As in a reader: a block that changed after earlier ones
-                // were drawn clears the selection, so draw them again.
-                self.selection.borrow_mut().begin();
-                let thread = self.thread(cx);
-                if !self.selection.borrow_mut().finish() {
-                    break thread;
-                }
-            })
-            .children(alert)
+            .children(thread)
+            .children(alert);
+        let card = ui::conversation_card()
+            .child(self.reading(said, cx))
             .child(composer);
         Self::takes_drops(ui::conversation_panel(self.pane.get()), cx)
             .when(self.fills, |panel| {

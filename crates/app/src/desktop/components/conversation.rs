@@ -1,7 +1,9 @@
 //! Shared conversation UI primitives: avatar, Chat toggle, panel, thread items,
 //! message bubbles, composer and sending spinner.
 
-use gpui::{BoxShadow, Div, Rgba, SharedString, Stateful, div, point, prelude::*, px, relative};
+use gpui::{
+    AnyElement, BoxShadow, Div, Rgba, SharedString, Stateful, div, point, prelude::*, px, relative,
+};
 
 use super::super::design::{colors, tokens};
 use super::{AgentState, agent_symbol, icon, link, rule, rule_strong, spinner, text, wash};
@@ -143,7 +145,7 @@ pub fn conversation_card() -> Div {
 
 /// The top of an open conversation: "Chat", who it is with, and the button
 /// that minimizes it. What it is about sits beside it, so it is not named.
-pub fn conversation_header(agent: &str, minimize: Stateful<Div>) -> Div {
+pub fn conversation_header(agent: Option<impl IntoElement>, minimize: Stateful<Div>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -172,7 +174,7 @@ pub fn conversation_header(agent: &str, minimize: Stateful<Div>) -> Div {
             .whitespace_nowrap()
             .text_ellipsis()
             .text_color(c.muted)
-            .child(SharedString::from(agent.to_owned())),
+            .children(agent),
     )
     .child(minimize)
 }
@@ -329,7 +331,7 @@ pub fn thread_pill(event: Div) -> Div {
 
 /// Above the message box when Core stopped answering: what the thread
 /// still shows, and a way to ask again.
-pub fn thread_alert(message: impl Into<SharedString>, retry: Stateful<Div>) -> Div {
+pub fn thread_alert(message: impl IntoElement, retry: Stateful<Div>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -348,7 +350,7 @@ pub fn thread_alert(message: impl Into<SharedString>, retry: Stateful<Div>) -> D
         &t.text.meta,
     )
     .child(icon("unplug", t.size.icon - 2.0, c.attention_text))
-    .child(div().flex_1().min_w_0().child(message.into()))
+    .child(div().flex_1().min_w_0().child(message))
     .child(link(retry.underline()).text_color(c.attention_text))
 }
 
@@ -625,7 +627,7 @@ pub fn composer_choice(
 pub fn composer(
     above: Option<Div>,
     field: impl IntoElement,
-    note: Option<SharedString>,
+    note: Option<AnyElement>,
     attach: Option<Stateful<Div>>,
     send: Stateful<Div>,
     tall: bool,
