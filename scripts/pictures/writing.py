@@ -1,0 +1,858 @@
+#!/usr/bin/env python3
+"""Shoot a document's and a sheet's chat under Xvfb, against a fake Core.
+
+Usage: xvfb-run -a -s "-screen 0 1710x1076x24" dbus-run-session \
+         python3 writing.py ROOT OUT - [THEME] [WIDTH HEIGHT]
+
+ROOT is a checkout with a built target/debug/agent-interface-desktop; OUT
+receives the PNGs, each run's app log and every request the app made. THEME is
+"dark" (default) or "light"; WIDTH HEIGHT default to 1710 1076.
+
+Everything (HOME, XDG, tmux, the Core provider) is private to this run; the
+provider is a fake served on a unix socket and all sample data is invented.
+The app is launched four times, each on its own layout:
+
+  A  one Documents pane: 00 list, 09 document, 10 chat (+10b Show more),
+     11 long draft, 13 narrow window (+13b scrolled up), 12 empty chat,
+     20/21 Responses list + open answer, 22/23 Notes with its footer,
+     24/25 Decisions with a long note being typed
+  B  one Sheets pane: 15 list and sheet, 16 sheet chat (from Core's stored
+     sheet conversation) + 16a cell chosen + 16b sent question with anchor
+  C  a split tab, the document and its chat in the lower right pane:
+     13c beside other panes (+13d scrolled up)
+  D  a vertical split with a document pane at about a third of the window's
+     height and a long draft entered: 11b field cap case
+
+A click target OCR cannot find prints "missing X" and the run moves on.
+"""
+import hashlib
+import http.server
+import json
+import sqlite3
+import struct
+import sys
+import tempfile
+import time
+import zlib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
+ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
+THEME = (sys.argv[4] if len(sys.argv) > 4 and sys.argv[4].strip() else "dark").strip().lower()
+W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
+if len(sys.argv) > 3 and sys.argv[3] not in ("-", "all"):
+    OUT = OUT / sys.argv[3]  # One launch on its own, in a folder of its own.
+OUT.mkdir(parents=True, exist_ok=True)
+for old in OUT.glob("*.png"):
+    old.unlink()
+from linux_smoke import prepare_profile_env, send_json, start_unix_server  # noqa: E402
+from window import Window, open_window, window_manager  # noqa: E402
+
+# --- Time: day dividers need entries on earlier local days. ---------------
+
+NOW = datetime.now().astimezone()
+MIDNIGHT = NOW.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def iso(moment):
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def on_day(days_ago, hour, minute):
+    """A local time `days_ago` days before today."""
+    return iso(MIDNIGHT - timedelta(days=days_ago) + timedelta(hours=hour, minutes=minute))
+
+
+def ago(minutes):
+    return iso(NOW - timedelta(minutes=minutes))
+
+
+def uid(label):
+    """A stable 32-hex identity for an invented thing."""
+    return hashlib.md5(label.encode()).hexdigest()
+
+
+# --- Who is who. -----------------------------------------------------------
+
+DOCS_AGENT = dict(agent_id=uid("agent docs-agent"), name="docs-agent")
+SHEET_AGENT = dict(agent_id=uid("agent release-agent"), name="release-agent")
+RESEARCH_AGENT = dict(agent_id=uid("agent research-agent"), name="research-agent")
+OWNER = dict(type="owner", agent_id=None, name="owner")
+
+
+def agent_author(agent):
+    return dict(type="agent", **agent)
+
+
+# --- A picture for the first message: four boxes, the second one marked. ---
+
+def png(width, height, pixel):
+    rows = b"".join(b"\x00" + bytes(v for x in range(width) for v in pixel(x, y)) for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def sketch(x, y):
+    for k in range(4):
+        left = 24 + k * 114
+        if left <= x < left + 90 and 105 <= y < 195:
+            edge = x in (left, left + 1, left + 88, left + 89) or y in (105, 106, 193, 194)
+            if k == 1:
+                return (214, 120, 40) if edge else (252, 232, 208)
+            return (120, 120, 120) if edge else (255, 255, 255)
+        if left + 94 <= x < left + 110 and 149 <= y < 152 and k < 3:
+            return (120, 120, 120)
+    return (244, 241, 234)
+
+
+PICTURE = png(480, 300, sketch)
+PICTURE_ID = "att-path-sketch"
+
+# --- Documents. --------------------------------------------------------------
+
+DOC1, DOC2 = uid("document sandboxed tools"), uid("document january homepage")
+DOC1_TITLE = "How sandboxed agents use the tools their owner has signed into"
+DOC2_TITLE = "January homepage: two directions"
+STYLE = """<style>
+body { font: 16px/1.6 sans-serif; max-width: 760px; margin: 40px auto; padding: 0 24px; }
+h1 { font-size: 34px; line-height: 1.2; } h2 { margin-top: 40px; }
+.path { display: flex; gap: 12px; padding: 16px; border-radius: 10px; background: rgba(127,127,127,.12); }
+.box { flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(127,127,127,.35); }
+.box b { display: block; } .box span { font-size: 13px; opacity: .7; }
+.you { border-color: #d6782a; background: rgba(214,120,42,.14); }
+table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: 8px; border-bottom: 1px solid rgba(127,127,127,.3); }
+code { font-family: monospace; }
+</style>"""
+
+
+def doc1_html(revision):
+    boxes = ('<div class="path">' + "".join(
+        f'<div class="box{" you" if who == "You" else ""}"><b>{who}</b><span>{what}</span></div>'
+        for who, what in (("The agent", "one exact command"), ("You", "once, or always"),
+                          ("Core", "runs it as you"), ("The agent", "gets the output"))) + "</div>")
+    path = boxes if revision >= 2 else "<ul><li>The agent asks</li><li>You answer</li><li>Core runs it</li></ul>"
+    refused = ("<p>A request is refused before it reaches you when allowing it would hand over more than one command.</p>"
+               if revision >= 3 else "<p>A request is refused when it looks unsafe.</p>")
+    goes = ("<p>A grant belongs to one agent. It ends when the agent is removed, and a new agent with the same "
+            "name does not inherit it.</p>" if revision >= 3 else
+            "<p>Grants stay with the agent\u2019s name until you remove them.</p>")
+    return f"""<!doctype html><html><head><meta charset="utf-8">{STYLE}</head><body>
+<h1>{DOC1_TITLE}</h1>
+<p>An agent in a sandbox cannot see your sign-ins, and it should not. It can still get work done with them: it asks
+for one exact command, you allow it, and Core runs it on the agent\u2019s behalf.</p>
+<h2>The path of one request</h2>
+<p>Nothing about your account enters the sandbox. The agent names the program, its arguments and the folder. You see
+exactly that, and nothing runs until you answer.</p>
+{path}
+<h2>What you see</h2>
+<p>The request appears on the agent\u2019s own card and under Decisions. It shows the command as it will run, never a
+description of it.</p>
+<ul><li><b>Once</b> runs this command one time.</li>
+<li><b>Always</b> keeps the same command for this agent until you take it back in Access.</li>
+<li><b>Decline</b> tells the agent why, in your words if you add them.</li></ul>
+<h2>What is refused</h2>
+{refused}
+<table><tr><th>Asked for</th><th>Why it is refused</th></tr>
+<tr><td>A shell</td><td><code>sh -c</code> would carry any other command inside it</td></tr>
+<tr><td>A pattern</td><td><code>git *</code> is a set of commands, not one</td></tr>
+<tr><td>A path outside the project</td><td>The sandbox\u2019s own boundary still holds</td></tr>
+<tr><td>Your password or a key</td><td>Core never reads one out, to anyone</td></tr></table>
+<h2>How a grant ends</h2>
+<p>Access lists every command an agent may run. Removing one holds from the next request; a command that is
+already running finishes.</p>
+<h2>When the agent goes</h2>
+{goes}
+</body></html>"""
+
+
+DOC2_HTML = f"""<!doctype html><html><head><meta charset="utf-8">{STYLE}</head><body>
+<h1>{DOC2_TITLE}</h1>
+<p>One leads with the product at work, the other with a sentence.</p>
+<h2>A. The window first</h2><p>A large picture of the window with three agents at work, and one line under it.</p>
+<h2>B. The sentence first</h2><p>Every agent you run, in one window. The picture follows below the fold.</p>
+</body></html>"""
+
+REVISIONS = {}  # revision id -> (document id, title, html, created_at)
+for rev, when in ((1, on_day(4, 16, 10)), (2, on_day(3, 20, 30)), (3, ago(24))):
+    REVISIONS[rev] = (DOC1, DOC1_TITLE, doc1_html(rev), when)
+REVISIONS[4] = (DOC2, DOC2_TITLE, DOC2_HTML, on_day(1, 9, 40))
+
+
+def doc_metadata(rev):
+    document, title, html, created = REVISIONS[rev]
+    agent = RESEARCH_AGENT if document == DOC2 else DOCS_AGENT
+    earlier = [r for r in REVISIONS if REVISIONS[r][0] == document and r < rev]
+    later = [r for r in REVISIONS if REVISIONS[r][0] == document and r > rev]
+    return dict(id=rev, document_id=document, author_id=agent["agent_id"], author_name=agent["name"],
+                agent_name=agent["name"], title=title, created_at=created, content_bytes=len(html.encode()),
+                content_sha256=hashlib.sha256(html.encode()).hexdigest(),
+                supersedes_id=max(earlier) if earlier else None, superseded_by=min(later) if later else None,
+                summary="Who decides what an agent may run, and how you take it back." if document == DOC1
+                else "Two ways the January home page could open.")
+
+
+def latest(document):
+    return max(r for r in REVISIONS if REVISIONS[r][0] == document)
+
+
+def revision_items(document, before=None, limit=50):
+    revs = sorted((r for r in REVISIONS if REVISIONS[r][0] == document and (before is None or r < before)), reverse=True)
+    items = [dict(revision_id=str(r), label=f"rev {r}", created_at=REVISIONS[r][3],
+                  author_id=doc_metadata(r)["author_id"], author_name=doc_metadata(r)["author_name"],
+                  agent_name=doc_metadata(r)["agent_name"]) for r in revs[:limit]]
+    return dict(items=items, has_more=len(revs) > limit, next_before_id=int(items[-1]["revision_id"]) if len(revs) > limit else None)
+
+
+# --- Conversations, in Core's shape (crates/roster/src/conversations.rs). ---
+
+LONG = ("So I read it on the phone and I may have missed something, but the part I do not get is who decides what "
+        "counts as safe. If that is a list you keep, then it is going to be wrong by next week, and I am the one who "
+        "finds out. I would much rather it only ever allows one exact command, and refuses everything that could "
+        "carry another one inside it. And please do not write looks unsafe anywhere, because that tells me nothing. "
+        "If it says no, I want to see why it said no, in the same place, in words I can use. The other thing is the "
+        "table. If there are only two cases then I do not think we need a table, but if there are more, then show me "
+        "all of them.")
+ANSWER = ("You are right about the list, and it is gone. **The rule is about size now, not about safety:** a request "
+          "is refused when allowing it would hand over more than one command.\n\n"
+          "That covers four cases, so the table stays and shows all of them:\n\n"
+          "- a shell, because `sh -c` carries anything\n- a pattern, because `git *` is many commands\n"
+          "- a path outside the project\n- your password or a key\n\n"
+          "On your second question: it did, and it should not. A grant now belongs to the agent itself and ends with "
+          "it. A new agent with the same name starts with nothing.")
+
+
+def owner_message(id, at, text, anchor=None, attachments=(), recipient=DOCS_AGENT):
+    return dict(id=id, kind="message", created_at=at, author=OWNER, text=text, anchor=anchor,
+                recipient=recipient, delivery="delivered", attachments=list(attachments))
+
+
+def agent_message(id, at, text, agent=DOCS_AGENT, in_reply_to=None, revision=None):
+    return dict(id=id, kind="message", created_at=at, author=agent_author(agent), text=text, anchor=None,
+                in_reply_to=in_reply_to, resulting_revision_id=revision)
+
+
+def revision_event(id, at, rev, agent=DOCS_AGENT, changed=(), label=None):
+    return dict(id=id, kind="revision", created_at=at, author=agent_author(agent), anchor=None,
+                revision=dict(revision_id=str(rev), label=label or f"rev {rev}", changed=list(changed)))
+
+
+DOC1_ENTRIES = [
+    owner_message(1, on_day(3, 19, 58), "This is the picture I had in my head for the path. Four boxes, and I am the "
+                  "second one. Can you draw it like that instead of the list?",
+                  anchor=dict(revision_id="1", label="rev #1"),
+                  attachments=[dict(attachment_id=PICTURE_ID, media_type="image/png", bytes=len(PICTURE))]),
+    revision_event(2, on_day(3, 20, 30), 2),
+    agent_message(3, on_day(3, 20, 35), "Yes. It is under the first heading now, with your box marked, because it is "
+                  "the only place where anything waits.\n\nI kept the sentence above it. Without it the picture does "
+                  "not say that nothing about your account goes in.", in_reply_to=1, revision="2"),
+    owner_message(4, on_day(1, 20, 51), LONG, anchor=dict(revision_id="2", label="rev #2")),
+    owner_message(5, on_day(1, 21, 14), "If I remove an agent and make a new one with the same name, does it get the "
+                  "old grants?", anchor=dict(revision_id="2", label="\u201cGrants stay with the agent\u2019s name until "
+                                                             "you remove them.\u201d")),
+    revision_event(6, ago(24), 3),
+    agent_message(7, ago(22), ANSWER, in_reply_to=4, revision="3"),
+]
+
+SHEET = uid("sheet release verification")
+SHEET_REV = uid("sheet release verification rev 7")
+TAB = uid("sheet tab issues")
+COLUMNS = ["#", "Issue", "Area", "Fix", "Retest", "Note"]
+ROWS = [COLUMNS] + [
+    [1, "Pinned page shows an older picture", "Documents", "Done", "Passed", "Corrects itself when opened"],
+    [2, "Chat loses its draft after a restart", "Chat", "Done", "Passed", ""],
+    [3, "Sheet export drops the last column", "Sheets", "Done", "Passed", ""],
+    [4, "Status row folds too early", "Window", "Open", "", "Only below 900 pixels"],
+    [5, "Resume picks the wrong account", "Usage", "Done", "Passed", ""],
+    [6, "Notes list flickers on first open", "Notes", "Open", "", "Cosmetic, after the release"],
+    [7, "Team view sorts offline agents first", "Team", "Done", "Passed", ""],
+    [8, "Copy keeps a trailing space", "Chat", "Done", "Passed", ""],
+    [9, "Decision count lags by one", "Decisions", "Done", "Passed", ""],
+    [10, "Long titles overlap the clock", "Documents", "Done", "Retest", "Run again on the small screen"],
+]
+ROW_IDS = [uid(f"row {i}") for i in range(len(ROWS))]
+COLUMN_IDS = [uid(f"column {name}") for name in COLUMNS]
+
+SHEET_ENTRIES = [
+    owner_message(1, ago(60 * 3), "Is the picture of a pinned page worth holding the release for?", recipient=SHEET_AGENT,
+                  anchor=dict(revision_id=SHEET_REV, label="Issues, row 1",
+                              sheet=dict(tab_id=TAB, row_ids=[ROW_IDS[1]], column_ids=[COLUMN_IDS[1]]))),
+    agent_message(2, ago(60 * 3 - 11), "No. It corrects itself when the page is opened. I left it open with that note.",
+                  agent=SHEET_AGENT, in_reply_to=1),
+    owner_message(3, ago(60 * 3 - 13), "Good. Then close what you can tonight, and for the ones that stay open I want "
+                  "one line each that says why they do not matter for the release.", recipient=SHEET_AGENT),
+    revision_event(4, ago(40), SHEET_REV, agent=SHEET_AGENT, changed=[
+        dict(label="Issues, row 1", sheet=dict(tab_id=TAB, row_ids=[ROW_IDS[1]], column_ids=COLUMN_IDS[3:6])),
+        dict(label="Issues, row 10", sheet=dict(tab_id=TAB, row_ids=[ROW_IDS[10]], column_ids=[COLUMN_IDS[4]]))],
+        label="rev 7"),
+    agent_message(5, ago(38), "Two are closed, and both were run again on the machine where they were found. Two stay "
+                  "open, and each has its line in Note.", agent=SHEET_AGENT, in_reply_to=3, revision=SHEET_REV),
+]
+
+CONVERSATIONS = {
+    ("document", DOC1): dict(agent=DOCS_AGENT, title=DOC1_TITLE, latest="3", read_through=5, entries=DOC1_ENTRIES),
+    ("document", DOC2): dict(agent=RESEARCH_AGENT, title=DOC2_TITLE, latest="4", read_through=None, entries=[]),
+    ("sheet", SHEET): dict(agent=SHEET_AGENT, title="Release verification", latest=SHEET_REV, read_through=3,
+                           entries=SHEET_ENTRIES),
+}
+
+
+def conversation_page(kind, id, query):
+    c = CONVERSATIONS[(kind, id)]
+    entries = c["entries"]
+    if "entries" in query:
+        wanted = {int(x) for x in query["entries"][0].split(",") if x.isdigit()}
+        entries = [e for e in entries if e["id"] in wanted]
+    elif "before" in query:
+        entries = []
+    read = c["read_through"] or 0
+    responsible = dict(c["agent"], status="active")
+    return dict(kind=kind, artifact_id=id, title=c["title"], latest_revision_id=c["latest"], responsible=responsible,
+                participants=[dict(responsible, responsible=True)],
+                total=sum(e["kind"] == "message" for e in c["entries"]),
+                unread=sum(e["id"] > read and e["author"]["type"] != "owner" for e in c["entries"]),
+                read_through=c["read_through"], entries=entries, older=None, newer=None)
+
+
+# --- The sheet (crates/roster/src/sheets/model.rs). -------------------------
+
+def typed(value):
+    if value == "":
+        return None, dict(kind="blank", value=None)
+    kind = "number" if isinstance(value, (int, float)) else "text"
+    return dict(kind=kind, value=value), dict(kind=kind, value=value)
+
+
+SHEET_RECORD = dict(
+    sheet_id=SHEET, title="Release verification, 21 December", description="What was checked before the build ships.",
+    author_id=SHEET_AGENT["agent_id"], author_name=SHEET_AGENT["name"], agent_name=SHEET_AGENT["name"],
+    current_revision_id=SHEET_REV, revision_id=SHEET_REV, parent_revision_id=None,
+    created_at=on_day(2, 10, 0), updated_at=ago(40), editor_kind="agent", editor_id=SHEET_AGENT["agent_id"],
+    editor_name=SHEET_AGENT["name"], calculation_engine="formulas", calculation_version="1",
+    tabs=[dict(tab_id=TAB, name="Issues", row_count=len(ROWS), column_count=len(COLUMNS),
+               view=dict(header_row_id=ROW_IDS[0], sort=[], filters=[]))],
+    content_sha256=hashlib.sha256(json.dumps(ROWS).encode()).hexdigest())
+
+
+def grid(query):
+    order = query.get("order", ["view"])[0]
+    ro, rl = int(query.get("row_offset", ["0"])[0]), int(query.get("row_limit", ["50"])[0])
+    co, cl = int(query.get("column_offset", ["0"])[0]), int(query.get("column_limit", ["26"])[0])
+    rows = list(range(len(ROWS)))[ro:ro + rl]
+    cols = list(range(len(COLUMNS)))[co:co + cl]
+    cells = []
+    for r in rows:
+        for c in cols:
+            value = ROWS[r][c]
+            if value == "":
+                continue
+            given, result = typed(value)
+            cells.append(dict(row_id=ROW_IDS[r], column_id=COLUMN_IDS[c], input=given, value=result,
+                              display=str(value), number_format=None))
+    after = ro + len(rows)
+    return dict(sheet_id=SHEET, revision_id=query.get("revision_id", [SHEET_REV])[0], tab_id=TAB, order=order,
+                total_rows=len(ROWS), total_columns=len(COLUMNS),
+                rows=[dict(row_id=ROW_IDS[r], index=r + 1) for r in rows],
+                columns=[dict(column_id=COLUMN_IDS[c], index=c + 1) for c in cols],
+                cells=cells, next_row_offset=after if after < len(ROWS) else None)
+
+
+# --- Decisions (crates/roster/src/views/decisions.rs). -----------------------
+
+def decision_agent(agent):
+    return dict(author_id=agent["agent_id"], author_name=agent["name"], agent_name=agent["name"])
+
+
+DECISIONS = [
+    dict(
+        decision_id=uid("decision download-install-line"),
+        revision=1,
+        state="open",
+        asked_by=decision_agent(DOCS_AGENT),
+        concerns=decision_agent(DOCS_AGENT),
+        deliver_to=[decision_agent(DOCS_AGENT)],
+        priority="normal",
+        about="January homepage",
+        asked_at=ago(45),
+        revised_at=None,
+        question="Which install line should the download page lead with?",
+        outline="Homebrew updates itself; the install script works on Linux too. Leading with one makes the first "
+                "screen faster to read.",
+        options=[
+            dict(option_id="homebrew", label="Lead with Homebrew, keep the script below", recommended=True),
+            dict(option_id="script", label="Lead with the install script on both platforms", recommended=False),
+        ],
+        note_accepted=True,
+        details=[],
+        holds_up=[],
+        context=[],
+        work=[],
+        answer=None,
+        timeline=[dict(at=ago(45), kind="posted")],
+        supersedes_id=None,
+        superseded_by=None,
+    ),
+]
+
+DECISION_NOTE = [
+    "Lead with Homebrew on macOS, but put the curl install line right below it without hiding it behind a toggle.",
+    "For Linux readers, keep the tarball and script side by side under the same heading so nobody has to scroll past "
+    "macOS instructions to find how to install on Ubuntu or Fedora.",
+    "Also keep the checksum command on one line below the download links, and note clearly that Homebrew updates "
+    "itself while the script needs to be re-run for upgrades.",
+]
+
+
+# --- Responses and Notes. ----------------------------------------------------
+
+def response(id, agent, minutes, question, answer, action):
+    return dict(id=id, author_name=agent["name"], author_id=agent["agent_id"], agent_name=agent["name"],
+                created_at=ago(minutes), conversation_id=id, superseded_by=None,
+                response=dict(question=question, answer=answer, action=action))
+
+
+RESPONSES = [
+    response(12, DOCS_AGENT, 35, "Which install line should the page lead with?",
+             "Both ways to install work today: Homebrew and the install script. The page now opens with two boxes of "
+             "equal weight, and that is what makes it slow to read.\n\nIt should lead with one and keep the other a "
+             "line below. Homebrew updates itself, so I would lead with it.", "Choose the line the page leads with."),
+    response(11, SHEET_AGENT, 300, "Is the picture of a pinned page worth holding the release for?",
+             "No. It corrects itself when the page is opened, and nothing is lost in the meantime.",
+             "Nothing to do; it stays open with a note."),
+]
+NOTES = dict(next=4, notes=[
+    dict(id=3, title="Questions for the January build", body="Which install line leads?\n\nDoes the sheet export keep "
+         "every column now?\n\nAsk docs-agent for one sentence that says what a grant is.", edited=int(time.time()) - 300),
+    dict(id=2, title="Release checklist", body="Run every retest on the small screen.\n\nClose what can be closed.",
+         edited=int(time.time()) - 7200, sent="release-agent"),
+    dict(id=1, title="", body="A note without a name takes its first line", edited=int(time.time()) - 86400)])
+
+DRAFT = [
+    "OK so I read the whole page again and the picture is right now, that is exactly the path. Two things.",
+    "The first one is the word grant. I know what it means because I asked for it, but somebody who opens this for "
+    "the first time has never seen it, and it is in the title of a section. Can you say what it is once, early, in "
+    "one sentence, before you use it anywhere else?",
+    "The second one is what happens when I am not there. I am asleep, the agent asks for a command, and it waits. "
+    "Does it wait forever? Does it tell anybody? I think it should wait for a while, then go on with something else, "
+    "and I should see in the morning that it asked.",
+    "If that is already how it works then just write it down, and if it is not then do not write it, tell me here first.",
+]
+
+
+def library_at(directory, model):
+    """layouts.db holding `model`, as linux_smoke.write_library writes it, in `directory`."""
+    directory.mkdir()
+    with sqlite3.connect(directory / "layouts.db") as db:
+        db.execute("CREATE TABLE terminal_layout (id INTEGER PRIMARY KEY, value TEXT)")
+        db.execute("INSERT INTO terminal_layout VALUES (1, ?)", (json.dumps(model),))
+    return directory
+
+
+with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
+    root = Path(d)
+    env, served, socket_path = prepare_profile_env(
+        root,
+        settings_prefix=f"theme = {json.dumps(THEME)}\n[status_row]\noff = []\n",
+    )
+    (root / "config/agent-interface/notes.json").write_text(json.dumps(NOTES))
+    requests = []
+    posted_messages = []
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            url = urlsplit(self.path)
+            path, query = url.path, parse_qs(url.query)
+            parts = path.strip("/").split("/")
+            status, body = 200, dict(items=[], has_more=False, next_cursor=None, next_before=None,
+                                     next_before_id=None, older=None, requests=[], runs=[], browsers=[],
+                                     sign_ins=[], total=0)
+            if path == "/health":
+                body = dict(status="ok", version="0.5.2")
+            elif path == "/api/profile":
+                body = served
+            elif path == "/api/agents":
+                machine = dict(id=served["machine"]["id"], name="linux-build-1")
+                items = [dict(name=a["name"], registration_id=a["agent_id"], runtime="claude", model="fable-5.2",
+                              role="main", state="idle", online=True, machine=machine)
+                         for a in (DOCS_AGENT, SHEET_AGENT, RESEARCH_AGENT)]
+                body = dict(items=items, agents=items)
+            elif path == "/api/documents":
+                items = [] if "before_id" in query else [doc_metadata(latest(DOC2)), doc_metadata(latest(DOC1))]
+                body = dict(items=items, has_more=False, next_before_id=None)
+            elif len(parts) == 3 and parts[:2] == ["api", "documents"] and parts[2].isdigit():
+                rev = int(parts[2])
+                if rev in REVISIONS:
+                    body = dict(doc_metadata(rev), html=REVISIONS[rev][2])
+                else:
+                    status, body = 404, dict(detail=dict(code="not_found"))
+            elif len(parts) == 4 and parts[:2] == ["api", "documents"] and parts[3] == "revisions":
+                before = int(query["before"][0]) if "before" in query else None
+                body = revision_items(parts[2], before, int(query.get("limit", ["50"])[0]))
+            elif len(parts) == 4 and parts[:2] == ["api", "conversations"] and (parts[2], parts[3]) in CONVERSATIONS:
+                body = conversation_page(parts[2], parts[3], query)
+            elif len(parts) == 6 and parts[:2] == ["api", "conversations"] and parts[4] == "attachments":
+                if parts[5] == PICTURE_ID:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(PICTURE)))
+                    self.end_headers()
+                    self.wfile.write(PICTURE)
+                    return
+                status, body = 404, dict(detail=dict(code="not_found"))
+            elif path.startswith("/api/conversations"):
+                status, body = 404, dict(detail=dict(code="not_found"))
+            elif path == "/api/sheets":
+                body = dict(items=[SHEET_RECORD], next_cursor=None)
+            elif path == f"/api/sheets/{SHEET}":
+                body = SHEET_RECORD
+            elif path == f"/api/sheets/{SHEET}/revisions":
+                body = dict(items=[SHEET_RECORD], next_cursor=None)
+            elif path == f"/api/sheets/{SHEET}/tabs/{TAB}/range":
+                body = grid(query)
+            elif path == "/api/decisions":
+                items = [] if query.get("state") == ["closed"] else DECISIONS
+                body = dict(items=items, older=None)
+            elif path == "/api/responses":
+                limit = int(query.get("limit", ["50"])[0])
+                items = [] if "before_id" in query else RESPONSES[:limit]
+                body = dict(items=items, has_more=False, next_before_id=None)
+            elif len(parts) == 3 and parts[:2] == ["api", "responses"]:
+                found = [r for r in RESPONSES if str(r["id"]) == parts[2]]
+                status, body = (200, found[0]) if found else (404, dict(detail=dict(code="not_found")))
+            elif path == "/api/stream":
+                status, body = 404, {}
+            send_json(self, status, body)
+
+        def do_POST(self):
+            requests.append("POST " + self.path)
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            try:
+                sent = json.loads(raw or b"{}")
+            except ValueError:
+                sent = {}
+            parts = urlsplit(self.path).path.strip("/").split("/")
+            key = tuple(parts[2:4]) if len(parts) >= 4 and parts[:2] == ["api", "conversations"] else None
+            if key in CONVERSATIONS and parts[4:] == ["read"]:
+                # Echo the marker but keep the stored one, so the New line
+                # shows each time a panel opens.
+                c = CONVERSATIONS[key]
+                through = int(sent.get("read_through") or 0)
+                send_json(self, 200, dict(read_through=through, total=sum(e["kind"] == "message" for e in c["entries"]),
+                                          unread=sum(e["id"] > through and e["author"]["type"] != "owner" for e in c["entries"])))
+            elif key in CONVERSATIONS and parts[4:] == ["messages"]:
+                c = CONVERSATIONS[key]
+                posted_messages.append((urlsplit(self.path).path, sent))
+                entry = owner_message(max([e["id"] for e in c["entries"]] + [0]) + 1, iso(datetime.now().astimezone()),
+                                      sent.get("text", ""), anchor=sent.get("anchor"), recipient=c["agent"])
+                c["entries"].append(entry)
+                send_json(self, 201, dict(result="accepted", entry=entry))
+            else:
+                send_json(self, 404, {})
+
+        def log_message(self, *_):
+            pass
+
+    server = start_unix_server(socket_path, Provider)
+
+    def leaf(id, feed):
+        return dict(id=id, agent=None, view="reports", view_feed=feed)
+
+    def layout(tree, focus):
+        return dict(version=2, focus=False, selected="000000000001", workspaces=[
+            dict(id="000000000001", name="Fixture", profile_id=served["profile_id"], selected="000000000002",
+                 tabs=[dict(id="000000000002", name="Writing", focus=focus, tree=tree)])])
+
+    class UI(Window):
+        """The app over one library; `start` is its first request, so an
+        earlier run's reads never stand in for its own."""
+
+        start = 0
+
+        def find_phrase(self, first, second, **part):
+            """`first` followed on its line by `second`, such as Show more."""
+            words = self.words(**part)
+            for a in words:
+                for b in words:
+                    if (self.matches(a, first) and self.matches(b, second) and abs(b["top"] - a["top"]) < 8
+                            and 0 < b["left"] - (a["left"] + a["width"]) < 30):
+                        return a
+            return None
+
+        def type(self, text):
+            self.command("xdotool", "type", "--delay", "4", text)
+            self.still()
+            # The last word has to be readable: the lowest one.
+            word = text.split()[-1].strip(".,:;?!")
+            seen = self.poll(lambda: self.find(word, min_x=self.size[0] // 2, last=True), 90)
+            print("typed", word, "drawn" if seen else "NOT DRAWN")
+
+        def enter_paragraphs(self, paragraphs, newline_key="shift+Return"):
+            for k, paragraph in enumerate(paragraphs):
+                if k:
+                    self.key(newline_key, newline_key)
+                self.type(paragraph)
+
+        def resize(self, width, height):
+            super().resize(width, height)
+            self.still()
+
+        def requested(self, prefix, since, exact=False):
+            return any(r.split("?")[0] == prefix if exact else r.startswith(prefix) for r in requests[since:])
+
+        def feed(self, prefix, section):
+            """Wait for the pane's list; if it is not read, choose its section."""
+            if not self.poll(lambda: self.requested(prefix, self.start), 25):
+                self.click(section, tries=5)
+                self.poll(lambda: self.requested(prefix, self.start), 25)
+            time.sleep(2)
+
+        def open_record(self, word, wait_prefix, min_x=0, min_y=0, exact=False):
+            """Click a title in a list; Escape back to the list first if it is not shown."""
+            since = len(requests)
+            for attempt in range(3):
+                if self.click(word, min_x=min_x, min_y=min_y, max_y=H - 48, tries=4 if attempt < 2 else 10):
+                    break
+                self.key("Escape")
+            else:
+                return False
+            if not self.poll(lambda: self.requested(wait_prefix, since, exact), 15):
+                self.shot(f"debug-click-did-nothing-{word}")
+                self.click(word, min_x=min_x, min_y=min_y, max_y=H - 48, tries=4)
+                if not self.poll(lambda: self.requested(wait_prefix, since, exact), 15):
+                    print("missing", wait_prefix)
+                    return False
+            time.sleep(4)
+            return True
+
+        def open_chat(self, composer_words, min_x=0, min_y=0, conv_prefix="/api/conversations", since=None):
+            """Open the chat unless its composer already shows; return the matched placeholder word."""
+            if isinstance(composer_words, str):
+                composer_words = (composer_words,)
+            since = self.start if since is None else since
+
+            def composer():
+                words = self.words(min_x=min_x, min_y=min_y, max_y=H - 48)
+                for word in composer_words:
+                    if any(self.matches(found, word) for found in words):
+                        return word
+                return None
+
+            matched = composer()
+            if matched:
+                if not self.poll(lambda: self.requested(conv_prefix, since), 10):
+                    print("missing", conv_prefix)
+                return matched
+            if not self.click("Chat", min_x=min_x, min_y=min_y, max_y=H - 48, tries=5):
+                self.key("c")
+            matched = self.poll(composer, 12)
+            if not self.poll(lambda: self.requested(conv_prefix, since), 10):
+                print("missing", conv_prefix)
+            time.sleep(2.5)
+            if not matched:
+                print("missing chat composer", "/".join(composer_words))
+                return None
+            return matched
+
+        def thread_point(self, composer_word, min_x=0, min_y=0):
+            """A point in the thread: above the composer's placeholder."""
+            w = self.find(composer_word, last=True, min_x=min_x, min_y=min_y, max_y=H - 48)
+            return (w["left"] + 120, max(min_y + 40, w["top"] - 220)) if w else None
+
+    def session(tag, model, steps):
+        if len(sys.argv) > 3 and sys.argv[3] not in ("-", "all", tag):
+            return
+        library = library_at(root / f"library-{tag}", model)
+        start = len(requests)
+        try:
+            with open_window(ROOT, env, library, OUT, (W, H), log=f"app-{tag}.txt", kind=UI) as ui:
+                ui.start = start
+                steps(ui)
+        except Exception as error:  # Keep the other runs going.
+            print(f"run {tag} stopped: {error!r}")
+
+    # --- Run A: one Documents pane. -------------------------------------------
+
+    def documents_run(ui):
+        ui.feed("/api/documents?", "Documents")
+        ui.shot("00-documents")
+        doc1_since = len(requests)
+        if not ui.open_record("sandboxed", "/api/documents/3", exact=True):
+            return
+        ui.shot("09-document")
+        if ui.open_chat("Reply", conv_prefix=f"/api/conversations/document/{DOC1}", since=doc1_since):
+            ui.shot("10-chat")
+            more = ui.find_phrase("Show", "more", min_x=W // 2, max_y=H - 48)
+            if more:
+                ui.click_on(more)
+                ui.shot("10b-chat-show-more")
+                less = ui.find_phrase("Show", "less", min_x=W // 2, max_y=H - 48)
+                if less:
+                    ui.click_on(less)
+            else:
+                print("missing Show more")
+            # 11: a long draft, typed with Shift+Enter between paragraphs.
+            if ui.click("Reply", min_x=W // 2, last=True, max_y=H - 48, tries=3):
+                ui.enter_paragraphs(DRAFT, "shift+Return")
+                ui.shot("11-chat-long-draft")
+                ui.key("ctrl+a")
+                ui.key("BackSpace")
+            # 13: the same chat in a narrow window, then scrolled up.
+            ui.resize(820, H)
+            ui.shot("13-chat-narrow")
+            at = ui.thread_point("Reply")
+            if at:
+                ui.scroll(*at, up=True, times=12)
+                ui.shot("13b-chat-narrow-scrolled-up")
+                ui.scroll(*at, up=False, times=30)
+            else:
+                print("missing thread to scroll")
+            ui.resize(W, H)
+        # 12: a document whose conversation has no entries.
+        doc2_since = len(requests)
+        if ui.open_record("homepage", "/api/documents/4", exact=True):
+            if ui.open_chat("Message", conv_prefix=f"/api/conversations/document/{DOC2}", since=doc2_since):
+                ui.shot("12-chat-empty")
+        ui.key("Escape")
+        ui.key("Escape")
+        quick_min_x = min(220, W // 5)
+        # 20/21: Responses list + open answer (answers carry no chat in this build).
+        if ui.click("Responses", min_y=H - 48, tries=5, last=True):
+            ui.poll(lambda: ui.find("install", min_x=quick_min_x, max_y=H - 48), 15)
+            time.sleep(1.5)
+            ui.shot("20-responses")
+            if ui.click("install", min_x=quick_min_x, max_y=H - 48, tries=5):
+                ui.shot("21-response-open")
+                if not ui.find("Chat", min_x=quick_min_x, min_y=0, max_y=H - 48, last=True):
+                    print("missing Chat on an answer (Responses has no reply composer)")
+            ui.click("Responses", min_y=H - 48, tries=3, last=True)
+        # 22/23: Notes with its footer (list + open note, then new blank note).
+        if ui.click("Notes", min_y=H - 48, tries=5, last=True):
+            ui.poll(lambda: ui.find("Questions", min_x=quick_min_x, max_y=H - 48), 15)
+            time.sleep(1.5)
+            ui.shot("22-notes")
+            new_note = ui.find_phrase("New", "note", min_x=quick_min_x, max_y=H - 48)
+            if new_note:
+                ui.click_on(new_note)
+                ui.shot("23-notes-new")
+            else:
+                print("missing New note")
+            ui.click("Notes", min_y=H - 48, tries=3, last=True)
+        # 24/25: Decisions queue + a long note being typed (growing field + frame).
+        if ui.click("Decisions", min_y=H - 48, tries=5, last=True):
+            ui.poll(lambda: ui.find("download", min_x=quick_min_x, max_y=H - 48), 15)
+            time.sleep(1.5)
+            ui.shot("24-decisions")
+            if (ui.click("instead", min_x=quick_min_x, last=True, max_y=H - 48, tries=4)
+                    or ui.click("note", min_x=quick_min_x, last=True, max_y=H - 48, tries=3)):
+                ui.enter_paragraphs(DECISION_NOTE, "Return")
+                ui.shot("25-decision-long-note")
+            else:
+                print("missing decision note field")
+            ui.click("Decisions", min_y=H - 48, tries=3, last=True)
+
+
+    # --- Run B: one Sheets pane. ----------------------------------------------
+
+    def sheets_run(ui):
+        ui.feed("/api/sheets?", "Sheets")
+        ui.shot("15-sheets")
+        sheet_since = len(requests)
+        if not ui.open_record("verification", f"/api/sheets/{SHEET}/tabs/"):
+            return
+        ui.shot("15-sheet")
+        conv_path = f"/api/conversations/sheet/{SHEET}"
+        composer = ui.open_chat(("Reply", "Message"), conv_prefix=conv_path, since=sheet_since)
+        if composer:
+            ui.shot("16-sheet-chat")
+            # Select row 1 so the composer picks up a sheet cell anchor before sending.
+            if ui.click("older", min_x=min(240, W // 5), max_y=H - 48, tries=4):
+                ui.shot("16a-sheet-cell-chosen")
+            if ui.click(composer, min_x=W // 2, last=True, max_y=H - 48, tries=3):
+                since = len(requests)
+                posted_before = len(posted_messages)
+                ui.type("Does row 1 still need a retest before the build ships?")
+                ui.key("Return")
+                post_path = f"{conv_path}/messages"
+                if not ui.poll(lambda: ui.requested(f"POST {post_path}", since), 15):
+                    print("missing sheet conversation message POST")
+                else:
+                    sent_bodies = [body for path, body in posted_messages[posted_before:] if path == post_path]
+                    if not any(body.get("anchor") for body in sent_bodies):
+                        print("missing anchor on sheet message POST")
+                time.sleep(1.5)
+                ui.shot("16b-sheet-chat-sent")
+
+
+    # --- Run C: the document and its chat in a pane beside others. -------------
+
+    def beside_run(ui):
+        ui.feed("/api/documents?", "Documents")
+        x0, y0 = W // 2, int(H * 0.40)
+        ui.shot("13c-split")
+        doc_since = len(requests)
+        if not ui.open_record("sandboxed", "/api/documents/3", min_x=x0, min_y=y0, exact=True):
+            return
+        if ui.open_chat("Reply", min_x=x0, min_y=y0,
+                        conv_prefix=f"/api/conversations/document/{DOC1}", since=doc_since):
+            ui.shot("13c-chat-beside")
+            at = ui.thread_point("Reply", min_x=x0, min_y=y0)
+            if at:
+                ui.scroll(*at, up=True, times=12)
+                ui.shot("13d-chat-beside-scrolled-up")
+            else:
+                print("missing thread to scroll")
+
+    split = dict(id="000000000010", direction="right", ratio=0.47,
+                 first=leaf("000000000003", "documents"),
+                 second=dict(id="000000000011", direction="below", ratio=0.42,
+                             first=leaf("000000000004", "sheets"), second=leaf("000000000005", "documents")))
+
+    # --- Run E: only board 12, a document whose conversation has no entries. ---
+
+    def empty_run(ui):
+        ui.feed("/api/documents?", "Documents")
+        since = len(requests)
+        if ui.open_record("homepage", "/api/documents/4", exact=True):
+            ui.open_chat("Message", conv_prefix=f"/api/conversations/document/{DOC2}", since=since)
+            ui.shot("12-chat-empty")
+
+
+    # --- Run D: a document pane at about a third of the window's height. -----
+
+    def short_run(ui):
+        ui.feed("/api/documents?", "Documents")
+        y0 = int(H * 0.65)
+        doc_since = len(requests)
+        if not ui.open_record("sandboxed", "/api/documents/3", min_y=y0, exact=True):
+            return
+        if ui.open_chat("Reply", min_y=y0,
+                        conv_prefix=f"/api/conversations/document/{DOC1}", since=doc_since):
+            if ui.click("Reply", min_x=W // 2, last=True, min_y=y0, max_y=H - 48, tries=4):
+                ui.enter_paragraphs(DRAFT + [DRAFT[1]], "shift+Return")
+                ui.shot("11b-chat-short-pane-long-draft")
+                ui.key("ctrl+a")
+                ui.key("BackSpace")
+
+    short = dict(id="000000000012", direction="below", ratio=0.67,
+                 first=leaf("000000000003", "sheets"),
+                 second=leaf("000000000005", "documents"))
+
+    try:
+        with window_manager(env, OUT):
+            session("documents", layout(leaf("000000000003", "documents"), "000000000003"), documents_run)
+            session("sheets", layout(leaf("000000000003", "sheets"), "000000000003"), sheets_run)
+            session("beside", layout(split, "000000000005"), beside_run)
+            session("short", layout(short, "000000000005"), short_run)
+            if len(sys.argv) > 3 and sys.argv[3] == "empty":
+                session("empty", layout(leaf("000000000005", "documents"), "000000000005"), empty_run)
+    finally:
+        (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
+        server.shutdown()
+        server.server_close()
+    print("done")

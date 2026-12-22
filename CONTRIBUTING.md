@@ -92,6 +92,18 @@ Add the view's name (`scenarios::pictures::usage`) to draw only that one, and
 set `THEME` for a theme other than dark. The data is a fixture. Documents'
 pages and terminals are not drawn, since they need a web view and tmux.
 
+On Linux, `scripts/pictures/draw.sh` draws the running app instead, pages and
+terminals included, against a stand-in Agent Interface Core. It needs `xvfb`, `xfwm4`,
+`dbus`, `xdotool`, `imagemagick`, `tesseract-ocr` and tmux, and a debug build:
+
+```sh
+cargo build -p agent-interface-app
+scripts/pictures/draw.sh /tmp/pictures views:usage writing:sheets
+```
+
+Without a part it draws them all. From another computer, run either in a copy
+of your checkout on a Linux host with `scripts/on-linux.sh HOST FOLDER COMMAND`.
+
 ### Before you submit
 
 Run focused tests while a change grows. Before submitting it, run the local
