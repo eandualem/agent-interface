@@ -619,11 +619,11 @@ fn card(
                     ),
                 )
                 .children((!shot.current).then(|| {
-                    ui::text(
+                    // Inset on both sides, so the pill is cut short by its
+                    // ellipsis inside a slim cover, not by the cover's edge.
+                    let pill = ui::text(
                         div()
-                            .absolute()
-                            .left(px(t.space.s8))
-                            .bottom(px(t.space.s8))
+                            .min_w_0()
                             .max_w_full()
                             .flex()
                             .items_center()
@@ -637,7 +637,14 @@ fn card(
                             .text_ellipsis(),
                         &t.text.meta,
                     )
-                    .child("Earlier version")
+                    .child("Earlier version");
+                    div()
+                        .absolute()
+                        .left(px(t.space.s8))
+                        .right(px(t.space.s8))
+                        .bottom(px(t.space.s8))
+                        .flex()
+                        .child(pill)
                 }))
         }
         None => cover.child(about(

@@ -606,7 +606,7 @@ impl Sheets {
         let mut frame = div()
             .flex()
             .flex_col()
-            .h(at((t.size.list_preview_row + t.size.hairline) * PREVIEW_ROWS as f32));
+            .h(at(t.size.list_preview_row * PREVIEW_ROWS as f32));
         // What it says before or instead of the rows is read at its own size.
         let note = |text: &'static str| {
             ui::text(
