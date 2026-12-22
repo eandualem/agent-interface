@@ -1052,9 +1052,10 @@ impl Browser {
 
     /// The first unpinned tab of `loose` that needs the person, while it is
     /// not wholly in sight in its list as last drawn: its place among them
-    /// and where it lies. GPUI applies a scroll to a row, and a new height,
-    /// only after this is read, so the panel is drawn again once either
-    /// has changed.
+    /// and where it lies. GPUI lays out the rows, a scroll and a new height
+    /// only after this is read, so the panel is drawn again when where it
+    /// lies has changed by the next frame, as when another workspace's
+    /// rows have just been laid out.
     fn loose_need_hidden(
         &self,
         loose: &[agent_interface_model::Tab],
@@ -1066,15 +1067,16 @@ impl Browser {
         let index = loose
             .iter()
             .position(|tab| tab_needs_you_in(tab, states, connection))?;
-        let list = self.tabs_scroll.clone();
-        let drawn = (list.offset().y, list.bounds().size.height);
+        let beyond = self.loose_beyond(index).map(|(beyond, _)| beyond);
         let browser = cx.entity().downgrade();
         window.on_next_frame(move |_, cx| {
-            if (list.offset().y, list.bounds().size.height) != drawn {
-                let _ = browser.update(cx, |_, cx| cx.notify());
-            }
+            let _ = browser.update(cx, |browser, cx| {
+                if browser.loose_beyond(index).map(|(now, _)| now) != beyond {
+                    cx.notify();
+                }
+            });
         });
-        self.loose_beyond(index).map(|(beyond, _)| (index, beyond))
+        beyond.map(|beyond| (index, beyond))
     }
 
     /// Where unpinned tab `index` lies while not wholly in sight in its list

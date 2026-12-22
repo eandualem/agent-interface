@@ -708,6 +708,61 @@ fn in_a_short_window_the_tab_that_needs_you_is_still_brought_back_and_pins_scrol
     harness.close(&mut vcx);
 }
 
+#[gpui::test]
+fn a_tab_that_needs_you_is_pointed_to_as_soon_as_its_workspace_is_shown(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Twelve tabs here; thirty in the other workspace, the last needing you,
+    // so its list keeps the same height and offset.
+    let (harness, mut vcx) = tabs_and_agents(12, None, 0, cx);
+    let other = harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let here = model.workspace().unwrap().id.clone();
+            model.add_workspace("More".into());
+            for index in 0..30 {
+                assert!(model.add_tab(Some(format!("More {index}")), "/work".into(), true));
+            }
+            assert!(model.attach(Some(agent_interface_model::Attachment {
+                remote_profile: None,
+                session: "helper".into(),
+                source_socket: None,
+            })));
+            let space = model.workspace().unwrap();
+            let (other, first) = (space.id.clone(), space.tabs[0].id.clone());
+            assert!(model.choose_tab(&first));
+            assert!(model.choose_workspace(&here));
+            browser.save(cx);
+            other
+        })
+        .unwrap();
+    harness.wait_for_save(&mut vcx);
+    settle(&mut vcx);
+    assert!(vcx.debug_bounds("show-tab-needing-you").is_none());
+    // Switched, and drawn as the app draws: once for the switch, then only
+    // as the panel asks after the next frame.
+    harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            assert!(model.choose_workspace(&other));
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    harness
+        .window
+        .read_with(&vcx, |browser, _| {
+            assert!(browser.tabs_scroll.bounds_for_item(29).is_some());
+        })
+        .unwrap();
+    vcx.update(|window, cx| window.simulate_next_frame(cx));
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("show-tab-needing-you").is_some());
+    harness.close(&mut vcx);
+}
+
 /// The agents' rows wholly in sight in their list, by their place in it.
 fn agents_in_sight(browser: &super::Browser) -> Vec<usize> {
     let row = gpui::px(crate::desktop::design::tokens().size.row);
