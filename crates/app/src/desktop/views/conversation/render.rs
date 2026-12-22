@@ -1358,9 +1358,11 @@ impl Conversation {
                 .children(viewer)
                 .into_any_element();
         }
+        // Bounded by the card, so the thread inside it scrolls.
         let said = div()
             .w_full()
             .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .child(ui::conversation_header(
