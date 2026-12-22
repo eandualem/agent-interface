@@ -447,10 +447,11 @@ impl Pane {
         // own confirmation.
         let restart = self.restart_offer(agent).map(|registration| {
             let name = agent.name.clone();
-            ui::button("access-restart-apply", "Restart to apply", Button::Primary)
-                .on_click(cx.listener(move |pane, _, window, cx| {
+            ui::button("access-restart-apply", "Restart to apply", Button::Primary).on_click(
+                cx.listener(move |pane, _, window, cx| {
                     pane.open_restart_now(&name, Some(&registration), window, cx);
-                }))
+                }),
+            )
         });
         let header = div()
             .flex()
