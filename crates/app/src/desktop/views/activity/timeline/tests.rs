@@ -42,6 +42,7 @@ fn activity(members: Vec<Member>, changes: Vec<Change>, ran: Ran) -> Activity {
         history: History::Observed {
             changes,
             complete: true,
+            asked: Vec::new(),
         },
         ran,
     }
