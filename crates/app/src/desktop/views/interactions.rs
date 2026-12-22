@@ -2415,6 +2415,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn back_names_a_pivoted_agent_missing_from_the_summary(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-back-name", |_| {}, cx);
+        let since = harness.core.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.drive_until_request_prefix(since, "GET", "/api/interactions?");
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                v.read(cx)
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.history.as_ref())
+                    .is_some()
+            })
+        });
+        let since = harness.core.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.choose("11111111111111111111111111111111".into(), cx)
+            });
+        });
+        harness.drive_until_request(
+            since,
+            "GET",
+            "/api/interactions/11111111111111111111111111111111",
+        );
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_detail_reading() && v.selected.is_some()
+        });
+        // Coordinator to researcher, absent from the summary, and back.
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.pivot(cx);
+                v.pivot(cx);
+            });
+        });
+        let back = harness.read(|pane, cx| {
+            let view = pane.interactions.as_ref().unwrap().read(cx);
+            render::back_name(view).to_owned()
+        });
+        assert_eq!(back, "researcher");
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn changing_interactions_window_preset_refetches_wider_range(cx: &mut gpui::TestAppContext) {
         let mut harness = open_interactions("inter-window-preset", |_| {}, cx);
         let initial_req =

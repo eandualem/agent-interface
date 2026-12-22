@@ -412,24 +412,29 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
     bar
 }
 
-/// Where back leads: the agent a pivot left.
-fn back_name(view: &Interactions) -> &str {
-    view.back
-        .last()
-        .and_then(|(id, _)| {
-            summary(view)?
-                .items
-                .iter()
-                .find(|a| a.agent.id.as_ref() == Some(id))
-        })
-        .map(|a| a.agent.name.as_str())
+/// Where back leads: the agent a pivot left, named by the summary or else
+/// by the message it pivoted on.
+pub(super) fn back_name(view: &Interactions) -> &str {
+    let Some((id, selected)) = view.back.last() else {
         // Opened from Decisions, back with nothing to pivot back to
         // returns there.
-        .unwrap_or(if view.return_on_back && view.back.is_empty() {
+        return if view.return_on_back {
             "Decisions"
         } else {
             "All agents"
+        };
+    };
+    summary(view)
+        .and_then(|s| s.items.iter().find(|a| a.agent.id.as_ref() == Some(id)))
+        .map(|a| a.agent.name.as_str())
+        .or_else(|| {
+            let item = selected.as_ref()?;
+            [&item.sender, &item.recipient]
+                .into_iter()
+                .find(|actor| actor.id.as_ref() == Some(id))
+                .map(actor_name)
         })
+        .unwrap_or("Back")
 }
 
 fn agent_name(view: &Interactions, agent: &str) -> String {
