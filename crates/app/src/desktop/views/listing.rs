@@ -404,6 +404,19 @@ pub(super) fn stamp(at: f64, today: NaiveDate) -> String {
     }
 }
 
+/// When a version was kept, as the reader's Versions say it: "Today, 04:48",
+/// "Yesterday, 21:26", then the day as a row says it.
+pub(super) fn version_stamp(at: f64, today: NaiveDate) -> String {
+    let Some(when) = local(at) else {
+        return String::new();
+    };
+    match (today - when.date_naive()).num_days() {
+        ..=0 => format!("Today, {}", when.format("%H:%M")),
+        1 => format!("Yesterday, {}", when.format("%H:%M")),
+        _ => stamp(at, today),
+    }
+}
+
 /// The exact time of `at`, for a time's tip.
 fn exact(at: f64) -> String {
     local(at).map_or_else(String::new, |when| {
@@ -1477,6 +1490,13 @@ mod tests {
             (0.0, "", ""),
         ] {
             assert_eq!((day(when, today).as_str(), stamp(when, today).as_str()), (group, stamped));
+        }
+        for (when, version) in [
+            (at(2026, 12, 22, 4), "Today, 04:00"),
+            (at(2026, 12, 21, 21), "Yesterday, 21:00"),
+            (at(2026, 12, 18, 9), "18 Dec"),
+        ] {
+            assert_eq!(version_stamp(when, today), version);
         }
     }
 

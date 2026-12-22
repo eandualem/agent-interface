@@ -270,6 +270,7 @@ group!(
         pane_number_width: f32 = number, view_toolbar: f32 = number, toolbar_title: f32 = number, view_bar: f32 = number,
         view_tab: f32 = number,
         reader_back: f32 = number, reader_control: f32 = number, reader_gap: f32 = number,
+        versions_menu: f32 = number, version_stamp: f32 = number,
         view_footer: f32 = number, view_tile: f32 = number,
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,

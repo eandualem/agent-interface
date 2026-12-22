@@ -2276,9 +2276,12 @@ history, then decide whether to edit and send again or discard.
 
 Responses, skills, policies and decisions have no conversation.
 
-Opening a document loads that exact revision. The reader toolbar shows a
-revision stepper (`< rev #N >`) to move between older and newer revisions in
-its chain. While it is open and in view, the
+Opening a document loads that exact revision. Its bar says when that revision
+was kept; choose it for **Versions**, the document's revisions newest first,
+each with when it was kept and who wrote it, the one shown checked, and
+**Older versions** for more. Choose one to read it. When the document's
+history cannot be read, the bar shows older and newer arrows (`< rev #N >`)
+instead. While it is open and in view, the
 app checks every three seconds whether a newer revision is published, reading
 only revision metadata; once a newer one is published the bar shows **Show
 the newest**, which opens the linked correction, or the newest revision when

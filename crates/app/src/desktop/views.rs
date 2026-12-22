@@ -988,10 +988,11 @@ impl ViewPane {
             .share
             .as_ref()
             .is_some_and(|share| share.read(cx).is_open());
+        let menu_open = self.documents.menu_open();
         self.documents
             .surface
             .borrow_mut()
-            .occlude(occluded || share_open)
+            .occlude(occluded || share_open || menu_open)
     }
 
     /// Whether a menu of its own is open: drawn over everything, it can
@@ -1188,7 +1189,7 @@ impl ViewPane {
         // while the list is open, and show it again once it closes.
         pane._share = pane.share.clone().map(|share| {
             cx.observe(&share, |pane, share, cx| {
-                let open = share.read(cx).is_open();
+                let open = share.read(cx).is_open() || pane.documents.menu_open();
                 pane.documents
                     .surface
                     .borrow_mut()
@@ -2703,6 +2704,10 @@ impl ViewPane {
             }
         }
         if self.reports.open.is_some() && key.key == "escape" {
+            // A menu of the reader's bar closes first.
+            if documents::close_menu(self, cx) {
+                return true;
+            }
             self.close_record(window, cx);
             return true;
         }

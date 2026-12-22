@@ -1,6 +1,7 @@
 //! Native navigation around an isolated, explicitly loaded document revision.
 
 mod media;
+mod versions;
 
 use std::{
     cell::RefCell,
@@ -82,6 +83,14 @@ pub(super) struct State {
     too_large: std::collections::HashMap<u64, DocumentMetadata>,
     /// The picture being taken of the open page for its card.
     picturing: Option<Task<()>>,
+    /// The Versions menu, while it is open.
+    versions: Option<versions::Menu>,
+    /// When a press outside closed the Versions menu, so that press does not
+    /// open it again on its button.
+    versions_dismissed: Option<((), Instant)>,
+    /// Documents whose history could not be read, by ID: their bar keeps
+    /// the older and newer arrows.
+    unversioned: std::collections::HashSet<String>,
 }
 
 /// The work scanning a revision's page. Dropping it stops the scan at its
@@ -349,6 +358,11 @@ impl Drop for Figures {
 }
 
 impl State {
+    /// Whether a menu of the reader's bar is open over its page.
+    pub fn menu_open(&self) -> bool {
+        self.versions.is_some()
+    }
+
     pub fn clear(&mut self) {
         self.figures = None;
         self.surface.borrow_mut().clear();
@@ -1352,6 +1366,11 @@ pub(super) fn watch_unread(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     }
 }
 
+/// Close a menu of the reader's bar. Whether one was open.
+pub(super) fn close_menu(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
+    versions::close(pane, cx)
+}
+
 pub(super) fn selected(pane: &ViewPane) -> Option<&DocumentMetadata> {
     match &pane.reports.open.as_ref()?.content {
         ReportContent::Document(metadata) => Some(metadata),
@@ -1672,24 +1691,28 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .debug_selector(|| "document-header-controls".into())
         .min_w_0()
         .children(newest)
-        .child(ui::revision_stepper(
-            revision_step(
-                metadata,
-                "document-revision-older",
-                "chevron-left",
-                metadata.supersedes_id,
-                cx,
-            ),
-            format!("rev #{id}"),
-            next.is_none(),
-            revision_step(
-                metadata,
-                "document-revision-newer",
-                "chevron-right",
-                next,
-                cx,
-            ),
-        ))
+        .child(if pane.documents.unversioned.contains(&metadata.document_id) {
+            ui::revision_stepper(
+                revision_step(
+                    metadata,
+                    "document-revision-older",
+                    "chevron-left",
+                    metadata.supersedes_id,
+                    cx,
+                ),
+                format!("rev #{id}"),
+                next.is_none(),
+                revision_step(
+                    metadata,
+                    "document-revision-newer",
+                    "chevron-right",
+                    next,
+                    cx,
+                ),
+            )
+        } else {
+            versions::control(pane, metadata, cx)
+        })
         .children(super::share_menu::origin_line(metadata.origin.as_ref()))
         .children(pane.share.clone())
         .child(

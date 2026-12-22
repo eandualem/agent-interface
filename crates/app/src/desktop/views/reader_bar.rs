@@ -183,3 +183,95 @@ pub(super) fn newest_pill(id: &'static str) -> gpui::Stateful<gpui::Div> {
     .font_weight(t.text.row_selected.weight())
     .child("Show the newest")
 }
+
+/// The version being read, by when it was kept, opening the Versions menu.
+pub(super) fn version_button(id: &'static str, stamp: String) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.size.reader_gap))
+            .h(px(t.size.reader_control))
+            .pl(px(t.space.s8))
+            .pr(px(t.space.s6))
+            .rounded(px(t.radius.tab))
+            .cursor_pointer()
+            .text_color(c.muted)
+            .hover(|el| el.bg(ui::wash(false)))
+            .debug_selector(move || id.into()),
+        &t.text.body,
+    )
+    .child(stamp)
+    .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+}
+
+/// The frame of a menu opened from the bar, under its button and at its
+/// right edge.
+pub(super) fn bar_menu(id: &'static str, width: f32) -> gpui::Stateful<gpui::Div> {
+    let t = tokens();
+    ui::menu()
+        .absolute()
+        .top(px(t.size.reader_control + t.space.s8))
+        .right_0()
+        .w(px(width))
+        .id(id)
+        .occlude()
+}
+
+/// A version in the Versions menu: when it was kept and by whom, checked
+/// when it is the one shown.
+pub(super) fn version_row(
+    id: SharedString,
+    stamp: String,
+    writer: String,
+    shown: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(t.space.s8))
+        .h(px(t.size.row))
+        .px(px(t.space.s8))
+        .rounded(px(t.radius.menu_item))
+        .cursor_pointer()
+        .hover(|el| el.bg(colors().selected))
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(t.size.version_stamp))
+                .whitespace_nowrap()
+                .text_color(c.text)
+                .child(stamp),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_color(c.muted)
+                .child(writer),
+        )
+        .children(shown.then(|| ui::icon("check", t.size.icon - 1.0, c.accent)))
+}
+
+/// A quiet line at the foot of a bar menu: one that reads more, or says it
+/// is reading.
+pub(super) fn menu_note(id: &'static str, words: &'static str) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(t.size.row))
+        .px(px(t.space.s8))
+        .rounded(px(t.radius.menu_item))
+        .text_color(c.muted)
+        .child(words)
+}
