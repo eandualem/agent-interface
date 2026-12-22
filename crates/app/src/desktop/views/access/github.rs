@@ -1450,10 +1450,7 @@ fn app_said(read: &Read) -> Div {
         .and_then(|setup| setup.installations.as_deref())
         .and_then(|installations| installations.iter().find(|i| i.selected))
         .map(covers);
-    let login = identity
-        .bot_login
-        .clone()
-        .filter(|login| !login.is_empty());
+    let login = identity.bot_login.clone().filter(|login| !login.is_empty());
     said(login.map(ui::mono).unwrap_or_else(div), Some(tag), reach)
 }
 
@@ -1648,7 +1645,10 @@ impl GitHub {
         let (t, c) = (tokens(), colors());
         let head = ui::text(
             div()
-                .id(SharedString::from(format!("access-github-row-{}", hub.key())))
+                .id(SharedString::from(format!(
+                    "access-github-row-{}",
+                    hub.key()
+                )))
                 .debug_selector(move || format!("access-github-row-{}", hub.key()))
                 .flex()
                 .flex_shrink_0()

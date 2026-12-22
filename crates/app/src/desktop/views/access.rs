@@ -576,11 +576,7 @@ impl Pane {
             pane.narrow_detail = false;
             cx.notify();
         });
-        let into_add = add_field.read(cx).focus.clone();
-        let into_add = cx.on_focus_in(&into_add, window, |pane, _, cx| {
-            pane.narrow_detail = true;
-            cx.notify();
-        });
+        let into_add = Self::keeps_detail(&add_field, window, cx);
         // Enter in the new browser's fields opens it, or keeps a new name;
         // Escape cancels the sheet.
         let new_field = |field: &Entity<NameField>, window: &mut Window, cx: &mut Context<Self>| {
@@ -2601,6 +2597,21 @@ impl Pane {
         }
         window.focus(&field, cx);
         cx.notify();
+    }
+
+    /// Keeps a narrow pane on the chosen agent while `field`, one of the
+    /// agent's, has the keys, however they got there: a click or Tab into it
+    /// while the pane is wide never passes through [`Self::enter_field`].
+    fn keeps_detail(
+        field: &Entity<NameField>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let focus = field.read(cx).focus.clone();
+        cx.on_focus_in(&focus, window, |pane, _, cx| {
+            pane.narrow_detail = true;
+            cx.notify();
+        })
     }
 
     /// Whether one of the pane's own fields has keyboard focus.

@@ -56,6 +56,7 @@ pub(super) struct Confirming {
     /// Whether the guarded restart POST is currently in flight.
     pub sending: bool,
     _events: Subscription,
+    _focus: Subscription,
 }
 
 /// State of an accepted restart job tracked strictly by its returned job ID.
@@ -1125,6 +1126,7 @@ impl Pane {
                     }
                 },
             );
+        let focused = Self::keeps_detail(&reason, window, cx);
         self.restart.confirming = Some(Confirming {
             bound,
             context: captured,
@@ -1132,6 +1134,7 @@ impl Pane {
             error: None,
             sending: false,
             _events: events,
+            _focus: focused,
         });
         self.enter_field(focus, window, cx);
     }

@@ -3079,8 +3079,17 @@ fn choosing_the_chosen_agent_on_a_narrow_list_leaves_the_find_field(cx: &mut gpu
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn narrowing_access_keeps_the_field_with_the_keys_drawn(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "access-narrowing-field", r#"{"items":[]}"#);
-    let (wide, narrow) = (gpui::size(px(1280.0), px(800.0)), gpui::size(px(640.0), px(800.0)));
+    let detail = worker_access_with_restart_context();
+    let mut h = open_restart_harness(cx, "access-narrowing-field", &detail);
+    // Focus is followed only in the active window, the one a person clicks
+    // or types in.
+    h.window
+        .update(&mut h.visual, |_, window, _| window.activate_window())
+        .unwrap();
+    let (wide, narrow) = (
+        gpui::size(px(1280.0), px(800.0)),
+        gpui::size(px(640.0), px(800.0)),
+    );
     h.visual.simulate_resize(wide);
     draw_window(&mut h.visual);
     // Adding a folder to the agent chosen on opening, beside the list.
@@ -3115,6 +3124,30 @@ fn narrowing_access_keeps_the_field_with_the_keys_drawn(cx: &mut gpui::TestAppCo
             assert!(pane.query.read(cx).focus.is_focused(window));
         })
         .unwrap();
+    // Find, then the reason for restarting now clicked into again, as a
+    // click focuses it: the agent stays.
+    h.visual.simulate_resize(wide);
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+            let find = pane.query.read(cx).focus.clone();
+            window.focus(&find, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let reason = &pane.restart.confirming.as_ref().unwrap().reason;
+            let focus = reason.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.visual.simulate_resize(narrow);
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-list").is_none());
+    assert!(h.visual.debug_bounds("access-back").is_some());
     h.finish();
 }
 
