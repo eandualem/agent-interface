@@ -393,7 +393,7 @@ impl Render for AccountTip {
         let (t, c) = (tokens(), colors());
         let account = &self.0;
         if account.uses.is_empty() {
-            return ui::menu().child(account.tip.clone());
+            return ui::menu().min_w_0().child(account.tip.clone());
         }
         let line =
             |used: &PaneUse| {

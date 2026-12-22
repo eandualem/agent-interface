@@ -195,7 +195,7 @@ impl Browser {
                 // workspace and Settings.
                 row.flex_col()
                     .gap(px(t.space.s2))
-                    .mx(px(t.space.s8))
+                    .w_full()
                     .mb(px(t.space.s6))
                     .flex_shrink(1.)
                     .min_h(px(t.size.slot * 2.0 + t.space.s2 + t.space.s4 * 2.0))
@@ -234,15 +234,12 @@ impl Browser {
             .items_center()
             .map(|slots| {
                 if rail {
-                    slots
-                        .flex_1()
-                        .gap(px(t.space.s4))
-                        .flex_col()
-                        .overflow_y_scroll()
+                    slots.flex_1().gap(px(t.space.s4)).w_full().flex_col()
                 } else {
                     slots.gap(px(t.size.slot_gap)).overflow_x_scroll()
                 }
             })
+            .scrolls_when(rail)
             .track_scroll(&self.workspaces_scroll);
         if let Some(layout) = &self.layout {
             let model = layout.model();

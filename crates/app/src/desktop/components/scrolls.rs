@@ -19,6 +19,9 @@ type Inner = Stateful<Div>;
 pub struct Scrolls {
     inner: Inner,
     handle: Option<ScrollHandle>,
+    /// Whether it scrolls now: what overflows an area that does not has no
+    /// thumb.
+    on: bool,
 }
 
 /// An element with an id that can become a scrolling area.
@@ -37,12 +40,14 @@ impl Scrolling for Inner {
         Scrolls {
             inner: self.overflow_x_scroll(),
             handle: None,
+            on: true,
         }
     }
     fn scrolls_when(self, on: bool) -> Scrolls {
         Scrolls {
             inner: if on { self.overflow_y_scroll() } else { self },
             handle: None,
+            on,
         }
     }
 }
@@ -106,7 +111,8 @@ impl Element for Scrolls {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         // Its owner's handle, or one kept as long as the area is drawn.
-        if self.handle.is_none()
+        if self.on
+            && self.handle.is_none()
             && let Some(id) = id
         {
             self.handle = Some(window.with_element_state(id, |kept, _| {
@@ -144,7 +150,9 @@ impl Element for Scrolls {
     ) {
         self.inner
             .paint(id, inspector, bounds, state, prepaint, window, cx);
-        if let Some(handle) = &self.handle {
+        if self.on
+            && let Some(handle) = &self.handle
+        {
             let (at, most) = (handle.offset(), handle.max_offset());
             let width = px(tokens().size.scroll_thumb);
             if let Some((start, length)) = thumb(bounds.size.height, -at.y, most.y) {

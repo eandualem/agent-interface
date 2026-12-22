@@ -101,8 +101,8 @@ pub fn conversation_toggle(
 /// Where an open conversation sits beside a reader in a pane `pane` wide
 /// (0 before it is measured): the width it was dragged to, else
 /// `conversation_wide`, or `conversation_slim` in a pane narrower than
-/// `conversation_slim_pane`; never narrower than `conversation_width`. It
-/// holds a [`conversation_card`], inset from the reader's edges.
+/// `conversation_slim_pane`; never narrower than `conversation_width`, or
+/// than the pane where that is narrower still. It holds a [`conversation_card`], inset from the reader's edges.
 pub fn conversation_panel(pane: f32) -> Div {
     let t = tokens();
     let width = match super::super::settings::conversation_width() {
@@ -110,11 +110,15 @@ pub fn conversation_panel(pane: f32) -> Div {
         None if pane > 0.0 && pane < t.size.conversation_slim_pane => t.size.conversation_slim,
         None => t.size.conversation_wide,
     };
+    let least = match pane > 0.0 {
+        true => t.size.conversation_width.min(pane),
+        false => t.size.conversation_width,
+    };
     div()
         .relative()
         .flex_shrink_0()
         .w(px(width))
-        .min_w(px(t.size.conversation_width))
+        .min_w(px(least))
         .max_w(gpui::relative(0.75))
         .h_full()
         .min_h_0()

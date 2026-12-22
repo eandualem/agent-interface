@@ -3565,6 +3565,19 @@ mod tests {
                 "sheet footer controls must not overflow into Chat: tabs={tabs:?} paging={paging:?} column={column:?}"
             );
 
+            // A pane narrower than the chat's least width: the chat keeps to
+            // the pane, its button to put it away included.
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(300.0), px(720.0)));
+            harness.draw();
+            harness.draw();
+            let chat = harness.visual.debug_bounds("conversation-card").unwrap();
+            assert!(
+                chat.right() <= px(300.0),
+                "the chat leaves the pane: {chat:?}"
+            );
+
             harness.finish();
         }
 

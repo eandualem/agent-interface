@@ -9,6 +9,7 @@ use super::super::{
     design::{colors, tokens},
 };
 use super::tab_needs_you_in;
+use crate::desktop::components::Scrolling as _;
 
 /// A rail button: a tab's number, an agent or Connections.
 fn rail_button(id: impl Into<SharedString>, selected: bool) -> gpui::Stateful<gpui::Div> {
@@ -100,7 +101,8 @@ impl Browser {
             .flex()
             .flex_col()
             .items_center()
-            .overflow_y_scroll()
+            .w_full()
+            .scrolls_y()
             .track_scroll(&self.tabs_scroll);
         if let Some(space) = self
             .layout
@@ -214,7 +216,8 @@ impl Browser {
                     group.min_h(px(t.size.row + t.space.s4 + t.space.s8))
                 }
             })
-            .overflow_y_scroll()
+            .w_full()
+            .scrolls_y()
             .flex()
             .flex_col()
             .items_center()
