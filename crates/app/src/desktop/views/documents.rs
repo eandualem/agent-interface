@@ -1,11 +1,14 @@
 //! Native navigation around an isolated, explicitly loaded document revision.
 
 mod media;
+mod more;
+mod outline;
+mod versions;
 
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -15,8 +18,8 @@ use std::{
 };
 
 use agent_interface_roster::views::{
-    DocumentBody, DocumentHead, DocumentMetadata, DocumentRevision, ReportContent, ReportItem,
-    ReportQuery, content,
+    DocumentBody, DocumentHead, DocumentMetadata, DocumentRevision, DocumentVersion, ReportContent,
+    ReportItem, ReportQuery, content,
 };
 use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 
@@ -82,6 +85,34 @@ pub(super) struct State {
     too_large: std::collections::HashMap<u64, DocumentMetadata>,
     /// The picture being taken of the open page for its card.
     picturing: Option<Task<()>>,
+    /// The Versions menu, while it is open.
+    versions: Option<versions::Menu>,
+    /// When a press outside closed the Versions menu, so that press does not
+    /// open it again on its button.
+    versions_dismissed: Option<((), Instant)>,
+    /// Whether the More menu is open.
+    more: bool,
+    /// When a press outside closed the More menu, so that press does not
+    /// open it again on its button.
+    more_dismissed: Option<((), Instant)>,
+    /// The headings of the page served, read as it was made.
+    headings: Vec<outline::Heading>,
+    /// Whether the Headings menu is open.
+    outline: bool,
+    /// When a press outside closed the Headings menu, so that press does not
+    /// open it again on its button.
+    outline_dismissed: Option<((), Instant)>,
+    /// The document whose history could not be read on this visit, by ID:
+    /// its bar keeps the older and newer arrows until it is opened again or
+    /// read again.
+    unversioned: Option<String>,
+    /// The newest revision known of a document, by its ID: from the check
+    /// for a newer one, its history, or the newest read. Kept across its
+    /// revisions, so "Show the newest" goes straight to it, shown with its
+    /// own date and writer while it is read.
+    head: Option<(String, DocumentVersion)>,
+    /// The height under the reader's bar, for the bar's menus.
+    pub(super) room: super::reader_bar::Room,
 }
 
 /// The work scanning a revision's page. Dropping it stops the scan at its
@@ -349,6 +380,11 @@ impl Drop for Figures {
 }
 
 impl State {
+    /// Whether a menu of the reader's bar is open over its page.
+    pub fn menu_open(&self) -> bool {
+        self.versions.is_some() || self.more || self.outline
+    }
+
     pub fn clear(&mut self) {
         self.figures = None;
         self.surface.borrow_mut().clear();
@@ -363,6 +399,10 @@ impl State {
         self.newest = None;
         self.watching = None;
         self.picturing = None;
+        // The page under it is shown again as the reader next draws.
+        self.versions = None;
+        self.more = false;
+        self.outline = false;
     }
 
     /// Clear a prior render error and drop any consumed served page so the
@@ -376,12 +416,34 @@ impl State {
         }
     }
 
+    /// Know `version` of `document` as its newest, unless a newer one is
+    /// known already: a check answered late never lowers it, and the same
+    /// revision brings its date and writer up to date.
+    fn know_head(&mut self, document: &str, version: DocumentVersion) {
+        let newer = match &self.head {
+            Some((known, head)) => known != document || head.id <= version.id,
+            None => true,
+        };
+        if newer {
+            self.head = Some((document.to_owned(), version));
+        }
+    }
+
     /// Load `metadata`, and say whether its page has yet to be made. A
     /// changed revision drops the last one's page and its work at once; the
     /// same revision read again keeps them.
     fn load(&mut self, metadata: &DocumentMetadata) -> bool {
         let key = revision(metadata);
         self.loaded = Some(metadata.clone());
+        self.know_head(
+            &metadata.document_id,
+            DocumentVersion {
+                id: metadata.id,
+                created_at: metadata.created_at.clone(),
+                author_name: metadata.author_name.clone(),
+                agent_name: metadata.agent_name.clone(),
+            },
+        );
         let known = |entry: Option<&Revision>| entry == Some(&key);
         if known(self.served.as_ref().map(|(served, _)| served))
             || known(self.serving.as_ref().map(|serving| &serving.revision))
@@ -397,7 +459,13 @@ impl State {
     }
 
     /// Serve `page` for `key`, if that revision is still the one loaded.
-    fn finish(&mut self, key: Revision, page: Page, figures: Option<Figures>) -> bool {
+    fn finish(
+        &mut self,
+        key: Revision,
+        page: Page,
+        figures: Option<Figures>,
+        headings: Vec<outline::Heading>,
+    ) -> bool {
         if self.loaded.as_ref().map(revision) != Some(key.clone()) {
             return false;
         }
@@ -406,7 +474,17 @@ impl State {
         self.surface.borrow_mut().clear();
         self.served = Some((key, page));
         self.figures = figures;
+        self.headings = headings;
         true
+    }
+
+    /// The headings of the page shown, none while it failed.
+    fn headings(&self) -> &[outline::Heading] {
+        if self.page().is_some() && self.error.is_none() {
+            &self.headings
+        } else {
+            &[]
+        }
     }
 
     /// The page to show: the one served for the revision loaded.
@@ -1108,6 +1186,15 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                 if shown.document_id != watched {
                     return;
                 }
+                if let Ok(Some(head)) = &read {
+                    let version = DocumentVersion {
+                        id: head.id,
+                        created_at: head.created_at.clone(),
+                        author_name: head.author_name.clone(),
+                        agent_name: head.agent_name.clone(),
+                    };
+                    pane.documents.know_head(&watched, version);
+                }
                 let validating_reveal = pane.documents.pending_reveal_validation;
                 let outcome = reconcile_history(&shown, read, validating_reveal, streamed(pane));
                 let (changed, needs_refetch) = apply_history_outcome(
@@ -1169,6 +1256,13 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     arm_figures(pane, cx);
 }
 
+/// A page made, with its figures and its headings.
+type Built = (
+    Page,
+    Option<crate::code_figures::Prepared>,
+    Vec<outline::Heading>,
+);
+
 /// Off-thread page builder:
 /// 1. Figure scan bounded by `figure_until` (`SCAN_WAIT`, or cancel).
 /// 2. Media-reference tokenization bounded by a fresh `SCAN_WAIT` sharing the
@@ -1177,11 +1271,12 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
 /// 3. Page assembly applying every validated staged asset replacement plus any
 ///    figure markers and media patches, bounded only by `figure_until.is_cancelled()`
 ///    (never by either scan deadline).
+/// 4. The page's headings, read from what it shows, bounded as assembly is.
 fn build_page(
     body: DocumentBody,
     allow_git: bool,
     figure_until: &crate::code_figures::Until,
-) -> Option<Result<(Page, Option<crate::code_figures::Prepared>), String>> {
+) -> Option<Result<Built, String>> {
     let mut prepared = crate::code_figures::prepare_body(&body, allow_git, figure_until);
     if figure_until.is_cancelled() {
         return None;
@@ -1223,7 +1318,10 @@ fn build_page(
             String::from_utf8(caption.ok()??).ok()
         });
     }
-    Some(Ok((Page::new(source, bytes), prepared)))
+    let headings = outline::headings(&String::from_utf8_lossy(&bytes), &|| {
+        !figure_until.is_cancelled()
+    })?;
+    Some(Ok((Page::new(source, bytes), prepared, headings)))
 }
 
 /// Load `document` and, when it is a revision not yet served, scan its HTML
@@ -1273,10 +1371,10 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
             Err(_) => Err(agent_interface_roster::views::DOCUMENT_TEMP_FAILED.into()),
         };
         let _ = pane.update(cx, |pane, cx| match result {
-            Ok((page, prepared)) => {
+            Ok((page, prepared, headings)) => {
                 let figures = prepared.map(|prepared| Figures::new(Arc::new(prepared), folders));
                 // Hidden, the page is kept and drawn on show.
-                if pane.documents.finish(made, page, figures) && pane.visible.get() {
+                if pane.documents.finish(made, page, figures, headings) && pane.visible.get() {
                     cx.notify();
                 }
             }
@@ -1328,6 +1426,14 @@ pub(super) fn select(
     mut open: ReportItem,
     streamed: bool,
 ) {
+    let document_id = |open: &ReportItem| match &open.content {
+        ReportContent::Document(metadata) => Some(metadata.document_id.clone()),
+        _ => None,
+    };
+    // Another document, or this one opened again, reads its history again.
+    if reports.open.as_ref().and_then(document_id) != document_id(&open) {
+        documents.unversioned = None;
+    }
     documents.clear();
     if let ReportContent::Document(metadata) = &open.content {
         if !metadata.openable(streamed) {
@@ -1350,6 +1456,13 @@ pub(super) fn watch_unread(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     {
         watch(pane, &document_id, true, cx);
     }
+}
+
+/// Close a menu of the reader's bar. Whether one was open.
+pub(super) fn close_menu(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
+    let versions = versions::close(pane, cx);
+    let outline = outline::close(pane, cx);
+    more::close(pane, cx) || versions || outline
 }
 
 pub(super) fn selected(pane: &ViewPane) -> Option<&DocumentMetadata> {
@@ -1625,14 +1738,25 @@ fn revision_step(
     step.on_click(cx.listener(move |pane, _, _, cx| open(pane, revision.clone(), cx)))
 }
 
-/// Revision `to` of `metadata`'s Document, to open. Its size and
+/// Revision `to` of `metadata`'s Document, to open. Its date, size and
 /// neighbours are its own: unknown until read, which checks them.
 fn revision_of(metadata: &DocumentMetadata, to: u64) -> DocumentMetadata {
     let mut revision = metadata.clone();
     revision.id = to;
+    revision.created_at = String::new();
     revision.content_bytes = 0;
     revision.supersedes_id = None;
     revision.superseded_by = None;
+    revision
+}
+
+/// Revision `version` of `metadata`'s Document, to open, shown with its own
+/// date and writer while it is read.
+fn revision_at(metadata: &DocumentMetadata, version: &DocumentVersion) -> DocumentMetadata {
+    let mut revision = revision_of(metadata, version.id);
+    revision.created_at = version.created_at.clone();
+    revision.author_name = version.author_name.clone();
+    revision.agent_name = version.agent_name.clone();
     revision
 }
 
@@ -1646,114 +1770,142 @@ fn too_large(bytes: usize) -> String {
     )
 }
 
+/// Save the revision read as a file where the person chooses: its stored
+/// HTML with its pictures written in. Why it could not be saved shows
+/// beside Share.
+pub(super) fn save(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let (Some(page), Some(metadata)) = (pane.documents.page(), pane.documents.loaded.as_ref())
+    else {
+        return;
+    };
+    let page = page.clone();
+    let shown = super::share_menu::Shown::Document {
+        revision_id: metadata.id,
+    };
+    let directory = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let picker = cx.prompt_for_new_path(&directory, Some(&file_name(&metadata.title)));
+    cx.spawn(async move |pane, cx| {
+        let written = match picker.await {
+            Ok(Ok(Some(path))) => {
+                let write = async move { write_file(&page, &path) };
+                cx.background_executor().spawn(write).await
+            }
+            Ok(Ok(None)) => return,
+            _ => Err("Could not open the save dialog."),
+        };
+        if let Err(why) = written {
+            let _ = pane.update(cx, |pane, cx| {
+                if let Some(share) = &pane.share {
+                    share.update(cx, |share, cx| share.not_saved(shown, why.into(), cx));
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// A file name for a Document titled `title`, with nothing in it a folder
+/// or a file system would read otherwise.
+fn file_name(title: &str) -> String {
+    let name: String = title
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || "/\\:*?\"<>|".contains(ch) {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let name = name.trim().trim_start_matches('.').trim();
+    format!("{}.html", if name.is_empty() { "document" } else { name })
+}
+
+/// Write `page` as a file at `path`, whole or not at all.
+fn write_file(page: &Page, path: &Path) -> Result<(), &'static str> {
+    use std::io::Write;
+    const FAILED: &str = "Could not save the file.";
+    let bytes = page.file_bytes().map_err(|_| FAILED)?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or(FAILED)?).map_err(|_| FAILED)?;
+    file.write_all(&bytes).map_err(|_| FAILED)?;
+    file.persist(path).map_err(|_| FAILED)?;
+    Ok(())
+}
+
 pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let selected_meta = selected(pane).expect("selected document reader");
     let metadata = pane.documents.loaded.as_ref().unwrap_or(selected_meta);
     let id = metadata.id;
+    let narrow = super::reader_bar::narrow(pane);
+    let saveable = pane.documents.page().is_some();
     if let Some(share) = &pane.share {
         let shown = super::share_menu::Shown::Document { revision_id: id };
-        share.update(cx, |share, cx| share.show(Some(shown), cx));
+        share.update(cx, |share, cx| {
+            share.show(Some(shown), cx);
+            share.set_narrow(narrow);
+            share.set_saveable(saveable);
+            share.set_room(&pane.documents.room);
+        });
     }
+    // A bar menu dropped with the revision it was over shows the page again.
+    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     let next = next_revision(metadata, pane.documents.newest);
-    let author_id = metadata.author_id.clone();
+    // Only a newest revision that is known, straight to it: the arrows
+    // step one at a time.
+    let newest = pane
+        .documents
+        .head
+        .as_ref()
+        .filter(|(document, head)| *document == metadata.document_id && head.id > id)
+        .map(|(_, head)| {
+            let newest = revision_at(metadata, head);
+            super::reader_bar::newest_pill("document-newest")
+                .on_click(cx.listener(move |pane, _, _, cx| open(pane, newest.clone(), cx)))
+        });
     let chat = pane
         .conversation
         .clone()
         .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx)));
-    let controls = ui::toolbar_end()
+    let controls = super::reader_bar::controls()
         .debug_selector(|| "document-header-controls".into())
         .min_w_0()
-        .child(ui::revision_stepper(
-            revision_step(
-                metadata,
-                "document-revision-older",
-                "chevron-left",
-                metadata.supersedes_id,
-                cx,
-            ),
-            format!("rev #{id}"),
-            next.is_none(),
-            revision_step(
-                metadata,
-                "document-revision-newer",
-                "chevron-right",
-                next,
-                cx,
-            ),
-        ))
+        .children(newest)
+        .children(
+            if pane.documents.unversioned.as_ref() == Some(&metadata.document_id) {
+                Some(ui::revision_stepper(
+                    revision_step(
+                        metadata,
+                        "document-revision-older",
+                        "chevron-left",
+                        metadata.supersedes_id,
+                        cx,
+                    ),
+                    format!("rev #{id}"),
+                    next.is_none(),
+                    revision_step(
+                        metadata,
+                        "document-revision-newer",
+                        "chevron-right",
+                        next,
+                        cx,
+                    ),
+                ))
+            } else if narrow {
+                // In More instead.
+                None
+            } else {
+                Some(versions::control(pane, metadata, cx))
+            },
+        )
+        .children(outline::control(pane, cx))
         .children(super::share_menu::origin_line(metadata.origin.as_ref()))
         .children(pane.share.clone())
-        .child(
-            ui::chip(
-                "document-author",
-                format!("More from {}", metadata.author()),
-                false,
-            )
-            .debug_selector(|| "document-author".into())
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.documents.clear();
-                pane.reports.open = None;
-                pane.reports.agent = None;
-                // The list then shows one author: no agent chip narrows it.
-                pane.reports.list.agent = None;
-                pane.reports.list.cursor = None;
-                pane.reports.list.archived = false;
-                pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
-                pane.reports.previous.clear();
-                pane.refetch(true, cx);
-            })),
-        )
-        .child(
-            ui::icon_button("document-refresh", "refresh-cw")
-                .debug_selector(|| "document-refresh".into())
-                .on_click(cx.listener(|pane, _, _, cx| {
-                    // Read again from Git as well: commits may have arrived.
-                    pane.documents.clear();
-                    pane.refetch(false, cx);
-                    watch_unread(pane, cx);
-                })),
-        )
+        .child(more::control(pane, metadata, narrow, cx))
         .children(chat);
-    let newer = next.map(|next| {
-        let newer = revision_of(metadata, next);
-        ui::column_strip(
-            div()
-                .flex()
-                .flex_wrap()
-                .flex_shrink_0()
-                .items_center()
-                .gap_x(px(t.space.s8))
-                .gap_y(px(t.space.s4))
-                .min_h(px(t.size.view_toolbar))
-                .py(px(t.space.s6))
-                .bg(c.accent_soft)
-                .border_b(px(t.size.hairline))
-                .border_color(ui::rule())
-                .child(ui::icon("history", t.size.icon, c.accent_text))
-                .child(
-                    ui::text(
-                        div()
-                            .flex_grow(1.)
-                            .flex_basis(px(t.size.toolbar_title))
-                            .min_w_0()
-                            .text_color(c.text),
-                        &t.text.body,
-                    )
-                    .child("You're reading an earlier revision. A newer one is published."),
-                )
-                .child(ui::link(
-                    div()
-                        .id("document-newer")
-                        .flex_shrink_0()
-                        .px(px(t.space.s8))
-                        .child("Open newer revision →")
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            open(pane, newer.clone(), cx);
-                        })),
-                )),
-        )
-    });
     let fallback = |text: SharedString, color: gpui::Rgba| {
         div()
             .w_full()
@@ -1802,6 +1954,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     }
                     pane.documents.surface.borrow_mut().clear();
                     pane.documents.error = Some(error);
+                    outline::close(pane, cx);
                     cx.notify();
                 }
             },
@@ -1821,9 +1974,9 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .size_full()
         .flex()
         .flex_col()
-        .children(newer)
         .child(div().flex_1().min_h_0().child(body));
     let page = div()
+        .relative()
         .size_full()
         .flex()
         .child(
@@ -1836,7 +1989,12 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 .child(content),
         )
         .children(pane.conversation.clone());
-    super::reports::column_bar_frame(pane, controls, page, cx)
+    let reader = super::reader_bar::Reader {
+        title: metadata.title.clone(),
+        writer: metadata.author().to_owned(),
+        controls,
+    };
+    super::reader_bar::frame(pane, reader, page, cx)
 }
 
 #[cfg(test)]
@@ -1899,7 +2057,7 @@ mod tests {
         // 1. An already-expired figure scan deadline returns no figures, yet
         // every asset is still embedded because assets have no time limit.
         let expired = crate::code_figures::Until::new(Instant::now());
-        let (page_expired, figures_expired) =
+        let (page_expired, figures_expired, _) =
             build_page(DocumentBody::Staged(Arc::clone(&staged)), false, &expired)
                 .expect("not cancelled")
                 .expect("staged file readable");
@@ -1910,7 +2068,7 @@ mod tests {
 
         // 2. A live deadline produces both figure markers and every asset in order.
         let live = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
-        let (page_live, figures_live) =
+        let (page_live, figures_live, _) =
             build_page(DocumentBody::Staged(Arc::clone(&staged)), false, &live)
                 .expect("not cancelled")
                 .expect("staged file readable");
@@ -1966,7 +2124,7 @@ mod tests {
         );
 
         let live = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
-        let (page, prepared) = build_page(DocumentBody::Staged(staged), true, &live)
+        let (page, prepared, _) = build_page(DocumentBody::Staged(staged), true, &live)
             .expect("not cancelled")
             .expect("no overlapping patches");
         let prepared = prepared.expect("code and json figures prepared");
@@ -1990,14 +2148,17 @@ mod tests {
 
     #[test]
     fn render_error_keeps_page_until_taken_then_rebuilds_same_revision() {
-        let doc = document(7, "<p>ok</p>");
+        let html = "<h1>One</h1><h1>Two</h1>";
+        let doc = document(7, html);
         let mut state = State::default();
         assert!(state.load(&doc.metadata));
         assert!(state.finish(
             revision(&doc.metadata),
-            Page::from_memory(Arc::new("<p>ok</p>".into())),
+            Page::from_memory(Arc::new(html.into())),
             None,
+            outline::headings(html, &|| true).unwrap(),
         ));
+        assert_eq!(state.headings().len(), 2);
         assert!(!state.load(&doc.metadata));
         assert!(!state.take_error());
         assert!(state.page().is_some());
@@ -2007,6 +2168,7 @@ mod tests {
         // the same revision off the UI thread.
         state.error = Some("renderer stopped".into());
         assert!(state.page().is_some());
+        assert!(state.headings().is_empty(), "no headings over the error");
         assert!(state.take_error());
         assert!(state.error.is_none());
         assert!(state.page().is_none());
@@ -2016,6 +2178,7 @@ mod tests {
     fn head(id: u64, author_name: &str, agent_name: Option<&str>) -> DocumentHead {
         DocumentHead {
             id,
+            created_at: "2026-12-22T09:00:00Z".into(),
             author_name: author_name.into(),
             agent_name: agent_name.map(str::to_owned),
         }
@@ -2883,8 +3046,8 @@ mod tests {
                 .debug_bounds("reports-bar")
                 .expect("Documents list bar bounds");
             assert!(
-                list_bar.origin.x > px(0.0),
-                "list bar should be centered on a 1600px viewport: {list_bar:?}"
+                list_bar.size.width > px(tokens().size.list_width),
+                "list bar should span the 1600px pane, past the old column: {list_bar:?}"
             );
 
             let meta = harness.read(|pane, _| match &pane.data {
@@ -2913,28 +3076,24 @@ mod tests {
 
             let open_bar = harness
                 .visual
-                .debug_bounds("reports-bar")
+                .debug_bounds("reader-bar")
                 .expect("opened document bar bounds");
             let controls = harness
                 .visual
                 .debug_bounds("document-header-controls")
                 .expect("elevated document header controls");
-            let author = harness
+            let more = harness
                 .visual
-                .debug_bounds("document-author")
-                .expect("More from author chip");
-            let refresh = harness
-                .visual
-                .debug_bounds("document-refresh")
-                .expect("document refresh button");
+                .debug_bounds("document-more")
+                .expect("More button");
             let docs_tab = harness
                 .visual
-                .debug_bounds("reports-Documents")
-                .expect("Documents top-bar tab");
+                .debug_bounds("reader-back")
+                .expect("Back to Documents in the reader bar");
 
             assert_eq!(
                 open_bar.origin.x, list_bar.origin.x,
-                "opened document bar should match Documents list centering"
+                "opened document bar should start where the Documents list's does"
             );
             assert_eq!(
                 open_bar.size.width, list_bar.size.width,
@@ -2945,8 +3104,8 @@ mod tests {
                 "document controls should sit inside the top bar: controls={controls:?} bar={open_bar:?}"
             );
             assert!(
-                author.origin.y >= open_bar.origin.y && refresh.bottom() <= open_bar.bottom(),
-                "author and refresh controls should sit inside the top bar"
+                more.origin.y >= open_bar.origin.y && more.bottom() <= open_bar.bottom(),
+                "More should sit inside the top bar"
             );
 
             let since = harness.core.requests().len();

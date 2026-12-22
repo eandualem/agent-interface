@@ -121,6 +121,7 @@ built-in settings that a theme file cannot override.
 | `outgoing_surface`, `outgoing_border` | Outgoing message bubble fill and border in conversations |
 | `field` | Inputs, keycaps, popovers, and lifted cards such as an open conversation |
 | `hover` | Row and button hover |
+| `raised`, `raised_hover` | Cards and row groups raised off the pane in the Documents and Sheets lists; one of them, or its row, under the pointer |
 | `selected` | Selected row |
 | `line`, `line_strong` | Hairlines and rules; field and keycap borders |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |

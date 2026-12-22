@@ -130,6 +130,8 @@ icons!(
     "trash-2",
     "pin-off",
     "grip-vertical",
+    "archive-restore",
+    "arrow-up-down",
 );
 
 /// Icons a workspace can show, in the order the picker offers them.

@@ -1,0 +1,510 @@
+//! The one bar over an opened document or sheet: the way back to its list,
+//! its title and writer, then its own controls at the end. In a pane
+//! narrower than the lists' slim width the way back is its arrow alone and
+//! the writer goes, so the title keeps its room.
+
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{AnyElement, Context, Entity, SharedString, canvas, div, prelude::*, px};
+
+use super::{Shown, ViewPane, listing, reports};
+use crate::desktop::{
+    components as ui,
+    design::{colors, tokens},
+};
+
+/// What an opened document or sheet puts in its bar.
+pub(super) struct Reader {
+    pub title: String,
+    pub writer: String,
+    /// Its controls, at the bar's end.
+    pub controls: gpui::Div,
+}
+
+/// The room under the bar, as last drawn, so that a menu from the bar ends
+/// above the pane's foot and stays between its sides.
+#[derive(Clone, Default)]
+pub(super) struct Room(Rc<Measured>);
+
+#[derive(Default)]
+struct Measured {
+    height: Cell<f32>,
+    /// The pane's left and right edges in the window.
+    across: Cell<(f32, f32)>,
+    /// The menu open from the bar, by its ID, and where its button ends in
+    /// the window.
+    button: Cell<Option<(&'static str, f32)>>,
+}
+
+impl Room {
+    /// How wide the menu `id`, `width` wide when there is room, is, and how
+    /// far right of its button's end it moves, so that it stays in the pane:
+    /// at most the pane less a margin each side, and never past its left.
+    pub(super) fn fit(&self, id: &'static str, width: f32) -> (f32, f32) {
+        let margin = tokens().space.s8;
+        let (left, right) = self.0.across.get();
+        if right <= left {
+            return (width, 0.0);
+        }
+        let width = width.min(right - left - 2.0 * margin).max(0.0);
+        let Some((_, end)) = self.0.button.get().filter(|(open, _)| *open == id) else {
+            return (width, 0.0);
+        };
+        let shift = (left + margin - (end - width))
+            .max(0.0)
+            .min((right - margin - end).max(0.0));
+        (width, shift)
+    }
+
+    /// The pane's width as last drawn; nothing before its first draw.
+    pub(super) fn across(&self) -> Option<f32> {
+        let (left, right) = self.0.across.get();
+        (right > left).then_some(right - left)
+    }
+
+    /// A point at the top right of the menu `id`, `shift` right of its
+    /// button's end: records where that button ends, and draws again when
+    /// it moved. It has no size, so it never makes the menu scroll.
+    pub(super) fn watch(&self, id: &'static str, shift: f32) -> impl IntoElement + use<> {
+        let measured = self.0.clone();
+        canvas(
+            move |bounds, window, _| {
+                let end = f32::from(bounds.right()) - shift;
+                let moved = measured
+                    .button
+                    .get()
+                    .is_none_or(|(open, was)| open != id || (was - end).abs() >= 1.0);
+                if moved {
+                    measured.button.set(Some((id, end)));
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .right_0()
+        .w_0()
+        .h_0()
+    }
+
+    /// The tallest a menu from the bar may be: the room under the bar less a
+    /// margin, at most `bar_menu_max`; a taller one scrolls.
+    pub(super) fn menu_height(&self) -> f32 {
+        let t = tokens();
+        let room = self.0.height.get();
+        if room <= 0.0 {
+            return t.size.bar_menu_max;
+        }
+        (room - 2.0 * t.space.s8).clamp(t.size.row, t.size.bar_menu_max)
+    }
+
+    /// Records the height and sides it is drawn at, laid over the room
+    /// under the bar, and redraws `owner` on the next frame when they changed.
+    fn measure(&self, owner: &Entity<ViewPane>) -> impl IntoElement {
+        let measured = self.0.clone();
+        let owner = owner.downgrade();
+        canvas(
+            move |bounds, window, _| {
+                let height = f32::from(bounds.size.height);
+                let across = (f32::from(bounds.left()), f32::from(bounds.right()));
+                let (was, sides) = (measured.height.get(), measured.across.get());
+                if (was - height).abs() >= 1.0
+                    || (sides.0 - across.0).abs() >= 1.0
+                    || (sides.1 - across.1).abs() >= 1.0
+                {
+                    measured.height.set(height);
+                    measured.across.set(across);
+                    let owner = owner.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = owner.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
+/// Whether the pane is too narrow for the bar's full form.
+pub(super) fn narrow(pane: &ViewPane) -> bool {
+    pane.reports.width.slim()
+}
+
+/// The bar, then `content` under it. A quick view keeps its own header.
+pub(super) fn frame(
+    pane: &ViewPane,
+    reader: Reader,
+    content: impl IntoElement,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    if pane.quick {
+        return reports::column_bar_frame(pane, reader.controls, content, cx);
+    }
+    let (t, c) = (tokens(), colors());
+    let narrow = narrow(pane);
+    let tip = SharedString::from(reader.title.clone());
+    let title = ui::text(
+        div()
+            .id("reader-title")
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .text_color(c.text),
+        &t.text.reader_title,
+    )
+    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+    .child(reader.title);
+    let writer = (!narrow).then(|| {
+        ui::text(
+            div()
+                .flex_shrink_0()
+                .ml(px(t.space.s4))
+                .whitespace_nowrap()
+                .text_color(c.muted),
+            &t.text.status,
+        )
+        .child(reader.writer)
+    });
+    let bar = div()
+        .debug_selector(|| "reader-bar".into())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.size.reader_gap))
+        .h(px(t.size.quick_header))
+        .px(px(t.space.s10))
+        .border_b(px(t.size.hairline))
+        .border_color(ui::rule())
+        .whitespace_nowrap()
+        .child(back(pane, narrow, cx))
+        .child(title)
+        .children(writer)
+        .child(div().flex_1())
+        .child(reader.controls.flex_shrink_0());
+    div()
+        .relative()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(listing::measure(&pane.reports.width, &cx.entity()))
+        .child(bar)
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(pane.documents.room.measure(&cx.entity()))
+                .child(content),
+        )
+        .into_any_element()
+}
+
+/// Back to the list the document or sheet was opened from: its arrow and
+/// name, then a rule; its arrow alone when `narrow`.
+fn back(pane: &ViewPane, narrow: bool, cx: &mut Context<ViewPane>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let list = if pane.shown == Shown::Sheets {
+        "Sheets"
+    } else {
+        "Documents"
+    };
+    let button = div()
+        .id("reader-back")
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap(px(t.space.s4))
+        .h(px(if narrow {
+            t.size.reader_control
+        } else {
+            t.size.reader_back
+        }))
+        .rounded(px(if narrow {
+            t.radius.icon_button
+        } else {
+            t.radius.tab
+        }))
+        .cursor_pointer()
+        .text_color(c.muted)
+        .hover(|el| el.bg(ui::wash(false)))
+        .debug_selector(|| "reader-back".into())
+        .child(ui::icon("chevron-left", t.size.icon + 1.0, c.muted))
+        .on_click(cx.listener(|pane, _, window, cx| {
+            if pane.shown == Shown::Sheets {
+                if let Some(sheets) = pane.sheets.clone() {
+                    sheets.update(cx, |s, cx| {
+                        s.focus(window, cx);
+                        s.back(cx);
+                    });
+                }
+            } else {
+                pane.leave_reader(cx);
+            }
+        }));
+    let button = if narrow {
+        button
+            .w(px(t.size.reader_control))
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(list)).into())
+    } else {
+        button
+            .pl(px(t.space.s6))
+            .pr(px(t.space.s10))
+            .child(ui::text(div(), &t.text.row).child(list))
+    };
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .child(button)
+        .when(!narrow, |el| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(t.size.hairline))
+                    .h(px(t.space.s16))
+                    .ml(px(t.size.reader_gap))
+                    .mr(px(t.space.s6))
+                    .bg(ui::rule_strong()),
+            )
+        })
+}
+
+/// The row the reader puts its controls in, at the bar's end: one line,
+/// `reader_gap` apart.
+pub(super) fn controls() -> gpui::Div {
+    div()
+        .ml_auto()
+        .flex()
+        .items_center()
+        .gap(px(tokens().size.reader_gap))
+}
+
+/// "Show the newest", over an earlier version than the newest.
+pub(super) fn newest_pill(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(t.size.action))
+            .px(px(t.space.s10))
+            .rounded(px(t.radius.tab))
+            .bg(c.accent_soft)
+            .text_color(c.accent_text)
+            .cursor_pointer()
+            .debug_selector(move || id.into()),
+        &t.text.status,
+    )
+    .font_weight(t.text.row_selected.weight())
+    .child("Show the newest")
+}
+
+/// How many parts changed since an earlier revision was read, going to the
+/// next of them.
+pub(super) fn changed_pill(id: &'static str, count: usize) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s4))
+            .h(px(t.size.action))
+            .pl(px(t.space.s8))
+            .pr(px(t.space.s10))
+            .rounded(px(t.radius.tab))
+            .bg(c.accent_soft)
+            .text_color(c.accent_text)
+            .cursor_pointer()
+            .debug_selector(move || id.into()),
+        &t.text.status,
+    )
+    .font_weight(t.text.row_selected.weight())
+    .child(ui::icon("chevron-down", t.size.icon - 2.0, c.accent_text))
+    .child(format!("{count} changed"))
+}
+
+/// The version being read, by when it was kept, opening the Versions menu.
+pub(super) fn version_button(id: &'static str, stamp: String) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.size.reader_gap))
+            .h(px(t.size.reader_control))
+            .pl(px(t.space.s8))
+            .pr(px(t.space.s6))
+            .rounded(px(t.radius.tab))
+            .cursor_pointer()
+            .text_color(c.muted)
+            .hover(|el| el.bg(ui::wash(false)))
+            .debug_selector(move || id.into()),
+        &t.text.body,
+    )
+    .role(gpui::accesskit::Role::Button)
+    .aria_label("Versions")
+    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Versions")).into())
+    .child(stamp)
+    .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+}
+
+/// The bar's More button, opening what else can be done with what is open.
+pub(super) fn more_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(t.size.reader_control))
+        .rounded(px(t.radius.icon_button))
+        .cursor_pointer()
+        .hover(|el| el.bg(ui::wash(false)))
+        .debug_selector(move || id.into())
+        .role(gpui::accesskit::Role::Button)
+        .aria_label("More")
+        .tooltip(|_, cx| cx.new(|_| ui::Tip::new("More")).into())
+        .child(ui::icon("ellipsis", t.size.icon, c.muted))
+}
+
+/// The bar's Headings button over a document, opening its headings.
+pub(super) fn headings_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(t.size.reader_control))
+        .rounded(px(t.radius.icon_button))
+        .cursor_pointer()
+        .hover(|el| el.bg(ui::wash(false)))
+        .debug_selector(move || id.into())
+        .role(gpui::accesskit::Role::Button)
+        .aria_label("Headings")
+        .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Headings")).into())
+        .child(ui::icon("align-left", t.size.icon + 1.0, c.muted))
+}
+
+/// A choice in a menu of the bar: its icon, its words, and what it says at
+/// its end, if anything.
+pub(super) fn menu_row(
+    id: impl Into<SharedString>,
+    icon: &str,
+    words: impl Into<SharedString>,
+    end: Option<String>,
+) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let id = id.into();
+    ui::menu_item(
+        id.clone(),
+        Some(ui::icon(icon, t.size.icon, c.muted)),
+        words,
+        None,
+    )
+    // In a menu at its tallest, rows scroll rather than squash.
+    .flex_shrink_0()
+    .debug_selector(move || id.to_string())
+    .children(
+        end.map(|end| {
+            ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status).child(end)
+        }),
+    )
+}
+
+/// The frame of a menu opened from the bar, under its button and at its
+/// right edge, `width` wide and at most as tall as the `room` allows,
+/// scrolling beyond; in a narrow pane narrower and moved right to stay in it.
+pub(super) fn bar_menu(id: &'static str, width: f32, room: &Room) -> gpui::Stateful<gpui::Div> {
+    let t = tokens();
+    let (width, shift) = room.fit(id, width);
+    // The width fitted, not the popovers' least.
+    ui::menu()
+        .min_w_0()
+        .absolute()
+        .top(px(t.size.reader_control + t.space.s8))
+        .right(px(-shift))
+        .w(px(width))
+        .max_h(px(room.menu_height()))
+        // Inside the menu's border, the hairline short of its right edge.
+        .child(room.watch(id, shift - t.size.hairline))
+        .id(id)
+        .overflow_y_scroll()
+        .occlude()
+}
+
+/// A version in the Versions menu: when it was kept and by whom, checked
+/// when it is the one shown; `tip` tells it apart from others alike.
+pub(super) fn version_row(
+    id: SharedString,
+    stamp: String,
+    writer: String,
+    tip: String,
+    shown: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let tip = SharedString::from(tip);
+    div()
+        .id(id)
+        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s8))
+        .h(px(t.size.row))
+        .px(px(t.space.s8))
+        .rounded(px(t.radius.menu_item))
+        .cursor_pointer()
+        .hover(|el| el.bg(ui::wash(true)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(t.size.version_stamp))
+                .whitespace_nowrap()
+                .text_color(c.text)
+                .child(stamp),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_color(c.muted)
+                .child(writer),
+        )
+        .children(shown.then(|| ui::icon("check", t.size.icon - 1.0, c.accent)))
+}
+
+/// A quiet line at the foot of a bar menu: one that reads more, or says it
+/// is reading.
+pub(super) fn menu_note(id: &'static str, words: &'static str) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .h(px(t.size.row))
+        .px(px(t.space.s8))
+        .rounded(px(t.radius.menu_item))
+        .text_color(c.muted)
+        .child(words)
+}

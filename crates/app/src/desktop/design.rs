@@ -152,6 +152,7 @@ group!(
         outgoing_surface: Rgba = color, outgoing_border: Rgba = color,
         ground: Rgba = color, chrome: Rgba = color, panel: Rgba = color, surface: Rgba = color,
         field: Rgba = color, hover: Rgba = color, selected: Rgba = color,
+        raised: Rgba = color, raised_hover: Rgba = color,
         line: Rgba = color, line_strong: Rgba = color,
         text: Rgba = color, text_2: Rgba = color, muted: Rgba = color,
         faint: Rgba = color, accent: Rgba = color, accent_text: Rgba = color,
@@ -196,6 +197,7 @@ group!(
         key: TextStyle = style, mark: TextStyle = style, empty_title: TextStyle = style,
         body: TextStyle = style,
         figure: TextStyle = style, group_title: TextStyle = style, doc_title: TextStyle = style,
+        reader_title: TextStyle = style,
         doc_heading: TextStyle = style, doc_body: TextStyle = style, quote: TextStyle = style,
         card_title: TextStyle = style, step_mark: TextStyle = style,
         scene_title: TextStyle = style, setup_title: TextStyle = style, scene_line: TextStyle = style,
@@ -219,6 +221,7 @@ group!(
         slot: f32 = number, pane: f32 = number, popover: f32 = number, pill: f32 = number,
         bubble: f32 = number, card: f32 = number, composer: f32 = number, over: f32 = number,
         well: f32 = number, status_row: f32 = number, tab_cell: f32 = number,
+        tab: f32 = number,
     }
 );
 
@@ -280,6 +283,13 @@ group!(
         profile_popover: f32 = number, profile_mark: f32 = number,
         minimap_stroke: f32 = number, workspace_block_padding: f32 = number,
         pane_number_width: f32 = number, view_toolbar: f32 = number, toolbar_title: f32 = number, view_bar: f32 = number,
+        view_tab: f32 = number,
+        reader_back: f32 = number, reader_control: f32 = number, reader_gap: f32 = number,
+        versions_menu: f32 = number, version_stamp: f32 = number,
+        bar_menu_max: f32 = number,
+        more_menu: f32 = number,
+        outline_menu: f32 = number, outline_step: f32 = number,
+        share_menu: f32 = number, share_mark: f32 = number, share_save: f32 = number,
         view_footer: f32 = number, view_tile: f32 = number,
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
@@ -292,10 +302,12 @@ group!(
         choice_row: f32 = number,
         tag_card_label: f32 = number, grouped_width: f32 = number,
         group_row: f32 = number, reader_width: f32 = number,
-        list_width: f32 = number, list_compact: f32 = number, list_card: f32 = number, list_cover: f32 = number, list_row: f32 = number,
-        list_head: f32 = number, list_search: f32 = number, list_who: f32 = number,
-        list_rows: f32 = number, list_when: f32 = number, list_actions: f32 = number,
-        list_note: f32 = number, list_dialog: f32 = number, share_note: f32 = number,
+        list_width: f32 = number, list_side: f32 = number, list_slim: f32 = number, list_slim_search: f32 = number,
+        list_menu: f32 = number, list_card_height: f32 = number,
+        list_cover: f32 = number, list_slim_card: f32 = number, list_slim_cover: f32 = number, list_preview_row: f32 = number,
+        list_group: f32 = number, list_row: f32 = number, list_who: f32 = number, list_when: f32 = number, list_empty: f32 = number,
+        list_head: f32 = number, list_search: f32 = number,
+        list_note: f32 = number, list_dialog: f32 = number, list_tip: f32 = number, share_note: f32 = number,
         conversation_avatar: f32 = number,
         conversation_chip: f32 = number,
         conversation_width: f32 = number, conversation_header: f32 = number,
@@ -304,6 +316,9 @@ group!(
         plan_dot: f32 = number, plan_peek: f32 = number, plan_segment: f32 = number, plan_row: f32 = number, plan_name: f32 = number, plan_track: f32 = number, action: f32 = number, revision_step: f32 = number,
         sheet_tabs: f32 = number, sheet_header: f32 = number, sheet_row: f32 = number,
         sheet_number: f32 = number,
+        sheet_pill: f32 = number, sheet_column: f32 = number, sheet_short: f32 = number,
+        sheet_prose: f32 = number, sheet_prose_max: f32 = number,
+        sheet_range: f32 = number, change_mark: f32 = number,
         decision_heading: f32 = number,
         decision_mark: f32 = number, decision_option: f32 = number,
         decision_radio: f32 = number, decision_radio_dot: f32 = number,
@@ -405,6 +420,22 @@ impl Design {
                 "size",
                 "panel_min",
                 "must not be larger than size.panel_max",
+            ));
+        }
+        // A sheet's short columns are clamped between these.
+        if self.size.sheet_column > self.size.sheet_short {
+            return Err(wrong(
+                "size",
+                "sheet_column",
+                "must not be larger than size.sheet_short",
+            ));
+        }
+        // A menu from a reader's bar is clamped between these.
+        if self.size.bar_menu_max < self.size.row {
+            return Err(wrong(
+                "size",
+                "bar_menu_max",
+                "must not be smaller than size.row",
             ));
         }
         if self.size.conversation_width as u32 > CONVERSATION_WIDTH_MAX {
@@ -820,5 +851,14 @@ mod tests {
         // Its wells sit below its page, as fields and cards in it.
         assert!(lifted.field.r < lifted.surface.r);
         assert_eq!(lift(builtin(true)), builtin(true).colors);
+    }
+
+    #[test]
+    fn a_theme_whose_bar_menus_are_shorter_than_a_row_is_refused() {
+        let mut design = builtin(false).clone();
+        assert!(design.clone().check().is_ok());
+        design.size.bar_menu_max = design.size.row - 6.0;
+        let refused = design.check().unwrap_err();
+        assert_eq!(refused.path, "size.bar_menu_max");
     }
 }

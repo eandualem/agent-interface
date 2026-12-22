@@ -1443,17 +1443,24 @@ Document or Sheet, the agent you chose is no longer registered, or it is
 calculating another Sheet at that moment; choose the keep again once that
 has passed.
 
-To share a Document or Sheet, open it and choose **Share** in its bar, then
-the connected profile to send it to. The revision you are reading is the one
-sent, at most 2 MiB. The bar then says it was shared and waits for their
-review, or why it wasn't, in Agent Interface Core's words: too large, its title
-can't be shared, the connection stopped, or four shares already wait to
-leave. If Agent Interface Core stops answering mid-way, the bar says it isn't known
-whether the share went, with **Retry**, which sends the same request again
-and never makes a second share. **Share** shows where the profile has
-Connections; with no profile connected its menu says so. Without Pro it shows
-too: its menu offers **Share with a profile**, which opens the Pro card beside
-it, and once you are signed in, **Connect a profile** if none is connected yet. Escape closes the menu.
+To share a Document or Sheet, open it, choose **Share** in its bar, then
+**Share** beside the connected profile to send it to. The revision you are
+reading is the one sent, at most 2 MiB. The menu stays open: under the
+profile's name it then says the share waits for their review, or why it
+wasn't, in Agent Interface Core's words: too large, its title can't be
+shared, the connection stopped, or four shares already wait to leave. If
+Agent Interface Core stops answering mid-way, it says it isn't known whether
+the share went, with **Retry**, which sends the same request again and never
+makes a second share. Each profile keeps how its last share of that revision
+went, and one that is no longer connected keeps its row without **Share**.
+The menu lists the connected profiles where the profile
+has Connections; with no profile connected it says so. Without Pro it offers
+**Share with a profile**, which opens the Pro card beside it, and once you
+are signed in, **Connect a profile** if none is connected yet. Below them,
+the same menu saves what you are reading as a file: **Save as a file** for a
+Document once it has been read, **Save as** XLSX, CSV, TSV or JSON for a
+Sheet. In a pane narrower
+than 900 points **Share** is its icon alone. Escape closes the menu.
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
@@ -2002,7 +2009,11 @@ In a workspace with a profile, **Decisions** (Waiting on You) and
 **sheets** in an empty pane open the Workspace pane to read what Agent
 Interface Core keeps for you. A bar at the top of the Workspace pane switches between
 **Documents** and **Sheets**; the grid button at its left, or Escape at a
-view's top level, returns the pane to the new-pane chooser. When a
+view's top level, returns the pane to the new-pane chooser. An opened document
+or sheet has its own bar instead: **Documents** or **Sheets** at its left goes
+back to the list, then its title and writer, then its controls. In a pane
+narrower than 900 points the way back is its arrow alone and the writer is
+left out. When a
 conversation in the view has a draft or a message not yet delivered, the view
 says so first; leave again to discard it. Authored records cannot be edited.
 
@@ -2135,36 +2146,53 @@ uncertain.
 ### Documents
 
 **Documents** shows lasting rich documents stored by Agent Interface Core: pinned
-documents as cards at the top, and every other document in one table, the
-newest revision of each, newest first. A document's summary, when its author
-gave one, shows under its title on a card and after it in the table. Type in
-**Find a document** to search titles, summaries and authors, choose an agent to see only what it wrote, or choose
-**New or updated** for what you have not opened since it changed. Choose **Add
-document…** to upload a local `.html` or `.htm` file (UTF-8, up to 32 MiB) from
-this computer; the title is the first 240 characters of the filename without its
-extension. Choose a
-column heading to sort by it; choose it again to reverse, and a third time to
-return to newest first. The list holds the newest 500 documents; **Older
-documents** and **Newer documents** step through pages of up to 500. Open a document and choose **More from** its author to
-follow that stable author even after an agent is renamed or removed. A document
-an agent publishes appears within a few seconds, without leaving the list.
+documents as cards at the top, then every other document on one line, the
+newest revision of each, grouped by day: **Today**, **Yesterday**, **Last
+week**, then by month. A line shows the title, **new** or **updated** until you
+open it, the summary its author gave, the author and the time; hold the pointer
+on the time for the exact date, whether the document was corrected and, on a
+card, its summary. The
+column at the left holds **Find a document**, which searches titles, summaries
+and authors, then **All documents**, **New and updated** (with a dot while
+anything is unread) and **Archived**, then **Written by**: each author, the
+latest first, with when they last wrote. Choose an author to see only what they
+wrote, and again to see everyone's. In a pane narrower than 900 points the
+column folds into a search and a button in the bar that opens the same choices,
+and pinned cards lie on their side, two to a row. Moving
+to Sheets and back starts the list again without its search, shelf or author.
 
-Hover a card or row, or move to it with the arrow keys, to show its pin and
+The sort button in the bar orders the list newest first, by title, or by
+writer; choose the same order again to reverse it. While its menu is open,
+Escape closes it and other keys wait. Choose **Add document** to
+upload a local `.html` or `.htm` file (UTF-8, up to 32 MiB) from this computer;
+the title is the first 240 characters of the filename without its extension.
+The list holds the newest 500 documents; **Older documents** and **Newer
+documents** step through pages of up to 500. Open a document and choose **More
+from** its author in its **More** menu to follow that stable author even after
+an agent is renamed or removed; the list then shows that author chosen. Adding a document clears
+the search and shows every author's documents again, the new one among them. A document an agent
+publishes appears within a few seconds, without leaving the list.
+
+Hover a card or line, or move to it with the arrow keys, to show its pin and
 archive buttons. **P** pins or unpins, **E** archives, Enter opens and **/**
-goes to the search; Escape there returns to the list. In a narrow pane the
-table leaves out its author column. A pinned card stays at the top until you unpin it, and
-follows the document through its revisions. Archiving a document takes it out
-of the list at once; choose **Undo**, or press **⌘Z** (Ctrl-Z on Linux), to
-bring it back (Undo stays for 10 seconds or until you open a document). **N archived** shows what you archived, each with **Restore**.
+goes to the search; Escape there returns to the list. Drag across a title,
+summary or author to select it and copy it; a plain click opens. While you
+search, or look at a shelf other than **All documents**, pinned documents are
+lines like the others. A pinned card stays at the top until you unpin it, and follows the
+document through its revisions; its picture is the page as you last opened it.
+Archiving a document takes it out of the list at once; choose **Undo**, or press
+**⌘Z** (Ctrl-Z on Linux), to bring it back (Undo stays for 10 seconds or until
+you open a document). **Archived** shows what you archived, each with
+**Restore**.
 Documents never archive themselves; age changes nothing. Pins and archives
 belong to the profile, are kept on this computer only and change nothing in
 Agent Interface Core. A pinned document Agent Interface Core no longer has loses its pin.
 
 A pinned card shows a picture of the top of its page, taken a moment after
-you open the document. Until then it says **Not opened yet** (or **No picture
-of this page yet** if it was opened without one being saved). When the
+you open the document. Until then it shows the document's summary, or its
+title when it has none. When the
 document has been corrected since, the card keeps the picture and marks it
-**Picture of the version you last opened**; opening the document takes a new
+**Earlier version**; opening the document takes a new
 one. Pictures are kept on this computer only, in the `pictures` folder beside
 the app's settings, at most 64 of them; past that the oldest goes, a pinned
 document's last. They show the page in the theme it was opened in.
@@ -2269,14 +2297,27 @@ history, then decide whether to edit and send again or discard.
 
 Responses, skills, policies and decisions have no conversation.
 
-Opening a document loads that exact revision. The reader toolbar shows a
-revision stepper (`< rev #N >`) to move between older and newer revisions in
-its chain. While it is open and in view, the
+Opening a document loads that exact revision. Its bar says when that revision
+was kept; choose it for **Versions**, the document's revisions newest first,
+each with when it was kept and who wrote it, the one shown checked, and
+**Older versions** for more. Choose one to read it. When the document's
+history cannot be read, the bar shows older and newer arrows (`< rev #N >`)
+instead, until the document is opened again or read again. While it is open
+and in view, the
 app checks every three seconds whether a newer revision is published, reading
-only revision metadata; the notice that a newer one is published then offers
-**Open newer revision**, which opens the linked correction, or the newest
-revision when no correction is linked yet. Its refresh button rereads the
-revision, its correction information and any local Git figures.
+only revision metadata; over an earlier revision the bar shows **Show the
+newest**, which opens the newest revision known in one step. A document with
+more than one heading besides its title has **Headings** in its bar, listing
+them, each set in by its level; choose one to go to it in the page. The bar's
+**More** menu (**⋯**) pins or unpins the document, shows **More from** its
+author, archives it (back to the list, with **Undo**) or restores it once
+archived, and **Read it again** rereads the revision, its correction
+information and any local Git figures. **Save as a file** in the **Share**
+menu saves the revision as one HTML file, its pictures written in; when it
+can't, the bar says so beside **Share**. In a pane narrower than 900 points the
+bar has no room for when the revision was kept: **Versions** is then the first
+choice in **More**, with that time beside it. While a menu of the bar is open,
+Escape closes it and other keys wait.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary record retention. A pane keeps the
 open document, its scroll and its inline controls while you switch to another
@@ -2327,7 +2368,8 @@ rows, and 32 MiB rendered view HTML:
 ```
 
 Diffs require Git 2.41 or later and code excerpts Git 2.31 or later. After new
-commits arrive, the reader's refresh button reads them from Git again.
+commits arrive, **Read it again** in the reader's **More** menu reads them from
+Git again.
 Unresolved or partial-clone figures stay as authored with no note added.
 Figures that hit a per-figure resource or time limit keep their original
 fallback with a short inline note explaining why. Documents kept from a peer's
@@ -2567,20 +2609,35 @@ workbook from those artifacts so readers can inspect the underlying data.
 Choose **sheets** under **VIEWS** in an empty pane, then a workbook, then a tab. The workspace's
 profile must be one that Agent Interface Core serves. While the list is shown, a
 workbook an agent creates or changes appears within a few seconds. Pinned
-workbooks show as cards with their tabs and first rows; the rest are in one
-table you can search, filter by agent and sort, as in Documents. A workbook's
-description, when its author gave one, shows under its title on a card and in
-place of its tab names in the table; the search finds it too. Pins work as
-they do for Documents, except that a pinned workbook Agent Interface Core no longer
-lists is only hidden. Archiving a workbook asks first; it keeps every row and
-its history, agents can still write to it, and **N archived** restores it.
-The grid is read-only. Select a cell, then drag, Shift-click or Shift-arrow to select a
-range. Click a column letter or row number to select that column or row on the
+workbooks show as cards with their first rows; the rest are lines grouped by
+day, with the same column, search and sort as Documents, and a sort by most
+rows. A workbook's description, when its author gave one, shows on its line;
+the search finds it and its tab names too, and the tip on its time gives its
+rows and tabs and, on a card, its description. Pins work as they do for Documents, except that a pinned
+workbook Agent Interface Core no longer lists is only hidden. Archiving a
+workbook asks first; it keeps every row and its history, agents can still write
+to it, and **Archived** restores it.
+The grid is read-only and spans the pane. Each column shows its name from the
+tab's header row with its letter, or its letter alone; columns of short values
+are as wide as they need, columns of sentences share the rest and wrap to three
+lines. Select a cell, then drag, Shift-click or Shift-arrow to select a
+range. Click a column's name or a row number to select that column or row on the
 displayed page, and Shift-click another to select several. Arrow keys and Tab move the selection.
 **⌘C** (Ctrl+C on Linux) copies the selection as tab-separated rows, and
 double-clicking a cell copies its value; **Copied** shows briefly under the grid.
-Row and column paging keep large
-workbooks bounded; labels retain canonical A1 coordinates under saved views.
+While more than one cell is selected and the conversation is closed, a pill
+over the foot of the grid names the range, with **Copy**, **Ask**, which opens
+the conversation about those cells, and a button that clears the selection.
+The workbook's tabs sit under the grid. Row and column paging keep large
+workbooks bounded: when a tab has more rows or columns than one page, the rows
+and columns shown and the arrows to the others sit beside the tabs; labels
+retain canonical A1 coordinates under saved views.
+Reading the newest revision of a workbook you opened before, a tab that fits
+on one page is compared with the newest earlier revision you opened: a mark
+beside each changed cell says in its tip what it said before, a moved row has
+one by its number, another tab found changed has a dot, and **N changed** in
+the bar goes to each changed row in turn. Nothing is marked when you opened no
+earlier revision, it cannot be read, or the tab is larger than one page.
 
 The workbook's conversation with its author sits on the right, as it does
 beside Documents and Responses. Open it, write your message and press Enter.
@@ -2590,20 +2647,34 @@ refers to the tab and whole workbook revision. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
 its answer, and until a message whose delivery is unknown has been retried.
-In a workbook, Escape closes an open **Share** or **Export** menu first, then
-returns from revision history to the cells, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
+In a workbook, Escape closes an open **Share**, **Versions** or **More**
+menu, or the archive question, first, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
 original operation without creating another feedback message. A message that
 was not sent offers **Edit**, so you can resend it with the current selection.
 Each workbook keeps its own conversation. Delivery status
 does not mean the agent has
 answered. **Copy feedback receipt** preserves the identifiers for checking delivery.
 
-The revision control's back arrow opens earlier retained revisions, and its
-forward arrow or the refresh button loads the latest revision. **Copy selected
-values** copies the selected cells as tab-separated text, or **Copy displayed
-values** the shown cells without a selection. Text values that could
+The bar says when the revision being read was made; choose it for
+**Versions**, the workbook's revisions newest first, each with when it was
+made and who made it, the one shown checked, and **Older versions** for more.
+Choose one to read it at the same tab. When the workbook's history cannot be
+read, the bar shows arrows instead until the workbook is opened again or read
+again: the older one steps back one revision, the newer one opens the latest. **Show the newest** on
+an earlier revision, or **Read it again**, loads the latest revision.
+
+The bar's **More** menu (**⋯**) pins or unpins the workbook, copies the tab,
+shows **More from** its writer, reads it again, and archives it (it asks
+first, then goes back to the list) or restores it once archived; in a pane
+narrower than 900 points **Versions** is its first choice. **Copy the whole
+tab** copies every cell of the tab as tab-separated text; when the tab is
+larger than one page it says **Copy the shown cells** and copies those.
+⌘C (Ctrl-C on Linux) copies the selected cells, and a double-click one
+cell. Text values that could
 be interpreted as formulas receive a leading apostrophe for pasting into a spreadsheet;
-numeric values are preserved. **Export** saves the displayed revision. JSON/XLSX preserve supported workbook features, while CSV/TSV
-export one tab as values only. Read any export warnings. This is not a claim of full
+numeric values are preserved. **Save as** in the **Share** menu saves the
+displayed revision as XLSX, CSV, TSV or JSON. JSON/XLSX preserve supported
+workbook features, while CSV/TSV save one tab as values only. Read any
+warnings it reports. This is not a claim of full
 Excel or Google Sheets compatibility. Cell editing, workbook creation and import
 are managed by agents, with no editing controls in this view.

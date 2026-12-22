@@ -19,12 +19,14 @@ use agent_interface_roster::{
     sheets::{self as api, *},
 };
 use gpui::{
-    Context, Entity, ScrollHandle, ScrollStrategy, SharedString, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, px,
+    Context, Entity, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use std::path::PathBuf;
+mod compare;
 mod controls;
 mod grid;
+mod more;
+mod versions;
 
 /// The first rows of a pinned workbook's first tab, for its card.
 #[derive(Clone, Default)]
@@ -32,6 +34,8 @@ struct Preview {
     /// The tab's header row, when the tab has one and it is the first row.
     header: Option<Vec<String>>,
     rows: Vec<Vec<String>>,
+    /// Whether each column's cells shown are all numbers.
+    numeric: Vec<bool>,
 }
 
 /// A pinned workbook's first rows, for one revision.
@@ -48,6 +52,10 @@ struct Open {
     grid: Grid,
     query: RangeQuery,
     pages: PageTrail,
+    /// Each column's name from the tab's heading row, by column, kept from
+    /// an earlier page of the same tab and revision: a later page of rows
+    /// does not hold the heading row.
+    names: std::collections::HashMap<Id, String>,
 }
 #[derive(Clone, Default)]
 struct PageTrail {
@@ -133,20 +141,32 @@ pub(super) struct Sheets {
     text_selection: std::cell::RefCell<super::selection::Selection>,
     window: gpui::AnyWindowHandle,
     focus: gpui::FocusHandle,
-    rows_scroll: UniformListScrollHandle,
+    rows_scroll: ScrollHandle,
     columns_scroll: ScrollHandle,
     source: Source,
     client: Option<Client>,
     catalog: Vec<Record>,
     open: Option<Open>,
-    history: Option<Page>,
-    history_cursors: Vec<Option<String>>,
-    history_cursor: Option<String>,
+    /// The Versions menu, while it is open.
+    versions: Option<versions::Menu>,
+    /// When a press outside closed the Versions menu, so that press does not
+    /// open it again on its button.
+    versions_dismissed: Option<((), std::time::Instant)>,
+    /// The workbook whose history could not be read on this visit: its bar
+    /// keeps the older and newer arrows until it is opened or read again.
+    unversioned: Option<Id>,
+    /// Whether the More menu is open.
+    more: bool,
+    /// When a press outside closed the More menu, so that press does not
+    /// open it again on its button.
+    more_dismissed: Option<((), std::time::Instant)>,
     selection: Option<Selection>,
     /// A left-button press on a cell is extending the selection.
     dragging: bool,
     /// Which copy the "Copied" indicator belongs to, and whether it shows.
     copied: (usize, bool),
+    /// What changed in the tabs read since an earlier revision was opened.
+    compared: compare::Compared,
     /// The open workbook's conversation.
     conversation: Entity<Conversation>,
     /// Each workbook's conversation, by workbook identity, so a thread never
@@ -154,9 +174,8 @@ pub(super) struct Sheets {
     conversations: RetainedConversations,
     /// The message whose request is pending, and its conversation.
     message: Option<(Entity<Conversation>, usize)>,
-    export_open: bool,
-    export_dismissed: Option<((), std::time::Instant)>,
-    /// Shares the open workbook's revision with a connected profile.
+    /// Shares the open workbook's revision with a connected profile, or
+    /// saves it as a file.
     pub(super) share: Entity<super::share_menu::ShareMenu>,
     pending: Option<Prepared>,
     pending_uncertain: bool,
@@ -277,28 +296,43 @@ impl Sheets {
         });
         let share = cx
             .new(|_| super::share_menu::ShareMenu::new(source.0.clone()).with_focus(focus.clone()));
+        let saved = cx.subscribe(&share, |sheets, _, super::share_menu::Save(format), cx| {
+            if let Some(format) = *format {
+                sheets.export(format, cx);
+            }
+        });
+        // Share may open by itself, once a share is refused for want of Pro
+        // or Pro turns on: the bar's other menus close then, as a press on
+        // Share closes them.
+        let shared = cx.observe(&share, |sheets, share, cx| {
+            if share.read(cx).is_open() {
+                sheets.close_versions(cx);
+                sheets.close_more(cx);
+            }
+        });
         let mut state = Self {
             text_selection: Default::default(),
             window: window.window_handle(),
             focus,
-            rows_scroll: UniformListScrollHandle::new(),
+            rows_scroll: ScrollHandle::new(),
             columns_scroll: ScrollHandle::new(),
             source,
             client: None,
             linked: None,
             catalog: Vec::new(),
             open: None,
-            history: None,
-            history_cursors: Vec::new(),
-            history_cursor: None,
+            versions: None,
+            versions_dismissed: None,
+            unversioned: None,
+            more: false,
+            more_dismissed: None,
             selection: None,
             dragging: false,
             copied: (0, false),
+            compared: Default::default(),
             conversation,
             conversations: RetainedConversations::new(RETAINED_CONVERSATION_CAP),
             message: None,
-            export_open: false,
-            export_dismissed: None,
             share,
             pending: None,
             pending_uncertain: false,
@@ -321,7 +355,7 @@ impl Sheets {
             asking: None,
             previews: Default::default(),
             _input: input,
-            _inputs: vec![opened, pinned, archived, searched],
+            _inputs: vec![opened, pinned, archived, searched, saved, shared],
             _poll: poll,
         };
         // Made in a hidden window, it reads the shelf once it shows.
@@ -343,14 +377,17 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
-            // Neither menu left open reopens on return.
-            self.export_open = false;
+            // The menu left open does not reopen on return.
             self.share.update(cx, |share, cx| {
                 share.dismiss(cx);
             });
             // A link waiting on the shelf's first read opens nothing later.
             self.linked = None;
             self.asking = None;
+            // Another list starts without this one's search, shelf and
+            // writer.
+            self.list.reset();
+            self.search.update(cx, |field, cx| field.clear(cx));
             self.clock = super::Clock::default();
             self.conversation
                 .update(cx, |conversation, _| conversation.rest());
@@ -382,10 +419,18 @@ impl Sheets {
             }
         } else if command && key.key == "c" && self.text_selection.borrow().has_selection() {
             self.text_selection.borrow().copy(cx);
-        } else if self.history.is_some() {
-            return;
         } else if self.open.is_none() {
             if !self.list_key(key, window, cx) {
+                return;
+            }
+        } else if self.versions.is_some()
+            || self.more
+            || self.asking.is_some()
+            || self.share.read(cx).is_open()
+        {
+            // An open menu or question holds the sheet's plain keys until it
+            // closes; the rest pass, as over a document.
+            if key.modifiers.modified() {
                 return;
             }
         } else if command && key.key == "c" {
@@ -393,8 +438,10 @@ impl Sheets {
         } else if let Some((open, selection)) = self.open.as_ref().zip(self.selection) {
             let (mut row, mut col) = selection.end;
             match key.key.as_str() {
-                "up" => row = row.saturating_sub(1),
-                "down" => row = (row + 1).min(open.grid.rows.len().saturating_sub(1)),
+                "up" | "down" => {
+                    let rows = open.grid.rows.len();
+                    row = grid::step(row, key.key == "up", rows, grid::heading(open));
+                }
                 "left" => col = col.saturating_sub(1),
                 "right" | "tab" if !key.modifiers.shift => {
                     col = (col + 1).min(open.grid.columns.len().saturating_sub(1))
@@ -408,11 +455,14 @@ impl Sheets {
                 .selection
                 .is_some_and(|selected| selected.end == (row, col))
             {
-                self.rows_scroll
-                    .scroll_to_item(row, ScrollStrategy::Nearest);
+                self.rows_scroll.scroll_to_item(row);
                 let mut offset = self.columns_scroll.offset();
                 let width = self.columns_scroll.bounds().size.width;
-                offset.x = reveal_column(offset.x, width, col);
+                let span = self
+                    .open
+                    .as_ref()
+                    .map_or((0.0, 0.0), |open| grid::span(&grid::looks(open), col));
+                offset.x = reveal_column(offset.x, width, span);
                 self.columns_scroll.set_offset(offset);
             }
         } else {
@@ -458,32 +508,26 @@ impl Sheets {
         false
     }
 
-    /// Up one level: the archive question closes; in an open workbook the
-    /// export menu closes, then its revision history returns to the cells,
-    /// then the workbook to the list. Returns false on the list, where there
-    /// is no level to go up.
+    /// Up one level: the archive question or the list's menu closes; in an
+    /// open workbook a menu closes, then the workbook returns to the list.
+    /// Returns false on the list, where there is no level to go up.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
-        // The archive question closes first, archiving nothing.
-        if self.asking.take().is_some() {
+        // The archive question closes first, archiving nothing; then the
+        // list's open menu.
+        if self.asking.take().is_some() || self.list.menu.take().is_some() {
             cx.notify();
             return true;
         }
         if !self.is_open() {
             return false;
         }
-        if self.share.update(cx, |share, cx| share.dismiss(cx)) {
+        if self.share.update(cx, |share, cx| share.dismiss(cx))
+            || self.close_versions(cx)
+            || self.close_more(cx)
+        {
             return true;
         }
-        if self.export_open {
-            self.export_open = false;
-        } else if self.history.is_some() {
-            if !self.busy {
-                self.history = None;
-                self.sync_conversation(cx);
-            }
-        } else {
-            self.back(cx);
-        }
+        self.back(cx);
         cx.notify();
         true
     }
@@ -496,7 +540,9 @@ impl Sheets {
 
     /// Back from a workbook to the shelf, as clicking Sheets in the top bar goes.
     pub fn back(&mut self, cx: &mut Context<Self>) {
-        self.export_open = false;
+        self.versions = None;
+        self.more = false;
+        self.asking = None;
         self.share.update(cx, |share, cx| {
             share.dismiss(cx);
         });
@@ -542,6 +588,9 @@ impl Sheets {
         self.error = None;
         self.shelf_failed = false;
         self.notice = None;
+        // A bar menu goes with the workbook or revision it was over.
+        self.versions = None;
+        self.more = false;
         if self.shown && self.visible.get() {
             cx.notify();
         }
@@ -570,10 +619,15 @@ impl Sheets {
                         s.shelf_failed = false;
                         s.shelf_whole_at = Some(std::time::Instant::now());
                         s.catalog = records;
-                        s.open = None;
-                        s.history = None;
-                        s.history_cursors.clear();
-                        s.history_cursor = None;
+                        // A question asked over the workbook left goes with it.
+                        if s.open.take().is_some() {
+                            s.asking = None;
+                            s.compared.leave();
+                        }
+                        s.versions = None;
+                        s.more = false;
+                        // The next visit to a workbook reads its history again.
+                        s.unversioned = None;
                         if let Some(sheet) = s.linked.take() {
                             s.open_linked(sheet, cx);
                         }
@@ -794,11 +848,7 @@ impl Sheets {
     }
     /// Whether the shelf is drawn and nothing else is reading.
     fn shelf_shown(&self) -> bool {
-        self.shown
-            && self.visible.get()
-            && self.open.is_none()
-            && self.history.is_none()
-            && !self.busy
+        self.shown && self.visible.get() && self.open.is_none() && !self.busy
     }
     fn open_record(
         &mut self,
@@ -812,9 +862,11 @@ impl Sheets {
             return;
         }
         self.asking = None;
-        self.export_open = false;
         self.feedback_receipt = None;
-        super::seen::mark_keys(&seen_keys(&record, self.source.identity()), cx);
+        // Another workbook reads its own history again.
+        if self.open.as_ref().map(|open| &open.record.sheet_id) != Some(&record.sheet_id) {
+            self.unversioned = None;
+        }
         self.read_grid(record, tab, row, column, cx);
     }
     fn read_grid(
@@ -844,14 +896,12 @@ impl Sheets {
             column_limit: 12,
             order: Order::View,
         };
-        let pages = self
-            .open
-            .as_ref()
-            .filter(|old| {
-                old.record.sheet_id == record.sheet_id
-                    && old.record.revision_id == record.revision_id
-                    && old.grid.tab_id == query.tab_id
-            })
+        let same = self.open.as_ref().filter(|old| {
+            old.record.sheet_id == record.sheet_id
+                && old.record.revision_id == record.revision_id
+                && old.grid.tab_id == query.tab_id
+        });
+        let pages = same
             .map(|old| {
                 old.pages.clone().moved(
                     (old.query.row_offset, old.query.column_offset),
@@ -859,15 +909,20 @@ impl Sheets {
                 )
             })
             .unwrap_or_default();
+        let names = same.map(|old| old.names.clone()).unwrap_or_default();
         self.begin(cx);
         let work = cx.background_executor().spawn(async move {
             let grid = client.range(&query)?;
-            Ok::<_, api::Error>(Open {
+            let mut open = Open {
                 record,
                 grid,
                 query,
                 pages,
-            })
+                names,
+            };
+            let heading = grid::heading_names(&open);
+            open.names.extend(heading);
+            Ok::<_, api::Error>(open)
         });
         let window = self.window;
         cx.spawn(async move |this, cx| {
@@ -875,11 +930,12 @@ impl Sheets {
             let _ = window.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |s, cx| {
                     s.busy = false;
+                    let jump = s.compared.take_jump();
                     if s.follow_link(cx) {
                         return;
                     }
                     match result {
-                        Ok(open) => {
+                        Ok(mut open) => {
                             // A draft must never acquire a different revision or page context.
                             if !s.conversation.read(cx).draft(cx).is_empty() {
                                 s.sync_conversation(cx);
@@ -889,14 +945,34 @@ impl Sheets {
                                 );
                                 return;
                             }
+                            // Opened once it shows, by any way here, so a
+                            // read that failed or never came counts for nothing.
+                            super::seen::mark_keys(
+                                &seen_keys(&open.record, s.source.identity()),
+                                cx,
+                            );
+                            // A newer revision known while this was read is
+                            // kept: a record copied before does not unknow it.
+                            if let Some(live) = &s.open
+                                && live.record.sheet_id == open.record.sheet_id
+                                && live.record.revision_id == open.record.revision_id
+                                && open.record.current_revision_id == open.record.revision_id
+                            {
+                                open.record.current_revision_id =
+                                    live.record.current_revision_id.clone();
+                            }
+                            let tab = open.grid.tab_id.clone();
+                            s.compared.visit(&open.record.revision_id, &tab);
                             s.open = Some(open);
                             s.selection = None;
-                            s.rows_scroll = UniformListScrollHandle::new();
+                            s.rows_scroll = ScrollHandle::new();
                             s.columns_scroll = ScrollHandle::new();
-                            s.history = None;
-                            s.history_cursors.clear();
-                            s.history_cursor = None;
+                            s.versions = None;
+                            s.more = false;
                             s.attach_conversation(window, cx);
+                            if jump == Some(tab) {
+                                s.select_first_change(cx);
+                            }
                         }
                         Err(e) => {
                             s.error = Some(e.message().into());
@@ -912,6 +988,11 @@ impl Sheets {
         .detach();
     }
     fn latest(&mut self, cx: &mut Context<Self>) {
+        self.read_revision(None, cx);
+    }
+    /// Open `revision` of the open workbook, or its newest, at the tab and
+    /// place being read.
+    fn read_revision(&mut self, revision: Option<Id>, cx: &mut Context<Self>) {
         if !self.clean(cx) {
             return;
         }
@@ -925,7 +1006,7 @@ impl Sheets {
         self.begin(cx);
         let work = cx
             .background_executor()
-            .spawn(async move { client.record(&sheet, None) });
+            .spawn(async move { client.record(&sheet, revision.as_ref()) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
@@ -1001,6 +1082,23 @@ impl Sheets {
             self.sync_conversation(cx);
             cx.notify();
         }
+    }
+    /// Select nothing; refused while busy or pending, as selecting is.
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.release_expired_pending(cx);
+        if self.busy {
+            return;
+        }
+        if self.pending.is_some() {
+            self.fail(
+                "Retry the feedback whose delivery is unknown before changing the selection.",
+                cx,
+            );
+            return;
+        }
+        self.selection = None;
+        self.sync_conversation(cx);
+        cx.notify();
     }
     /// Show "Copied" briefly; a later copy keeps it up for its own while.
     fn flash_copied(&mut self, cx: &mut Context<Self>) {
@@ -1232,20 +1330,42 @@ impl Sheets {
             .find(|tab| tab.tab_id == open.grid.tab_id)?
             .name
             .clone();
-        let (rows, columns) = selection.bounds();
-        let rows: Vec<_> = open.grid.rows.get(rows)?.iter().map(|r| r.index).collect();
-        let columns: Vec<_> = open
-            .grid
-            .columns
-            .get(columns)?
-            .iter()
-            .map(|c| c.index)
-            .collect();
+        let (rows, columns) = selected(open, selection)?;
         selection_label(&tab, &rows, &columns)
+    }
+    /// The selected cells without their tab, for the range pill.
+    fn cells(&self, open: &Open) -> Option<String> {
+        let (rows, columns) = selected(open, self.selection?)?;
+        cells_label(&rows, &columns).map(|(cells, _)| cells)
     }
 }
 
+/// The workbook's own row and column numbers of the selected cells.
+fn selected(open: &Open, selection: Selection) -> Option<(Vec<usize>, Vec<usize>)> {
+    let (rows, columns) = selection.bounds();
+    let rows = open.grid.rows.get(rows)?.iter().map(|r| r.index).collect();
+    let columns = open
+        .grid
+        .columns
+        .get(columns)?
+        .iter()
+        .map(|c| c.index)
+        .collect();
+    Some((rows, columns))
+}
+
 fn selection_label(tab: &str, rows: &[usize], columns: &[usize]) -> Option<String> {
+    let (cells, block) = cells_label(rows, columns)?;
+    Some(if block {
+        format!("{tab}!{cells}")
+    } else {
+        format!("{tab}: {cells}")
+    })
+}
+
+/// The selected cells as "C4" or "C4:E9", or how many when they are not one
+/// block, and whether they are.
+fn cells_label(rows: &[usize], columns: &[usize]) -> Option<(String, bool)> {
     let mut rows = rows.to_vec();
     let mut columns = columns.to_vec();
     rows.sort_unstable();
@@ -1258,11 +1378,14 @@ fn selection_label(tab: &str, rows: &[usize], columns: &[usize]) -> Option<Strin
             .all(|pair| pair[0].checked_add(1) == Some(pair[1]))
     };
     Some(if !contiguous(&rows) || !contiguous(&columns) {
-        format!("{tab}: {} selected cells", rows.len() * columns.len())
+        (
+            format!("{} selected cells", rows.len() * columns.len()),
+            false,
+        )
     } else if start == end {
-        format!("{tab}!{start}")
+        (start, true)
     } else {
-        format!("{tab}!{start}:{end}")
+        (format!("{start}:{end}"), true)
     })
 }
 
@@ -1319,17 +1442,6 @@ fn select_cell(
         end: cell,
     })
 }
-fn commit_cursor(trail: &mut Vec<Option<String>>, current: &Option<String>, next: &Option<String>) {
-    if next.is_none() {
-        trail.clear();
-    } else if next != current {
-        if let Some(index) = trail.iter().position(|cursor| cursor == next) {
-            trail.truncate(index);
-        } else {
-            trail.push(current.clone());
-        }
-    }
-}
 #[cfg(test)]
 fn new_id() -> Id {
     Id::parse(uuid::Uuid::now_v7().simple().to_string()).expect("UUID format")
@@ -1365,6 +1477,7 @@ impl Render for Sheets {
                 break content;
             }
         };
+        self.after_draw(window, cx);
         self.clock.end(self.visible.clone(), cx);
         drawn
     }
@@ -1500,7 +1613,7 @@ impl Sheets {
     /// Keep the active conversation's clock, recipient, anchor, and read-only
     /// hold in sync with sheet state transitions (never called from `render()`).
     pub(super) fn sync_conversation(&mut self, cx: &mut Context<Self>) {
-        if self.open.is_none() || self.history.is_some() {
+        if self.open.is_none() {
             self.conversation
                 .update(cx, |conversation, _| conversation.rest());
         }
@@ -1522,7 +1635,6 @@ impl Sheets {
             let column = div()
                 .debug_selector(|| "sheet-column".into())
                 .w_full()
-                .max_w(px(ui::column_inner()))
                 .h_full()
                 .min_h_0()
                 .overflow_hidden()
@@ -1539,7 +1651,11 @@ impl Sheets {
                     };
                     e.child(
                         ui::text(
-                            div().flex_shrink_0().py(px(t.space.s4)).text_color(c.muted),
+                            div()
+                                .flex_shrink_0()
+                                .px(px(t.space.s12))
+                                .py(px(t.space.s4))
+                                .text_color(c.muted),
                             &t.text.meta,
                         )
                         .child(busy_text),
@@ -1550,6 +1666,7 @@ impl Sheets {
                         ui::text(
                             div()
                                 .flex_shrink_0()
+                                .px(px(t.space.s12))
                                 .py(px(t.space.s8))
                                 .text_color(c.attention_text),
                             &t.text.meta,
@@ -1560,29 +1677,37 @@ impl Sheets {
                 .when_some(self.notice.clone(), |e, message| {
                     e.child(
                         ui::text(
-                            div().flex_shrink_0().py(px(t.space.s8)).text_color(c.muted),
+                            div()
+                                .flex_shrink_0()
+                                .px(px(t.space.s12))
+                                .py(px(t.space.s8))
+                                .text_color(c.muted),
                             &t.text.meta,
                         )
                         .child(super::selection::text(self, &message, cx)),
                     )
                 })
                 .child(self.workbook(cx));
+            // The grid takes the pane's whole width, as the bar over it does.
             let centered = div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .px(px(t.space.s24))
                 .flex()
-                .justify_center()
-                .child(column);
+                .child(column)
+                .children(
+                    self.asking
+                        .clone()
+                        .map(|(id, title)| self.question(id, title, cx)),
+                );
             div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .child(centered)
-                .when(self.history.is_none(), |el| {
-                    el.child(self.conversation.clone())
-                })
+                .child(self.conversation.clone())
                 .into_any_element()
         } else {
             div()
@@ -1590,7 +1715,8 @@ impl Sheets {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .when(self.busy, |e| {
+                // The shelf's first read says so in the list itself.
+                .when(self.busy && self.client.is_some(), |e| {
                     e.child(
                         ui::text(
                             div()
@@ -1632,7 +1758,7 @@ impl Sheets {
             .on_action(cx.listener(|s, _: &crate::desktop::Copy, window, cx| {
                 if s.focus.is_focused(window) && s.text_selection.borrow().has_selection() {
                     s.text_selection.borrow().copy(cx);
-                } else if s.focus.is_focused(window) && s.history.is_none() && s.open.is_some() {
+                } else if s.focus.is_focused(window) && s.open.is_some() {
                     s.copy(cx);
                 } else {
                     cx.propagate();
@@ -1678,15 +1804,19 @@ fn line_selection(
     }
 }
 
-// Grid columns are fixed-width; reveal the keyboard endpoint without moving
-// an already visible cell. A narrow viewport aligns its leading edge.
-fn reveal_column(offset: gpui::Pixels, viewport: gpui::Pixels, column: usize) -> gpui::Pixels {
+// Reveal the keyboard endpoint, the column between `left` and `right`,
+// without moving an already visible cell. A narrow viewport aligns its
+// leading edge.
+fn reveal_column(
+    offset: gpui::Pixels,
+    viewport: gpui::Pixels,
+    (left, right): (f32, f32),
+) -> gpui::Pixels {
     if viewport <= px(0.) {
         return offset;
     }
-    let left = px(tokens().size.sheet_number + column as f32 * grid::CELL);
-    let right = left + px(grid::CELL);
-    if left + offset < px(0.) || viewport < px(grid::CELL) {
+    let (left, right) = (px(left), px(right));
+    if left + offset < px(0.) || viewport < right - left {
         -left
     } else if right + offset > viewport {
         viewport - right
@@ -1803,6 +1933,7 @@ mod tests {
             record: record.clone(),
             grid: grid.clone(),
             pages: PageTrail::default(),
+            names: Default::default(),
         };
         let label = grid::paging_label(&open);
         assert!(
@@ -1821,6 +1952,7 @@ mod tests {
             record: record.clone(),
             grid: summary_grid.clone(),
             pages: PageTrail::default(),
+            names: Default::default(),
         };
         assert!(
             !grid::is_heading_row(&summary_open, &summary_grid.rows[0]),
@@ -1862,7 +1994,7 @@ mod tests {
 
         fn preview_range_from_fixture(fixture: &Value) -> Value {
             let mut range = view_range_from_fixture(fixture);
-            let rows = range["rows"].as_array().unwrap()[..4].to_vec();
+            let rows = range["rows"].as_array().unwrap()[..5].to_vec();
             let cols = range["columns"].as_array().unwrap()[..4].to_vec();
             let row_ids: std::collections::HashSet<&str> =
                 rows.iter().map(|r| r["row_id"].as_str().unwrap()).collect();
@@ -1883,7 +2015,7 @@ mod tests {
             range["rows"] = Value::Array(rows);
             range["columns"] = Value::Array(cols);
             range["cells"] = Value::Array(cells);
-            range["next_row_offset"] = json!(4);
+            range["next_row_offset"] = Value::Null;
             range
         }
 
@@ -1959,7 +2091,7 @@ mod tests {
             let rev_id = "c861dbc9e9d246db8da8c36058eee229";
             let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
             let preview_path = format!(
-                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=4&column_offset=0&column_limit=4&order=view"
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=6&column_offset=0&column_limit=4&order=view"
             );
             let expected_path = preview_path.clone();
 
@@ -2023,7 +2155,7 @@ mod tests {
                     "Initial response".into(),
                 ])
             );
-            assert_eq!(rows.len(), 3);
+            assert_eq!(rows.len(), 4);
             assert_eq!(rows[0][0], "Community demo");
 
             harness.finish();
@@ -2116,6 +2248,146 @@ mod tests {
                         .is_some_and(|o| o.grid.tab_id.to_string() == tab2)
             });
             harness.draw();
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_later_page_of_rows_keeps_the_column_names(cx: &mut gpui::TestAppContext) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let rows = |indices: std::ops::RangeInclusive<usize>| -> Vec<Value> {
+                indices
+                    .map(|index| json!({ "row_id": format!("{index:032x}"), "index": index }))
+                    .collect()
+            };
+            // A tab of 45 rows: the first page of 40 holds the heading row,
+            // the next one, rows 41 to 45, does not.
+            let mut first = view_range_from_fixture(&fixture);
+            first["total_rows"] = json!(45);
+            first["next_row_offset"] = json!(40);
+            let held = first["rows"].as_array().unwrap().len();
+            first["rows"]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows(held + 1..=40));
+            let mut second = first.clone();
+            second["rows"] = json!(rows(41..=45));
+            second["cells"] = json!([]);
+            second["next_row_offset"] = Value::Null;
+            let path = |offset: usize| {
+                format!(
+                    "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset={offset}&row_limit=40&column_offset=0&column_limit=12&order=view"
+                )
+            };
+            let (first_path, second_path) = (path(0), path(40));
+            let expected = second_path.clone();
+
+            let mut harness = open_sheets_shelf(
+                "sheets-later-page-names",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &first_path, FakeReply::ok(first));
+                    core.route("GET", &second_path, FakeReply::ok(second));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            let since = harness.core.requests().len();
+            harness.update(|pane, _, cx| {
+                pane.sheets.clone().unwrap().update(cx, |s, cx| {
+                    let open = s.open.as_ref().unwrap();
+                    let (record, tab) = (open.record.clone(), open.grid.tab_id.clone());
+                    s.open_record(record, Some(tab), 40, 0, cx);
+                });
+            });
+            harness.drive_until_request(since, "GET", &expected);
+            harness.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy && s.open.as_ref().is_some_and(|o| o.query.row_offset == 40)
+            });
+            harness.update(|pane, _, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                let open = s.open.as_ref().unwrap();
+                let column = &open.grid.columns[0].column_id;
+                assert_eq!(
+                    open.names.get(column).map(String::as_str),
+                    Some("Opportunity")
+                );
+            });
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn reading_a_workbook_again_marks_its_newer_revision_opened(cx: &mut gpui::TestAppContext) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let older = "c861dbc9e9d246db8da8c36058eee229";
+            let newer = "5f1c3a0e9b8d4c2fa6e7d1b0c9a8f7e6";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let path = |revision: &str| {
+                format!(
+                    "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={revision}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+                )
+            };
+            let (older_path, newer_path) = (path(older), path(newer));
+            let expected = newer_path.clone();
+            let older_range = view_range_from_fixture(&fixture);
+            let mut newer_range = older_range.clone();
+            newer_range["revision_id"] = json!(newer);
+            let mut metadata = fixture["metadata"].clone();
+            metadata["revision_id"] = json!(newer);
+            metadata["current_revision_id"] = json!(newer);
+            metadata["parent_revision_id"] = json!(older);
+
+            let mut harness = open_sheets_shelf(
+                "sheets-read-again-seen",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &older_path, FakeReply::ok(older_range));
+                    core.route(
+                        "GET",
+                        &format!("/api/sheets/{sheet_id}"),
+                        FakeReply::ok(metadata),
+                    );
+                    core.route("GET", &newer_path, FakeReply::ok(newer_range));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            // Read it again, as the bar's menu does, and the newer revision shows.
+            let since = harness.core.requests().len();
+            harness.update(|pane, _, cx| {
+                pane.sheets
+                    .clone()
+                    .unwrap()
+                    .update(cx, |s, cx| s.latest(cx));
+            });
+            harness.drive_until_request(since, "GET", &expected);
+            harness.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy
+                    && s.open
+                        .as_ref()
+                        .is_some_and(|o| o.record.revision_id.to_string() == newer)
+            });
+            let seen = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                let open = s.open.as_ref().unwrap();
+                let origin = seen::origin_key(s.source.identity());
+                seen::lookup(&origin, |seen| {
+                    seen.sheet(&open.record.revision_id, &open.record.sheet_id)
+                        .0
+                })
+            });
+            assert!(seen, "a revision read again counts as opened");
 
             harness.finish();
         }
@@ -2474,12 +2746,11 @@ mod tests {
 
             // Every other way out of the revision — and changing selection — says why it refuses.
             type Step = fn(&mut Sheets, &mut Context<Sheets>);
-            let steps: [(&str, Step); 7] = [
+            let steps: [(&str, Step); 6] = [
                 ("tab", |s, cx| {
                     let record = s.open.as_ref().unwrap().record.clone();
                     s.open_record(record, None, 0, 0, cx)
                 }),
-                ("history", |s, cx| s.load_history(None, cx)),
                 ("back", |s, cx| s.back(cx)),
                 ("export", |s, cx| s.export(Format::Csv, cx)),
                 ("refresh", |s, cx| s.refresh(cx)),
@@ -2571,40 +2842,40 @@ mod tests {
                 .debug_bounds("reports-bar")
                 .expect("Sheets shelf bar bounds");
             assert!(
-                shelf_bar.origin.x > px(0.0),
-                "shelf bar should be centered on a 1600px viewport: {shelf_bar:?}"
+                shelf_bar.size.width > px(tokens().size.list_width),
+                "shelf bar should span the 1600px pane, past the old column: {shelf_bar:?}"
             );
 
             open_first_workbook(&mut harness);
 
             let open_bar = harness
                 .visual
-                .debug_bounds("reports-bar")
+                .debug_bounds("reader-bar")
                 .expect("opened sheet bar bounds");
             let controls = harness
                 .visual
                 .debug_bounds("sheet-header-controls")
                 .expect("elevated sheet header controls");
-            let copy = harness
+            let more = harness
                 .visual
-                .debug_bounds("sheet-copy")
-                .expect("Copy displayed values action");
-            let export = harness
+                .debug_bounds("sheet-more")
+                .expect("More button");
+            let share = harness
                 .visual
-                .debug_bounds("sheet-export")
-                .expect("Export action");
+                .debug_bounds("share-open")
+                .expect("Share action");
             let column = harness
                 .visual
                 .debug_bounds("sheet-column")
-                .expect("centered opened sheet column");
+                .expect("opened sheet grid column");
             let sheets_tab = harness
                 .visual
-                .debug_bounds("reports-Sheets")
-                .expect("Sheets top-bar tab");
+                .debug_bounds("reader-back")
+                .expect("Back to Sheets in the reader bar");
 
             assert_eq!(
                 open_bar.origin.x, shelf_bar.origin.x,
-                "opened sheet bar should match Sheets list centering"
+                "opened sheet bar should start where the Sheets list's does"
             );
             assert_eq!(
                 open_bar.size.width, shelf_bar.size.width,
@@ -2615,30 +2886,34 @@ mod tests {
                 "sheet controls should sit inside the top bar: controls={controls:?} bar={open_bar:?}"
             );
             assert!(
-                copy.origin.y >= open_bar.origin.y && export.bottom() <= open_bar.bottom(),
-                "copy and export actions should sit inside the top bar"
+                more.origin.y >= open_bar.origin.y && share.bottom() <= open_bar.bottom(),
+                "More and Share should sit inside the top bar"
             );
-            let t = tokens();
-            let expected_left = open_bar.origin.x + px(t.space.s24);
+            // The grid spans the pane, as the bar over it does.
             assert!(
-                (f32::from(column.origin.x) - f32::from(expected_left)).abs() <= 1.0,
-                "opened sheet column left edge should align with the centred column: column={column:?} bar={open_bar:?}"
-            );
-            assert!(
-                (f32::from(column.size.width) - ui::column_inner()).abs() <= 1.0,
-                "opened sheet column width should match ui::column_inner(): column={column:?}"
+                (f32::from(column.origin.x - open_bar.origin.x)).abs() <= 1.0
+                    && (f32::from(column.size.width - open_bar.size.width)).abs() <= 1.0,
+                "opened sheet grid should span the bar: column={column:?} bar={open_bar:?}"
             );
 
-            // Clicking an elevated header action (Copy) must keep Sheet keyboard
-            // focus so grid arrow navigation keeps working immediately.
+            // Copying the tab from More must keep Sheet keyboard focus so grid
+            // arrow navigation keeps working immediately.
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| s.select(0, 0, false, cx));
             });
             harness.draw();
-            // Blur before clicking Copy so the test proves the elevated action
-            // restores Sheet focus even after pane mouse-down capture.
+            // Blur before clicking so the test proves the menu restores Sheet
+            // focus even after pane mouse-down capture.
             harness.update(|_, window, cx| window.blur(cx));
+            harness
+                .visual
+                .simulate_click(more.center(), Modifiers::none());
+            harness.draw();
+            let copy = harness
+                .visual
+                .debug_bounds("sheet-more-copy")
+                .expect("Copy the whole tab in More");
             harness
                 .visual
                 .simulate_click(copy.center(), Modifiers::none());
@@ -2652,16 +2927,29 @@ mod tests {
                 Some((0, 1)),
                 "Right arrow should still move selection after clicking Copy"
             );
-
-            // Refresh reads the workbook's newest revision.
-            let refresh = harness
+            let copied = harness
                 .visual
-                .debug_bounds("sheet-refresh")
-                .expect("Refresh action");
+                .read_from_clipboard()
+                .and_then(|item| item.text());
+            assert_eq!(
+                copied.as_deref().and_then(|text| text.lines().next()),
+                Some("Opportunity\tStage\tApplied\tInitial response\tNext action\tUpdated"),
+                "Copy the whole tab copies the tab's cells, its first row first"
+            );
+
+            // Read it again reads the workbook's newest revision.
+            harness
+                .visual
+                .simulate_click(more.center(), Modifiers::none());
+            harness.draw();
+            let again = harness
+                .visual
+                .debug_bounds("sheet-more-again")
+                .expect("Read it again in More");
             let since = harness.core.requests().len();
             harness
                 .visual
-                .simulate_click(refresh.center(), Modifiers::none());
+                .simulate_click(again.center(), Modifiers::none());
             harness.drive_until_request(since, "GET", &format!("/api/sheets/{sheet_id}"));
             harness.drive_until_request(since, "GET", &expected_range_path);
             harness.wait_until(|pane, cx| {
@@ -2796,6 +3084,88 @@ mod tests {
 
         #[cfg(debug_assertions)]
         #[gpui::test]
+        fn share_opening_by_itself_closes_more_and_more_closes_share(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let range = view_range_from_fixture(&fixture);
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+            let mut harness = open_sheets_shelf(
+                "sheets-share-alone",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+            harness.update(|pane, _, cx| {
+                let conn = pane.connection.clone().unwrap();
+                let overview: agent_interface_roster::profiles::peers::Overview =
+                    serde_json::from_value(json!({
+                        "local_id": format!("v1:{}", "0".repeat(64)),
+                        "invitations": [],
+                        "connections": [],
+                        "pending_reviews": 0,
+                        "pending_share_reviews": 0
+                    }))
+                    .unwrap();
+                let inbox = crate::desktop::peer_inbox::Inbox::shared(&conn, cx);
+                inbox.update(cx, |i, cx| {
+                    i.summary = Some(std::sync::Arc::new(
+                        crate::desktop::peer_inbox::Summary::from_overview(overview),
+                    ));
+                    cx.notify();
+                });
+            });
+
+            // More is open when Share opens by itself, as once Pro turns on:
+            // More closes.
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    s.more = true;
+                    s.share.update(cx, |share, cx| share.reopen_for_test(cx));
+                });
+            });
+            harness.draw();
+            let (more, share) = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                (s.more, s.share.read(cx).is_open())
+            });
+            assert!(
+                share && !more,
+                "Share opened alone: more={more} share={share}"
+            );
+
+            // More opened over Share closes Share.
+            let more_button = harness
+                .visual
+                .debug_bounds("sheet-more")
+                .expect("More button");
+            harness
+                .visual
+                .simulate_click(more_button.center(), Modifiers::none());
+            harness.draw();
+            let (more, share) = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                (s.more, s.share.read(cx).is_open())
+            });
+            assert!(
+                more && !share,
+                "More opened alone: more={more} share={share}"
+            );
+            harness.finish();
+        }
+
+        #[cfg(debug_assertions)]
+        #[gpui::test]
         fn clicking_sheets_tab_respects_unsent_feedback_draft(cx: &mut gpui::TestAppContext) {
             let fixture = sheets_api_fixture();
             let list_body = fixture["list"].clone();
@@ -2821,7 +3191,7 @@ mod tests {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
                     s.select(0, 0, false, cx);
-                    s.export_open = true;
+                    s.more = true;
                     let conv = s.conversation.clone();
                     conv.update(cx, |c, cx| c.set_draft_for_test("Unsent cell note", cx));
                 });
@@ -2832,24 +3202,24 @@ mod tests {
 
             let sheets_tab = harness
                 .visual
-                .debug_bounds("reports-Sheets")
-                .expect("Sheets top-bar tab");
+                .debug_bounds("reader-back")
+                .expect("Back to Sheets in the reader bar");
             harness
                 .visual
                 .simulate_click(sheets_tab.center(), Modifiers::none());
             harness.draw();
 
-            let (is_open, export_open, error) = harness.read(|pane, cx| {
+            let (is_open, more, error) = harness.read(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
-                (s.is_open(), s.export_open, s.error.clone())
+                (s.is_open(), s.more, s.error.clone())
             });
             assert!(
                 is_open,
                 "clicking Sheets must keep workbook open when a feedback draft exists"
             );
             assert!(
-                !export_open,
-                "single click on Sheets should dismiss an open Export menu while invoking back"
+                !more,
+                "single click on Sheets should dismiss an open More menu while invoking back"
             );
             assert_eq!(
                 error.as_deref(),
@@ -2926,7 +3296,7 @@ mod tests {
             let column = harness
                 .visual
                 .debug_bounds("sheet-column")
-                .expect("centered opened sheet column");
+                .expect("opened sheet grid column");
             let tabs = harness
                 .visual
                 .debug_bounds("sheet-tabs")

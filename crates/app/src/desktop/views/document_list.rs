@@ -1,14 +1,14 @@
-//! The Documents list: pinned documents as cards with room for a picture of
-//! the page, every other document in one table the person searches,
-//! filters, sorts and archives from. Archiving is at once, with Undo.
+//! The Documents list: its column of search, shelves and writers; pinned
+//! documents as cards with a picture of the page; every other document on
+//! one line, grouped by day. Archiving is at once, with Undo.
 
 use agent_interface_roster::views::{DocumentMetadata, ReportContent, ReportItem, ReportPage};
-use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 
 use super::{
     ViewPane,
     archive::{self, Kind},
-    listing::{self, Column, Entry, Part},
+    listing::{self, Entry, Filter, Pick, Shelf},
     pictures, pins, seen, views,
 };
 use crate::desktop::{
@@ -20,8 +20,6 @@ use crate::desktop::{
 struct Document<'a> {
     item: &'a ReportItem,
     metadata: &'a DocumentMetadata,
-    /// Some revision of it was opened before, but not this one.
-    known: bool,
     /// The picture kept of its page, when it is pinned.
     picture: Option<pictures::Shot>,
     entry: Entry,
@@ -79,7 +77,6 @@ fn documents<'a>(
             |((((item, metadata), (pinned, archived)), (seen, known)), picture)| Document {
                 item,
                 metadata,
-                known,
                 picture,
                 entry: Entry {
                     key: metadata.document_id.clone(),
@@ -95,6 +92,11 @@ fn documents<'a>(
                     rows: None,
                     about: String::new(),
                     line: listing::one_line(metadata.summary.as_deref()),
+                    detail: if metadata.supersedes_id.is_some() {
+                        "Corrected, in place of an earlier version".into()
+                    } else {
+                        "Published".into()
+                    },
                 },
             },
         )
@@ -159,87 +161,71 @@ fn unlisted(pane: &ViewPane, page: &ReportPage) -> Vec<ReportItem> {
     unlisted
 }
 
-/// "published 4h ago", or "corrected 4h ago" for a correction.
-fn changed(metadata: &DocumentMetadata, at: f64) -> String {
-    let verb = if metadata.supersedes_id.is_some() {
-        "corrected"
-    } else {
-        "published"
-    };
-    format!("{verb} {}", listing::age(at))
+/// The Documents list's filter, for the list's shared controls.
+fn list(pane: &mut ViewPane) -> &mut Filter {
+    &mut pane.reports.list
 }
 
-/// A row's quiet line: what this revision is.
-fn version(metadata: &DocumentMetadata, at: f64) -> String {
-    let age = listing::age(at);
-    if metadata.supersedes_id.is_some() {
-        format!("Corrected {age}. Replaces an earlier version.")
-    } else {
-        format!("Published {age}. Never corrected.")
-    }
-}
-
-/// The Documents section: the bar, the list and its footer.
+/// The Documents section: the bar with its sort and Add document, the
+/// column, and the list.
 pub(super) fn body(
     pane: &ViewPane,
     page: &ReportPage,
     window: &Window,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let t = tokens();
+    let today = listing::today();
     let unlisted = unlisted(pane, page);
     let documents = documents(pane, page, &unlisted);
     let entries: Vec<Entry> = documents.iter().map(|d| d.entry.clone()).collect();
-    let filter = pane.reports.list.clone();
-    let shown = listing::show(&entries, &filter);
-    let mut column = div();
+    let filter = &pane.reports.list;
+    let shown = listing::show(&entries, filter, today);
+    let slim = pane.reports.width.slim();
+    let reveal = &pane.reports.reveal;
+    let mut scroll = listing::page("reports-rows", reveal, slim);
     if !shown.pinned.is_empty() {
         let cards = shown
             .pinned
             .iter()
             .map(|&i| {
                 let focused = filter.cursor.as_deref() == Some(documents[i].entry.key.as_str());
-                card(&documents[i], focused, &pane.reports.reveal, cx).into_any_element()
+                card(pane, &documents[i], focused, reveal, slim, today, cx).into_any_element()
             })
             .collect();
-        column = column
-            .child(listing::label(
-                "Pinned",
-                "kept at the top until you unpin them",
-            ))
-            .child(listing::grid(&pane.reports.width, cards));
+        scroll = scroll.child(listing::head("Pinned")).child(listing::grid(
+            &pane.reports.width,
+            4,
+            cards,
+        ));
     }
-    let (name, note) = if filter.archived {
-        (
-            "Archived by you",
-            "nothing was removed; restore any of them".to_owned(),
-        )
-    } else if shown.filtered {
-        (
-            "All documents",
-            format!("{} of {} shown", shown.rows.len(), shown.total),
-        )
-    } else {
-        (
-            "All documents",
-            format!(
-                "{} {}, the latest version of each, newest first",
-                shown.total,
-                if shown.total == 1 {
-                    "document"
-                } else {
-                    "documents"
-                }
-            ),
-        )
-    };
-    let focused = pane
-        .find
-        .as_ref()
-        .is_some_and(|field| field.read(cx).focus.is_focused(window));
-    column = column
-        .child(listing::label(name, note))
-        .child(table(pane, &documents, &shown, &filter, focused, cx));
+    // A writer's own documents need no writer on each line.
+    let writer = !slim && filter.agent.is_none();
+    for (heading, rows) in &shown.groups {
+        let rows = rows
+            .iter()
+            .enumerate()
+            .map(|(n, &i)| {
+                let focused = filter.cursor.as_deref() == Some(documents[i].entry.key.as_str());
+                row(
+                    pane,
+                    &documents[i],
+                    n == 0,
+                    focused.then_some(reveal),
+                    writer,
+                    today,
+                    cx,
+                )
+                .into_any_element()
+            })
+            .collect();
+        scroll = scroll
+            .child(listing::head(heading.clone()))
+            .child(listing::rows(rows));
+    }
+    if shown.is_empty() {
+        scroll = scroll.child(listing::nothing(shown.nothing(filter, "No documents yet")));
+    }
+    scroll = scroll.child(paging(pane, page, cx));
     // The note goes once the document is restored, here or elsewhere.
     let still = |id: &str| {
         documents
@@ -259,7 +245,177 @@ pub(super) fn body(
                     .on_click(cx.listener(move |pane, _, _, cx| undo(pane, &id, cx))),
             )
         });
-    // Up to 500 documents are read at once; older ones are a page further.
+    let focused = pane
+        .find
+        .as_ref()
+        .is_some_and(|field| field.read(cx).focus.is_focused(window));
+    let find = pane
+        .find
+        .as_ref()
+        .map(|field| listing::find(field, "Find a document", focused, cx));
+    let choices = choices(pane, &shown, today, cx);
+    // A slim list's search and choices are in the bar, before its sort.
+    let mut controls = ui::toolbar_end();
+    let side = match find {
+        Some(find) if slim => {
+            let label = choice_label(filter);
+            controls = controls
+                .child(listing::slim_find(find))
+                .child(listing::choices_button(
+                    "documents-choices",
+                    label,
+                    filter,
+                    choices,
+                    list,
+                    cx,
+                ));
+            None
+        }
+        Some(find) => Some(listing::side(find, choices)),
+        None => None,
+    };
+    let controls = controls
+        .child(listing::sort_button(
+            "documents-sort",
+            filter,
+            false,
+            list,
+            cx,
+        ))
+        .children(add(pane, slim, cx));
+    let content = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .children(pane.reports.waiting.link_failure().map(|failure| {
+            ui::column_strip(ui::notice("triangle-alert", failure.to_owned(), None))
+        }))
+        .children(
+            super::additions::note(pane, super::additions::Kind::Document).map(ui::column_strip),
+        )
+        .child(listing::body(
+            &pane.reports.width,
+            &cx.entity(),
+            list,
+            side,
+            listing::over_bottom(scroll, note),
+        ));
+    super::reports::column_bar_frame(pane, controls, content, cx)
+}
+
+/// The shelf or writer a slim list's button names.
+fn choice_label(filter: &Filter) -> String {
+    match (&filter.agent, filter.shelf) {
+        (Some(agent), _) => agent.name.clone(),
+        (None, Shelf::All) => "All documents".into(),
+        (None, Shelf::Changed) => "New and updated".into(),
+        (None, Shelf::Archived) => "Archived".into(),
+    }
+}
+
+/// The shelves, then the writers.
+fn choices(
+    pane: &ViewPane,
+    shown: &listing::Shown,
+    today: chrono::NaiveDate,
+    cx: &mut Context<ViewPane>,
+) -> Vec<AnyElement> {
+    let filter = &pane.reports.list;
+    let shelf = |shelf: Shelf| filter.agent.is_none() && filter.shelf == shelf;
+    let mut choices: Vec<AnyElement> = [
+        ("documents-all", "layers", "All documents", Shelf::All),
+        (
+            "documents-changed",
+            "sparkles",
+            "New and updated",
+            Shelf::Changed,
+        ),
+        ("documents-archived", "archive", "Archived", Shelf::Archived),
+    ]
+    .into_iter()
+    .map(|(id, glyph, label, choice)| {
+        listing::choice(id, Some(glyph), label, shelf(choice))
+            .when(choice == Shelf::Changed && shown.changed, |el| {
+                el.child(ui::dot(colors().accent))
+            })
+            .on_click(cx.listener(move |pane, _, _, cx| pick(pane, Pick::Shelf(choice), cx)))
+            .into_any_element()
+    })
+    .collect();
+    if !shown.writers.is_empty() {
+        choices.push(listing::side_label("Written by").into_any_element());
+    }
+    for (agent, at) in &shown.writers {
+        let chosen = agent.clone();
+        choices.push(
+            listing::writer(
+                SharedString::from(format!("documents-writer-{}", agent.id)),
+                agent,
+                *at,
+                today,
+                filter.chose(agent),
+            )
+            .on_click(
+                cx.listener(move |pane, _, _, cx| pick(pane, Pick::Writer(chosen.clone()), cx)),
+            )
+            .into_any_element(),
+        );
+    }
+    choices
+}
+
+/// Pick a shelf or writer. After More from, the list reads everyone's
+/// documents again.
+fn pick(pane: &mut ViewPane, pick: Pick, cx: &mut Context<ViewPane>) {
+    if matches!(
+        pane.reports.query,
+        views::ReportQuery::Documents(_, Some(_))
+    ) {
+        pane.reports.query = views::ReportQuery::Documents(None, None);
+        pane.reports.previous.clear();
+        pane.refetch(true, cx);
+    }
+    pane.reports.list.pick(pick);
+    pane.reports.reveal.to_top();
+    cx.notify();
+}
+
+/// After a document is added, the first page of every writer's documents,
+/// where it is: the search, shelf, writer and More from go.
+pub(super) fn show_added(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    pane.reports.list.reset();
+    if let Some(field) = &pane.find {
+        field.update(cx, |field, cx| field.clear(cx));
+    }
+    pane.reports.query = views::ReportQuery::Documents(None, None);
+    pane.reports.agent = None;
+    pane.reports.previous.clear();
+    pane.reports.reveal.to_top();
+}
+
+/// Add document, on a profile connection: its icon alone in a slim list.
+fn add(
+    pane: &ViewPane,
+    slim: bool,
+    cx: &mut Context<ViewPane>,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    pane.connection.as_ref()?;
+    let button = if slim {
+        ui::icon_button("add-document", "plus")
+            .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Add document")).into())
+    } else {
+        ui::icon_label_button("add-document", "plus", "Add document", ui::Button::Quiet)
+            .font_weight(tokens().text.row_selected.weight())
+    };
+    Some(button.on_click(cx.listener(|pane, _, _, cx| {
+        super::additions::choose(pane, super::additions::Kind::Document, cx)
+    })))
+}
+
+/// Newer and Older documents: up to 500 are read at once; older ones are a
+/// page further.
+fn paging(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane>) -> gpui::Div {
+    let t = tokens();
     let mut paging = div()
         .flex()
         .justify_center()
@@ -292,40 +448,7 @@ pub(super) fn body(
             )),
         );
     }
-    column = column.child(paging);
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .child(super::reports::controls(pane, &page.agents, false, cx))
-        .children(pane.reports.waiting.link_failure().map(|failure| {
-            ui::column_strip(ui::notice("triangle-alert", failure.to_owned(), None))
-        }))
-        .children(
-            super::additions::note(pane, super::additions::Kind::Document).map(ui::column_strip),
-        )
-        .child(listing::over_bottom(
-            listing::page("reports-rows", column, &pane.reports.reveal),
-            note,
-        ))
-        .child(ui::column_footer(
-            &[
-                ("↵", "open"),
-                ("P", "pin or unpin"),
-                ("E", "archive"),
-                (
-                    if cfg!(target_os = "macos") {
-                        "⌘Z"
-                    } else {
-                        "Ctrl-Z"
-                    },
-                    "undo",
-                ),
-                ("esc", "sessions and all views"),
-            ],
-            "Documents never archive themselves. Age changes nothing; only you move one.",
-        ))
-        .into_any_element()
+    paging
 }
 
 /// How long Undo is offered after an archive.
@@ -340,220 +463,48 @@ pub(super) fn undo(pane: &mut ViewPane, id: &str, cx: &mut Context<ViewPane>) {
     cx.notify();
 }
 
-fn table(
-    pane: &ViewPane,
-    documents: &[Document<'_>],
-    shown: &listing::Shown,
-    filter: &listing::Filter,
-    focused: bool,
-    cx: &mut Context<ViewPane>,
-) -> gpui::Div {
-    let mut toolbar = listing::toolbar();
-    if let Some(field) = &pane.find {
-        toolbar = toolbar.child(listing::toolbar_search(
-            field,
-            "Find a document",
-            focused,
-            &pane.reports.reveal,
-            cx,
-        ));
-    }
-    // After More from, the list holds one author's documents; All agents
-    // returns to everyone's.
-    let author = match &pane.reports.query {
-        views::ReportQuery::Documents(_, Some(author)) => Some(
-            documents
-                .iter()
-                .find(|d| d.metadata.author_id == *author)
-                .map_or_else(|| "this author".into(), |d| d.metadata.author().to_owned()),
-        ),
-        _ => None,
-    };
-    let mut chips = listing::chips().child(
-        listing::filter_chip(
-            "documents-all-agents",
-            "All agents",
-            shown.total,
-            filter.agent.is_none() && author.is_none(),
-        )
-        .on_click(cx.listener(|pane, _, _, cx| {
-            pane.reports.list.agent = None;
-            if matches!(
-                pane.reports.query,
-                views::ReportQuery::Documents(_, Some(_))
-            ) {
-                pane.reports.query = views::ReportQuery::Documents(None, None);
-                pane.reports.previous.clear();
-                pane.refetch(true, cx);
-            }
-            cx.notify();
-        })),
-    );
-    if let Some(author) = &author {
-        chips = chips.child(listing::filter_chip(
-            "documents-author",
-            format!("More from {author}"),
-            shown.total,
-            true,
-        ));
-    }
-    // One author's documents need no agent chips.
-    let (agents, folded) = shown.chips(filter);
-    for (agent, count) in agents.into_iter().filter(|_| author.is_none()) {
-        let pick = agent.clone();
-        chips = chips.child(
-            listing::filter_chip(
-                SharedString::from(format!("documents-agent-chip-{}", agent.id)),
-                agent.name.clone(),
-                *count,
-                filter.agent.as_ref() == Some(agent),
-            )
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.reports.list.agent = Some(pick.clone());
-                cx.notify();
-            })),
-        );
-    }
-    if author.is_none() && (folded > 0 || filter.every_agent) {
-        chips = chips.child(
-            listing::fold_chip("documents-more-agents", folded).on_click(cx.listener(
-                |pane, _, _, cx| {
-                    pane.reports.list.every_agent = !pane.reports.list.every_agent;
-                    cx.notify();
-                },
-            )),
-        );
-    }
-    chips = chips.child(
-        listing::filter_chip(
-            "documents-changed",
-            "New or updated",
-            shown.changed,
-            filter.changed,
-        )
-        .on_click(cx.listener(|pane, _, _, cx| {
-            pane.reports.list.changed = !pane.reports.list.changed;
-            cx.notify();
-        })),
-    );
-    let buttons = ui::toolbar_end()
-        // Adding one is the list's own doing, so it sits with the list.
-        .children(super::additions::button(
-            pane,
-            super::additions::Kind::Document,
-            cx,
-        ))
-        .child(
-            listing::archived_button("documents-archived", shown.archived, filter.archived)
-                .on_click(cx.listener(|pane, _, _, cx| {
-                    pane.reports.list.archived = !pane.reports.list.archived;
-                    cx.notify();
-                })),
-        );
-    let compact = pane.reports.width.compact();
-    let toolbar = listing::filters(toolbar, chips, buttons, compact);
-    let mut table = listing::table(&pane.reports.width, &cx.entity()).child(toolbar);
-    if shown.rows.is_empty() {
-        let (title, line) = listing::empty_reason(
-            shown,
-            filter.archived,
-            "document",
-            "A document an agent publishes appears here.",
-        );
-        return table.child(listing::empty(title, line));
-    }
-    let mut header = listing::header_row();
-    for (id, name, column, part) in [
-        (
-            "documents-sort-title",
-            "DOCUMENT",
-            Column::Title,
-            Part::Name,
-        ),
-        ("documents-sort-who", "WRITTEN BY", Column::Who, Part::Who),
-        ("documents-sort-at", "LAST CHANGED", Column::At, Part::When),
-    ] {
-        if compact && part == Part::Who {
-            continue;
-        }
-        header = header.child(part.frame().child(
-            listing::header(id, name, column, filter.sort).on_click(cx.listener(
-                move |pane, _, _, cx| {
-                    pane.reports.list.cycle(column);
-                    cx.notify();
-                },
-            )),
-        ));
-    }
-    table = table.child(header.child(Part::Actions.frame()));
-    for &i in &shown.rows {
-        let focused = filter.cursor.as_deref() == Some(documents[i].entry.key.as_str());
-        let reveal = focused.then_some(&pane.reports.reveal);
-        table = table.child(row(&documents[i], reveal, compact, cx));
-    }
-    table
-}
-
+/// A document's line: what `listing::line` shows, its actions over its
+/// end, and a click that opens it.
 fn row(
+    pane: &ViewPane,
     document: &Document<'_>,
+    first: bool,
     reveal: Option<&listing::Reveal>,
-    compact: bool,
+    writer: bool,
+    today: chrono::NaiveDate,
     cx: &mut Context<ViewPane>,
 ) -> gpui::Stateful<gpui::Div> {
     let focused = reveal.is_some();
-    let t = tokens();
     let entry = &document.entry;
     let group = SharedString::from(format!("document-row-{}", entry.key));
     let open = document.item.clone();
-    let actions = if entry.archived {
-        let id = entry.key.clone();
-        Part::Actions.frame().child(
-            listing::restore(SharedString::from(format!(
-                "document-restore-{}",
-                entry.key
-            )))
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                cx.stop_propagation();
-                if let Some(connection) = &pane.connection {
-                    archive::set(connection.identity(), Kind::Document, &id, false, cx);
-                }
-            })),
-        )
-    } else {
-        Part::Actions.frame().child(listing::row_actions(
-            group.clone(),
+    listing::row(group.clone(), focused, first)
+        .children(reveal.map(listing::Reveal::mark))
+        .children(listing::line(pane, entry, today, writer, cx))
+        .child(listing::overlay(
+            group,
             focused,
             actions(document, "row", cx),
+            false,
         ))
-    };
-    listing::row(group, focused)
-        .children(reveal.map(listing::Reveal::mark))
-        .child(
-            Part::Name
-                .frame()
-                .items_center()
-                .gap(px(t.space.s8))
-                .child(listing::row_title(entry.title.clone()))
-                .children(entry.tag.map(listing::tag))
-                // What it is about, else how it was published.
-                .child(listing::quiet(
-                    entry
-                        .line
-                        .clone()
-                        .unwrap_or_else(|| version(document.metadata, entry.at)),
-                )),
-        )
-        .when(!compact, |row| {
-            row.child(listing::who_cell(entry.who.clone()))
-        })
-        .child(listing::when_cell(entry.at))
-        .child(actions)
-        .on_click(
-            cx.listener(move |pane, _, _, cx| super::reports::open_record(pane, open.clone(), cx)),
-        )
+        .on_click(cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
+            open_unless_dragged(pane, &open, event, cx)
+        }))
 }
 
-/// Pin or unpin, and archive at once with Undo.
+/// Open `item` on a click, unless the press selected its words.
+fn open_unless_dragged(
+    pane: &mut ViewPane,
+    item: &ReportItem,
+    event: &gpui::ClickEvent,
+    cx: &mut Context<ViewPane>,
+) {
+    if !pane.selection.borrow().dragged(event) {
+        super::reports::open_record(pane, item.clone(), cx);
+    }
+}
+
+/// Pin or unpin, and archive at once with Undo; Restore once archived.
 fn actions(
     document: &Document<'_>,
     place: &'static str,
@@ -561,6 +512,18 @@ fn actions(
 ) -> Vec<gpui::Stateful<gpui::Div>> {
     let entry = &document.entry;
     let id = entry.key.clone();
+    if entry.archived {
+        return vec![
+            listing::restore_action("document", place, &id).on_click(cx.listener(
+                move |pane, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(connection) = &pane.connection {
+                        archive::set(connection.identity(), Kind::Document, &id, false, cx);
+                    }
+                },
+            )),
+        ];
+    }
     let pin = document.metadata.clone();
     let archived = document.metadata.clone();
     vec![
@@ -575,7 +538,7 @@ fn actions(
         listing::action(
             SharedString::from(format!("document-{place}-archive-{id}")),
             "archive",
-            "Archive. You can restore it any time",
+            "Archive",
         )
         .on_click(cx.listener(move |pane, _, _, cx| {
             cx.stop_propagation();
@@ -585,7 +548,11 @@ fn actions(
 }
 
 /// Archive a document at once, and offer to undo it.
-fn archive_now(pane: &mut ViewPane, metadata: &DocumentMetadata, cx: &mut Context<ViewPane>) {
+pub(super) fn archive_now(
+    pane: &mut ViewPane,
+    metadata: &DocumentMetadata,
+    cx: &mut Context<ViewPane>,
+) {
     if let Some(connection) = &pane.connection {
         archive::archive_document(connection.identity(), metadata, cx);
         pane.reports.undo = Some((metadata.document_id.clone(), metadata.title.clone()));
@@ -607,131 +574,180 @@ fn archive_now(pane: &mut ViewPane, metadata: &DocumentMetadata, cx: &mut Contex
     }
 }
 
-/// What a card's cover says while it has no picture: the document was never
-/// opened, or `opened` before pictures were kept or with none taken.
-fn no_picture(opened: bool) -> Div {
+/// What a card's cover shows without a picture: `words`, what the document
+/// is about as its author wrote it, else its title; at `scale`, as a card
+/// on its side shows the page smaller.
+fn about(words: impl IntoElement, scale: f32) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    let (title, line) = if opened {
-        (
-            "No picture of this page yet",
-            "One is taken the next time you open it.",
-        )
-    } else {
-        (
-            "Not opened yet",
-            "A picture of the page appears here once you have opened it.",
-        )
-    };
-    ui::text(
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(t.space.s4))
-            .px(px(t.space.s28))
-            .text_center()
-            .text_color(c.muted),
-        &t.text.status,
-    )
-    .child(
-        div()
-            .text_color(c.text_2)
-            .font_weight(t.text.row_selected.weight())
-            .child(title),
-    )
-    .child(line)
+    div()
+        .size_full()
+        .overflow_hidden()
+        .px(px(t.space.s20 * scale))
+        .py(px(t.space.s18 * scale))
+        .text_color(c.text_2)
+        .text_size(px(t.text.body.size * scale))
+        .font_weight(t.text.body.weight())
+        .child(words)
 }
 
-/// A pinned document's card: the picture of its page at the top, which
-/// opens it; its title and tag; who wrote it and when.
+/// What a card's cover says: the document's summary, else its title.
+fn cover_words(entry: &Entry) -> &str {
+    entry.line.as_deref().unwrap_or(&entry.title)
+}
+
+/// A pinned document's card: the picture of its page, kept since it was
+/// last opened, else what it is about; its title, who wrote it, its tag and
+/// when. On its side in a slim list.
 fn card(
+    pane: &ViewPane,
     document: &Document<'_>,
     focused: bool,
     reveal: &listing::Reveal,
+    slim: bool,
+    today: chrono::NaiveDate,
     cx: &mut Context<ViewPane>,
 ) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
     let entry = &document.entry;
     let id = SharedString::from(format!("document-card-{}", entry.key));
     let open = document.item.clone();
-    let opened = document.known || entry.tag.is_none();
+    // A card on its side shows the page as the boards do: smaller.
+    let scale = if slim { listing::SLIM_SCALE } else { 1.0 };
+    // The cover's outer corners are rounded as the card's inside its
+    // border: the top two, or on its side the left two.
+    let corner = px(t.radius.card - t.size.hairline);
     let cover = div()
         .relative()
-        .h(px(t.size.list_cover))
         .flex_shrink_0()
         .overflow_hidden()
-        .bg(c.ground)
-        .border_b(px(t.size.hairline))
-        .border_color(ui::rule());
+        .bg(listing::page_ground())
+        .border_color(ui::rule())
+        .when(!slim, |el| {
+            el.h(px(t.size.list_cover)).border_b(px(t.size.hairline))
+        })
+        .when(slim, |el| {
+            el.w(px(t.size.list_slim_cover))
+                .h_full()
+                .border_r(px(t.size.hairline))
+        })
+        .map(|el| {
+            if slim {
+                el.rounded_l(corner)
+            } else {
+                el.rounded_t(corner)
+            }
+        });
     let cover = match &document.picture {
         // The picture keeps its shape at the card's width, from the top of
         // the page; a wider card shows less of its height.
-        Some(shot) => cover
-            .child(
-                div().w_full().aspect_ratio(1. / pictures::RATIO).child(
-                    gpui::img(shot.path.clone())
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Cover)
-                        .with_fallback(move || no_picture(opened).into_any_element()),
-                ),
-            )
-            .children((!shot.current).then(|| {
-                ui::text(
+        Some(shot) => {
+            let fallback = SharedString::from(cover_words(entry).to_owned());
+            cover
+                .child(
+                    div().w_full().aspect_ratio(1. / pictures::RATIO).child(
+                        gpui::img(shot.path.clone())
+                            .size_full()
+                            // On its side the picture ends above the
+                            // card's foot: only its top left is a corner.
+                            .map(|el| {
+                                if slim {
+                                    el.rounded_tl(corner)
+                                } else {
+                                    el.rounded_t(corner)
+                                }
+                            })
+                            .object_fit(gpui::ObjectFit::Cover)
+                            .with_fallback(move || {
+                                about(fallback.clone(), scale).into_any_element()
+                            }),
+                    ),
+                )
+                .children((!shot.current).then(|| {
+                    // Inset on both sides, so the pill is cut short by its
+                    // ellipsis inside a slim cover, not by the cover's edge.
+                    let pill = ui::text(
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .flex()
+                            .items_center()
+                            .h(px(t.size.chip - t.space.s4))
+                            .px(px(t.space.s6))
+                            .rounded(px(t.radius.key))
+                            .bg(ui::over_picture())
+                            .text_color(c.text_2)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                        &t.text.meta,
+                    )
+                    .child("Earlier version");
                     div()
                         .absolute()
                         .left(px(t.space.s8))
+                        .right(px(t.space.s8))
                         .bottom(px(t.space.s8))
-                        .max_w_full()
                         .flex()
-                        .items_center()
-                        .h(px(t.size.chip - t.space.s4))
-                        .px(px(t.space.s6))
-                        .rounded(px(t.radius.key))
-                        .bg(ui::over_picture())
-                        .text_color(c.text_2)
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis(),
-                    &t.text.meta,
-                )
-                .child("Picture of the version you last opened")
-            })),
-        None => cover.child(no_picture(opened)),
+                        .child(pill)
+                }))
+        }
+        None => cover.child(about(
+            super::selection::row_text(pane, cover_words(entry), cx),
+            scale,
+        )),
     };
     listing::card(id.clone(), focused)
+        .h(px(if slim {
+            t.size.list_slim_card
+        } else {
+            t.size.list_card_height
+        }))
+        .when(slim, |el| el.flex_row())
         .children(focused.then(|| reveal.mark()))
         .child(cover)
         .child(
             div()
                 .flex_1()
+                .min_w_0()
+                .min_h_0()
                 .flex()
                 .flex_col()
-                .gap(px(t.space.s8))
-                .py(px(t.space.s12))
-                .px(px(t.space.s14))
-                .child(listing::card_head(entry.title.clone(), entry.tag))
-                .children(listing::card_line(entry))
-                .child(listing::byline(
-                    entry.who.clone(),
-                    changed(document.metadata, entry.at),
-                    [],
-                )),
+                .justify_between()
+                .gap(px(t.space.s6))
+                .pt(px(if slim { t.space.s10 } else { t.space.s12 }))
+                .px(px(if slim { t.space.s12 } else { t.space.s14 }))
+                .pb(px(if slim { t.space.s10 } else { t.space.s12 }))
+                .child(
+                    ui::text(
+                        div()
+                            .min_w_0()
+                            .text_color(c.text)
+                            .line_height(gpui::relative(listing::TITLE_LEADING))
+                            // On its side the card has room for one line;
+                            // a title cut short ends in an ellipsis.
+                            .line_clamp(if slim { 1 } else { 2 })
+                            .text_ellipsis(),
+                        &t.text.row_selected,
+                    )
+                    .child(super::selection::row_text(pane, &entry.title, cx)),
+                )
+                .child(listing::footer(pane, entry, today, true, cx)),
         )
-        .child(listing::card_actions(
+        .child(listing::overlay(
             id,
             focused,
             actions(document, "card", cx),
+            true,
         ))
-        .on_click(
-            cx.listener(move |pane, _, _, cx| super::reports::open_record(pane, open.clone(), cx)),
-        )
+        .on_click(cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
+            open_unless_dragged(pane, &open, event, cx)
+        }))
 }
 
 /// The list's keys, while no field has them: arrows move, Enter opens,
 /// P pins or unpins, E archives, Command-Z (Control-Z) undoes the archive
-/// and / goes to the search. Whether the key was used.
+/// and / goes to the search; an open menu has them first. Whether the key
+/// was used.
 pub(super) fn key(
     pane: &mut ViewPane,
     page: &ReportPage,
@@ -739,6 +755,10 @@ pub(super) fn key(
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) -> bool {
+    if pane.reports.list.menu_key(key) {
+        cx.notify();
+        return true;
+    }
     let command = crate::desktop::shortcuts::command_modifier(key.modifiers);
     if command && key.key == "z" && !key.modifiers.shift {
         let Some((id, _)) = pane.reports.undo.clone() else {
@@ -767,7 +787,6 @@ pub(super) fn key(
         };
         let focus = field.read(cx).focus.clone();
         window.focus(&focus, cx);
-        pane.reports.reveal.request_search();
         cx.notify();
         return true;
     }
@@ -775,7 +794,7 @@ pub(super) fn key(
     let documents = documents(pane, page, &unlisted);
     let entries: Vec<Entry> = documents.iter().map(|d| d.entry.clone()).collect();
     let filter = pane.reports.list.clone();
-    let shown = listing::show(&entries, &filter);
+    let shown = listing::show(&entries, &filter, listing::today());
     let order: Vec<&str> = shown.order().map(|i| entries[i].key.as_str()).collect();
     let cursor = filter.cursor.as_deref();
     // Only an item the list shows takes a key: one filtered or archived out
@@ -889,8 +908,23 @@ mod tests {
         let extra = unlisted(pane, page);
         let docs = documents(pane, page, &extra);
         let entries: Vec<Entry> = docs.iter().map(|d| d.entry.clone()).collect();
-        let shown = listing::show(&entries, &pane.reports.list);
+        let shown = listing::show(&entries, &pane.reports.list, listing::today());
         shown.order().map(|i| entries[i].key.clone()).collect()
+    }
+
+    #[gpui::test]
+    fn list_words_can_be_selected(cx: &mut gpui::TestAppContext) {
+        let harness = open_documents_list(
+            "docs-select",
+            vec![document_fixture(), second_document()],
+            cx,
+        );
+        let texts = harness.read(|pane, _| pane.selection.borrow().texts());
+        assert!(
+            texts.iter().any(|text| text == "Release checklist"),
+            "{texts:?}"
+        );
+        harness.finish();
     }
 
     #[gpui::test]

@@ -81,6 +81,7 @@ pub(super) mod plan_words;
 mod plans;
 mod policies;
 mod reader;
+mod reader_bar;
 mod reading;
 mod reports;
 mod reviews;
@@ -1002,10 +1003,11 @@ impl ViewPane {
             .share
             .as_ref()
             .is_some_and(|share| share.read(cx).is_open());
+        let menu_open = self.documents.menu_open();
         self.documents
             .surface
             .borrow_mut()
-            .occlude(occluded || share_open)
+            .occlude(occluded || share_open || menu_open)
     }
 
     /// Whether a menu of its own is open: drawn over everything, it can
@@ -1199,10 +1201,16 @@ impl ViewPane {
             view,
         };
         // The page is a native view above the Share menu's list: hide it
-        // while the list is open, and show it again once it closes.
+        // while the list is open, and show it again once it closes. Share
+        // may open by itself, once a share is refused for want of Pro or Pro
+        // turns on: the reader's other bar menus close then, as a press on
+        // Share closes them.
         pane._share = pane.share.clone().map(|share| {
             cx.observe(&share, |pane, share, cx| {
-                let open = share.read(cx).is_open();
+                if share.read(cx).is_open() {
+                    documents::close_menu(pane, cx);
+                }
+                let open = share.read(cx).is_open() || pane.documents.menu_open();
                 pane.documents
                     .surface
                     .borrow_mut()
@@ -1214,6 +1222,13 @@ impl ViewPane {
                 .push(cx.subscribe(share, |_, _, _: &share_menu::Connect, cx| {
                     cx.emit(ViewEvent::Connect)
                 }));
+            pane._search.push(
+                cx.subscribe(share, |pane, _, share_menu::Save(format), cx| {
+                    if format.is_none() {
+                        documents::save(pane, cx);
+                    }
+                }),
+            );
         }
         // Another pane opened a record: a record list marks which were
         // opened, an open record does not.
@@ -1641,10 +1656,10 @@ impl ViewPane {
             // Back to the newest responses from an older page.
             self.reports.inbox.leave_page();
         }
-        // Each list's search is its own: another list, or the same one
-        // entered again, starts without it.
+        // Each list's search, shelf and writer are its own: another list,
+        // or the same one entered again, starts without them.
         if entered {
-            self.reports.list.query.clear();
+            self.reports.list.reset();
             self.reports.inbox.finding = false;
             if let Some(field) = &self.find {
                 field.update(cx, |field, cx| field.clear(cx));
@@ -2703,6 +2718,18 @@ impl ViewPane {
         if key.modifiers.modified() {
             return false;
         }
+        // An open menu of the reader's bar takes the reader's keys: Escape
+        // closes it, and the rest wait until it is closed.
+        if self.shown == Shown::Records
+            && documents::selected(self).is_some()
+            && (self.documents.menu_open()
+                || self.share.as_ref().is_some_and(|s| s.read(cx).is_open()))
+        {
+            if key.key == "escape" {
+                documents::close_menu(self, cx);
+            }
+            return true;
+        }
         if let Some(plans) = self.plans.clone().filter(|_| self.shown == Shown::Plans) {
             return plans::key(&plans, key, cx) || self.leave_on(key, cx);
         }
@@ -2962,8 +2989,22 @@ impl ViewPane {
         if let Some(sheets) = sheets {
             // A hidden reader must not handle Copy on the Sheets tab.
             self.selection.take();
-            let frame = if let Some(controls) = sheets.update(cx, |s, cx| s.header_controls(cx)) {
-                reports::column_bar_frame(self, controls, sheets, cx)
+            let opened = sheets.read(cx).opened();
+            let (room, narrow) = (self.documents.room.clone(), reader_bar::narrow(self));
+            let frame = if let Some(controls) =
+                sheets.update(cx, |s, cx| s.header_controls(window, &room, narrow, cx))
+            {
+                match opened {
+                    Some((title, writer)) => {
+                        let reader = reader_bar::Reader {
+                            title,
+                            writer,
+                            controls,
+                        };
+                        reader_bar::frame(self, reader, sheets, cx)
+                    }
+                    None => reports::column_bar_frame(self, controls, sheets, cx),
+                }
             } else {
                 reports::section_frame(self, sheets, cx)
             };
