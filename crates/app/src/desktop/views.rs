@@ -2624,7 +2624,12 @@ impl ViewPane {
         {
             return true;
         }
-        if self.selection.borrow_mut().key(key, cx) {
+        // On Sheets the pane's selection is only the reader bar's words: it
+        // copies them when they are selected, and leaves the sheet its keys.
+        if (self.shown != Shown::Sheets
+            || (key.key == "c" && self.selection.borrow().has_selection()))
+            && self.selection.borrow_mut().key(key, cx)
+        {
             return true;
         }
         // ⌘↵ submits the answers written on Waiting on You.
@@ -2676,6 +2681,17 @@ impl ViewPane {
         if key.modifiers.modified() {
             return false;
         }
+        // An open menu of the reader's bar takes the reader's keys: Escape
+        // closes it, and the rest wait until it is closed.
+        if self.shown == Shown::Records
+            && documents::selected(self).is_some()
+            && self.documents.menu_open()
+        {
+            if key.key == "escape" {
+                documents::close_menu(self, cx);
+            }
+            return true;
+        }
         if let Some(plans) = self.plans.clone().filter(|_| self.shown == Shown::Plans) {
             return plans::key(&plans, key, cx) || self.leave_on(key, cx);
         }
@@ -2704,10 +2720,6 @@ impl ViewPane {
             }
         }
         if self.reports.open.is_some() && key.key == "escape" {
-            // A menu of the reader's bar closes first.
-            if documents::close_menu(self, cx) {
-                return true;
-            }
             self.close_record(window, cx);
             return true;
         }
@@ -2937,27 +2949,38 @@ impl ViewPane {
             conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
         }
         if let Some(sheets) = sheets {
-            // A hidden reader must not handle Copy on the Sheets tab.
-            self.selection.take();
-            let opened = sheets.read(cx).opened();
-            let frame = if let Some(controls) =
-                sheets.update(cx, |s, cx| s.header_controls(window, cx))
-            {
-                match opened {
-                    Some((title, writer)) => {
-                        let reader = reader_bar::Reader {
-                            title,
-                            writer,
-                            controls,
-                        };
-                        reader_bar::frame(self, reader, sheets, cx)
+            // Only the reader bar's words are selected through the pane here:
+            // a hidden document's words must not be copied on the Sheets tab.
+            let frame = loop {
+                self.selection.borrow_mut().begin();
+                let opened = sheets.read(cx).opened();
+                let frame = if let Some(controls) =
+                    sheets.update(cx, |s, cx| s.header_controls(window, cx))
+                {
+                    match opened {
+                        Some((title, writer)) => {
+                            let reader = reader_bar::Reader {
+                                title,
+                                writer,
+                                controls,
+                            };
+                            reader_bar::frame(self, reader, sheets.clone(), cx)
+                        }
+                        None => reports::column_bar_frame(self, controls, sheets.clone(), cx),
                     }
-                    None => reports::column_bar_frame(self, controls, sheets, cx),
+                } else {
+                    reports::section_frame(self, sheets.clone(), cx)
+                };
+                if !self.selection.borrow_mut().finish() {
+                    break frame;
                 }
-            } else {
-                reports::section_frame(self, sheets, cx)
             };
-            return div().size_full().bg(colors().surface).child(frame);
+            return div()
+                .relative()
+                .size_full()
+                .bg(colors().surface)
+                .child(frame)
+                .child(selection::events(cx));
         }
         if let Some(plans) = plans {
             // Plans show no agent filter; it does not come back open behind them.

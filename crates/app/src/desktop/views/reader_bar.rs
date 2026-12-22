@@ -3,9 +3,11 @@
 //! narrower than the lists' slim width the way back is its arrow alone and
 //! the writer goes, so the title keeps its room.
 
-use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+use std::{cell::Cell, rc::Rc};
 
-use super::{Shown, ViewPane, listing, reports};
+use gpui::{AnyElement, Context, Entity, SharedString, canvas, div, prelude::*, px};
+
+use super::{Shown, ViewPane, listing, reports, selection};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -17,6 +19,46 @@ pub(super) struct Reader {
     pub writer: String,
     /// Its controls, at the bar's end.
     pub controls: gpui::Div,
+}
+
+/// The height under the bar, as last drawn, so that a menu from the bar
+/// ends above the pane's foot.
+#[derive(Default)]
+pub(super) struct Room(Rc<Cell<f32>>);
+
+impl Room {
+    /// The tallest a menu from the bar may be: the room under the bar less a
+    /// margin, at most `bar_menu_max`; a taller one scrolls.
+    pub(super) fn menu_height(&self) -> f32 {
+        let t = tokens();
+        let room = self.0.get();
+        if room <= 0.0 {
+            return t.size.bar_menu_max;
+        }
+        (room - 2.0 * t.space.s8).clamp(t.size.row, t.size.bar_menu_max)
+    }
+
+    /// Records the height it is drawn at, laid over the room under the bar,
+    /// and redraws `owner` on the next frame when it changed.
+    fn measure(&self, owner: &Entity<ViewPane>) -> impl IntoElement {
+        let measured = self.0.clone();
+        let owner = owner.downgrade();
+        canvas(
+            move |bounds, window, _| {
+                let height = f32::from(bounds.size.height);
+                if (measured.get() - height).abs() >= 1.0 {
+                    measured.set(height);
+                    let owner = owner.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = owner.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
 }
 
 /// Whether the pane is too narrow for the bar's full form.
@@ -48,7 +90,7 @@ pub(super) fn frame(
         &t.text.reader_title,
     )
     .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
-    .child(reader.title);
+    .child(selection::text(pane, &reader.title, cx));
     let writer = (!narrow).then(|| {
         ui::text(
             div()
@@ -58,7 +100,7 @@ pub(super) fn frame(
                 .text_color(c.muted),
             &t.text.status,
         )
-        .child(reader.writer)
+        .child(selection::text(pane, &reader.writer, cx))
     });
     let bar = div()
         .debug_selector(|| "reader-bar".into())
@@ -85,11 +127,13 @@ pub(super) fn frame(
         .child(bar)
         .child(
             div()
+                .relative()
                 .w_full()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .child(pane.documents.room.measure(&cx.entity()))
                 .child(content),
         )
         .into_any_element()
@@ -209,15 +253,17 @@ pub(super) fn version_button(id: &'static str, stamp: String) -> gpui::Stateful<
 }
 
 /// The frame of a menu opened from the bar, under its button and at its
-/// right edge.
-pub(super) fn bar_menu(id: &'static str, width: f32) -> gpui::Stateful<gpui::Div> {
+/// right edge, at most `height` tall and scrolling beyond it.
+pub(super) fn bar_menu(id: &'static str, width: f32, height: f32) -> gpui::Stateful<gpui::Div> {
     let t = tokens();
     ui::menu()
         .absolute()
         .top(px(t.size.reader_control + t.space.s8))
         .right_0()
         .w(px(width))
+        .max_h(px(height))
         .id(id)
+        .overflow_y_scroll()
         .occlude()
 }
 
@@ -233,6 +279,7 @@ pub(super) fn version_row(
     div()
         .id(id)
         .flex()
+        .flex_shrink_0()
         .items_center()
         .gap(px(t.space.s8))
         .h(px(t.size.row))
@@ -268,6 +315,7 @@ pub(super) fn menu_note(id: &'static str, words: &'static str) -> gpui::Stateful
     div()
         .id(id)
         .flex()
+        .flex_shrink_0()
         .items_center()
         .h(px(t.size.row))
         .px(px(t.space.s8))

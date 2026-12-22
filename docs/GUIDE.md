@@ -2281,12 +2281,13 @@ was kept; choose it for **Versions**, the document's revisions newest first,
 each with when it was kept and who wrote it, the one shown checked, and
 **Older versions** for more. Choose one to read it. When the document's
 history cannot be read, the bar shows older and newer arrows (`< rev #N >`)
-instead. While it is open and in view, the
+instead, until the document is opened again or read again. While it is open
+and in view, the
 app checks every three seconds whether a newer revision is published, reading
-only revision metadata; once a newer one is published the bar shows **Show
-the newest**, which opens the linked correction, or the newest revision when
-no correction is linked yet. Its refresh button rereads the
-revision, its correction information and any local Git figures.
+only revision metadata; over an earlier revision the bar shows **Show the
+newest**, which opens the newest revision known in one step. Its refresh
+button rereads the revision, its correction information and any local Git
+figures.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary record retention. A pane keeps the
 open document, its scroll and its inline controls while you switch to another

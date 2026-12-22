@@ -369,6 +369,7 @@ reader_control = 26.0       # a control in that bar: versions, share, more
 reader_gap = 5.0            # between the controls in that bar
 versions_menu = 270.0       # its Versions menu
 version_stamp = 108.0       # when a version was kept, in that menu
+bar_menu_max = 420.0        # the tallest a menu from that bar grows before it scrolls
 view_footer = 30.0          # a view's key-hint row
 chip = 22.0                 # filter chips and segmented controls
 meter = 6.0                 # a bar in a table cell

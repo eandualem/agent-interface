@@ -1,6 +1,6 @@
 //! The Versions menu over an opened document: its history, newest first,
 //! read a page at a time once the menu opens. A document whose history
-//! cannot be read keeps the older and newer arrows instead.
+//! cannot be read keeps the older and newer arrows for that visit instead.
 
 use agent_interface_roster::views::{DocumentMetadata, DocumentVersion, content};
 use gpui::{Context, SharedString, Task, div, prelude::*};
@@ -34,13 +34,21 @@ pub(super) fn control(
     )
     .on_click(cx.listener(|pane, _, _, cx| toggle(pane, cx)));
     let menu = pane.documents.versions.as_ref().map(|menu| {
-        let mut list = reader_bar::bar_menu("document-versions-menu", tokens().size.versions_menu)
-            .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
-                close(pane, cx);
-                pane.documents.versions_dismissed = Some(((), std::time::Instant::now()));
-            }));
+        let mut list = reader_bar::bar_menu(
+            "document-versions-menu",
+            tokens().size.versions_menu,
+            pane.documents.room.menu_height(),
+        )
+        .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
+            close(pane, cx);
+            pane.documents.versions_dismissed = Some(((), std::time::Instant::now()));
+        }));
         for version in &menu.items {
-            let to = revision_of(metadata, version.id);
+            // Shown with its own date and writer while it is read.
+            let mut to = revision_of(metadata, version.id);
+            to.created_at = version.created_at.clone();
+            to.author_name = version.author_name.clone();
+            to.agent_name = version.agent_name.clone();
             let shown = version.id == metadata.id;
             list = list.child(
                 reader_bar::version_row(
@@ -122,8 +130,9 @@ pub(super) fn close(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
 }
 
 /// Read the page of the history before `before`, or its newest, into the
-/// open menu. A history that cannot be read closes it and leaves the
-/// document its arrows.
+/// open menu. A history whose newest page cannot be read closes it and
+/// leaves the document its arrows for this visit; an older page that cannot
+/// be read leaves the menu as it was, to be asked for again.
 fn read(pane: &mut ViewPane, before: Option<u64>, cx: &mut Context<ViewPane>) {
     let Some(connection) = pane.connection.clone() else {
         return;
@@ -150,12 +159,17 @@ fn read(pane: &mut ViewPane, before: Option<u64>, cx: &mut Context<ViewPane>) {
             menu.reading = None;
             match read {
                 Ok(Some(page)) => {
+                    let head = page.items.first().map(|version| version.id);
                     menu.items.extend(page.items);
                     menu.older = page.older;
+                    if let Some(head) = head.filter(|_| before.is_none()) {
+                        pane.documents.head = Some((document_id, head));
+                    }
                     cx.notify();
                 }
+                _ if before.is_some() => cx.notify(),
                 _ => {
-                    pane.documents.unversioned.insert(document_id);
+                    pane.documents.unversioned = Some(document_id);
                     close(pane, cx);
                 }
             }

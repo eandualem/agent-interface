@@ -88,9 +88,16 @@ pub(super) struct State {
     /// When a press outside closed the Versions menu, so that press does not
     /// open it again on its button.
     versions_dismissed: Option<((), Instant)>,
-    /// Documents whose history could not be read, by ID: their bar keeps
-    /// the older and newer arrows.
-    unversioned: std::collections::HashSet<String>,
+    /// The document whose history could not be read on this visit, by ID:
+    /// its bar keeps the older and newer arrows until it is opened again or
+    /// read again.
+    unversioned: Option<String>,
+    /// The newest revision known of a document, by its ID, from the check
+    /// for a newer one or from its history. Kept across its revisions, so
+    /// "Show the newest" goes straight to it.
+    head: Option<(String, u64)>,
+    /// The height under the reader's bar, for the bar's menus.
+    pub(super) room: super::reader_bar::Room,
 }
 
 /// The work scanning a revision's page. Dropping it stops the scan at its
@@ -1122,6 +1129,9 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                 if shown.document_id != watched {
                     return;
                 }
+                if let Ok(Some(head)) = &read {
+                    pane.documents.head = Some((watched.clone(), head.id));
+                }
                 let validating_reveal = pane.documents.pending_reveal_validation;
                 let outcome = reconcile_history(&shown, read, validating_reveal, streamed(pane));
                 let (changed, needs_refetch) = apply_history_outcome(
@@ -1342,6 +1352,14 @@ pub(super) fn select(
     mut open: ReportItem,
     streamed: bool,
 ) {
+    let document_id = |open: &ReportItem| match &open.content {
+        ReportContent::Document(metadata) => Some(metadata.document_id.clone()),
+        _ => None,
+    };
+    // Another document, or this one opened again, reads its history again.
+    if reports.open.as_ref().and_then(document_id) != document_id(&open) {
+        documents.unversioned = None;
+    }
     documents.clear();
     if let ReportContent::Document(metadata) = &open.content {
         if !metadata.openable(streamed) {
@@ -1677,7 +1695,14 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
     let author_name = metadata.author().to_owned();
-    let newest = next.map(|next| {
+    // The pill goes to the newest known, not one step on as the arrow does.
+    let head = pane
+        .documents
+        .head
+        .as_ref()
+        .filter(|(document, head)| *document == metadata.document_id && *head > id)
+        .map(|(_, head)| *head);
+    let newest = head.or(next).map(|next| {
         let newest = revision_of(metadata, next);
         super::reader_bar::newest_pill("document-newest").on_click(cx.listener(
             move |pane, _, _, cx| open(pane, newest.clone(), cx),
@@ -1691,7 +1716,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .debug_selector(|| "document-header-controls".into())
         .min_w_0()
         .children(newest)
-        .child(if pane.documents.unversioned.contains(&metadata.document_id) {
+        .child(if pane.documents.unversioned.as_ref() == Some(&metadata.document_id) {
             ui::revision_stepper(
                 revision_step(
                     metadata,
@@ -1743,6 +1768,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 .on_click(cx.listener(|pane, _, _, cx| {
                     // Read again from Git as well: commits may have arrived.
                     pane.documents.clear();
+                    pane.documents.unversioned = None;
                     pane.refetch(false, cx);
                     watch_unread(pane, cx);
                 })),

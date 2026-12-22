@@ -272,6 +272,7 @@ group!(
         view_tab: f32 = number,
         reader_back: f32 = number, reader_control: f32 = number, reader_gap: f32 = number,
         versions_menu: f32 = number, version_stamp: f32 = number,
+        bar_menu_max: f32 = number,
         view_footer: f32 = number, view_tile: f32 = number,
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
