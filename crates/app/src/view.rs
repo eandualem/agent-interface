@@ -1605,9 +1605,11 @@ impl Render for TerminalView {
                             grid.fit(bounds);
                         }
                         grid.lifted = grid.lift(bounds.size.height);
-                        let bounds = Bounds::new(
+                        // Down to the view's own foot, so that a click there
+                        // finds the row drawn under it.
+                        let bounds = Bounds::from_corners(
                             bounds.origin - point(px(0.), grid.lifted),
-                            bounds.size,
+                            bounds.bottom_right(),
                         );
                         grid.bounds = Some(bounds);
                         grid.paint(bounds, window, cx);
@@ -1670,7 +1672,7 @@ pub(crate) struct InputQueue {
 }
 
 /// The least an ended session's text is scaled to fit a narrower view.
-const ENDED_SCALE: f64 = 0.8;
+const ENDED_SCALE: f32 = 0.8;
 
 // Normal queued + in-flight byte budget per view.
 const INPUT_BYTES: usize = 8 * 1024 * 1024;
@@ -1926,18 +1928,6 @@ fn selection_column(x: f32, cols: u16, boundary: bool) -> u16 {
     ) as u16
 }
 
-/// The scale to draw a grid at that would fit at `across` by its width and at
-/// `down` by its height. A live session is about to take its new size, so all
-/// of it shows until then. An `ended` one never does: its text stays readable,
-/// cut at the right, with its last lines in sight.
-fn drawn_scale(ended: bool, across: f64, down: f64) -> f64 {
-    if ended {
-        across.clamp(ENDED_SCALE, 1.0)
-    } else {
-        across.min(down).clamp(0.01, 1.0)
-    }
-}
-
 impl Grid {
     /// Extend the selection to `position`, clamped to its pane.
     fn drag_selection_to(&mut self, position: gpui::Point<Pixels>) -> bool {
@@ -1992,6 +1982,9 @@ impl Grid {
         )
     }
 
+    /// Scale the grid into `bounds`. A live session is about to take its new
+    /// size, so all of it shows until then. An ended one never does: its text
+    /// stays readable, cut at the right, with its last lines in sight.
     fn fit(&mut self, bounds: Bounds<Pixels>) {
         let cols = self
             .layout
@@ -2007,14 +2000,15 @@ impl Grid {
             .max()
             .unwrap_or(1)
             .max(1);
-        let ratio = |room: Pixels, cell: Pixels, cells: u32| {
-            f32::from(room) / (f32::from(cell) * cells as f32)
+        let across =
+            f32::from(bounds.size.width) / (f32::from(self.original_cell.width) * cols as f32);
+        let down =
+            f32::from(bounds.size.height) / (f32::from(self.original_cell.height) * rows as f32);
+        let scale = if self.ended {
+            across.clamp(ENDED_SCALE, 1.0)
+        } else {
+            across.min(down).clamp(0.01, 1.0)
         };
-        let scale = drawn_scale(
-            self.ended,
-            ratio(bounds.size.width, self.original_cell.width, cols).into(),
-            ratio(bounds.size.height, self.original_cell.height, rows).into(),
-        ) as f32;
         self.cell = size(
             self.original_cell.width * scale,
             self.original_cell.height * scale,
@@ -3292,8 +3286,8 @@ mod tests {
             let backend = TestBackend::with_text(PaneId(1), b"first\x1b[10;1Hlast");
             let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
             let full = view.read_with(vcx, |view, _| view.grid.borrow().original_cell);
-            // How far its rows are drawn up, and their cells' size, in a view
-            // `cols` by `rows` of the unscaled cells.
+            // How many rows it is drawn up, and the scale of its cells, in a
+            // view `cols` by `rows` of the unscaled ones.
             let drawn = |vcx: &mut gpui::VisualTestContext, cols: f32, rows: f32| {
                 let width = full.width * cols + px(2.0 * SIDE_INSET);
                 vcx.simulate_resize(size(width, full.height * rows));
@@ -3302,13 +3296,15 @@ mod tests {
                 view.read_with(vcx, |view, _| {
                     let grid = view.grid.borrow();
                     let part = |cell: Pixels, full: Pixels| f32::from(cell) / f32::from(full);
-                    let up = part(grid.lifted, grid.cell.height).round();
-                    (up, part(grid.cell.width, full.width))
+                    (
+                        part(grid.lifted, grid.cell.height),
+                        part(grid.cell.width, full.width),
+                    )
                 })
             };
             let near = |drawn: (f32, f32), up: f32, scale: f32| {
-                assert_eq!(drawn.0, up, "{drawn:?}");
-                assert!((drawn.1 - scale).abs() < 0.01, "{drawn:?}, not {scale}");
+                let off = (drawn.0 - up).abs().max((drawn.1 - scale).abs());
+                assert!(off < 0.01, "{drawn:?}, not {up} rows up at {scale}");
             };
             // While it lives, all of it shows until tmux takes the new size.
             near(drawn(vcx, 20.0, 10.0), 0.0, 0.5);
@@ -3320,7 +3316,22 @@ mod tests {
             near(drawn(vcx, 36.0, 10.0), 0.0, 0.9);
             near(drawn(vcx, 20.0, 10.0), 0.0, 0.8);
             // A lower view keeps its last line in sight.
+            near(drawn(vcx, 20.0, 5.0), 4.0, 0.8);
             near(drawn(vcx, 40.0, 5.0), 5.0, 1.0);
+            // A double click there selects its word.
+            let last = point(px(SIDE_INSET) + full.width * 1.5, full.height * 4.5);
+            vcx.simulate_event(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position: last,
+                modifiers: Modifiers::none(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            view.read_with(vcx, |view, _| {
+                let grid = view.grid.borrow();
+                let selection = grid.selection.as_ref().expect("the click finds the pane");
+                assert_eq!(selection.text(&grid.screens[&selection.pane]), "last");
+            });
             near(drawn(vcx, 40.0, 10.0), 0.0, 1.0);
         }
 
