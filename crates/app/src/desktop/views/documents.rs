@@ -1658,6 +1658,12 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
     let author_name = metadata.author().to_owned();
+    let newest = next.map(|next| {
+        let newest = revision_of(metadata, next);
+        super::reader_bar::newest_pill("document-newest").on_click(cx.listener(
+            move |pane, _, _, cx| open(pane, newest.clone(), cx),
+        ))
+    });
     let chat = pane
         .conversation
         .clone()
@@ -1665,6 +1671,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     let controls = ui::toolbar_end()
         .debug_selector(|| "document-header-controls".into())
         .min_w_0()
+        .children(newest)
         .child(ui::revision_stepper(
             revision_step(
                 metadata,
@@ -1718,45 +1725,6 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 })),
         )
         .children(chat);
-    let newer = next.map(|next| {
-        let newer = revision_of(metadata, next);
-        ui::column_strip(
-            div()
-                .flex()
-                .flex_wrap()
-                .flex_shrink_0()
-                .items_center()
-                .gap_x(px(t.space.s8))
-                .gap_y(px(t.space.s4))
-                .min_h(px(t.size.view_toolbar))
-                .py(px(t.space.s6))
-                .bg(c.accent_soft)
-                .border_b(px(t.size.hairline))
-                .border_color(ui::rule())
-                .child(ui::icon("history", t.size.icon, c.accent_text))
-                .child(
-                    ui::text(
-                        div()
-                            .flex_grow(1.)
-                            .flex_basis(px(t.size.toolbar_title))
-                            .min_w_0()
-                            .text_color(c.text),
-                        &t.text.body,
-                    )
-                    .child("You're reading an earlier revision. A newer one is published."),
-                )
-                .child(ui::link(
-                    div()
-                        .id("document-newer")
-                        .flex_shrink_0()
-                        .px(px(t.space.s8))
-                        .child("Open newer revision →")
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            open(pane, newer.clone(), cx);
-                        })),
-                )),
-        )
-    });
     let fallback = |text: SharedString, color: gpui::Rgba| {
         div()
             .w_full()
@@ -1824,7 +1792,6 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .size_full()
         .flex()
         .flex_col()
-        .children(newer)
         .child(div().flex_1().min_h_0().child(body));
     let page = div()
         .size_full()
@@ -1839,7 +1806,12 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 .child(content),
         )
         .children(pane.conversation.clone());
-    super::reports::column_bar_frame(pane, controls, page, cx)
+    let reader = super::reader_bar::Reader {
+        title: metadata.title.clone(),
+        writer: metadata.author().to_owned(),
+        controls,
+    };
+    super::reader_bar::frame(pane, reader, page, cx)
 }
 
 #[cfg(test)]
@@ -2916,7 +2888,7 @@ mod tests {
 
             let open_bar = harness
                 .visual
-                .debug_bounds("reports-bar")
+                .debug_bounds("reader-bar")
                 .expect("opened document bar bounds");
             let controls = harness
                 .visual
@@ -2932,8 +2904,8 @@ mod tests {
                 .expect("document refresh button");
             let docs_tab = harness
                 .visual
-                .debug_bounds("reports-Documents")
-                .expect("Documents top-bar tab");
+                .debug_bounds("reader-back")
+                .expect("Back to Documents in the reader bar");
 
             assert_eq!(
                 open_bar.origin.x, list_bar.origin.x,

@@ -78,6 +78,7 @@ pub(super) mod plan_words;
 mod plans;
 mod policies;
 mod reader;
+mod reader_bar;
 mod reading;
 mod reports;
 mod reviews;
@@ -2933,10 +2934,21 @@ impl ViewPane {
         if let Some(sheets) = sheets {
             // A hidden reader must not handle Copy on the Sheets tab.
             self.selection.take();
+            let opened = sheets.read(cx).opened();
             let frame = if let Some(controls) =
                 sheets.update(cx, |s, cx| s.header_controls(window, cx))
             {
-                reports::column_bar_frame(self, controls, sheets, cx)
+                match opened {
+                    Some((title, writer)) => {
+                        let reader = reader_bar::Reader {
+                            title,
+                            writer,
+                            controls,
+                        };
+                        reader_bar::frame(self, reader, sheets, cx)
+                    }
+                    None => reports::column_bar_frame(self, controls, sheets, cx),
+                }
             } else {
                 reports::section_frame(self, sheets, cx)
             };

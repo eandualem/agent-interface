@@ -2586,7 +2586,7 @@ mod tests {
 
             let open_bar = harness
                 .visual
-                .debug_bounds("reports-bar")
+                .debug_bounds("reader-bar")
                 .expect("opened sheet bar bounds");
             let controls = harness
                 .visual
@@ -2606,8 +2606,8 @@ mod tests {
                 .expect("centered opened sheet column");
             let sheets_tab = harness
                 .visual
-                .debug_bounds("reports-Sheets")
-                .expect("Sheets top-bar tab");
+                .debug_bounds("reader-back")
+                .expect("Back to Sheets in the reader bar");
 
             assert_eq!(
                 open_bar.origin.x, shelf_bar.origin.x,
@@ -2841,8 +2841,8 @@ mod tests {
 
             let sheets_tab = harness
                 .visual
-                .debug_bounds("reports-Sheets")
-                .expect("Sheets top-bar tab");
+                .debug_bounds("reader-back")
+                .expect("Back to Sheets in the reader bar");
             harness
                 .visual
                 .simulate_click(sheets_tab.center(), Modifiers::none());

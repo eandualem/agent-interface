@@ -169,6 +169,9 @@ weight = 600
 [text.doc_title]            # a document's title in a reading view
 size = 20.0
 weight = 600
+[text.reader_title]         # an opened document's or sheet's title in its bar
+size = 13.5
+weight = 600
 [text.doc_heading]          # a document's section heading
 size = 15.0
 weight = 600
@@ -357,6 +360,9 @@ view_toolbar = 36.0         # a view's control row
 toolbar_title = 120.0       # the narrowest a reader's title gets before the controls after it go to a second line
 view_bar = 44.0             # the bar every workspace view shares
 view_tab = 28.0             # a tab in a pane's bar: Documents, Sheets
+reader_back = 28.0          # the way back to the list in an opened document's or sheet's bar
+reader_control = 26.0       # a control in that bar: versions, share, more
+reader_gap = 5.0            # between the controls in that bar
 view_footer = 30.0          # a view's key-hint row
 chip = 22.0                 # filter chips and segmented controls
 meter = 6.0                 # a bar in a table cell

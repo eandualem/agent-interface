@@ -98,6 +98,16 @@ impl Sheets {
             ui::toolbar_end()
                 .debug_selector(|| "sheet-header-controls".into())
                 .min_w_0()
+                .when(!latest, |end| {
+                    end.child(
+                        super::super::reader_bar::newest_pill("sheet-newest").on_click(
+                            cx.listener(|s, _, window, cx| {
+                                window.focus(&s.focus, cx);
+                                s.latest(cx);
+                            }),
+                        ),
+                    )
+                })
                 .child(ui::revision_stepper(
                     ui::revision_step("sheet-older", "chevron-left", true).on_click(cx.listener(
                         |s, _, window, cx| {
@@ -153,6 +163,12 @@ impl Sheets {
                     )
                 }),
         )
+    }
+
+    /// The open workbook's title and writer, for the reader's bar.
+    pub fn opened(&self) -> Option<(String, String)> {
+        let open = self.open.as_ref()?;
+        Some((open.record.title.clone(), who(&open.record).to_owned()))
     }
 
     /// Bring the shelf or the open workbook up to date.

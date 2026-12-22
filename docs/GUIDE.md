@@ -1988,7 +1988,11 @@ In a workspace with a profile, **Decisions** (Waiting on You) and
 **sheets** in an empty pane open the Workspace pane to read what Agent
 Interface Core keeps for you. A bar at the top of the Workspace pane switches between
 **Documents** and **Sheets**; the grid button at its left, or Escape at a
-view's top level, returns the pane to the new-pane chooser. When a
+view's top level, returns the pane to the new-pane chooser. An opened document
+or sheet has its own bar instead: **Documents** or **Sheets** at its left goes
+back to the list, then its title and writer, then its controls. In a pane
+narrower than 900 points the way back is its arrow alone and the writer is
+left out. When a
 conversation in the view has a draft or a message not yet delivered, the view
 says so first; leave again to discard it. Authored records cannot be edited.
 
@@ -2276,9 +2280,9 @@ Opening a document loads that exact revision. The reader toolbar shows a
 revision stepper (`< rev #N >`) to move between older and newer revisions in
 its chain. While it is open and in view, the
 app checks every three seconds whether a newer revision is published, reading
-only revision metadata; the notice that a newer one is published then offers
-**Open newer revision**, which opens the linked correction, or the newest
-revision when no correction is linked yet. Its refresh button rereads the
+only revision metadata; once a newer one is published the bar shows **Show
+the newest**, which opens the linked correction, or the newest revision when
+no correction is linked yet. Its refresh button rereads the
 revision, its correction information and any local Git figures.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary record retention. A pane keeps the
@@ -2603,7 +2607,8 @@ does not mean the agent has
 answered. **Copy feedback receipt** preserves the identifiers for checking delivery.
 
 The revision control's back arrow opens earlier retained revisions, and its
-forward arrow or the refresh button loads the latest revision. **Copy selected
+forward arrow, **Show the newest** on an earlier revision, or the refresh
+button loads the latest revision. **Copy selected
 values** copies the selected cells as tab-separated text, or **Copy displayed
 values** the shown cells without a selection. Text values that could
 be interpreted as formulas receive a leading apostrophe for pasting into a spreadsheet;
