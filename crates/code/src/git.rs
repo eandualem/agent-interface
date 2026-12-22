@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::Until;
+use crate::Until;
 
 /// The most output one Git command may write.
 pub const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
@@ -214,7 +214,7 @@ fn runs_git() -> bool {
 
 /// Whether the `git` found at `git` runs Git rather than only offering to
 /// install the developer tools, as Apple's `/usr/bin/git` does without them.
-pub(crate) fn is_git(git: &Path) -> bool {
+pub fn is_git(git: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         shim_runs(Some(git), &developer_tools())
@@ -227,7 +227,7 @@ pub(crate) fn is_git(git: &Path) -> bool {
 }
 
 /// Whether `git`, started with `path` as its PATH, runs Git.
-pub(crate) fn runs_on(path: &std::ffi::OsStr) -> bool {
+pub fn runs_on(path: &std::ffi::OsStr) -> bool {
     #[cfg(target_os = "macos")]
     {
         found_git(path).is_some_and(|git| is_git(&git))
@@ -704,10 +704,11 @@ pub fn file_checked(
     String::from_utf8(blob).map_err(|_| ReadError::Unchanged)
 }
 
-#[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-    use std::{fs, path::PathBuf};
+/// Private Git repository fixtures for tests.
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures {
+    use super::git_alone;
+    use std::{fs, path::Path};
 
     /// Run Git for a test fixture, with no user or system configuration.
     pub fn git(dir: &Path, args: &[&str]) -> String {
@@ -762,6 +763,13 @@ pub(super) mod tests {
         git(dir, &["commit", "-qm", "second"]);
         (first, git(dir, &["rev-parse", "HEAD"]))
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fixtures::{git, repository};
+    use std::{fs, path::PathBuf};
 
     fn later() -> Until {
         Until::new(Instant::now() + Duration::from_secs(10))
