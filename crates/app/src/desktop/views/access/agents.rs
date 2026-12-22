@@ -113,6 +113,11 @@ impl Pane {
                 )
                 .on_click(cx.listener(move |pane, _, _, cx| {
                     pane.filter = filter;
+                    // The detail shows an agent the list does.
+                    if pane.bulk.is_none() {
+                        let query = pane.query.read(cx).value().to_owned();
+                        pane.keep_listed(filter, &query, cx);
+                    }
                     cx.notify();
                 }))
         });
@@ -162,6 +167,7 @@ impl Pane {
     fn agent_groups(&self, model: &model::Model, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         let query = self.query.read(cx).value().to_owned();
+        let finding = !query.trim().is_empty();
         let groups = model::matching(model, self.filter, &query);
         let heading = |label: &'static str| {
             reader::list_heading(
@@ -181,14 +187,72 @@ impl Pane {
             .overflow_y_scroll();
         let mut first = true;
         if !groups.orchestrators.is_empty() {
-            list = list.child(heading("Orchestrators"));
+            list = list.child(heading(if groups.orchestrators.len() == 1 {
+                "Orchestrator"
+            } else {
+                "Orchestrators"
+            }));
             first = false;
-            list = list.children(groups.orchestrators.iter().map(|a| self.agent_row(a, cx)));
+            list = list.children(
+                groups
+                    .orchestrators
+                    .iter()
+                    .map(|a| self.agent_row(a, false, cx)),
+            );
         }
         if !groups.coordinators.is_empty() {
             list = list.child(heading("Coordinators"));
             first = false;
-            list = list.children(groups.coordinators.iter().map(|a| self.agent_row(a, cx)));
+            list = list.children(
+                groups
+                    .coordinators
+                    .iter()
+                    .map(|a| self.agent_row(a, false, cx)),
+            );
+        }
+        if !groups.swarms.is_empty() {
+            list = list.child(heading("Swarms"));
+            first = false;
+            for swarm in &groups.swarms {
+                // Found by name, a swarm shows the members that matched.
+                let open = finding || self.open_swarms.contains(&swarm.name);
+                let name = swarm.name.clone();
+                let members = swarm.members.len();
+                let count = format!("{members} agent{}", if members == 1 { "" } else { "s" });
+                let note = SharedString::from(match &swarm.initiator {
+                    Some(by) => format!("{count} · started by {by}"),
+                    None => count,
+                });
+                list = list.child(
+                    reader::list_row_led(
+                        SharedString::from(format!("access-swarm-{name}")),
+                        ui::icon("users", t.size.icon, c.muted),
+                        swarm.name.clone(),
+                        false,
+                    )
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_expanded(open)
+                    .child(ui::icon(
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        t.size.icon,
+                        c.muted,
+                    ))
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(note.clone())).into())
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        if !pane.open_swarms.remove(&name) {
+                            pane.open_swarms.insert(name.clone());
+                        }
+                        cx.notify();
+                    })),
+                );
+                if open {
+                    list = list.children(swarm.members.iter().map(|a| self.agent_row(a, true, cx)));
+                }
+            }
         }
         if !groups.main.is_empty() {
             list = list.child(heading("Main agents"));
@@ -202,23 +266,24 @@ impl Pane {
                 .as_deref()
                 .and_then(|name| main.iter().position(|a| a.name == name))
                 .map_or(0, |at| at + 1);
-            let shown = if self.all_main || !query.trim().is_empty() {
+            let shown = if self.all_main || finding {
                 main.len()
             } else {
                 MAIN_SHOWN.max(running).max(chosen)
             };
-            list = list.children(main.iter().take(shown).map(|a| self.agent_row(a, cx)));
+            list = list.children(
+                main.iter()
+                    .take(shown)
+                    .map(|a| self.agent_row(a, false, cx)),
+            );
             let more = main.len().saturating_sub(shown);
             if more > 0 {
                 list = list.child(
-                    ui::row("access-more-main", false)
+                    ui::text(ui::row("access-more-main", false), &t.text.row)
                         .h(px(t.size.row))
                         .px(px(t.space.s10))
                         .text_color(c.muted)
-                        .child(
-                            ui::text(div().flex_1(), &t.text.meta)
-                                .child(format!("and {more} more")),
-                        )
+                        .child(format!("{more} more"))
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.all_main = true;
                             cx.notify();
@@ -229,67 +294,24 @@ impl Pane {
         if !groups.reviewers.is_empty() {
             list = list.child(heading("Reviewers"));
             first = false;
-            list = list.children(groups.reviewers.iter().map(|a| self.agent_row(a, cx)));
-        }
-        if !groups.swarms.is_empty() {
-            list = list.child(heading("Swarms"));
-            for swarm in &groups.swarms {
-                let open = self.open_swarms.contains(&swarm.name);
-                let name = swarm.name.clone();
-                let members = swarm.members.len();
-                let count = format!("{members} agent{}", if members == 1 { "" } else { "s" });
-                let note = match &swarm.initiator {
-                    Some(by) => format!("{count} · started by {by}"),
-                    None => count,
-                };
-                list = list.child(
-                    self.row_frame(SharedString::from(format!("access-swarm-{name}")), false)
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .size(px(t.size.access_mark))
-                                .rounded(px(t.radius.icon_button))
-                                .bg(c.selected)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(ui::icon("users", t.size.icon - 1.0, c.muted)),
-                        )
-                        .child(two_lines(&swarm.name, note, false))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            if !pane.open_swarms.remove(&name) {
-                                pane.open_swarms.insert(name.clone());
-                            }
-                            cx.notify();
-                        })),
-                );
-                if open {
-                    list = list.children(swarm.members.iter().map(|a| self.agent_row(a, cx)));
-                }
-            }
-            first = false;
+            list = list.children(groups.reviewers.iter().map(|a| self.agent_row(a, false, cx)));
         }
         if first {
             // An empty column would read as still loading.
-            list = list.child(div().px(px(t.space.s8)).py(px(t.space.s6)).child(meta(
-                if query.trim().is_empty() && self.filter == model::Filter::All {
-                    "No agents in this profile yet.".to_owned()
-                } else {
-                    "No agent matches.".to_owned()
-                },
-            )));
+            list = list.child(ui::group_note(if finding {
+                "Nothing by that name."
+            } else if self.filter == model::Filter::All {
+                "No agents in this profile yet."
+            } else {
+                "None found."
+            }));
         }
         list
     }
 
-    fn row_frame(&self, id: SharedString, selected: bool) -> Stateful<Div> {
-        let t = tokens();
-        ui::row(id, selected)
-            .h(px(t.size.access_row))
-            .px(px(t.space.s8))
-    }
-
-    fn agent_row(&self, agent: &Agent, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// An agent's row: in a bulk edit, its box ticked when it is chosen
+    /// for it; a swarm's `member` sits under the swarm's name.
+    fn agent_row(&self, agent: &Agent, member: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         // While a bulk edit is open, a row is chosen for it instead.
         let selected = match &self.bulk {
@@ -298,14 +320,31 @@ impl Pane {
         };
         let unchoosable = self.bulk.is_some() && !agent.access.writable();
         let name = agent.name.clone();
-        reader::list_row(
-            SharedString::from(format!("access-agent-{}", agent.name)),
-            agent.name.clone(),
-            selected,
-            false,
-        )
+        let id = SharedString::from(format!("access-agent-{}", agent.name));
+        let row = match &self.bulk {
+            Some(_) => reader::list_row_led(id, tick(selected), agent.name.clone(), selected)
+                .role(gpui::accesskit::Role::CheckBox)
+                .aria_toggled(if selected {
+                    gpui::accesskit::Toggled::True
+                } else {
+                    gpui::accesskit::Toggled::False
+                }),
+            None => reader::list_row(id, agent.name.clone(), selected, false),
+        };
+        row.when(member, |row| row.pl(px(t.space.s10 + t.size.icon + t.space.s8)))
+        // Words for how it runs are on hover; the mark says it is not
+        // sandboxed now or from its next start.
         .when_some(row_mode(agent.access.confinement()), |row, mode| {
-            row.child(ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(mode))
+            let tip = SharedString::from(capitalized(mode));
+            row.child(
+                div()
+                    .id(SharedString::from(format!("access-unsandboxed-{}", agent.name)))
+                    .flex_shrink_0()
+                    .flex()
+                    .aria_label(tip.clone())
+                    .child(ui::icon("shield-x", t.size.icon, c.muted))
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
+            )
         })
         .when(unchoosable, |row| row.opacity(c.pane_dim))
         .on_click(cx.listener(move |pane, _, window, cx| {
@@ -2043,29 +2082,6 @@ pub(super) fn other_access_entries<'a>(
         .collect()
 }
 
-/// A row's name in mono over its note.
-fn two_lines(name: &str, note: String, selected: bool) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(t.space.s2 + 1.0))
-        .child(
-            ui::text(ui::mono(name.to_owned()), &t.text.status)
-                .text_color(if selected { c.text } else { c.text_2 })
-                .when(selected, |el| el.font_weight(t.text.row_selected.weight())),
-        )
-        .child(
-            ui::text(
-                div().overflow_hidden().text_ellipsis().text_color(c.muted),
-                &t.text.meta,
-            )
-            .child(note),
-        )
-}
-
 /// A labelled line, such as Role or Runs.
 pub(super) fn labelled(first: bool, label: &'static str) -> Div {
     let t = tokens();
@@ -2183,6 +2199,31 @@ fn unknown_access() -> Div {
             ui::text(div().text_color(c.muted), &t.text.meta)
                 .child("This version can't change this."),
         )
+}
+
+/// The box a bulk edit ticks on an agent's row.
+fn tick(on: bool) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex_shrink_0()
+        .size(px(t.size.icon))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(t.radius.key))
+        .border_1()
+        .border_color(if on { c.accent } else { c.line_strong })
+        .when(on, |el| el.bg(c.accent))
+        .children(on.then(|| ui::icon("check", t.size.icon - 4.0, c.on_accent)))
+}
+
+/// `words` with a capital first letter.
+fn capitalized(words: &str) -> String {
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// A row's last cell: quiet text at its end, cut short to fit.

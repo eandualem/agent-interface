@@ -1468,14 +1468,18 @@ to. Open it from **Access** in the status row or from Jump (type `access` or
 `browsers`); it opens as a quick view. Tabs in its header switch
 between **Agents**, **Browsers** and **GitHub**.
 
-The agent list, under a find field, shows one line per agent, grouped with
-counts under **ORCHESTRATORS**, **COORDINATORS**,
-**MAIN AGENTS**, **REVIEWERS** and **SWARMS** (configured agents without a role,
+The agent list, under a find field, shows one line per agent, grouped
+under **ORCHESTRATOR**, **COORDINATORS**, **SWARMS**, **MAIN AGENTS** and
+**REVIEWERS** (configured agents without a role,
 with an unrecognized role, or swarm agents with neither a usable swarm tag nor
 a matching swarm membership entry appear under **MAIN AGENTS**
-so none are hidden). Under **MAIN AGENTS**, agents
-that are running come first, so none of them is folded away under **and N
-more**. Choose an agent to see its access as one row per kind: **Runs**,
+so none are hidden). A swarm is one line; click it to list its members under
+it. A shield marks an agent that runs unsandboxed now or from its next start;
+hover it to see which. Under **MAIN AGENTS**, agents
+that are running come first, so none of them is folded away under **N
+more**. Finding by name opens the swarms with members that match; when nothing
+matches, the list says **Nothing by that name.** A filter that leaves out the
+open agent opens the first one it keeps. Choose an agent to see its access as one row per kind: **Runs**,
 **GitHub**, **Folders and files**, **Browsers**, **Docker and SSH**, **Approved commands**,
 **Development access** and **CLI extras** (each shown when Agent Interface Core
 offers it), **Other** (only when it holds grants this version can't change),
@@ -1618,7 +1622,7 @@ The toolbar's chips narrow the list, each with how many agents it keeps:
 
 **Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents
 (**Done** leaves it):
-choose them in the list, then add a repository, folder or Docker grant, revoke
+tick them in the list, then add a repository, folder or Docker grant, revoke
 one grant or, chosen as such, every grant of a kind, or set a capability. To
 revoke access to a single file, open its agent, or revoke every folder and file
 grant.

@@ -371,6 +371,26 @@ pub(super) fn list_row(
     chosen: bool,
     failed: bool,
 ) -> gpui::Stateful<Div> {
+    list_frame(id, chosen, failed).child(list_name(name))
+}
+
+/// A [`list_row`] led by `lead`, such as an icon or a box to tick.
+pub(super) fn list_row_led(
+    id: impl Into<gpui::SharedString>,
+    lead: impl IntoElement,
+    name: impl Into<gpui::SharedString>,
+    chosen: bool,
+) -> gpui::Stateful<Div> {
+    list_frame(id, chosen, false)
+        .child(lead)
+        .child(list_name(name))
+}
+
+fn list_frame(
+    id: impl Into<gpui::SharedString>,
+    chosen: bool,
+    failed: bool,
+) -> gpui::Stateful<Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -396,15 +416,16 @@ pub(super) fn list_row(
         (false, true) => c.text,
         (false, false) => c.text_2,
     })
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child(name.into()),
-    )
+}
+
+fn list_name(name: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(name.into())
 }
 
 /// The document open beside a quick view's list.

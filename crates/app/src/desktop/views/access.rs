@@ -1519,27 +1519,39 @@ impl Pane {
     /// Keep the chosen agent while it is listed; otherwise choose the first
     /// one the list shows.
     fn keep_selection(&mut self, cx: &mut Context<Self>) {
+        self.keep_listed(model::Filter::All, "", cx);
+    }
+
+    /// Keep the chosen agent while the list `filter` and `query` leave
+    /// shows it; otherwise choose the first one it shows, or none.
+    pub(super) fn keep_listed(
+        &mut self,
+        filter: model::Filter,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(model) = &self.model else { return };
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|name| model.agent(name).is_some())
-        {
-            return;
-        }
-        let groups = model::matching(model, model::Filter::All, "");
+        let groups = model::matching(model, filter, query);
         // Main agents in the list's own order, those running first.
         let (main, _) = model::by_attention(&groups.main, |name| self.agents.get(name).online);
-        self.newest_due = true;
-        self.selected = groups
+        let listed: Vec<&str> = groups
             .orchestrators
             .iter()
             .chain(&groups.coordinators)
             .chain(&main)
             .chain(&groups.reviewers)
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
-            .next()
-            .map(|agent| agent.name.clone());
+            .map(|agent| agent.name.as_str())
+            .collect();
+        if self
+            .selected
+            .as_deref()
+            .is_some_and(|name| listed.contains(&name))
+        {
+            return;
+        }
+        self.newest_due = true;
+        self.selected = listed.first().map(|name| (*name).to_owned());
         self.restart.clear_draft();
         self.revoking = None;
         self.menu = None;
