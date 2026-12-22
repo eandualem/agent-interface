@@ -3065,8 +3065,9 @@ The original is selectable plain text. The reader offers no Chat or Ask
 action. A conversation already recorded about a message opens from its
 conversation row or link in the existing stored conversation component with
 kind `interaction`, pinned to the provider and immutable message ID.
-The reader keeps direction, participants and navigation in one header, with the
-timestamp beneath; delivery evidence and technical attempts have separate sections. Eligible
+The reader keeps the time, the position and navigation in one header line, the
+exact timestamp on hover; the parties and recorded links come before the text,
+and delivery evidence and technical attempts follow it. Eligible
 recipients come from the recorded participants. The focused agent is selected by
 default for both sent and received messages when eligible; the owner can switch
 the recipient before sending. With no eligible focused agent, a sole participant

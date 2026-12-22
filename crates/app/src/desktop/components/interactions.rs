@@ -368,7 +368,8 @@ pub fn interaction_after_note() -> Div {
     )
 }
 
-fn interaction_button(button: Stateful<Div>, label: SharedString) -> Stateful<Div> {
+/// Any element as a control with a spoken name and a visible focus ring.
+pub fn interaction_button(button: Stateful<Div>, label: SharedString) -> Stateful<Div> {
     button
         .role(gpui::accesskit::Role::Button)
         .aria_label(label)

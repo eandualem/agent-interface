@@ -443,6 +443,17 @@ other state in words. Under `interaction_compact` of ledger width, groups keep
 their newest time and count, and the rail narrows to `interaction_rail_compact`
 without hour labels.
 
+The open message has a `quick_header` line of its own: its time to the second
+(the date, the offset and whether it was sent or received on hover), its place
+in the list with the previous and next messages, copy and, beside the list,
+close; alone in the view, the way back to the messages leads it. Under it come
+the other party's running swarm, muted; the parties by name in `group_title`,
+the other party a button that centres its messages, and the kind Core
+recorded; the recorded links; notices; the whole retained text, wrapped and
+selectable; the recorded delivery steps along one line, each short with its
+time (in full, with the exact time, on hover); and Details, the record's exact
+facts and attempts in a well.
+
 Sizes live in the `interaction_*` tokens. Drawing primitives are in
 `desktop/components/interactions.rs`; timeline geometry, row construction and
 reader composition are separate modules under `desktop/views/interactions/`.

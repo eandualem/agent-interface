@@ -16,8 +16,8 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
     let agent = view.agent.as_deref().unwrap_or_default();
     let peer = counterparty(&item, agent);
     let header = header(view, &item, cx);
-    let mut column = ui::reader_column().gap(px(t.space.s14));
-    let (in_list, same_second, relations) = view.with_ledger_cache(|cache| {
+    let mut column = ui::reader_column().gap(px(t.space.s10));
+    let (in_list, same_second, relations, team) = view.with_ledger_cache(|cache| {
         let in_list = cache.filtered_pos.contains_key(&item.id);
         let same_second = cache
             .accepted_seconds
@@ -25,8 +25,104 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
             .copied()
             .unwrap_or(0);
         let relations = recorded_relations(&item, view.items(), cache);
-        (in_list, same_second, relations)
+        let team = super::team(&cache.key.swarms, peer).map(str::to_owned);
+        (in_list, same_second, relations, team)
     });
+    // A swarm member's message names its swarm above the parties.
+    if let Some(team) = team {
+        column = column.child(ui::text(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s6))
+                .text_color(c.muted)
+                .child(ui::icon("users", t.size.icon, c.muted))
+                .child(team),
+            &t.text.status,
+        ));
+    }
+    column = column.child(
+        div()
+            .max_w_full()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s12))
+            .child(party(&item.sender, peer, cx))
+            .child(
+                ui::icon("arrow-right", t.size.icon, c.muted)
+                    .flex_shrink_0(),
+            )
+            .child(party(&item.recipient, peer, cx))
+            .when(item.kind != "message", |el| {
+                el.child(ui::tag(item.kind.replace('_', " "), ui::Tone::Quiet))
+            }),
+    );
+    // What the record links to comes before the text, as its context.
+    if !relations.is_empty() {
+        let mut links = div().flex().flex_col().items_start().gap(px(t.space.s6));
+        for (n, (relation, inverse)) in relations.into_iter().enumerate() {
+            let label = relation_label(&relation.relation, inverse, &relation.target);
+            let action = link_action(&relation.target);
+            let target = relation.target;
+            let name = view
+                .with_ledger_cache(|cache| {
+                    cache.id_to_index.get(&target.id).map(|&idx| {
+                        let m = &view.items()[idx];
+                        format!(
+                            "{} → {} · {}",
+                            actor_name(&m.sender),
+                            actor_name(&m.recipient),
+                            render::time(epoch(&m.accepted_at))
+                        )
+                    })
+                })
+                .unwrap_or_else(|| format!("{} {}", target.kind, target.id));
+            let text = format!("{label} · {name}");
+            let Some(action) = action else {
+                // Nothing to open: a plain label, not a control.
+                links = links.child(ui::text(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_h(px(t.size.chip))
+                        .px(px(t.space.s10))
+                        .text_color(c.muted)
+                        .child(selection::text(view, &text, cx)),
+                    &t.text.meta,
+                ));
+                continue;
+            };
+            let link = ui::interaction_chip(
+                SharedString::from(format!("interaction-link-{n}")),
+                text,
+                false,
+            );
+            links = links.child(match action {
+                LinkAction::Choose(id) => {
+                    link.on_click(cx.listener(move |view, _, _, cx| view.choose(id.clone(), cx)))
+                }
+                LinkAction::Discussion(id) => link.on_click(
+                    cx.listener(move |view, _, _, cx| view.open_discussion(id.clone(), cx)),
+                ),
+                LinkAction::Reference(kind, id) => {
+                    link.on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_reference(kind, id.clone(), window, cx)
+                    }))
+                }
+                LinkAction::Answer(id) => {
+                    link.on_click(cx.listener(move |view, _, _, cx| view.open_answer(id, cx)))
+                }
+            });
+        }
+        column = column.child(links);
+    }
+    if item.relations_truncated {
+        column = column.child(ui::notice(
+            "info",
+            "Additional recorded links exist beyond this page’s limit.",
+            None,
+        ));
+    }
     if !in_list {
         column=column.child(ui::notice("info","This message isn’t in the list for the current window or filter. It stays open here until you choose another.",None));
     }
@@ -87,246 +183,51 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
         view,
         cx,
     ));
-    column = column
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s8))
-                .child(ui::reader_label("ORIGINAL MESSAGE"))
-                .when(item.body.level == "full", |row| {
-                    row.child(ui::text(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(c.muted)
-                            .child("kept in full, exactly as sent"),
-                        &t.text.meta,
-                    ))
-                })
-                .child(div().flex_1())
-                .child(
-                    ui::interaction_icon_button(
-                        "interaction-copy",
-                        "copy",
-                        "Copy retained message text",
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(text) = view
-                            .selected
-                            .as_ref()
-                            .map(|m| m.body.text.as_deref().unwrap_or(&m.preview))
-                        {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
-                        }
-                    })),
-                ),
-        )
-        .child(message);
+    column = column.child(message.mt(px(t.space.s8)));
     if item.body.level != "full" {
         column=column.child(ui::notice("link-2-off",
             if item.body.level=="excerpt" {"Full message not retained. This record kept only the opening shown above. The rest can’t be recovered."}
             else {"Full message not retained. Only the recorded preview is available."},None));
     }
-    let mut delivery = div().flex().flex_col();
-    for event in item
-        .lifecycle
-        .items
-        .iter()
-        .filter(|event| event.kind != "attempt")
-    {
-        let failed = event
-            .outcome
-            .as_deref()
-            .is_some_and(|s| matches!(s, "failed" | "cancelled" | "not_taken"));
-        let pending = event
-            .outcome
-            .as_deref()
-            .is_some_and(|s| matches!(s, "pending" | "queued" | "offered"));
-        let color = if failed { c.attention } else { c.text_2 };
-        let label = match event.kind.as_str() {
-            "accepted" => "Accepted",
-            "queued" => "Queued",
-            "delivered" => "Delivered to the runtime",
-            "acknowledged" => "Acknowledged through the inbox",
-            "failed" => "Failed",
-            other => other,
-        };
-        delivery = delivery.child(ui::text(
+    column = column.child(delivery(&item));
+    let toggle = if view.technical {
+        "Hide details"
+    } else {
+        "Details"
+    };
+    let toggle = ui::interaction_button(
+        ui::text(
             div()
+                .id("interaction-details")
                 .flex()
                 .items_center()
-                .gap(px(t.space.s8))
-                .min_h(px(t.size.interaction_lifecycle_row))
-                .child(
-                    div()
-                        .size(px(t.size.interaction_lifecycle_mark))
-                        .rounded_full()
-                        .border(px(t.size.hairline))
-                        .border_color(color)
-                        .when(!pending, |el| el.bg(color)),
-                )
-                .child(selection::text(view, label, cx))
-                .children(
-                    event
-                        .outcome
-                        .clone()
-                        .map(|o| div().text_color(color).child(selection::text(view, &o, cx))),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .font_family(t.font.mono.clone())
-                        .text_color(c.muted)
-                        .child(format!(
-                            "{}{}",
-                            render::time(epoch(&event.time)),
-                            if event.time_basis == "observed" {
-                                " · observed"
-                            } else {
-                                ""
-                            }
-                        )),
-                ),
-            &t.text.meta,
-        ));
-    }
-    if item.lifecycle.items.is_empty() {
-        delivery = delivery.child("Delivery steps not recorded.");
-    }
-    if item.lifecycle.next_cursor.is_some() {
-        delivery = delivery.child("More delivery steps exist than this view can load.");
-    }
-    column=column.child(section("DELIVERY", "as recorded", delivery))
-        .child(ui::text(div().text_color(c.muted).child("Delivery and acknowledgement show that a message reached its destination. They do not show understanding or action."),&t.text.meta));
-    if !relations.is_empty() {
-        let mut links = div().flex().flex_col().gap(px(t.space.s6));
-        for (n, (relation, inverse)) in relations.into_iter().enumerate() {
-            let label = relation_label(&relation.relation, inverse, &relation.target);
-            let action = link_action(&relation.target);
-            let target = relation.target;
-            let name = view
-                .with_ledger_cache(|cache| {
-                    cache.id_to_index.get(&target.id).map(|&idx| {
-                        let m = &view.items()[idx];
-                        format!(
-                            "{} → {} · {}",
-                            actor_name(&m.sender),
-                            actor_name(&m.recipient),
-                            render::time(epoch(&m.accepted_at))
-                        )
-                    })
-                })
-                .unwrap_or_else(|| format!("{} {}", target.kind, target.id));
-            let text = format!("{label} · {name}");
-            let Some(action) = action else {
-                // Nothing to open: a plain label, not a control.
-                links = links.child(ui::text(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_h(px(t.size.chip))
-                        .px(px(t.space.s10))
-                        .text_color(c.muted)
-                        .child(selection::text(view, &text, cx)),
-                    &t.text.meta,
-                ));
-                continue;
-            };
-            let link = ui::interaction_chip(
-                SharedString::from(format!("interaction-link-{n}")),
-                text,
-                false,
-            );
-            links = links.child(match action {
-                LinkAction::Choose(id) => {
-                    link.on_click(cx.listener(move |view, _, _, cx| view.choose(id.clone(), cx)))
-                }
-                LinkAction::Discussion(id) => link.on_click(
-                    cx.listener(move |view, _, _, cx| view.open_discussion(id.clone(), cx)),
-                ),
-                LinkAction::Reference(kind, id) => {
-                    link.on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_reference(kind, id.clone(), window, cx)
-                    }))
-                }
-                LinkAction::Answer(id) => {
-                    link.on_click(cx.listener(move |view, _, _, cx| view.open_answer(id, cx)))
-                }
-            });
-        }
-        column = column.child(section("LINKED", "links present in the record", links));
-    }
-    if item.relations_truncated {
-        column = column.child(ui::notice(
-            "info",
-            "Additional recorded links exist beyond this page’s limit.",
-            None,
-        ));
-    }
-    column = column.child(
-        ui::interaction_chip(
-            "interaction-details",
-            if view.technical {
-                "Hide technical details"
-            } else {
-                "Technical details"
-            },
-            view.technical,
-        )
-        .on_click(cx.listener(|view, _, _, cx| {
-            view.technical = !view.technical;
-            cx.notify();
-        })),
-    );
+                .gap(px(t.space.s4))
+                .mt(px(t.space.s8))
+                .text_color(c.muted)
+                .cursor_pointer()
+                .hover(|el| el.text_color(c.text))
+                .child("Details")
+                .child(ui::icon(
+                    if view.technical {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    t.size.icon,
+                    c.muted,
+                )),
+            &t.text.status,
+        ),
+        toggle.into(),
+    )
+    .on_click(cx.listener(|view, _, _, cx| {
+        view.technical = !view.technical;
+        cx.notify();
+    }));
+    column = column.child(div().flex().child(toggle));
     if view.technical {
-        let details = format!(
-            "Message {}\nOperation {}\nOriginal target {}\nSender attribution {}\nRetention {}{}\nStatus evidence {}\n{} recorded attempts",
-            item.id,
-            item.operation_id,
-            item.original_target,
-            item.sender.attribution,
-            item.body.level,
-            item.body
-                .reason
-                .as_ref()
-                .map(|s| format!(" · {s}"))
-                .unwrap_or_default(),
-            item.status.evidence,
-            item.attempt_count
-        );
-        column = column.child(selection::text(view, &details, cx).font_family(t.font.mono.clone()));
-        for attempt in &item.attempts.items {
-            column = column.child(
-                selection::text(
-                    view,
-                    &format!(
-                        "{} · {} · {} · {}",
-                        attempt.id, attempt.source, attempt.outcome, attempt.recorded_at
-                    ),
-                    cx,
-                )
-                .font_family(t.font.mono.clone()),
-            );
-        }
-        if item.attempts.next_cursor.is_some() {
-            column = column.child("Additional attempts were not loaded.");
-        }
+        column = column.child(details(view, &item, cx));
     }
-    let mut actions = div().flex().flex_wrap().items_center().gap(px(t.space.s8));
-    if peer.kind == "agent" && peer.id.is_some() {
-        actions = actions.child(
-            ui::interaction_action(
-                "interaction-pivot",
-                "locate-fixed",
-                format!("Center {}’s messages", actor_name(peer)),
-            )
-            .border(px(t.size.hairline))
-            .border_color(c.line_strong)
-            .on_click(cx.listener(|view, _, _, cx| view.pivot(cx))),
-        );
-    }
-    column = column.child(actions);
     div()
         .size_full()
         .min_w_0()
@@ -347,8 +248,233 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
         .into_any_element()
 }
 
-/// Direction and participants share one header row; the timestamp belongs
-/// immediately beneath it, while navigation remains independent of scrolling.
+/// One side of the message by name. The other party, an agent with messages
+/// of its own, opens them.
+fn party(who: &Actor, peer: &Actor, cx: &mut Context<Interactions>) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let name = ui::text(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_color(c.text)
+            .when(who.kind == "agent", |el| {
+                el.font_family(t.font.mono.clone())
+            })
+            .when(
+                matches!(who.kind.as_str(), "unknown" | "external"),
+                |el| el.text_color(c.muted).italic(),
+            )
+            .child(actor_name(who).to_owned()),
+        &t.text.group_title,
+    );
+    if !std::ptr::eq(who, peer) || who.kind != "agent" || who.id.is_none() {
+        return name.into_any_element();
+    }
+    let label = SharedString::from(format!("Center {}’s messages", actor_name(who)));
+    let tip = label.clone();
+    ui::interaction_button(
+        div()
+            .id("interaction-pivot")
+            .min_w_0()
+            .px(px(t.space.s4))
+            .rounded(px(t.radius.icon_button))
+            .cursor_pointer()
+            .hover(|el| el.bg(c.hover))
+            .child(name),
+        label,
+    )
+    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+    .on_click(cx.listener(|view, _, _, cx| view.pivot(cx)))
+    .into_any_element()
+}
+
+/// The recorded delivery steps along one line, each short with its time;
+/// in full, with its exact time, on hover.
+fn delivery(item: &Interaction) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let steps: Vec<_> = item
+        .lifecycle
+        .items
+        .iter()
+        .filter(|event| event.kind != "attempt")
+        .collect();
+    let mut line = div().flex().items_start().gap(px(t.space.s6));
+    for (n, event) in steps.iter().enumerate() {
+        let failed = event
+            .outcome
+            .as_deref()
+            .is_some_and(|s| matches!(s, "failed" | "cancelled" | "not_taken"));
+        let pending = event
+            .outcome
+            .as_deref()
+            .is_some_and(|s| matches!(s, "pending" | "queued" | "offered"));
+        let color = if failed { c.attention } else { c.text_2 };
+        let (label, full) = match event.kind.as_str() {
+            "accepted" => ("Accepted", "Accepted"),
+            "queued" => ("Queued", "Queued"),
+            "delivered" => ("Delivered", "Delivered to the runtime"),
+            "acknowledged" => ("Acknowledged", "Acknowledged through the inbox"),
+            "failed" => ("Failed", "Failed"),
+            other => (other, other),
+        };
+        let outcome = event
+            .outcome
+            .as_deref()
+            .map(|o| format!(" · {o}"))
+            .unwrap_or_default();
+        let at = epoch(&event.time);
+        let observed = if event.time_basis == "observed" {
+            " · observed"
+        } else {
+            ""
+        };
+        let exact = Local::at(at)
+            .map(|date| format!("{}, {}", date.date(), date.seconds()))
+            .unwrap_or_default();
+        let tip = SharedString::from(format!("{full}{outcome} · {exact}{observed}"));
+        let more = n + 1 < steps.len();
+        line = line.child(
+            div()
+                .id(SharedString::from(format!("interaction-step-{n}")))
+                .when(more, |el| el.flex_1())
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s6))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .size(px(t.size.interaction_lifecycle_mark))
+                                .rounded_full()
+                                .border(px(t.size.hairline))
+                                .border_color(color)
+                                .when(!pending, |el| el.bg(color)),
+                        )
+                        .when(more, |el| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .h(px(t.size.hairline))
+                                    .mx(px(t.space.s4))
+                                    .bg(c.line),
+                            )
+                        }),
+                )
+                .child(ui::text(
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .text_color(if failed { c.attention_text } else { c.text_2 })
+                        .child(format!("{label}{outcome}")),
+                    &t.text.status,
+                ))
+                .child(ui::text(
+                    div()
+                        .font_family(t.font.mono.clone())
+                        .text_color(c.muted)
+                        .child(format!("{}{observed}", render::time(at))),
+                    &t.text.meta,
+                ))
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
+        );
+    }
+    let mut evidence = ui::text(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s8))
+            .mt(px(t.space.s12))
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .child(line);
+    if item.lifecycle.items.is_empty() {
+        evidence = evidence.child("Delivery steps not recorded.");
+    }
+    if item.lifecycle.next_cursor.is_some() {
+        evidence = evidence.child("More delivery steps exist than this view can load.");
+    }
+    evidence.child(
+        "Delivery and acknowledgement show that a message reached its destination. They do not show understanding or action.",
+    )
+}
+
+/// The record's exact facts and its attempts, selectable.
+fn details(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let reason = item
+        .body
+        .reason
+        .as_ref()
+        .map(|s| format!(" · {s}"))
+        .unwrap_or_default();
+    let facts = [
+        ("Message", item.id.to_string()),
+        ("Operation", item.operation_id.to_string()),
+        ("Original target", item.original_target.to_string()),
+        ("Sender attribution", item.sender.attribution.to_string()),
+        ("Retention", format!("{}{reason}", item.body.level)),
+        ("Status evidence", item.status.evidence.to_string()),
+        ("Attempts", item.attempt_count.to_string()),
+    ];
+    let mut well = ui::text(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s6))
+            .px(px(t.space.s14))
+            .py(px(t.space.s10))
+            .rounded(px(t.radius.row))
+            .bg(c.panel)
+            .text_color(c.text_2),
+        &t.text.meta,
+    );
+    for (label, value) in facts {
+        well = well.child(
+            div()
+                .flex()
+                .gap(px(t.space.s12))
+                .child(
+                    div()
+                        .w(px(t.size.fact_label))
+                        .flex_shrink_0()
+                        .text_color(c.muted)
+                        .child(label),
+                )
+                .child(
+                    selection::text(view, &value, cx)
+                        .min_w_0()
+                        .font_family(t.font.mono.clone()),
+                ),
+        );
+    }
+    for attempt in &item.attempts.items {
+        well = well.child(
+            selection::text(
+                view,
+                &format!(
+                    "{} · {} · {} · {}",
+                    attempt.id, attempt.source, attempt.outcome, attempt.recorded_at
+                ),
+                cx,
+            )
+            .font_family(t.font.mono.clone()),
+        );
+    }
+    if item.attempts.next_cursor.is_some() {
+        well = well.child("Additional attempts were not loaded.");
+    }
+    well
+}
+
+/// One line of controls above the scrolling message: when it was sent, exact
+/// on hover; where it sits in the list and the way through it; copy; close.
 fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let sent = outgoing(item, view.agent.as_deref().unwrap_or_default());
@@ -365,25 +491,61 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
         };
         (position, total, id_at(-1), id_at(1))
     });
-    let mut navigation = div()
-        .flex()
-        .items_center()
-        .gap(px(t.space.s6))
-        .flex_shrink_0();
-    if let Some(position) = position {
-        navigation = navigation.child(ui::text(
+    let local = Local::at(epoch(&item.accepted_at));
+    let when = local.as_ref().map(Local::seconds).unwrap_or_default();
+    let exact = SharedString::from(format!(
+        "{} {}",
+        if sent { "Sent" } else { "Received" },
+        local
+            .map(|date| format!("{}, {} · {}", date.date(), date.seconds(), date.offset()))
+            .unwrap_or_default()
+    ));
+    let mut header = ui::text(
+        div()
+            .flex_shrink_0()
+            .h(px(t.size.quick_header))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s4))
+            .pl(px(t.space.s20))
+            .pr(px(t.space.s12))
+            .border_b(px(t.size.hairline))
+            .border_color(c.line)
+            .text_color(c.muted),
+        &t.text.status,
+    );
+    // Narrow, the message fills the view; the list is back from here.
+    if !view.split() {
+        header = header.child(
+            ui::interaction_back_button("interaction-reader-back", "Messages")
+                .flex_shrink_0()
+                .on_click(cx.listener(|view, _, _, cx| view.go_back(cx))),
+        );
+    }
+    header = header
+        .child(
             div()
-                .font_family(t.font.mono.clone())
-                .text_color(c.muted)
+                .id("interaction-reader-time")
+                .min_w_0()
+                .text_ellipsis()
+                .child(when)
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(exact.clone())).into()),
+        )
+        .child(div().flex_1());
+    if let Some(position) = position {
+        header = header.child(
+            div()
+                .flex_shrink_0()
+                .mr(px(t.space.s6))
                 .child(format!("{} of {total}", position + 1)),
-            &t.text.meta,
-        ));
+        );
     }
     for (id, icon, delta, next) in [
         ("interaction-previous", "chevron-up", -1, prev_id),
         ("interaction-next", "chevron-down", 1, next_id),
     ] {
-        navigation = navigation.child(
+        header = header.child(
             ui::interaction_icon_button(
                 id,
                 icon,
@@ -393,6 +555,7 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
                     "Next message"
                 },
             )
+            .flex_shrink_0()
             .when(next.is_none(), |button| {
                 button
                     .opacity(0.35)
@@ -405,84 +568,28 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
             })),
         );
     }
+    header = header.child(
+        ui::interaction_icon_button("interaction-copy", "copy", "Copy retained message text")
+            .flex_shrink_0()
+            .on_click(cx.listener(|view, _, _, cx| {
+                if let Some(text) = view
+                    .selected
+                    .as_ref()
+                    .map(|m| m.body.text.as_deref().unwrap_or(&m.preview))
+                {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+                }
+            })),
+    );
     // Side by side, the open message closes from its own column.
     if view.split() {
-        navigation = navigation.child(
+        header = header.child(
             ui::interaction_icon_button("interaction-close", "x", "Close the message")
+                .flex_shrink_0()
                 .on_click(cx.listener(|view, _, _, cx| view.close_message(cx))),
         );
     }
-    let when = Local::at(epoch(&item.accepted_at))
-        .map(|date| format!("{}, {} · {}", date.date(), date.seconds(), date.offset()))
-        .unwrap_or_default();
-    let mut header = div()
-        .flex_shrink_0()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(t.space.s8))
-        .p(px(t.space.s18))
-        .border_b(px(t.size.hairline))
-        .border_color(c.line);
-    if !view.split() {
-        header = header.child(
-            ui::interaction_back_button("interaction-reader-back", "Messages")
-                .on_click(cx.listener(|view, _, _, cx| view.go_back(cx))),
-        );
-    }
-    let route = ui::text(
-        div()
-            .min_w_0()
-            .font_family(t.font.mono.clone())
-            .text_color(c.text)
-            .child(format!(
-                "{} → {}",
-                actor_name(&item.sender),
-                actor_name(&item.recipient)
-            )),
-        &t.text.row,
-    );
-    let tag = ui::direction_tag(sent).flex_shrink_0();
-    // In its own column the route gets a line of its own under the controls.
-    let top = div().flex().items_center().gap(px(t.space.s10)).child(tag);
-    let header = if view.split() {
-        header
-            .child(top.child(div().flex_1()).child(navigation))
-            .child(route)
-    } else {
-        header.child(top.child(route.flex_1()).child(navigation))
-    };
-    header.child(ui::text(
-        div()
-            .text_color(c.muted)
-            .child(format!("{} {when}", if sent { "Sent" } else { "Received" })),
-        &t.text.meta,
-    ))
-}
-
-/// Message sections keep the label above their content, matching the original
-/// and leaving the full reader width available for delivery evidence and links.
-fn section(label: &'static str, note: &'static str, body: impl IntoElement) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(t.space.s14))
-        .py(px(t.space.s14))
-        .border_t(px(t.size.hairline))
-        .border_color(c.line)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s8))
-                .child(ui::reader_label(label))
-                .child(ui::text(
-                    div().text_color(c.muted).child(note),
-                    &t.text.meta,
-                )),
-        )
-        .child(body)
+    header
 }
 
 /// A provider may project an actual incoming link onto its target, including
