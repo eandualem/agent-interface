@@ -100,8 +100,8 @@ impl Browser {
                             .children(rows),
                     )
                     .into_any_element(),
-                edges + count * t.size.row + error,
-                edges + count.min(1.0) * t.size.row,
+                edges + count * t.space.s28 + error,
+                edges + count.min(1.0) * t.space.s28,
             )
         };
         if self.connections_collapsed {
@@ -117,6 +117,7 @@ impl Browser {
             let key = key.clone();
             let target = target.clone();
             ui::nav_row(id, false)
+                .h(px(t.space.s28))
                 .mx(px(t.space.s8))
                 .on_click(cx.listener(move |b, event: &gpui::ClickEvent, window, cx| {
                     if !b.saving

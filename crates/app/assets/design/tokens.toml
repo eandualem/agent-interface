@@ -164,6 +164,9 @@ weight = 500
 [text.key]                  # keycaps and tab numbers, in the mono font
 size = 10.5
 weight = 500
+[text.mark]                 # a connection's letter mark in the panel
+size = 10.5
+weight = 600
 [text.empty_title]          # empty and error states
 size = 14.0
 weight = 600

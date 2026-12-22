@@ -106,7 +106,9 @@ impl Browser {
         let (t, c) = (tokens(), colors());
         let name = entry.name.as_deref();
         let unnamed = name.is_none_or(|s| s.trim().is_empty());
-        let mark = peer_rows::peer_mark(name, t.size.agent_symbol);
+        let mark = ui::text(peer_rows::peer_mark(name, t.size.agent_symbol), &t.text.mark)
+            .rounded(px(t.radius.key))
+            .when(!unnamed, |mark| mark.bg(c.surface).border_0());
         if let Some(edit) = self.peer_edit.as_ref().filter(|e| e.target.matches(&entry)) {
             let field = edit.field.clone();
             let input = ui::field_frame(true)
@@ -124,7 +126,7 @@ impl Browser {
                     div()
                         .flex()
                         .items_center()
-                        .h(px(t.size.row))
+                        .h(px(t.space.s28))
                         .gap(px(t.space.s10))
                         .child(mark)
                         .child(input)
@@ -212,10 +214,9 @@ impl Browser {
             }))
             .child(options);
         ui::nav_row(id, false)
+            .h(px(t.space.s28))
             .mx(px(t.space.s8))
-            .pr(px(t.space.s4))
             .group(group)
-            .gap(px(t.space.s6))
             .child(mark)
             .child(
                 div()
@@ -516,7 +517,7 @@ mod tests {
                 .expect("the connections are drawn");
             assert!(switcher.bottom() <= px(height), "{height}");
             assert!(rows.bottom() <= switcher.top(), "{height}");
-            assert!(rows.size.height >= px(tokens().size.row), "{height}");
+            assert!(rows.size.height >= px(tokens().space.s28), "{height}");
         }
         close_browser(window, &mut vcx);
     }
@@ -583,7 +584,7 @@ mod tests {
         let (rows, switcher) = bounds(&mut vcx);
         assert!(switcher.bottom() <= px(376.));
         assert!(rows.bottom() <= switcher.top());
-        assert!(rows.size.height >= px(tokens().size.row));
+        assert!(rows.size.height >= px(tokens().space.s28));
         // The pinned tab, scrolled away above, is brought back when it is
         // gone to, as an agent in it is.
         let pinned = |b: &Browser| {
