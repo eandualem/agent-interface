@@ -292,7 +292,7 @@ session and its hover says both, such as **Running sandboxed, unsandboxed from
 next start**. Where Agent Interface Core doesn't say which mode the session
 runs in, the shield is plain and says **Running mode not known** with the mode
 of the next start. The agent's card says the same under **Mode**, as do its
-**Runs** row in Access and its row in Usage's Agents tab.
+**Sandbox** row in Access and its row in Usage's Agents tab.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
@@ -1479,13 +1479,17 @@ hover it to see which. Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **N
 more**. Finding by name opens the swarms with members that match; when nothing
 matches, the list says **Nothing by that name.** A filter that leaves out the
-open agent opens the first one it keeps. Choose an agent to see its access as one row per kind: **Runs**,
-**GitHub**, **Folders and files**, **Browsers**, **Docker and SSH**, **Approved commands**,
-**Development access** and **CLI extras** (each shown when Agent Interface Core
-offers it), **Other** (only when it holds grants this version can't change),
-**Manages** and **Role**, each saying
-what it holds in one line. Click a row to open its controls in place, closing
-the one open before. Role and **Answers to**
+open agent opens the first one it keeps. Choose an agent to see its access
+on two cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
+**Sandbox**; **CAN REACH** holds **GitHub**, **Folders**, **Browsers**,
+**Docker and SSH**, **Approved commands**, **Development tools** and **CLI
+extras** (each shown when Agent Interface Core offers it), and **Other** (only
+when it holds grants this version can't change). Each row says what it holds,
+with a muted note. Click a row to open its controls in place, closing the one
+open before. The agent's name heads the detail with its machine on the right
+(**This Mac** for this one); while saved changes wait for a restart,
+**Restart to apply** there opens the same confirmation as **Restart now**.
+Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
 requires a role first. Machine badges
 throughout Access use the machine name or ID reported by Agent Interface Core rather
@@ -1495,9 +1499,9 @@ than assuming the local host.
 first shows what an agent of that role manages and the capabilities it starts
 with; **Make it ROLE** confirms it.
 
-The rows from **Runs** through **CLI extras** show the agent's own access.
+The **Sandbox** row and the **CAN REACH** card show the agent's own access.
 
-- **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
+- **Sandbox**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
   mode first checks what switching does: it lists why it can't switch, or says
   when switching starts a fresh CLI session or turns **Skip prompts** off,
@@ -1516,7 +1520,7 @@ The rows from **Runs** through **CLI extras** show the agent's own access.
   another level in one click. When the agent reaches more on it through its
   role, as its own repository or through profile-wide reach, the row says so
   beside the grant's level.
-- Under **Folders and files**, a folder is granted
+- Under **Folders**, a folder is granted
   **Read**, **Write**, or **External, read-only** (root-owner-only) for one
   outside the profile's Dedicated Workspace Root; no agent has authority
   outside a Dedicated Workspace Root. A grant of a single file is listed with
@@ -1532,7 +1536,7 @@ The rows from **Runs** through **CLI extras** show the agent's own access.
   grant by switching it off. You can grant command access only by
   [answering a request](#answer-a-command-request). Bulk edits leave these
   grants alone.
-- **Development access** lets a sandboxed agent read and run installed
+- **Development tools** lets a sandboxed agent read and run installed
   developer tools. It starts off for each agent. Open the row to see which
   folders Core would make available on that agent's machine at its next start.
   Only the profile owner can turn it on. It never approves commands outside

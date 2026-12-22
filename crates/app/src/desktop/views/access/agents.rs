@@ -430,45 +430,60 @@ impl Pane {
                         }),
                 );
         };
-        let chain = model::chain(&model.overview.agents, &agent.name);
-        // In a narrow pane the chain is cut at its end; the name keeps its
-        // width.
-        let mut above = div()
+        // The machine it runs on: this one by its name for the person.
+        let here = agent
+            .machine
+            .as_ref()
+            .is_some_and(|machine| self.on_this_machine(Some(&machine.id)));
+        let machine = if !here {
+            model::agent_machine_label(agent)
+        } else if cfg!(target_os = "macos") {
+            Some("This Mac".to_owned())
+        } else {
+            Some("This machine".to_owned())
+        };
+        let mark = if here { "laptop" } else { "server" };
+        // Saved changes a restart would apply, through the restart card's
+        // own confirmation.
+        let restart = self.restart_offer(agent).map(|registration| {
+            let name = agent.name.clone();
+            ui::button("access-restart-apply", "Restart to apply", Button::Primary)
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    pane.open_restart_now(&name, Some(&registration), window, cx);
+                }))
+        });
+        let header = div()
             .flex()
-            .min_w_0()
-            .overflow_hidden()
+            .flex_shrink_0()
             .items_center()
-            .gap(px(t.space.s4 + 1.0))
-            .text_color(c.muted)
-            .child(format!(
-                "{} · answers to",
-                agent.role.map_or("No role", model::role_label)
-            ));
-        for name in &chain {
-            above = above
-                .child(div().text_color(c.text_2).child(name.clone()))
-                .child(ui::icon("chevron-right", t.size.icon - 3.0, c.muted));
-        }
-        above = above.child(div().text_color(c.text_2).child("you"));
-        let header = ui::text(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s10))
-                .h(px(t.size.access_header))
-                .overflow_hidden()
-                .whitespace_nowrap(),
-            &t.text.meta,
-        )
-        .child(ui::text(
-            ui::mono_with(selection::text(self, &agent.name, cx))
-                .flex_shrink_0()
-                .text_color(c.text),
-            &t.text.empty_title,
-        ))
-        .child(above)
-        .children(model::agent_machine_label(agent).map(ui::machine_chip));
+            .gap(px(t.space.s8))
+            .min_h(px(t.size.row))
+            .child(ui::text(
+                selection::text(self, &agent.name, cx)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(c.text),
+                &t.text.group_title,
+            ))
+            .child(div().flex_1())
+            .children(restart)
+            .children(machine.map(|machine| {
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s6))
+                        .ml(px(t.space.s4))
+                        .text_color(c.muted)
+                        .whitespace_nowrap(),
+                    &t.text.status,
+                )
+                .child(ui::icon(mark, t.size.icon, c.muted))
+                .child(machine)
+            }));
         let open = self.fold;
         let stacked = self.stacked();
         // A failed read leaves missing settings unknown even during a retry.
@@ -477,61 +492,86 @@ impl Pane {
                 .record_retry
                 .as_ref()
                 .is_some_and(|(name, reg)| agent.name == *name && agent.registration_id == *reg);
-        let mut folds = div().flex().flex_shrink_0().flex_col();
-        for fold in Fold::ALL {
-            if (fold == Fold::Extras && !self.connection.runtime_extras_listed())
-                || (fold == Fold::Development && !self.connection.development_access_listed())
-            {
-                continue;
-            }
-            let refreshing = self.restart.is_refreshing(agent);
-            let Some((mut summary, tone)) = fold_summary(fold, agent, model, refreshing) else {
-                continue;
-            };
-            let reading = first_read
-                && match fold {
-                    Fold::Extras => agent.access.extras.is_empty(),
-                    Fold::Development => agent.access.development_access.is_none(),
-                    _ => false,
+        let mut cards = div().flex().flex_shrink_0().flex_col();
+        for (heading, folds) in Fold::CARDS {
+            let mut card = ui::group_card();
+            let mut first = true;
+            for &fold in folds {
+                if (fold == Fold::Extras && !self.connection.runtime_extras_listed())
+                    || (fold == Fold::Development && !self.connection.development_access_listed())
+                {
+                    continue;
+                }
+                let refreshing = self.restart.is_refreshing(agent);
+                let Some((mut summary, tone)) = fold_summary(fold, agent, model, refreshing) else {
+                    continue;
                 };
-            if reading {
-                summary = "Reading…".into();
+                let reading = first_read
+                    && match fold {
+                        Fold::Extras => agent.access.extras.is_empty(),
+                        Fold::Development => agent.access.development_access.is_none(),
+                        _ => false,
+                    };
+                if reading {
+                    summary = "Reading…".into();
+                }
+                let is_open = open == Some(fold);
+                let body = is_open.then(|| match fold {
+                    Fold::Runs => self.confinement(agent, cx),
+                    Fold::GitHub => self.github(agent, cx),
+                    Fold::Folders => self.folders(agent, cx),
+                    Fold::Browsers => self.browsers_section(agent, model, cx),
+                    Fold::Docker => self.docker(agent, cx).child(self.ssh_section(agent, cx)),
+                    Fold::Commands => self.approved_commands(agent, cx),
+                    Fold::Development => self.development_access(agent, reading, cx),
+                    Fold::Extras => self.extras(agent, reading, cx),
+                    Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
+                    Fold::Manages => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s16))
+                        .child(self.scope(agent, model, cx))
+                        .child(self.capabilities(agent, cx)),
+                    Fold::Role => self.role_and_place(agent, model, cx),
+                });
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .flex_col()
+                        .when(!first, |el| {
+                            el.border_t(px(t.size.hairline)).border_color(c.line)
+                        })
+                        .child(self.fold_head(fold, summary, tone, is_open, cx))
+                        .children(body.map(|body| {
+                            // Under the labels too where the pane is too narrow
+                            // to spare their column.
+                            let lead = if stacked {
+                                t.space.s16
+                            } else {
+                                t.space.s16 + t.size.access_label + t.space.s12
+                            };
+                            div()
+                                .pl(px(lead))
+                                .pr(px(t.space.s14))
+                                .pt(px(t.space.s2))
+                                .pb(px(t.space.s12))
+                                .child(body)
+                        })),
+                );
+                first = false;
             }
-            let is_open = open == Some(fold);
-            let body = is_open.then(|| match fold {
-                Fold::Runs => self.confinement(agent, cx),
-                Fold::GitHub => self.github(agent, cx),
-                Fold::Folders => self.folders(agent, cx),
-                Fold::Browsers => self.browsers_section(agent, model, cx),
-                Fold::Docker => self.docker(agent, cx).child(self.ssh_section(agent, cx)),
-                Fold::Commands => self.approved_commands(agent, cx),
-                Fold::Development => self.development_access(agent, reading, cx),
-                Fold::Extras => self.extras(agent, reading, cx),
-                Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
-                Fold::Manages => div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s16))
-                    .child(self.scope(agent, model, cx))
-                    .child(self.capabilities(agent, cx)),
-                Fold::Role => self.role_and_place(agent, model, cx),
-            });
-            folds = folds.child(
+            cards = cards.child(
                 div()
                     .flex()
                     .flex_shrink_0()
                     .flex_col()
-                    .border_b(px(t.size.hairline))
-                    .border_color(c.line)
-                    .child(self.fold_head(fold, summary, tone, is_open, cx))
-                    .children(body.map(|body| {
-                        div()
-                            // Under the labels too where the pane is too
-                            // narrow to spare their column.
-                            .when(!stacked, |el| el.pl(px(t.size.access_label - t.space.s12)))
-                            .pb(px(t.space.s14))
-                            .child(body)
-                    })),
+                    .pt(px(t.space.s14))
+                    .child(
+                        ui::text(div().pb(px(t.space.s8)).text_color(c.muted), &t.text.label)
+                            .child(heading),
+                    )
+                    .child(card),
             );
         }
         div()
@@ -552,9 +592,8 @@ impl Pane {
                     .pt(px(t.space.s8))
                     .pb(px(t.space.s20))
                     .child(header)
-                    .child(div().border_t(px(t.size.hairline)).border_color(c.line))
                     .children(self.restart_card(agent, cx))
-                    .child(folds)
+                    .child(cards)
                     .when(!agent.access.writable(), |el| {
                         el.child(
                             ui::text(div().pt(px(t.space.s12)).text_color(c.muted), &t.text.meta)
@@ -564,8 +603,8 @@ impl Pane {
             )
     }
 
-    /// An agent's row as it is closed: its label, what it holds in one
-    /// line, and the chevron that opens it in place, closing any other.
+    /// An agent's row as it is closed: its label, what it holds and a note
+    /// on it, and the chevron that opens it in place, closing any other.
     fn fold_head(
         &self,
         fold: Fold,
@@ -575,6 +614,11 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
+        // The first " · " in a summary parts what it holds from its note.
+        let (value, note) = match summary.split_once(" · ") {
+            Some((value, note)) => (value.to_owned(), Some(note.to_owned())),
+            None => (summary, None),
+        };
         ui::text(
             div()
                 .id(SharedString::from(format!("access-fold-{}", fold.label())))
@@ -585,34 +629,47 @@ impl Pane {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(t.space.s10))
-                .h(px(t.size.group_row + t.space.s2))
-                .px(px(t.space.s8))
+                .gap(px(t.space.s12))
+                .min_h(px(t.size.card_row))
+                .pl(px(t.space.s16))
+                .pr(px(t.space.s14))
                 .cursor_pointer()
                 .hover(|el| el.bg(colors().hover))
                 .whitespace_nowrap(),
             &t.text.row,
         )
         .child(
-            div()
-                .w(px(t.size.access_label - t.space.s20))
+            ui::text(div().w(px(t.size.access_label)), &t.text.row_selected)
                 .flex_shrink_0()
-                .text_color(c.text_2)
+                .text_color(c.text)
                 .child(fold.label()),
         )
         .child(
             div()
-                .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
                 .text_color(match tone {
-                    Summary::Plain => c.text,
+                    Summary::Plain => c.text_2,
                     Summary::Quiet => c.muted,
                     Summary::Warm => c.accent_text,
                 })
-                .child(summary),
+                .child(value),
         )
+        // A note gives way to what it notes.
+        .children(note.map(|note| {
+            ui::text(
+                div()
+                    .min_w_0()
+                    .flex_shrink(100.)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(c.muted),
+                &t.text.status,
+            )
+            .child(note)
+        }))
+        .child(div().flex_1())
         .child(ui::icon(
             if open {
                 "chevron-down"
@@ -2387,29 +2444,34 @@ pub(super) enum Fold {
 }
 
 impl Fold {
-    const ALL: [Self; 11] = [
-        Self::Runs,
-        Self::GitHub,
-        Self::Folders,
-        Self::Browsers,
-        Self::Docker,
-        Self::Commands,
-        Self::Development,
-        Self::Extras,
-        Self::Other,
-        Self::Manages,
-        Self::Role,
+    /// An agent's rows on their two cards: what it may do as itself and for
+    /// others, then what it can reach.
+    const CARDS: [(&'static str, &'static [Self]); 2] = [
+        ("AUTHORITY", &[Self::Role, Self::Manages, Self::Runs]),
+        (
+            "CAN REACH",
+            &[
+                Self::GitHub,
+                Self::Folders,
+                Self::Browsers,
+                Self::Docker,
+                Self::Commands,
+                Self::Development,
+                Self::Extras,
+                Self::Other,
+            ],
+        ),
     ];
 
     fn label(self) -> &'static str {
         match self {
-            Self::Runs => "Runs",
+            Self::Runs => "Sandbox",
             Self::GitHub => "GitHub",
-            Self::Folders => "Folders and files",
+            Self::Folders => "Folders",
             Self::Browsers => "Browsers",
             Self::Docker => "Docker and SSH",
             Self::Commands => "Approved commands",
-            Self::Development => "Development access",
+            Self::Development => "Development tools",
             Self::Extras => "CLI extras",
             Self::Other => "Other",
             Self::Manages => "Manages",
@@ -2494,8 +2556,8 @@ pub(super) fn fold_summary(
                 Reach::Unknown => ("Not known".to_owned(), Summary::Quiet),
             };
             let acts = match agent.github.map(|github| github.mode) {
-                Some(identity::Mode::Bot) => " · acts as the bot",
-                Some(identity::Mode::Personal) => " · acts as you",
+                Some(identity::Mode::Bot) => " · as the bot",
+                Some(identity::Mode::Personal) => " · as you",
                 _ => "",
             };
             (format!("{reach}{acts}"), tone)
@@ -2529,7 +2591,7 @@ pub(super) fn fold_summary(
                         Some(if notes.is_empty() {
                             path.clone()
                         } else {
-                            format!("{path} ({})", notes.join(" · "))
+                            format!("{path} ({})", notes.join(", "))
                         })
                     }
                     _ => None,
@@ -2566,12 +2628,12 @@ pub(super) fn fold_summary(
                     // Sites not read yet are not known to be none.
                     let Some(hosts) = model::site_hosts(model, agent, browser) else {
                         return model::site_by_site(browser)
-                            .then(|| format!("{} · site by site", browser.name));
+                            .then(|| format!("{} (site by site)", browser.name));
                     };
                     match hosts.len() {
                         0 => None,
-                        1 => Some(format!("{} · 1 site", browser.name)),
-                        n => Some(format!("{} · {n} sites", browser.name)),
+                        1 => Some(format!("{} (1 site)", browser.name)),
+                        n => Some(format!("{} ({n} sites)", browser.name)),
                     }
                 }))
                 .collect(),
@@ -2597,13 +2659,13 @@ pub(super) fn fold_summary(
             if parts.is_empty() {
                 ("None".into(), Summary::Quiet)
             } else {
-                (parts.join(" · "), Summary::Warm)
+                (parts.join(", "), Summary::Warm)
             }
         }
         Fold::Commands => match grants.iter().filter(|g| g.grant.is_command()).count() {
-            0 => ("Recent runs".into(), Summary::Quiet),
-            1 => ("1 grant · Recent runs".into(), Summary::Warm),
-            count => (format!("{count} grants · Recent runs"), Summary::Warm),
+            0 => ("None · recent runs".into(), Summary::Quiet),
+            1 => ("1 grant · recent runs".into(), Summary::Warm),
+            count => (format!("{count} grants · recent runs"), Summary::Warm),
         },
         Fold::Extras => super::extras::summary(access, refreshing),
         Fold::Development => super::development::summary(access, refreshing),
@@ -2632,16 +2694,10 @@ pub(super) fn fold_summary(
             let on = access.capabilities.values().filter(|on| **on).count();
             let capabilities = format!("{on} capabilit{}", if on == 1 { "y" } else { "ies" });
             match access.target_scope.kind {
-                ScopeKind::None if on == 0 => ("No other agent".into(), Summary::Quiet),
-                ScopeKind::None => (format!("No other agent · {capabilities}"), Summary::Plain),
-                ScopeKind::Team => (
-                    format!("The agents of its team · {capabilities}"),
-                    Summary::Plain,
-                ),
-                ScopeKind::Profile => (
-                    format!("Every agent in the profile · {capabilities}"),
-                    Summary::Plain,
-                ),
+                ScopeKind::None if on == 0 => ("No one".into(), Summary::Quiet),
+                ScopeKind::None => (format!("No one · {capabilities}"), Summary::Plain),
+                ScopeKind::Team => (format!("Its team · {capabilities}"), Summary::Plain),
+                ScopeKind::Profile => (format!("Every agent · {capabilities}"), Summary::Plain),
                 ScopeKind::Unknown => ("Not known".into(), Summary::Quiet),
             }
         }

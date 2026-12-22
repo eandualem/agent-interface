@@ -4395,7 +4395,7 @@ fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_val
     assert_eq!(
         summary(agents::Fold::Folders, &running),
         Some((
-            "/home/user/keys/service.json (read · next launch)".into(),
+            "/home/user/keys/service.json (read, next launch)".into(),
             agents::Summary::Plain
         ))
     );

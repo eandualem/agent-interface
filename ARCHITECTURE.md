@@ -833,7 +833,7 @@ lacks the category. Only an `enforced` control with `live: false` in
 a launch known to run is shown as missing from the session. Without the token
 the pane shows no **CLI extras** row and sends nothing for it.
 
-Independently, `development_access_v1` enables **Development access**.
+Independently, `development_access_v1` enables the **Development tools** row.
 The agent's own schema-2 record and mutation replies carry
 `development_access`. The switch reflects `enabled` (off by default).
 `live` describes the running sandbox and null never means off.
@@ -942,7 +942,7 @@ With `runtime_extras_v1` or `development_access_v1`, machine-dependent settings
 can change without a revision increase too. The pane then also reads the selected agent's record on an
 `agent.access` event at the revision shown, when the overview changes its live
 mode, pending mode or machine, when its machine goes offline or comes back in
-the roster's machine list, when **CLI extras** or **Development access** is
+the roster's machine list, when **CLI extras** or **Development tools** is
 opened, and once after a change that omitted an advertised setting. An event
 during a read leads to one more read after it. The overview never carries
 these settings, so it never clears them. A failed read and choosing another

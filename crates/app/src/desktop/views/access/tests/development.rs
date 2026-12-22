@@ -4,7 +4,7 @@ use super::{
     *,
 };
 
-const ROW: &str = "access-fold-Development access";
+const ROW: &str = "access-fold-Development tools";
 const SWITCH: &str = "access-development";
 const PUT: &str = "/api/agents/worker/development-access";
 

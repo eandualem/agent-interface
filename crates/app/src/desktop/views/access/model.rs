@@ -587,22 +587,6 @@ pub(super) fn changed_parts(old: &AgentAccess, new: &AgentAccess) -> Vec<&'stati
     .collect()
 }
 
-/// The agents above `name`, nearest first, up to the one directly under the
-/// owner. It stops before an agent met twice, so a cycle in the records
-/// ends, and at a superior that is not listed, which it still names.
-pub(super) fn chain(agents: &[Agent], name: &str) -> Vec<String> {
-    let mut chain: Vec<String> = Vec::new();
-    let mut at = agents.iter().find(|agent| agent.name == name);
-    while let Some(superior) = at.and_then(|agent| agent.superior.as_ref()) {
-        if superior == name || chain.contains(superior) {
-            break;
-        }
-        chain.push(superior.clone());
-        at = agents.iter().find(|agent| &agent.name == superior);
-    }
-    chain
-}
-
 /// `agents` in the order the list shows them: those `running` first, then
 /// the rest, each part in the served order; with how many run, which the
 /// list never hides.
@@ -1505,19 +1489,6 @@ mod tests {
         alone.access.target_scope.kind = ScopeKind::None;
         assert!(!Filter::ManageOthers.matches(&model, &alone));
 
-        // Reporting chain walks through unlisted superiors and stops on cycles.
-        assert_eq!(
-            chain(&overview.agents, "s-list"),
-            vec!["s-tag", "coord", "chief"]
-        );
-        assert_eq!(chain(&overview.agents, "s-orphan"), vec!["unlisted-lead"]);
-
-        let cyclic = vec![
-            agent("a", Some(Role::Main), Some("b"), Mode::Sandboxed),
-            agent("b", Some(Role::Main), Some("a"), Mode::Sandboxed),
-        ];
-        assert_eq!(chain(&cyclic, "a"), vec!["b"]);
-
         // by_attention keeps running agents first in served order, followed by the rest.
         let refs: Vec<&Agent> = overview.agents.iter().collect();
         let (ordered, running) = by_attention(&refs, |name| matches!(name, "rev" | "plain"));
@@ -1941,8 +1912,8 @@ mod tests {
         ];
         assert_eq!(
             summary(&loose),
-            "/srv/a (read · recorded only), /srv/b (write), /srv/c (revocation pending), \
-             /srv/d (write · next launch), /srv/e"
+            "/srv/a (read, recorded only), /srv/b (write), /srv/c (revocation pending), \
+             /srv/d (write, next launch), /srv/e"
         );
     }
 

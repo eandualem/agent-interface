@@ -573,6 +573,27 @@ impl Pane {
         self.read_record(bound.agent, cx);
     }
 
+    /// The registration a restart that applies `agent`'s saved changes is
+    /// offered for: only while its card offers the choices and none is under
+    /// way.
+    pub(super) fn restart_offer(&self, agent: &Agent) -> Option<String> {
+        let ctx = agent.access.restart_context.as_deref()?;
+        let pending_revocation = self
+            .model
+            .as_ref()
+            .is_some_and(|model| model.has_pending_revocation(agent));
+        let kind = classify(
+            agent,
+            self.restart.status_for(agent),
+            self.restart.is_refreshing(agent),
+            pending_revocation,
+        );
+        let offered = kind == CardKind::Choices
+            && self.restart.confirming_for(agent).is_none()
+            && !self.restart_busy_for(&agent.name);
+        offered.then(|| ctx.registration_id.clone())
+    }
+
     /// Render the restart / revocation band above the folds in the selected
     /// agent's detail view. Returns `None` when nothing needs attention (or
     /// when `restart_context` is absent on an older Core).

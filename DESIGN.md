@@ -484,10 +484,10 @@ reviews and reviewer sessions.
 
 Access groups registered reviewers under **REVIEWERS**. For the selected
 agent, **Manages** separates authority over other agents from the agent's
-own access. **CLI extras** and **Development access** appear independently
+own access. **CLI extras** and **Development tools** appear independently
 when Core advertises them. Switches show saved choices. The text below each
 extra describes the running session, with a badge for limited or unverified
-support. Development access lists read-only tool folders separately from
+support. Development tools lists read-only tool folders separately from
 any added writable folders. The restart summary names pending changes.
 
 ## Independent reviews
