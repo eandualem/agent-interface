@@ -2158,8 +2158,8 @@ belong to the profile, are kept on this computer only and change nothing in
 Agent Interface Core. A pinned document Agent Interface Core no longer has loses its pin.
 
 A pinned card shows a picture of the top of its page, taken a moment after
-you open the document. Until then it says **Not opened yet** (or **No picture
-of this page yet** if it was opened without one being saved). When the
+you open the document. Until then it shows the document's summary, or its
+title when it has none. When the
 document has been corrected since, the card keeps the picture and marks it
 **Earlier version**; opening the document takes a new
 one. Pictures are kept on this computer only, in the `pictures` folder beside
