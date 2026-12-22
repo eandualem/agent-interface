@@ -1592,6 +1592,12 @@ fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
         } else {
             &item.agent.name
         });
+        // Its state, stale or retired too, is under the pointer.
+        let state = SharedString::from(if item.agent.retired {
+            "retired".to_owned()
+        } else {
+            status.label.clone()
+        });
         let failed = item.counts.not_delivered;
         let latest = item.latest.as_ref().map(|l| time(epoch(&l.time)));
         rows = rows.child(
@@ -1611,8 +1617,8 @@ fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
                     .when(chosen, |row| row.bg(c.selected))
                     .when(!chosen, |row| row.hover(|row| row.bg(c.hover)))
                     .aria_label(format!(
-                        "{}, {}: {} sent, {} received, {failed} not delivered",
-                        item.agent.name, status.label, item.counts.sent, item.counts.received
+                        "{}, {state}: {} sent, {} received, {failed} not delivered",
+                        item.agent.name, item.counts.sent, item.counts.received
                     )),
                 &t.text.row,
             )
@@ -1650,6 +1656,7 @@ fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
                     &t.text.key,
                 ))
             })
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(state.clone())).into())
             .on_click(cx.listener(move |view, _, _, cx| {
                 if view.agent.as_ref() != Some(&id) {
                     // Another agent beside it keeps the way back.

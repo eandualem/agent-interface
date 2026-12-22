@@ -400,11 +400,13 @@ the name, the way back to Decisions when opened from there, the time windows
 `quick_split` wide, the agents (`quick_list`, searchable), the chosen agent's
 messages and the open message are three columns. Each agent is one
 `interaction_agent` line: its symbol, its name, a warning icon when a message
-of its was not delivered (how many on hover) and its latest time in mono.
+of its was not delivered (how many on hover) and its latest time in mono;
+its state, stale or retired too, is on hover.
 Those needing you come first, then those working, then the rest by latest
 message; the first opens by itself. The messages narrow to `quick_messages`
 while a message is open, and the agents step aside when the frame cannot also
-give the message `quick_reader`. A recorded conversation takes the open message's column. Under
+give the message `quick_reader`; narrower than the messages and
+`quick_reader`, the open message takes the view alone. A recorded conversation takes the open message's column. Under
 `interaction_compact` of ledger width, rows keep the time, the other party and
 the state, groups keep their newest time and count, and the rail narrows to
 `interaction_rail_compact` without hour labels.

@@ -1396,9 +1396,16 @@ impl Interactions {
     }
 
     /// Whether it is wide enough for its agents, messages and the open
-    /// message side by side.
+    /// message side by side. An open message needs room for the messages
+    /// and its own least width; narrower, it takes the view alone.
     fn split(&self) -> bool {
-        self.width.get() >= crate::desktop::design::tokens().size.quick_split
+        let size = &crate::desktop::design::tokens().size;
+        let least = if self.selected.is_some() {
+            size.quick_messages + size.quick_reader
+        } else {
+            size.quick_split
+        };
+        self.width.get() >= least
     }
 
     fn back_agent(&mut self, cx: &mut Context<Self>) {
@@ -2682,6 +2689,34 @@ mod tests {
         harness.read(|pane, cx| {
             let v = pane.interactions.as_ref().unwrap().read(cx);
             assert_eq!(v.agent.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn an_open_message_takes_the_view_alone_without_room_beside_the_messages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_interactions("inter-open-alone", |_| {}, cx);
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.items().is_empty()
+        });
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, _| {
+                let size = &crate::desktop::design::tokens().size;
+                v.width.set(size.quick_split + 100.0);
+                assert!(v.split());
+                v.selected = v.items().first().cloned();
+                assert!(!v.split());
+                v.width.set(size.quick_messages + size.quick_reader);
+                assert!(v.split());
+            });
         });
         harness.finish();
     }
