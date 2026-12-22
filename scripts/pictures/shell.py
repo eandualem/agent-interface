@@ -253,25 +253,26 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                 return left + 8 + 4 + 32 + 4 + 16, int(geometry["HEIGHT"]) - bottom - 8 - 20
 
             PANEL = 270
+            upper, lower = dict(min_x=PANEL, max_y=H // 2), dict(min_x=PANEL, min_y=H // 2)
             ui.shot("17-stopped")
             # Start new opens the CLI menu of the focused (lower) stopped pane.
-            if ui.click("Start", min_x=PANEL, last=True):
+            if ui.click("Start", **lower):
                 ui.shot("18-start-menu", rest=False)
                 ui.key("Escape", settle=1)
             # The upper stopped pane has nothing to resume: the service refuses.
-            if ui.click("Resume", min_x=PANEL):
+            if ui.click("Resume", **upper):
                 ui.shot("17-refused")
             # The lower one resumes; the provider answers after a moment.
-            if ui.click("Resume", min_x=PANEL, last=True, settle=0.2):
-                ui.poll(lambda: ui.find("Resuming", min_x=PANEL), 6)
+            if ui.click("Resume", **lower, settle=0.2):
+                ui.poll(lambda: ui.find("Resuming", **lower), 6)
                 ui.shot("17-resuming", rest=False)
                 time.sleep(slow["resume"])
-                ui.poll(lambda: ui.find("Resumed", min_x=PANEL), 20)
+                ui.poll(lambda: ui.find("Resumed", **lower), 20)
                 ui.shot("17-resumed")
             # A fresh start in another CLI, from the menu.
             tmux("kill-session", "-t", "agent-interface-catalog", check=False)
             time.sleep(4)
-            if ui.click("Start", min_x=PANEL, last=True) and ui.click("Claude", min_x=PANEL, settle=0.6, last=True):
+            if ui.click("Start", **lower) and ui.click("Claude", **lower, settle=0.6):
                 ui.shot("18-starting", rest=False)
                 time.sleep(slow["resume"] + 3)
                 ui.shot("18-started")

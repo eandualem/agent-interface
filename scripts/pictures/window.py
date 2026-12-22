@@ -22,7 +22,7 @@ def window_manager(env, out):
 
 
 @contextmanager
-def open_window(root, env, library, out, size, *, log="app.txt", kind=None, **reading):
+def open_window(root, env, library, out, size, *, log="app.txt", kind=None):
     """`root`'s debug build over `library`, as a Window (or `kind` of one); quit as a
     person quits it."""
     with (out / log).open("w") as app_log:
@@ -31,7 +31,7 @@ def open_window(root, env, library, out, size, *, log="app.txt", kind=None, **re
         try:
             found = wait_for(lambda: run_command(env, "xdotool", "search", "--onlyvisible", "--pid", str(app.pid), check=False),
                              "window", 60).splitlines()[0]
-            window = (kind or Window)(env, app, found, out, **reading)
+            window = (kind or Window)(env, app, found, out)
             window.command("xdotool", "windowactivate", "--sync", found)
             window.resize(*size)
             yield window
@@ -41,19 +41,25 @@ def open_window(root, env, library, out, size, *, log="app.txt", kind=None, **re
             terminate_processes(app, timeout=15)
 
 
-# Dark words on a white ground, whatever the theme and the button under them:
-# what differs from its surroundings. Tesseract misses whole rows without it.
-PLAIN = ("-colorspace", "Gray", "(", "+clone", "-blur", "0x20", ")", "-compose", "difference", "-composite",
-         "-negate", "-level", "40%,95%")
+def plain(blur):
+    """Dark words on a white ground, whatever the theme and the button under
+    them: what differs from its surroundings. Tesseract misses whole rows
+    without it."""
+    return ("-colorspace", "Gray", "(", "+clone", "-blur", f"0x{blur}", ")", "-compose", "difference", "-composite",
+            "-negate", "-level", "40%,95%")
+
+
+# (blur, enlarged) in the order they are tried. The second reads a card's
+# buttons and the shortest names, which the first misses; it misses others.
+READINGS = ((20, 3), (8, 4))
 
 
 class Window:
     """What a click or a picture cannot find is printed as "missing ..." and
     the script goes on, so one moved word costs one picture."""
 
-    def __init__(self, env, app, id, out, *, scale=3):
+    def __init__(self, env, app, id, out):
         self.env, self.app, self.id, self.out = env, app, id, out
-        self.scale = scale
         self.size = (0, 0)
 
     def command(self, *args, check=True):
@@ -62,19 +68,20 @@ class Window:
     def grab(self, path):
         self.command("import", "-window", self.id, str(path))
 
-    def words(self, min_x=0, max_x=None, min_y=0, max_y=None):
+    def words(self, min_x=0, max_x=None, min_y=0, max_y=None, *, reading=READINGS[0]):
         """The words of that part of the window, read from it alone and
         enlarged: over the whole window tesseract misses small text."""
         assert self.app.poll() is None, "application exited"
+        blur, scale = reading
         w, h = (max_x or self.size[0]) - min_x, (max_y or self.size[1]) - min_y
         current, part = self.out / "current.png", self.out / "part.png"
         self.grab(current)
         self.command("convert", str(current), "-crop", f"{w}x{h}+{min_x}+{min_y}", "+repage",
-                     *PLAIN, "-resize", f"{self.scale}00%", str(part))
+                     *plain(blur), "-resize", f"{scale}00%", str(part))
         tsv = self.command("tesseract", str(part), "stdout", "--psm", "11", "tsv")
         found = [word for word in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE) if (word.get("text") or "").strip()]
         for word in found:
-            word.update({k: int(word[k]) // self.scale for k in ("left", "top", "width", "height")})
+            word.update({k: int(word[k]) // scale for k in ("left", "top", "width", "height")})
             word["left"] += min_x
             word["top"] += min_y
         return sorted(found, key=lambda word: (word["top"], word["left"]))
@@ -85,9 +92,12 @@ class Window:
         return text.rstrip(".,:;·…") == word or (len(word) > 8 and word in text)
 
     def find(self, word, *, last=False, **part):
-        """The first of `word` in that part of the window, or the `last`."""
-        found = [w for w in self.words(**part) if self.matches(w, word)]
-        return found[-1 if last else 0] if found else None
+        """The first of `word` in that part of the window, or the `last`. A
+        reading can miss one of several: name the part that holds only yours."""
+        for reading in READINGS:
+            if found := [w for w in self.words(**part, reading=reading) if self.matches(w, word)]:
+                return found[-1 if last else 0]
+        return None
 
     def poll(self, check, seconds):
         """What `check` finds within `seconds`, or nothing."""

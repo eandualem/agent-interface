@@ -386,8 +386,8 @@ def node(id, shown, title, **more):
     return dict(node_id=id, state=dict(done="done", now="active").get(shown, "queued"), shown_as=shown, title=title, **more)
 
 
-def plan(id, name, directions, **more):
-    return dict(author_id=id, author_name=name, agent_name=name, revision_id="r", updated_at=ago(30), directions=directions, **more)
+def plan(name, directions, **more):
+    return dict(author_id=ID[name], author_name=name, agent_name=name, revision_id="r", updated_at=ago(30), directions=directions, **more)
 
 
 STEP = "Add direct executor unit test for Broker::Start membership_generation admission"
@@ -405,14 +405,14 @@ def core_plan(whole):
     dirs = [node("c1d", "now", "Deliver the accounts and delivery swarms", work=work), node("c2d", "next", "Make the CLI reliable through upgrades", work=[])]
     more = dict(why=["The release is on hold behind one P0: a single-use refresh token shared by every agent on an account.",
                      "The fix lands on develop with proof on both platforms and an independent cross-provider review."], closed=dict(count=4, items=[], older=None))
-    return plan("a3", CORE, dirs, **(more if whole else {}))
+    return plan(CORE, dirs, **(more if whole else {}))
 
 
-FLEET = [plan("a1", SITE, [node("a1d", "now", "Ship the January site", work=[node("a1w1", "waiting_on_you", "Get the owner's call on the install line", waits_on=ASK)])]),
-         plan("a2", "harbor", [node("a2d", "now", "Release branch", work=[node("a2w1", "now", "Cut the release branch once the swarms merge")])]), core_plan(False),
-         plan("a5", IFACE, [node("a5d", "now", "Refined interface", work=[node("a5w1", "now", "Build the four designed states")])]),
-         plan("a6", "atlas", [node("a6d", "now", "Profiles", work=[node("a6w1", "next", "Fix profile terminal starting directories")])]),
-         plan("a7", "Beacon", [node("a7d", "now", "Policies", work=[node("a7w1", "now", "Keep the plan help equal to the live templates")])])]
+FLEET = [plan(SITE, [node("a1d", "now", "Ship the January site", work=[node("a1w1", "waiting_on_you", "Get the owner's call on the install line", waits_on=ASK)])]),
+         plan("harbor", [node("a2d", "now", "Release branch", work=[node("a2w1", "now", "Cut the release branch once the swarms merge")])]), core_plan(False),
+         plan(IFACE, [node("a5d", "now", "Refined interface", work=[node("a5w1", "now", "Build the four designed states")])]),
+         plan("atlas", [node("a6d", "now", "Profiles", work=[node("a6w1", "next", "Fix profile terminal starting directories")])]),
+         plan("Beacon", [node("a7d", "now", "Policies", work=[node("a7w1", "now", "Keep the plan help equal to the live templates")])])]
 
 
 def span(id, minutes, used, resets):
@@ -541,9 +541,9 @@ def answer(path, q, served):
     if path == "/api/agent-plans":
         return 200, dict(plans=[] if empty("plans") else FLEET)
     if len(p) == 3 and p[:2] == ["api", "agent-plans"]:
-        return next(((200, core_plan(True) if p[2] == "a3" else x) for x in FLEET if x["author_id"] == p[2]), (404, {}))
+        return next(((200, core_plan(True) if p[2] == ID[CORE] else x) for x in FLEET if x["author_id"] == p[2]), (404, {}))
     if len(p) == 5 and p[:2] == ["api", "agent-plans"] and p[3] == "nodes":
-        found = find_node((core_plan(True) if p[2] == "a3" else next((x for x in FLEET if x["author_id"] == p[2]), {})).get("directions"), p[4])
+        found = find_node((core_plan(True) if p[2] == ID[CORE] else next((x for x in FLEET if x["author_id"] == p[2]), {})).get("directions"), p[4])
         return (200, dict(author_id=p[2], revision_id="r", node=found)) if found else (404, {})
     if path == "/api/profile/machines":
         machines = [dict(id=LOCAL, name=MNAME, home=True, state="online"), dict(id=FAR, name="mac-mini", home=False, state="online")]
@@ -734,11 +734,13 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 if click("Complete"):
                     time.sleep(2)
                     shot(v, "open")
-                    if click("going", tries=5):
+                    why = click("going", tries=5)
+                    if why:
                         shot(v, "why")
                         click("going", tries=5)
-                    if click("membership_generation", last=True, tries=3):
-                        shot(v, "step")
+                        # The step, not the same words in the row above.
+                        if click("membership_generation", tries=3, min_x=280, min_y=why["top"], max_y=ui.size[1] - 40):
+                            shot(v, "step")
 
             def usage(v):
                 at = tabs("Accounts", "Agents")
