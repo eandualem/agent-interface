@@ -2188,21 +2188,25 @@ mod tests {
             let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
             let rev_id = "c861dbc9e9d246db8da8c36058eee229";
             let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
-            let heading = "f07649606b1c53d489f4ff7f9f333993";
+            let rows = |indices: std::ops::RangeInclusive<usize>| -> Vec<Value> {
+                indices
+                    .map(|index| json!({ "row_id": format!("{index:032x}"), "index": index }))
+                    .collect()
+            };
+            // A tab of 45 rows: the first page of 40 holds the heading row,
+            // the next one, rows 41 to 45, does not.
             let mut first = view_range_from_fixture(&fixture);
             first["total_rows"] = json!(45);
             first["next_row_offset"] = json!(40);
-            // The next page of rows does not hold the heading row.
+            let held = first["rows"].as_array().unwrap().len();
+            first["rows"]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows(held + 1..=40));
             let mut second = first.clone();
+            second["rows"] = json!(rows(41..=45));
+            second["cells"] = json!([]);
             second["next_row_offset"] = Value::Null;
-            second["rows"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|row| row["row_id"] != heading);
-            second["cells"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|cell| cell["row_id"] != heading);
             let path = |offset: usize| {
                 format!(
                     "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset={offset}&row_limit=40&column_offset=0&column_limit=12&order=view"
