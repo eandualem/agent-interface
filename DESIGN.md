@@ -406,7 +406,8 @@ Those needing you come first, then those working, then the rest by latest
 message; the first opens by itself. The messages narrow to `quick_messages`
 while a message is open, and the agents step aside when the frame cannot also
 give the message `quick_reader`; narrower than the messages and
-`quick_reader`, the open message takes the view alone. A recorded conversation takes the open message's column. Under
+`quick_reader`, the open message takes the view alone. A recorded conversation takes the open message's place,
+its column or the whole view, and closing it brings the message back. Under
 `interaction_compact` of ledger width, rows keep the time, the other party and
 the state, groups keep their newest time and count, and the rail narrows to
 `interaction_rail_compact` without hour labels.

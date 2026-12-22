@@ -1465,17 +1465,22 @@ impl Interactions {
             if self.selected.is_none() {
                 let list = ledger(self, cx);
                 content = content.child(list_frame(list));
+            } else if let Some(conversation) = self
+                .conversation
+                .clone()
+                .filter(|_| self.discussion_open(cx))
+            {
+                // Too narrow for both, the conversation takes the open
+                // message's place; closing it brings the message back.
+                content = content.child(conversation.update(cx, |c, cx| {
+                    c.fills = true;
+                    c.panel(window, cx)
+                }));
             } else {
                 self.selection.borrow_mut().begin();
                 let reader = reader::body(self, cx);
                 self.selection.borrow_mut().finish();
                 content = content.child(div().h_full().min_w_0().flex_1().child(reader));
-                if let Some(conversation) = self.conversation.clone() {
-                    content = content.child(conversation.update(cx, |c, cx| {
-                        c.fills = false;
-                        c.panel(window, cx)
-                    }));
-                }
             }
             content.into_any_element()
         };

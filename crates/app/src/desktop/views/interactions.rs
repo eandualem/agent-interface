@@ -2722,6 +2722,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn too_narrow_for_both_a_discussion_takes_the_open_messages_place(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_interactions("inter-narrow-discussion", |_| {}, cx);
+        harness
+            .visual
+            .simulate_resize(gpui::size(gpui::px(600.0), gpui::px(800.0)));
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.items().is_empty()
+        });
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_discussion("11111111111111111111111111111111".into(), cx)
+            });
+        });
+        harness.draw();
+        harness.draw();
+        let conversation = harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(!v.split());
+            assert!(v.discussion_open(cx));
+            let conversation = v.conversation.clone().unwrap();
+            assert!(conversation.read(cx).fills, "the discussion fills the view");
+            conversation
+        });
+        // Closing the discussion brings back the message it was about.
+        harness.update(|_, _, cx| conversation.update(cx, |c, cx| c.request_toggle(cx)));
+        harness.draw();
+        harness.draw();
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(!v.discussion_open(cx));
+            assert_eq!(
+                v.selected.as_ref().map(|m| m.id.as_str()),
+                Some("11111111111111111111111111111111")
+            );
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn stale_detail_and_link_binding_refusals_invalidate_pending_activity(
         cx: &mut gpui::TestAppContext,
     ) {
