@@ -26,7 +26,7 @@ fn exact(at: &str) -> String {
 /// the open workbook's newest revision, so Show the newest appears when it
 /// is not the one read: the one known before was once the newest, however
 /// many came since.
-fn know_newest(open: Option<&mut Open>, sheet: &Id, page: &[Record]) {
+pub(super) fn know_newest(open: Option<&mut Open>, sheet: &Id, page: &[Record]) {
     let Some(open) = open.filter(|open| open.record.sheet_id == *sheet) else {
         return;
     };

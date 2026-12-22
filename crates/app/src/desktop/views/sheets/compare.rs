@@ -4,8 +4,9 @@
 //! Only the newest revision is compared, only a tab read whole on one page,
 //! and only once per visit to a revision and tab: the earlier revision is
 //! read on a worker after the grid is drawn, and a failed or too large read
-//! shows no marks and says nothing. Marks show only while the revision read
-//! is the newest known.
+//! shows no marks and says nothing. Every tab of a visit is compared with
+//! the same earlier revision. Marks show only while the revision read is
+//! the newest known, and none once the history read says a newer one is.
 
 use super::*;
 use std::collections::{HashMap, HashSet};
@@ -155,19 +156,67 @@ pub(super) struct Compared {
     /// visit, perhaps with another earlier revision, is dropped.
     visit: u64,
     tabs: HashMap<Id, Option<Changes>>,
+    /// The earlier revision every tab of this visit is compared with.
+    baseline: Baseline,
+    /// The tab shown on this visit, to compare once its grid is drawn.
+    wanted: Option<Id>,
     /// The tab the changed pill opened, to select its first change once read.
     jump: Option<Id>,
+    /// The row the pill selected in a tab it opened, to scroll to once the
+    /// rows are laid out, and the frames waited for that.
+    scroll: Option<Scroll>,
+}
+
+/// The earlier revision a visit compares with, chosen by its first compare
+/// so that every tab of the visit is compared with the same one, even if
+/// another revision is opened meanwhile.
+#[derive(Default)]
+enum Baseline {
+    #[default]
+    Unknown,
+    /// The first compare is choosing it; others wait for its choice.
+    Choosing,
+    /// Chosen: `None` when no earlier revision was opened.
+    Chosen(Option<Id>),
+}
+
+struct Scroll {
+    visit: u64,
+    tab: Id,
+    row: usize,
+    waited: u8,
+}
+
+/// What a compare learnt.
+#[derive(Default)]
+struct Outcome {
+    /// The newest revision, when the history read says it is not the one
+    /// compared.
+    newer: Option<Record>,
+    /// The earlier revision it chose, when it was the one to choose.
+    chose: Option<Option<Id>>,
+    changes: Option<Changes>,
 }
 
 impl Compared {
     /// A grid of `revision` is shown: another revision than the last starts
-    /// a new visit, which compares again.
-    pub(super) fn visit(&mut self, revision: &Id) {
+    /// a new visit, which compares again. Either way the tab shown is
+    /// compared once drawn, unless it already was on this visit.
+    pub(super) fn visit(&mut self, revision: &Id, tab: &Id) {
         if self.revision.as_ref() != Some(revision) {
+            self.leave();
             self.revision = Some(revision.clone());
-            self.visit += 1;
-            self.tabs.clear();
         }
+        self.wanted = Some(tab.clone());
+    }
+
+    /// End the visit: back to the shelf, or on to another revision.
+    pub(super) fn leave(&mut self) {
+        let visit = self.visit + 1;
+        *self = Self {
+            visit,
+            ..Self::default()
+        };
     }
 
     /// The tab the changed pill opened, once: any read clears it.
@@ -226,26 +275,56 @@ impl Compared {
 }
 
 impl Sheets {
-    /// Compare the tab shown, once it is drawn, if it is still the one
-    /// shown on this visit; the grid never waits for it.
-    pub(super) fn compare_when_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// As the sheet is drawn: compare the tab shown once it is on screen,
+    /// and scroll to the row the pill selected once its rows are laid out.
+    /// A pane not drawn starts neither until it is.
+    pub(super) fn after_draw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else {
             return;
         };
-        let (visit, tab) = (self.compared.visit, open.grid.tab_id.clone());
+        let tab = open.grid.tab_id.clone();
+        let visit = self.compared.visit;
         let this = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
-            let _ = this.update(cx, |s, cx| {
-                let same = s.open.as_ref().is_some_and(|open| open.grid.tab_id == tab);
-                if same && s.compared.visit == visit {
-                    s.compare_tab(cx);
-                }
+        // A second tab waits for the first compare's choice, which redraws.
+        if self.compared.wanted.as_ref() == Some(&tab)
+            && !matches!(self.compared.baseline, Baseline::Choosing)
+        {
+            self.compared.wanted = None;
+            let this = this.clone();
+            let tab = tab.clone();
+            window.on_next_frame(move |_, cx| {
+                let _ = this.update(cx, |s, cx| {
+                    let same = s.open.as_ref().is_some_and(|open| open.grid.tab_id == tab);
+                    if same && s.compared.visit == visit {
+                        s.compare_tab(cx);
+                    }
+                });
             });
-        });
+        }
+        // The scroll measures the rows as last drawn, which may be another
+        // tab's, so it waits for a frame of these first; three at most.
+        let Some(scroll) = self.compared.scroll.as_mut() else {
+            return;
+        };
+        let selected = self
+            .selection
+            .is_some_and(|selection| selection.end.0 == scroll.row);
+        if scroll.visit != visit || scroll.tab != tab || !selected || scroll.waited >= 3 {
+            self.compared.scroll = None;
+        } else if scroll.waited > 0 && self.rows_scroll.bounds().size.height > px(0.0) {
+            self.rows_scroll.scroll_to_item(scroll.row);
+            self.compared.scroll = None;
+        } else {
+            scroll.waited += 1;
+            window.on_next_frame(move |_, cx| {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            });
+        }
     }
 
-    /// Compare the tab shown with the newest earlier revision this person
-    /// opened, once per visit, on a worker.
+    /// Compare the tab shown with the earlier revision of this visit, on a
+    /// worker; the first compare of a visit chooses it, the newest earlier
+    /// revision this person opened.
     fn compare_tab(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Some(client)) = (&self.open, self.client.clone()) else {
             return;
@@ -255,8 +334,21 @@ impl Sheets {
             return;
         }
         let (current, tab) = (open.record.revision_id.clone(), open.grid.tab_id.clone());
+        let chosen = match &self.compared.baseline {
+            Baseline::Choosing => {
+                self.compared.wanted = Some(tab);
+                return;
+            }
+            Baseline::Chosen(None) => return,
+            Baseline::Chosen(Some(before)) => Some(before.clone()),
+            Baseline::Unknown => None,
+        };
         if !self.compared.begin(&tab) {
             return;
+        }
+        let choosing = chosen.is_none();
+        if choosing {
+            self.compared.baseline = Baseline::Choosing;
         }
         let visit = self.compared.visit;
         let origin = super::super::seen::origin_key(self.source.identity());
@@ -266,32 +358,64 @@ impl Sheets {
             open.grid.clone(),
         );
         let heading = grid::heading(open).map(|at| open.grid.rows[at].row_id.clone());
+        let id = sheet.clone();
         let work = cx.background_executor().spawn(async move {
-            let history = client.history(&sheet, None).ok()?;
-            let before = super::super::seen::lookup(&origin, |seen| {
-                earlier(
-                    history.items.iter().map(|record| &record.revision_id),
-                    &current,
-                    |id| seen.sheet(id, &sheet).0,
-                )
-                .cloned()
-            })?;
-            let grid = client
+            let mut outcome = Outcome::default();
+            let Ok(history) = client.history(&sheet, None) else {
+                return outcome;
+            };
+            // Not the newest after all: nothing of it is marked.
+            if let Some(head) = history.items.first()
+                && head.revision_id != current
+            {
+                outcome.newer = Some(head.clone());
+                return outcome;
+            }
+            let before = chosen.unwrap_or_else(|| {
+                let before = super::super::seen::lookup(&origin, |seen| {
+                    earlier(
+                        history.items.iter().map(|record| &record.revision_id),
+                        &current,
+                        |id| seen.sheet(id, &sheet).0,
+                    )
+                    .cloned()
+                });
+                outcome.chose = Some(before.clone());
+                before
+            });
+            let Some(before) = before else {
+                return outcome;
+            };
+            outcome.changes = client
                 .range(&RangeQuery {
                     revision_id: before,
                     ..query
                 })
-                .ok()?;
-            let whole = grid.next_row_offset.is_none() && grid.columns.len() >= grid.total_columns;
-            whole.then(|| compare(&grid, &now, heading.as_ref()))
+                .ok()
+                .filter(|grid| {
+                    grid.next_row_offset.is_none() && grid.columns.len() >= grid.total_columns
+                })
+                .map(|grid| compare(&grid, &now, heading.as_ref()));
+            outcome
         });
         cx.spawn(async move |this, cx| {
-            let changes = work.await;
+            let outcome = work.await;
             let _ = this.update(cx, |s, cx| {
-                if s.compared.visit == visit {
-                    s.compared.tabs.insert(tab, changes);
-                    cx.notify();
+                if s.compared.visit != visit {
+                    return;
                 }
+                if let Some(head) = outcome.newer {
+                    super::versions::know_newest(s.open.as_mut(), &id, &[head]);
+                }
+                if choosing {
+                    // Unread, the next tab drawn chooses again.
+                    s.compared.baseline = match outcome.chose {
+                        Some(before) => Baseline::Chosen(before),
+                        None => Baseline::Unknown,
+                    };
+                }
+                s.compared.tabs.insert(tab, outcome.changes);
+                cx.notify();
             });
         })
         .detach();
@@ -342,14 +466,25 @@ impl Sheets {
         }
     }
 
-    /// Select the first change of the tab shown, as the pill's jump to it.
+    /// Select the first change of the tab shown, as the pill's jump to it,
+    /// and scroll to it once its rows are laid out.
     pub(super) fn select_first_change(&mut self, cx: &mut Context<Self>) {
-        let first = self.open.as_ref().and_then(|open| {
-            let changes = self.compared.of(open)?;
-            changes.rows(&open.grid).first().copied()
-        });
+        let Some(open) = &self.open else {
+            return;
+        };
+        let tab = open.grid.tab_id.clone();
+        let first = self
+            .compared
+            .of(open)
+            .and_then(|changes| changes.rows(&open.grid).first().copied());
         if let Some(row) = first {
-            self.select_row(row, cx);
+            self.select_line(false, row, false, cx);
+            self.compared.scroll = Some(Scroll {
+                visit: self.compared.visit,
+                tab,
+                row,
+                waited: 0,
+            });
         }
     }
 

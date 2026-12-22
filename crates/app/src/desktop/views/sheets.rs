@@ -613,6 +613,7 @@ impl Sheets {
                         // A question asked over the workbook left goes with it.
                         if s.open.take().is_some() {
                             s.asking = None;
+                            s.compared.leave();
                         }
                         s.versions = None;
                         s.more = false;
@@ -941,8 +942,8 @@ impl Sheets {
                                 &seen_keys(&open.record, s.source.identity()),
                                 cx,
                             );
-                            s.compared.visit(&open.record.revision_id);
                             let tab = open.grid.tab_id.clone();
+                            s.compared.visit(&open.record.revision_id, &tab);
                             s.open = Some(open);
                             s.selection = None;
                             s.rows_scroll = ScrollHandle::new();
@@ -953,7 +954,6 @@ impl Sheets {
                             if jump == Some(tab) {
                                 s.select_first_change(cx);
                             }
-                            s.compare_when_drawn(window, cx);
                         }
                         Err(e) => {
                             s.error = Some(e.message().into());
@@ -1458,6 +1458,7 @@ impl Render for Sheets {
                 break content;
             }
         };
+        self.after_draw(window, cx);
         self.clock.end(self.visible.clone(), cx);
         drawn
     }
