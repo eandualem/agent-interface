@@ -98,26 +98,62 @@ extending an existing component to drawing a similar one in a view.
     1 native-app             │   (accent ring)  │ │ ⚙ builder     ▚▚  ⛉    │
     ⊼                    +   │                  │ │   dimmed when unfocused│
     2 roster       ●         ╰──────────────────╯ ╰────────────────────────╯
-                              ● Active ┆ Decisions 1  Responses  Notes     ┆ Fleet › ┆ Access …  ≡   status 26
+                              ● Active ┆ Decisions 1  Responses  Notes     ┆ Fleet › ┆ Access …  ≡   status 30, 8 up
     AGENTS      2 need you
     ! reviewer         ▤ 2          the status row sits under the panes only;
     ◔ builder     mini ▸ 1          the panel runs the full height of the window
-    [◆][★][⌂][+]        [≡]   switcher strip 40
-   panel 232 (drag 140–600), rail 68 when collapsed
+   (◆ ★ ⌂)[+][≡]              switcher strip 40, 8 from the panel's foot
+   panel 270 (drag 140–600), rail 68 when collapsed
 ```
 
 - **Window**: `chrome`, fading `chrome_fade` toward `accent` at its foot,
   behind the panel, the panes and the status row.
 - **Panel** (`sidebar.rs`): straight on the window, with no card, shadow or
-  lines, the full height of the window and inset `window_inset`. Its hover
+  lines, the full height of the window from its left edge (the rail is
+  inset `window_inset` from the window's left and foot), its sections `s8` in from its sides. Its hover
   and selection fills, and the status row's, are the text colour at `wash`
-  and `wash_strong`, so they read on any theme's window. A strip for macOS's window controls (`controls_row`; `s8` in full
-  screen and on Linux), the workspace block (icon tile, name, tab count and
-  profile, the collapse button; Command-K opens Jump under it), the tab list
-  with pinned tabs above a faint pin and **+**, the agents and connections
-  sections (when the active workspace's profile has them) and the workspace
-  switcher strip (`slot_row`) with Settings. Its right edge drags
+  and `wash_strong`, so they read on any theme's window. A strip for macOS's window controls (`controls_row`, the controls
+  centred in it at `controls_row_y`; `s8` in full screen and on Linux), the workspace block (icon tile, name, tab count and
+  profile, the collapse button; Command-K opens Jump under it), the tab list,
+  the agents and connections
+  sections (when the active workspace's profile has them, `s8` apart, the
+  last `s8` above the switcher) and the workspace switcher: a strip (`slot_row`) in a `well`, `s8` from the panel's foot and
+  left edge, as wide as its slots up to the panel's width. Its workspaces
+  scroll inside it, `slot_gap` apart, a `slot_dot` on each that needs the
+  person; New workspace and Settings (a gear) stay at its end. Its right edge drags
   to resize.
+- **Tabs** (`sidebar.rs`): each row is a picture of its tab's layout
+  (`tab_mark_width` by `tab_mark_height`, cells `tab_cell_gap` apart and at
+  least `tab_cell_least` thick), then its name, the needs-you mark when one
+  of its agents waits on the person and, while the keys that pick a tab by
+  number are held, those keys for the first nine. A cell is `attention`
+  while its agent needs the person, `accent` while it works, and otherwise
+  the text at `layout_agent` for an agent's pane, stopped or not, or
+  `layout_pane` for any other, all from the profile's roster. Pinned tabs sit
+  in a `well` that stays, shrinking to one row and scrolling only when the
+  panel is too short for it; the rest scroll under it once twelve tabs are in
+  sight, leaving at least three unpinned ones. **New tab** stays under them,
+  dashed while its first pane is chosen; while the first unpinned tab that
+  needs the person is scrolled away, a chevron and the needs-you mark at its
+  end scroll it back into sight without choosing it. Dragging a tab among the
+  pinned ones pins it, among the rest unpins it; while none is pinned, an
+  empty well takes it, and while all are, an empty place under the well;
+  neither shows for any other drag.
+- **Agents** (`sidebar/agents.rs`): at most seven rows in sight, then the
+  list scrolls. Each level of the tree is in by a symbol and its gap, with no
+  lines joining the levels. A swarm's row is one line, its name, a merge
+  glyph while it merges, its count and its fold; what stage it is at is its
+  tooltip. A fold's target is a little smaller than an icon button and
+  nearer the row's end. In a panel too short for all of it, the unpinned
+  tabs give way first, down to two rows, then the agents list, down to one,
+  then the connections, down to their heading and a row, then the pinned
+  well, each to its least before the next gives any; the panel shares out
+  its column's measured height itself, so New tab, the agents and the
+  connections never overlap and the switcher stays in the window. Shorter
+  still, the column itself scrolls, so every section stays in reach, and a
+  tab gone to is scrolled into its sight. While a
+  tab is drafted in a narrow panel, "choosing" gives way before the chevron
+  that shows the tab that needs you.
 - **Rail** (`sidebar/rail.rs`): the panel collapsed to `rail` (where the window
   controls end), kept as `sidebar_collapsed` in the settings file: the
   workspace tile, the expand button, tab numbers with a pin where the pinned
@@ -129,20 +165,64 @@ extending an existing component to drawing a similar one in a view.
   The focused card has a `focus` border and a `focus_halo` glow; the others
   have no outline and their content dimmed to `pane_dim`. A pane whose
   agent needs you has an `attention` border.
-- **Pane header**: what runs there and where; for an agent, at the right, the
-  pixel mark its CLI draws in its own terminal (`cli_mark`) and a shield for
-  whether it starts sandboxed. Settings offers **Always**, **On hover**
+- **Pane header**: what runs there and where, and an agent's state as a
+  `pane_chip` while it works or needs the person; for an agent, at the right,
+  one `pane_account` button, `wash_strong` on hover: the account it runs on
+  (`muted`, `attention_text` when low), left out when the CLI named it, has
+  no other account here and it is not low, and said without the CLI's name,
+  then an arrow and the account it moves to at its next start in
+  `accent_text`, named the same way, then the pixel mark its CLI draws in
+  its own terminal (`cli_mark`). In a narrow pane the names give way, never
+  the mark. Its tooltip (`account_pop` wide) draws a bar for the session and
+  the week of the limit the account is read by, with what is left and when it
+  is full again (the day the person's own), and under them a model's own
+  spent limit; with no figure it says what is known in words. A click opens
+  its menu, `account_pop` wide at the pane's right under its header: the
+  CLI's name as its heading, **Sign in** first where the pane offers it, the
+  CLI's accounts on the machine, each with a bar `account_pick_bar` wide and
+  what is left beside it, an `accent_text` check on the one the agent runs on
+  or moves to, and its reset on hover, then **Open Usage**. Picking an
+  account shows it in Usage, where an agent is pinned to it. Last, a shield
+  for whether it starts sandboxed. Settings offers **Always**, **On hover**
   (overlaid) and **Off**.
-- **Status row** (`status.rs`): under the panes only, with no fill or line.
-  On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
-  `muted` moon for Quiet) that opens a picker of the three with a line on
-  each, then the For you group (Decisions, Responses, Notes). On the right
+- **Stopped agent** (`terminal/stopped.rs`): its last output stays, at 70 %
+  and at the terminal's own size, moved up by whole rows only as far as its
+  last line of text would reach within `over_room` of the pane's foot, under
+  a card at most `over_width`
+  wide (`field`, a `line_strong` edge, the popover shadow, `over` corners):
+  **Stopped 5h ago** in `text_2` (**Not running** when Core gives no time),
+  then **Resume**, **Start new** and a borderless muted
+  **Detach**, which drop to a second line when the card is narrow. Only the
+  focused pane fills a button with the accent: Resume, or Start new once a
+  launch was refused. While it starts the card says only **Resuming** or
+  **Starting in** the CLI; a refusal says **Could not resume** in
+  `attention_text` with Core's reason whole on its own line (with **Open
+  again** in place of Resume and Start new once the roster lists a remote
+  agent running). A remote agent Core started whose pane cannot open says
+  **Could not open** with the open's error, and offers **Open again** and
+  Detach; one listed stopped again since its start goes back to Stopped.
+  When the agent's machine can start it in another CLI, Start new has a
+  chevron and opens
+  a `start_menu`-wide menu, **NEW CONVERSATION IN**, of those CLIs: its own
+  first, ticked (**Current CLI**, unmarked and unticked, when Core does not
+  name it), then the others, each by its `cli_mark`; otherwise it
+  starts the agent's own. The age is redrawn only when it reads otherwise.
+- **Status row** (`status.rs`): under the panes only, a well (`well`,
+  `status_row` high, its own radius, `s4` inside its ends) `pane_gap` below
+  them and `window_inset` from the window's right and foot. Its words, in
+  `text_2`, are `status_item` high, `status_item_inset` inside their ends, and
+  touch; a count is in the mono font, Decisions' in `attention_text`, the
+  others `muted`. On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
+  `muted` moon for Quiet) that opens a picker of the three, `presence_menu`
+  wide and `s10` above the row at its left, each with what it means after it, then the For you group (Decisions, Responses, Notes). On the right
   are Fleet (Plans, Activity, Interactions, Reviews, Usage, Team), Setup
-  (Access, Skills, Policies), a hairline and the edit control (a sliders icon).
+  (Access, Skills, Policies) and the edit control (a `muted` sliders icon,
+  `status_edit` wide).
   Decisions counts open decisions, machine joins, site sign-ins and command
   requests. Responses counts unread answers on the newest page. Usage shows
-  a dot when an account needs attention. Only Notes works without a profile. A
-  group starts at its divider (`row-grip`), which folds it to its name, its
+  a `status_dot` dot when an account needs attention. Only Notes works without a profile. A
+  group starts at its divider (`row-grip`, a hairline with
+  `status_item_inset` either side), which folds it to its name, its
   counts summed, on a click or a drag toward it, and unfolds it on a click or
   a drag away; a folded group with its view open reads "Fleet · Interactions"
   in the open tint. Words are measured as drawn: while the row does not fit,
@@ -207,9 +287,9 @@ views also compose these pieces locally. Both use the design tokens.
 | `dot` | Small filled mark: needs you on tabs and slots, and the status row's presence dot |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
-| `menu`, `menu_item`, `menu_subject`, `menu_heading`, `menu_rule` | Menus and tooltips use the lifted page with a `line` edge and shadow. A subject header pairs the name with its state or ID. Only section labels use uppercase. Items align the mark, label and key. |
+| `menu`, `menu_item`, `menu_subject`, `menu_heading`, `menu_rule` | Menus and tooltips sit on `menu` with a `menu_line` edge and the popover shadow, inset `menu_padding`. Items are `menu_row` tall, with a `menu_icon` icon centred in an `icon_large` slot and the `wash_strong` wash on hover. A subject header pairs the name with its state or ID. A section heading sits at its foot, `menu_heading_foot` over what it heads; a rule is in `menu_line`. Only section labels use uppercase. Items align the mark, label and key; a check goes before the key. The presence picker, workspace menu, a tab's and an agent's menu are `presence_menu`, `workspace_menu`, `tab_menu` and `agent_menu` wide, the New workspace popover `profile_popover`, opening upward from the switcher strip's New workspace button. Its profiles are menu rows too: never filled, the keys' row checked in `accent`, and a ready profile its name alone. |
 | `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: a softened `accent` ring with `accent` pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Offline: `faint` horizontal dash. Unknown or stale: dashed `muted` ring with "?" |
-| `script_symbol`, `review_symbol` | Under an agent: a running script's prompt with a blinking cursor; a running review's pulsing dot, a queued one's still `faint` ring and dot |
+| `script_symbol`, `review_symbol` | Under an agent: a running script's prompt (`run_mark`) with a blinking cursor; a running review's pulsing dot, a queued one's still `faint` ring and dot |
 | `empty_tile`, `empty_state` | Icon tile, title, explanation and actions, centred |
 | `field_frame` | Text field frame, `accent` border when focused |
 | `view_heading`, `view_toolbar`, `view_footer`, `column_footer`, `column_strip`, `column_inner` | A view's uppercase section label with a note; its control row; its bottom row of keys, each in a keycap, and a note; that row inside the workspace views' centred column; any other row put on that column, its ground and rule still across the pane; the column's width less its margins. The bar, the content and the footer of a workspace view share the column, `list_width` wide with `s24` inside it at each side, so they start and end on the same two edges at every pane width |
@@ -220,7 +300,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `stacked_meter`, `legend` | A bar split by shares and a swatch with label and value. Usage draws a single share with its own `meter` in `views/accounts/render.rs` |
 | `badge` | Small mono label, such as an agent's CLI |
 | `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone, with its last-seen time as the tooltip |
-| `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn |
+| `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn. Each is a `glance_icon` icon, 4px from its number in `status` text |
 | `fact` | A label and value, one line of an agent's card |
 | `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
 | `filter_frame`, `choice_frame`, `choice_peek_slot` | A list's filter; a selectable chooser row (the new pane's agent tree under an agent); and the room at a row's end, `icon_button` wide, for the chevron that looks inside a group or folds an agent |
@@ -498,14 +578,15 @@ shows the same screens across the content area.
 ## Interaction patterns
 
 - Right-click opens options for a tab, the workspace block or a slot. On
-  hover a tab shows its close button, or on a pinned tab its unpin button.
+  hover a tab shows its pin and close buttons, or on a pinned tab its unpin
+  button.
 - Double-click renames the selected tab or the workspace in place; the status
   row shows the editing keys.
 - Command-K opens Jump: tabs, attached panes, agents and commands across every
   workspace; Up and Down move, Enter goes, Escape closes.
 - Drag the panel's right edge or the gap between panes to resize; sizes are
   saved when the drag ends.
-- Settings (Command-comma or the switcher's sliders) apply at once to every
+- Settings (Command-comma or the switcher's gear) apply at once to every
   window and are saved in `~/.config/agent-interface/settings.toml`.
   The page list and grouped cards use the panel colour on the lifted surface.
   A rule separates the page title from its scrolling content. Appearance shows

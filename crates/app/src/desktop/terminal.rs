@@ -5,9 +5,11 @@ mod profile_isolation_tests;
 mod retry;
 #[cfg(test)]
 mod session_end_tests;
+mod stopped;
 
 pub(super) use retry::Observation;
 use retry::*;
+use stopped::Launch;
 
 use super::{components as ui, design, notes::NoteDrag};
 use crate::{
@@ -381,6 +383,8 @@ pub(super) struct LiveTerminal {
     launching: bool,
     launch_result: Option<agent_interface_roster::lifecycle::Outcome>,
     launch_result_agent: Option<String>,
+    /// The card over a stopped agent's last output.
+    card: stopped::Card,
     /// Whether the browser shows this terminal. A hidden one keeps its
     /// connection but does not follow its session's window list.
     shown: bool,
@@ -390,8 +394,8 @@ pub(super) struct LiveTerminal {
     window_hidden: bool,
     /// Last `(view_id, design_tokens_ptr, font_size_bits)` applied to `view`.
     applied_appearance: Option<(gpui::EntityId, usize, u32)>,
-    /// Last `(view_id, quiet_end)` applied to `view`.
-    applied_quiet_end: Option<(gpui::EntityId, bool)>,
+    /// Last `(view_id, quiet_end, card)` applied to `view`.
+    applied_quiet_end: Option<(gpui::EntityId, bool, bool)>,
     /// Refresh ticks between attempts to reach a lost attachment, and those
     /// left before the next one.
     retry: Retry,
@@ -548,6 +552,8 @@ impl LiveTerminal {
             return;
         };
         let seen = Observation::of(&agents, &name);
+        let status = agents.get(&name);
+        self.set_stopped_detail(status.since, status.runtime.clone(), cx);
         self.roster = Some(agents);
         let Some(seen) = seen else {
             return;
@@ -615,7 +621,7 @@ impl LiveTerminal {
 
     /// Ask Core once to resume or start this pane's agent. The saved
     /// attachment then connects through the automatic retry.
-    fn launch_agent(&mut self, resume: bool, cx: &mut Context<Self>) {
+    fn launch(&mut self, launch: Launch, cx: &mut Context<Self>) {
         let Some(agent) = self.agent.clone().filter(|_| !self.launching) else {
             return;
         };
@@ -627,9 +633,17 @@ impl LiveTerminal {
         self.launch_result_agent = None;
         self.restarts.launched();
         let name = agent.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { connection.start_agent(&name, resume) });
+        let (resume, runtime) = match &launch {
+            Launch::Resume => (true, None),
+            Launch::Fresh { runtime, .. } => (false, runtime.clone()),
+        };
+        self.card.ask(launch);
+        let work = cx.background_executor().spawn(async move {
+            match runtime {
+                Some(runtime) => connection.start_agent_in(&name, &runtime),
+                None => connection.start_agent(&name, resume),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |terminal, cx| {
@@ -652,6 +666,7 @@ impl LiveTerminal {
                     }
                     terminal.launch_result = Some(result);
                     terminal.launch_result_agent = Some(agent);
+                    terminal.forget_ended_launch();
                     if closed && !refused {
                         terminal.start(cx);
                     }
@@ -834,6 +849,7 @@ impl LiveTerminal {
             launching: false,
             launch_result: None,
             launch_result_agent: None,
+            card: Default::default(),
             shown: true,
             window_hidden: false,
             applied_appearance: None,
@@ -1016,6 +1032,15 @@ impl LiveTerminal {
     /// Open a remote pane again, or refresh its profile first when the open
     /// found the profile unavailable.
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
+        use agent_interface_roster::lifecycle::Outcome;
+        // An earlier refusal is not this open's answer.
+        if matches!(
+            self.launch_result,
+            Some(Outcome::Refused(_) | Outcome::Unknown)
+        ) {
+            self.launch_result = None;
+            self.launch_result_agent = None;
+        }
         if self.refresh_on_reopen {
             cx.emit(RefreshProfile)
         } else {
@@ -1476,6 +1501,7 @@ impl LiveTerminal {
             launching: false,
             launch_result: None,
             launch_result_agent: None,
+            card: Default::default(),
             shown: true,
             window_hidden: false,
             applied_appearance: None,
@@ -1490,7 +1516,7 @@ impl LiveTerminal {
 }
 
 impl Render for LiveTerminal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (design::tokens(), design::colors());
         // Settings changes apply to terminals that are already connected.
         if let Some(view) = &self.view {
@@ -1526,7 +1552,8 @@ impl Render for LiveTerminal {
         let none = Restarts::default();
         let restarts = if followed { &self.restarts } else { &none };
         let restart = restarts.shown(attached);
-        let agent = startable(self.agent.as_deref(), followed, &self.restarts);
+        let agent = startable(self.agent.as_deref(), followed, &self.restarts).map(str::to_owned);
+        let agent = agent.as_deref();
         let drawn = drawn(
             restarts,
             self.error.as_deref(),
@@ -1536,10 +1563,19 @@ impl Render for LiveTerminal {
             self.target.leaf.attachment.is_some(),
             self.error.as_deref() == Some(SIGN_IN_ENDED),
         );
+        let card = self.stopped_card(drawn.ended.as_ref(), agent, window, cx);
+        // A stopped agent's ended session is no error either.
+        let quiet_end = drawn.quiet_end || card.is_some();
+        let ended = drawn.ended.filter(|_| card.is_none());
         if let Some(view) = &self.view {
-            let quiet_key = (view.entity_id(), drawn.quiet_end);
+            let quiet_key = (view.entity_id(), quiet_end, card.is_some());
             if self.applied_quiet_end != Some(quiet_key) {
-                view.update(cx, |view, cx| view.quiet_end(drawn.quiet_end, cx));
+                // Its last output ends above the card, unless it already does.
+                let room = gpui::px(card.as_ref().map_or(0.0, |_| t.size.over_room));
+                view.update(cx, |view, cx| {
+                    view.quiet_end(quiet_end, cx);
+                    view.clear_foot(room, cx);
+                });
                 self.applied_quiet_end = Some(quiet_key);
             }
         }
@@ -1570,6 +1606,11 @@ impl Render for LiveTerminal {
                 div()
                     .flex_1()
                     .min_h_0()
+                    // The last output is seen behind the card, at the
+                    // terminal's own size, cut where it is drawn up.
+                    .when(card.is_some(), |el| {
+                        el.overflow_hidden().opacity(stopped::BEHIND)
+                    })
                     // A note dragged from the pad is pasted into the pane it is let go on.
                     .on_drag_move(cx.listener(
                         |terminal, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
@@ -1603,10 +1644,8 @@ impl Render for LiveTerminal {
             .when(self.connecting && self.error.is_none(), |el| {
                 el.child(line("Connecting…".into(), c.muted))
             })
-            // A stopped agent is not an error; say so and offer its launch.
-            .when_some(drawn.ended, |el, ended| {
+            .when_some(ended, |el, ended| {
                 let attached = self.target.leaf.attachment.is_some();
-                let launching = self.launching;
                 // A remote pane that is no stopped agent and does not restart
                 // says what went wrong and offers to open it again.
                 let remote =
@@ -1641,24 +1680,6 @@ impl Render for LiveTerminal {
                         .gap(gpui::px(t.space.s8))
                         .px(gpui::px(t.space.s12))
                         .pb(gpui::px(t.space.s8))
-                        // A stopped agent offers its launch whichever machine
-                        // it runs on.
-                        .when(ended.launch, |el| {
-                            el.child(
-                                ui::button("resume-agent", "Resume", ui::Button::Primary)
-                                    .when(launching, |el| el.opacity(0.4))
-                                    .on_click(cx.listener(|terminal, _, _, cx| {
-                                        terminal.launch_agent(true, cx)
-                                    })),
-                            )
-                            .child(
-                                ui::button("start-agent", "Start new", ui::Button::Secondary)
-                                    .when(launching, |el| el.opacity(0.4))
-                                    .on_click(cx.listener(|terminal, _, _, cx| {
-                                        terminal.launch_agent(false, cx)
-                                    })),
-                            )
-                        })
                         // The roster may lag; the remote open says what is wrong.
                         .when(self.target.remote_bound() && !view_ended, |el| {
                             el.child(
@@ -1702,25 +1723,10 @@ impl Render for LiveTerminal {
                             )
                         }),
                 )
-                .when(launching, |el| {
-                    el.child(line("Asking Agent Interface Core…".into(), c.muted))
-                })
-                .when_some(self.launch_result.as_ref(), |el, result| {
-                    let color = if matches!(
-                        result,
-                        agent_interface_roster::lifecycle::Outcome::Refused(_)
-                    ) {
-                        c.attention_text
-                    } else {
-                        c.muted
-                    };
-                    el.child(
-                        div()
-                            .debug_selector(|| "terminal-launch-result".into())
-                            .child(line(result.message(), color)),
-                    )
-                })
             })
+            // A stopped agent is not an error: a card says since when, and
+            // offers its launch whichever machine it runs on.
+            .children(card)
             // Last, so it paints over the terminal, whose size it leaves alone.
             .when(drawn.pending, |el| {
                 el.child(
@@ -2175,15 +2181,19 @@ mod tests {
         settle(vcx, 3);
     }
 
-    #[gpui::test]
-    fn remote_pane_surfaces_core_launch_refusal_even_when_agent_clears(
-        cx: &mut gpui::TestAppContext,
+    /// A Core whose every start of `worker` is refused, and a pane showing
+    /// that stopped agent on another machine.
+    fn stopped_worker<'a>(
+        label: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        crate::desktop::tests::FakeCore,
+        Entity<LiveTerminal>,
+        &'a mut gpui::VisualTestContext,
     ) {
         use crate::desktop::tests::{FakeCore, FakeReply};
-        use agent_interface_roster::lifecycle::Outcome;
         crate::desktop::tests::allow_external_wakes(cx);
-
-        let core = FakeCore::start("remote-launch-refusal");
+        let core = FakeCore::start(label);
         core.route(
             "POST",
             "/api/agents/worker/start",
@@ -2197,9 +2207,8 @@ mod tests {
                 }),
             ),
         );
-        let connection = core.connection();
         let target = Target {
-            connection: Some(connection),
+            connection: Some(core.connection()),
             leaf: Leaf {
                 id: "leaf-remote-1".into(),
                 cwd: None,
@@ -2215,15 +2224,15 @@ mod tests {
             source: Err("remote".into()),
         };
         let (terminal, vcx) = cx.add_window_view(|_, cx| LiveTerminal::new(target, None, None, cx));
-        terminal.update(vcx, |terminal, cx| {
+        terminal.update(vcx, |terminal, _| {
             terminal.error = Some("Session not running".into());
             terminal.agent = Some("worker".into());
-            terminal.launch_agent(false, cx);
-            // Simulate roster clearing `agent` while the remote start request is in flight.
-            terminal.agent = None;
         });
-        vcx.run_until_parked();
-        core.wait_for_request(0, "POST", "/api/agents/worker/start");
+        (core, terminal, vcx)
+    }
+
+    /// Wait until the pane's launch has its answer.
+    fn launch_settles(terminal: &Entity<LiveTerminal>, vcx: &mut gpui::VisualTestContext) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             vcx.run_until_parked();
@@ -2231,11 +2240,60 @@ mod tests {
                 !terminal.launching && terminal.launch_result.is_some()
             });
             if done {
-                break;
+                return;
             }
-            assert!(Instant::now() < deadline, "launch_agent did not settle");
+            assert!(Instant::now() < deadline, "the launch did not settle");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[gpui::test]
+    fn start_new_starts_the_agent_in_the_cli_picked(cx: &mut gpui::TestAppContext) {
+        let (core, terminal, vcx) = stopped_worker("start-in-cli", cx);
+        // Another CLI is sent, and Core saves it on the agent.
+        terminal.update(vcx, |terminal, cx| {
+            terminal.pick(Some("codex".into()), Some("Codex".into()), cx)
+        });
+        vcx.run_until_parked();
+        let asked = core.wait_for_request(0, "POST", "/api/agents/worker/start");
+        assert_eq!(
+            asked.json(),
+            serde_json::json!({ "resume": false, "wait": false, "runtime": "codex" })
+        );
+        launch_settles(&terminal, vcx);
+        // Its own CLI is a plain fresh start.
+        let since = core.request_cursor();
+        terminal.update(vcx, |terminal, cx| {
+            terminal.pick(None, Some("Claude Code".into()), cx)
+        });
+        vcx.run_until_parked();
+        let asked = core.wait_for_request(since, "POST", "/api/agents/worker/start");
+        assert_eq!(
+            asked.json(),
+            serde_json::json!({ "resume": false, "wait": false })
+        );
+    }
+
+    #[gpui::test]
+    fn remote_pane_surfaces_core_launch_refusal_even_when_agent_clears(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use agent_interface_roster::lifecycle::Outcome;
+        let (core, terminal, vcx) = stopped_worker("remote-launch-refusal", cx);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.launch(
+                Launch::Fresh {
+                    cli: Some("Codex".into()),
+                    runtime: None,
+                },
+                cx,
+            );
+            // Simulate roster clearing `agent` while the remote start request is in flight.
+            terminal.agent = None;
+        });
+        vcx.run_until_parked();
+        core.wait_for_request(0, "POST", "/api/agents/worker/start");
+        launch_settles(&terminal, vcx);
         terminal.read_with(vcx, |terminal, _| {
             assert_eq!(
                 terminal.launch_result,
@@ -2265,6 +2323,142 @@ mod tests {
         });
         terminal.read_with(vcx, |terminal, _| {
             assert!(terminal.launch_result.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_started_agent_whose_pane_cannot_open_or_that_stops_again_offers_its_buttons(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::tests::FakeReply;
+        let (core, terminal, vcx) = stopped_worker("started-then-unopened", cx);
+        core.route(
+            "POST",
+            "/api/agents/worker/start",
+            FakeReply::json(
+                200,
+                serde_json::json!({
+                    "ok": true,
+                    "session": "worker",
+                    "already_existed": false,
+                    "ready": "not_waited"
+                }),
+            ),
+        );
+        core.route(
+            "POST",
+            "/api/terminals/open",
+            FakeReply::json(
+                403,
+                serde_json::json!({
+                    "detail": { "code": "forbidden", "message": "Not allowed to open worker" }
+                }),
+            ),
+        );
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_stopped_detail(Some(100.0), None, cx);
+            terminal.launch(Launch::Resume, cx);
+        });
+        launch_settles(&terminal, vcx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            let opened = terminal.read_with(vcx, |terminal, _| {
+                !terminal.connecting && !terminal.launched
+            });
+            if opened {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the open did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Core started it, but its pane could not open: the card says why
+        // and offers Open again, not a Starting that never ends.
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("terminal-launch-result").is_some());
+        assert!(vcx.debug_bounds("reopen-remote").is_some());
+        assert!(vcx.debug_bounds("resume-agent").is_none());
+        // Listed stopped again since: what Core started ended, and Resume is back.
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_stopped_detail(Some(200.0), None, cx);
+        });
+        terminal.read_with(vcx, |terminal, _| {
+            assert!(terminal.launch_result.is_none());
+        });
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("resume-agent").is_some());
+    }
+
+    #[gpui::test]
+    fn an_agent_listed_stopped_again_before_its_start_returns_offers_its_buttons(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::tests::FakeReply;
+        let (core, terminal, vcx) = stopped_worker("stopped-before-start-returns", cx);
+        core.route(
+            "POST",
+            "/api/agents/worker/start",
+            FakeReply::json(
+                200,
+                serde_json::json!({
+                    "ok": true,
+                    "session": "worker",
+                    "already_existed": false,
+                    "ready": "not_waited"
+                }),
+            ),
+        );
+        core.route(
+            "POST",
+            "/api/terminals/open",
+            FakeReply::json(
+                403,
+                serde_json::json!({
+                    "detail": { "code": "forbidden", "message": "Not allowed to open worker" }
+                }),
+            ),
+        );
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_stopped_detail(Some(100.0), None, cx);
+            terminal.launch(Launch::Resume, cx);
+            // What Core starts ends, and the roster says so before Core answers.
+            terminal.set_stopped_detail(Some(200.0), None, cx);
+        });
+        // The start is sent once the executor runs it.
+        vcx.run_until_parked();
+        core.wait_for_request(0, "POST", "/api/agents/worker/start");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while terminal.read_with(vcx, |terminal, _| terminal.launching || terminal.connecting) {
+            assert!(
+                Instant::now() < deadline,
+                "the start or the open did not end"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            vcx.run_until_parked();
+        }
+        terminal.read_with(vcx, |terminal, _| {
+            assert!(terminal.launch_result.is_none());
+            assert!(!terminal.launched);
+        });
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("resume-agent").is_some());
+    }
+
+    #[gpui::test]
+    fn open_again_drops_an_earlier_refusal(cx: &mut gpui::TestAppContext) {
+        let (core, terminal, vcx) = stopped_worker("reopen-drops-refusal", cx);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.launch(Launch::Resume, cx);
+            // The roster lists it running while the start is refused.
+            terminal.agent = None;
+        });
+        vcx.run_until_parked();
+        core.wait_for_request(0, "POST", "/api/agents/worker/start");
+        launch_settles(&terminal, vcx);
+        terminal.update(vcx, |terminal, cx| terminal.reopen_remote(cx));
+        terminal.read_with(vcx, |terminal, _| {
+            assert!(terminal.launch_result.is_none());
+            assert!(terminal.launch_result_agent.is_none());
         });
     }
 }

@@ -245,6 +245,21 @@ pub(super) fn chrome(light: bool, ground: Rgba, surface: Rgba, text: Rgba) -> Rg
     }
 }
 
+/// A menu's ground for a theme that does not set one: lifted off the panes,
+/// toward the text in a dark theme and toward white in a light one.
+pub(super) fn menu(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
+    if light {
+        mix(surface, gpui::rgb(0xffffff), 0.8)
+    } else {
+        mix(surface, text, 0.14)
+    }
+}
+
+/// A menu's edge for a theme that does not set one.
+pub(super) fn menu_line(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
+    mix(surface, text, if light { 0.17 } else { 0.22 })
+}
+
 fn luminance(colour: Rgba) -> f32 {
     let channel = |c: f32| {
         if c <= 0.039_28 {
@@ -349,6 +364,8 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
     if restyled || c.ground != base.ground {
         c.chrome = chrome(light, c.ground, surface, text);
     }
+    c.menu = made(c.menu, menu(light, c.ground, surface, text));
+    c.menu_line = made(c.menu_line, menu_line(light, c.ground, surface, text));
     // The accent is the first of the theme's highlights that stands out.
     let accent = [
         "activityBarBadge.background",

@@ -486,13 +486,9 @@ impl ProfilePicker {
             return ("Didn't start".into(), true);
         }
         match item.state {
-            State::Ready => (
-                whose_accounts(item.accounts).unwrap_or_default().into(),
-                false,
-            ),
             State::Failed => ("Didn't finish".into(), true),
-            // The pill says it.
-            State::Locked => ("".into(), false),
+            // A ready profile is its name alone; a locked one's pill says it.
+            State::Ready | State::Locked => ("".into(), false),
         }
     }
 }
@@ -546,6 +542,28 @@ pub(super) fn message(error: &Error) -> SharedString {
         }
     };
     text.into()
+}
+
+/// A row of the picker, drawn as a menu's: no fill of its own on the
+/// lifted menu, the wash under the pointer.
+fn menu_row(id: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    let t = tokens();
+    ui::text(
+        div()
+            .id(id.into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .h(px(t.size.menu_row))
+            .px(px(t.space.s8))
+            .rounded(px(t.radius.menu_item))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|el| el.bg(ui::wash(true))),
+        &t.text.row,
+    )
 }
 
 impl Render for ProfilePicker {
@@ -613,21 +631,21 @@ impl Render for ProfilePicker {
                     cx.notify();
                 }),
             )
-            .child(
-                ui::text(
-                    div()
-                        .px(px(t.space.s10))
-                        .pt(px(t.space.s8))
-                        .pb(px(t.space.s6))
-                        .font_weight(t.text.row_selected.weight()),
-                    &t.text.row,
-                )
-                .child(match &self.change {
-                    Some(name) => format!("Profile for {name}"),
-                    None => "New workspace".into(),
-                }),
-            )
-            .when(self.change.is_none(), |menu| menu.child(field));
+            // A new workspace starts at its name; another's profile says
+            // whose it is.
+            .map(|menu| match &self.change {
+                Some(name) => menu.child(
+                    ui::text(
+                        div()
+                            .px(px(t.space.s10))
+                            .pt(px(t.space.s8))
+                            .pb(px(t.space.s6)),
+                        &t.text.row_selected,
+                    )
+                    .child(format!("Profile for {name}")),
+                ),
+                None => menu.child(field),
+            });
         if let Some(error) = self.catalog.error {
             return menu.child(
                 div()
@@ -657,16 +675,15 @@ impl Render for ProfilePicker {
             .id("profile-rows")
             .flex()
             .flex_col()
-            .gap(px(t.size.hairline * 2.0))
-            .max_h(px(t.size.row * 8.0))
+            .max_h(px(t.size.menu_row * 8.0))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
         if self.catalog.loading {
             rows = rows.child(
                 ui::text(
                     div()
-                        .px(px(t.space.s10))
-                        .h(px(t.size.row))
+                        .px(px(t.space.s8))
+                        .h(px(t.size.menu_row))
                         .flex()
                         .items_center()
                         .text_color(c.muted),
@@ -680,12 +697,15 @@ impl Render for ProfilePicker {
             let locked = item.state == State::Locked;
             let (meta, attention) = self.row_meta(item);
             let selected = !self.on_new && self.catalog.focused.as_deref() == Some(id.as_str());
+            let key = SharedString::from(format!("profile-{id}"));
+            // The keys' row is checked, as a menu's current choice.
+            let check = ui::icon("check", t.size.menu_icon, c.accent);
             rows = rows.child(
-                ui::row(SharedString::from(format!("profile-{id}")), selected)
+                menu_row(key)
                     .when(item.state == State::Failed, |row| {
                         row.cursor_default().opacity(0.65)
                     })
-                    .child(ui::profile_mark(&item.display_name, t.size.profile_mark))
+                    .child(ui::profile_mark(&item.display_name, t.size.icon_large))
                     .child(
                         div()
                             .flex_1()
@@ -697,35 +717,26 @@ impl Render for ProfilePicker {
                     )
                     .when(attention, |row| row.child(ui::step_dot(ui::Step::Waits)))
                     .when(locked, |row| row.child(ui::pill("Locked")))
-                    .child(
-                        ui::text(
-                            div().flex_shrink_0().text_color(if attention {
-                                c.attention_text
-                            } else {
-                                c.muted
-                            }),
-                            &t.text.meta,
+                    .when(!meta.is_empty(), |row| {
+                        row.child(
+                            ui::text(
+                                div().flex_shrink_0().text_color(if attention {
+                                    c.attention_text
+                                } else {
+                                    c.muted
+                                }),
+                                &t.text.meta,
+                            )
+                            .child(meta),
                         )
-                        .child(meta),
-                    )
+                    })
+                    .when(selected, |row| row.child(check))
                     .on_click(
                         cx.listener(move |picker, _, window, cx| picker.pick(&id, window, cx)),
                     ),
             );
         }
-        menu = menu
-            .child(ui::menu_heading("PROFILE"))
-            .child(
-                ui::text(
-                    div()
-                        .px(px(t.space.s10))
-                        .pb(px(t.space.s6))
-                        .text_color(c.muted),
-                    &t.text.meta,
-                )
-                .child("Each profile keeps its own agents, skills and policies."),
-            )
-            .child(rows);
+        menu = menu.child(ui::menu_heading("PROFILE")).child(rows);
         if let Some((_, error)) = &self.selection_error {
             menu = menu.child(
                 ui::text(
@@ -742,16 +753,18 @@ impl Render for ProfilePicker {
             return menu;
         }
         menu.child(ui::menu_rule()).child(
-            ui::row("profiles-new", self.on_new)
+            menu_row("profiles-new")
+                // With the keys on it, the wash, as under the pointer.
+                .when(self.on_new, |row| row.bg(ui::wash(true)))
                 .text_color(c.text_2)
                 .child(
                     div()
-                        .w(px(t.size.profile_mark))
+                        .w(px(t.size.icon_large))
                         .flex()
                         .justify_center()
-                        .child(ui::icon("plus", t.size.icon, c.muted)),
+                        .child(ui::icon("plus", t.size.menu_icon, c.muted)),
                 )
-                .child(div().flex_1().child("New profile"))
+                .child(div().flex_1().child("New profile…"))
                 // One more profile needs Pro: said on the row, which works
                 // as ever.
                 .children(

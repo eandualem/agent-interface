@@ -24,7 +24,8 @@ impl Browser {
             .overflow_hidden()
             .pt(px(t.size.window_inset))
             .pr(px(t.size.window_inset))
-            .pb(px(t.space.s2))
+            // The status row's well is as far below.
+            .pb(px(t.size.pane_gap))
             .pl(px(t.size.pane_gap));
         let Some(layout) = &self.layout else {
             if self.loading {
@@ -123,12 +124,17 @@ impl Browser {
                     ui::empty_state(
                         ui::empty_tile("square-plus", c.accent_soft, c.accent),
                         format!("{name} has no tabs"),
-                        "A tab holds a split layout of terminals. New tabs start in the launch directory.",
+                        gpui::Empty,
                     )
                     .child(
                         ui::button("first-tab", "New tab", ui::Button::Primary)
-                            .child(ui::key_hint(shortcuts::label(Command::NewTab)).text_color(c.on_accent))
-                            .on_click(cx.listener(move |browser, _, window, cx| browser.begin_draft(None, creation.as_ref(), window, cx))),
+                            .child(
+                                ui::key_hint(shortcuts::label(Command::NewTab))
+                                    .text_color(c.on_accent),
+                            )
+                            .on_click(cx.listener(move |browser, _, window, cx| {
+                                browser.begin_draft(None, creation.as_ref(), window, cx)
+                            })),
                     ),
                 )
                 .into_any_element();
@@ -266,6 +272,9 @@ impl Browser {
         let t = tokens();
         let mut anchor = gpui::Anchor::TopLeft;
         let body = if let Some((picker, _)) = &self.profile_picker {
+            if self.menu_upward {
+                anchor = gpui::Anchor::BottomLeft;
+            }
             div().child(picker.clone())
         } else if let Some(jump) = self.jump_popover(cx) {
             jump
@@ -277,6 +286,17 @@ impl Browser {
             self.agent_options(cx)
         } else if let Some(target) = self.peer_menu.clone() {
             self.peer_options(target, cx)?
+        } else if let Some(leaf) = self.account_menu.clone() {
+            // A pane no longer shown, or whose agent's account is no longer
+            // known, closes it.
+            let Some(menu) = self.account_options(&leaf, cx) else {
+                self.account_menu = None;
+                cx.notify();
+                return None;
+            };
+            // It opens leftward from the pane's right.
+            anchor = gpui::Anchor::TopRight;
+            menu
         } else if let Some((workspace, connection)) = &self.presence_menu {
             // A picker whose workspace, profile or presence is no longer
             // shown closes.
@@ -298,6 +318,7 @@ impl Browser {
         let height = window.viewport_size().height - px(t.space.s16);
         let body = body
             .id("popover")
+            .debug_selector(|| "popover".into())
             .max_h(height)
             .overflow_y_scroll()
             .occlude();

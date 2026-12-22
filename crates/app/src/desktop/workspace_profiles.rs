@@ -1292,6 +1292,7 @@ impl Browser {
             || self.tab_menu.is_some()
             || self.agent_menu.is_some()
             || self.peer_menu.is_some()
+            || self.account_menu.is_some()
             || self.presence_menu.is_some()
             || self.workspace_menu
     }

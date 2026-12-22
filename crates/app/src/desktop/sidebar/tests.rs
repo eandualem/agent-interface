@@ -243,7 +243,7 @@ fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
     let tab_ids: Vec<String> = space.tabs.iter().map(|t| t.id.clone()).collect();
 
     // Pin "One" via pin_tab_proposal.
-    let (mut base, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0]).unwrap();
+    let (mut base, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0], true).unwrap();
     assert!(!lib.save(&mut base, &proposed).unwrap().conflict);
     let layout = crate::library::WindowLayout::new(lib.load().unwrap());
     let tabs = &layout.model().workspace().unwrap().tabs;
@@ -253,7 +253,9 @@ fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
     // workspace yields None.
     assert!(reorder_tab_proposal(&layout, &ws_id, &tab_ids[1], &tab_ids[1], false).is_none());
     assert!(reorder_tab_proposal(&layout, &other_ws, &tab_ids[1], &tab_ids[0], false).is_none());
-    assert!(pin_tab_proposal(&layout, &other_ws, &tab_ids[0]).is_none());
+    assert!(pin_tab_proposal(&layout, &other_ws, &tab_ids[0], false).is_none());
+    // Already pinned, as another window may have left it before a queued drop.
+    assert!(pin_tab_proposal(&layout, &ws_id, &tab_ids[0], true).is_none());
 
     let (mut base, proposed) =
         reorder_tab_proposal(&layout, &ws_id, &tab_ids[2], &tab_ids[0], true).unwrap();
@@ -275,16 +277,16 @@ fn tab_drag_landing_and_pin_boundary_proposals_update_pin_state() {
         .unwrap();
     assert!(!unpinned.pinned);
 
-    // Unpinning via pin_tab_proposal toggles pinned -> unpinned.
-    let (_, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0]).unwrap();
-    let toggled = proposed
+    // Unpinning via pin_tab_proposal.
+    let (_, proposed) = pin_tab_proposal(&layout, &ws_id, &tab_ids[0], false).unwrap();
+    let unpinned = proposed
         .workspace()
         .unwrap()
         .tabs
         .iter()
         .find(|t| t.id == tab_ids[0])
         .unwrap();
-    assert!(!toggled.pinned);
+    assert!(!unpinned.pinned);
 }
 
 #[test]
@@ -395,6 +397,7 @@ fn discard_save_clears_retained_queued_reorder(cx: &mut gpui::TestAppContext) {
                 origin: browser.selected_navigation_origin(),
                 workspace: space.id.clone(),
                 tab: space.tabs[0].id.clone(),
+                pinned: true,
             };
             browser.saving = true;
             assert!(browser.reorder_proposal(reorder).is_none());
@@ -407,5 +410,508 @@ fn discard_save_clears_retained_queued_reorder(cx: &mut gpui::TestAppContext) {
             assert!(!browser.save_failed);
         })
         .unwrap();
+    harness.close(&mut vcx);
+}
+
+#[test]
+fn a_tab_layout_picture_keeps_its_split_ratios_and_no_cell_too_thin_to_see() {
+    use agent_interface_model::{Direction, Leaf, Node};
+    let pane = || Box::new(Node::Leaf(Leaf::new("/work".into(), true)));
+    let split = |direction, ratio, first, second| Node::Split {
+        id: String::new(),
+        direction,
+        ratio,
+        first,
+        second,
+    };
+    // Halves side by side, the right one split so its lower pane would be
+    // a single pixel high.
+    let tree = split(
+        Direction::Right,
+        0.5,
+        pane(),
+        Box::new(split(Direction::Below, 0.875, pane(), pane())),
+    );
+    let cells: Vec<_> = super::layout_cells(&tree, (20.0, 14.0), 1.5, 2.5)
+        .into_iter()
+        .map(|cell| (cell.x, cell.y, cell.w, cell.h))
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            (0.0, 0.0, 9.25, 14.0),
+            (10.75, 0.0, 9.25, 11.5),
+            (10.75, 11.5, 9.25, 2.5),
+        ]
+    );
+}
+
+/// A bound workspace's window, tall enough for all of the panel, with
+/// `count` tabs, the first selected and the one at `needing`, if any,
+/// showing an agent that waits on the person, and `agents` more idle agents
+/// listed beside it; saved, so drops apply.
+fn tabs_and_agents(
+    count: usize,
+    needing: Option<usize>,
+    agents: usize,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    crate::desktop::tests::BrowserHarness,
+    gpui::VisualTestContext,
+) {
+    let mut snapshot = agent_interface_roster::Snapshot::default();
+    snapshot
+        .states
+        .insert("helper".into(), "waiting_for_human".into());
+    for agent in 0..agents {
+        snapshot
+            .states
+            .insert(format!("agent-{agent:02}"), "idle".into());
+    }
+    let (harness, mut vcx) =
+        crate::desktop::tests::BrowserHarness::start(Some("tabs"), true, snapshot, cx);
+    vcx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(1200.0)));
+    harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let first = model.tab().unwrap().id.clone();
+            for index in 1..count {
+                assert!(model.add_tab(Some(format!("Tab {index}")), "/work".into(), true));
+                if needing == Some(index) {
+                    assert!(model.attach(Some(agent_interface_model::Attachment {
+                        remote_profile: None,
+                        session: "helper".into(),
+                        source_socket: None,
+                    })));
+                }
+            }
+            assert!(model.choose_tab(&first));
+            browser.save(cx);
+        })
+        .unwrap();
+    harness.wait_for_save(&mut vcx);
+    vcx.refresh().unwrap();
+    (harness, vcx)
+}
+
+/// Whether `row` is wholly within `sight`, to half a pixel.
+fn wholly_in(row: gpui::Bounds<gpui::Pixels>, sight: gpui::Bounds<gpui::Pixels>) -> bool {
+    let slack = gpui::px(0.5);
+    row.top() >= sight.top() - slack && row.bottom() <= sight.bottom() + slack
+}
+
+/// The unpinned tabs wholly in sight, by their place among the unpinned ones.
+fn loose_in_sight(browser: &super::Browser) -> Vec<usize> {
+    let list = &browser.tabs_scroll;
+    let sight = list.bounds();
+    (0..)
+        .map_while(|row| list.bounds_for_item(row))
+        .enumerate()
+        .filter(|(_, row)| wholly_in(*row + list.offset(), sight))
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// The unpinned tabs wholly in sight in the harness's window.
+fn in_sight(
+    harness: &crate::desktop::tests::BrowserHarness,
+    vcx: &mut gpui::VisualTestContext,
+) -> Vec<usize> {
+    harness
+        .window
+        .read_with(vcx, |browser, _| loose_in_sight(browser))
+        .unwrap()
+}
+
+/// Press the button that shows the tab that needs you; it is gone after.
+fn show_needing(vcx: &mut gpui::VisualTestContext) {
+    let button = vcx
+        .debug_bounds("show-tab-needing-you")
+        .expect("the tab that needs you is pointed to");
+    vcx.simulate_click(button.center(), gpui::Modifiers::none());
+    settle(vcx);
+    assert!(vcx.debug_bounds("show-tab-needing-you").is_none());
+}
+
+/// Scroll the unpinned tabs so row `row` is at the top, `by` further down,
+/// or, with no row, to their end.
+fn scroll_loose(
+    harness: &crate::desktop::tests::BrowserHarness,
+    vcx: &mut gpui::VisualTestContext,
+    row: Option<usize>,
+    by: f32,
+) {
+    harness
+        .window
+        .update(vcx, |browser, _, cx| {
+            let list = &browser.tabs_scroll;
+            let top = match row {
+                Some(row) => {
+                    list.bounds_for_item(row).unwrap().top()
+                        - list.bounds_for_item(0).unwrap().top()
+                        + gpui::px(by)
+                }
+                None => list.max_offset().y,
+            };
+            list.set_offset(gpui::point(gpui::px(0.0), -top));
+            cx.notify();
+        })
+        .unwrap();
+    settle(vcx);
+}
+
+/// Where tab `index` of the current workspace is drawn, whichever list
+/// holds it.
+fn tab_center(browser: &super::Browser, index: usize) -> gpui::Point<gpui::Pixels> {
+    let space = browser
+        .layout
+        .as_ref()
+        .unwrap()
+        .model()
+        .workspace()
+        .unwrap();
+    let (list, row) = browser.tab_row(&space.tabs, index);
+    (list.bounds_for_item(row).unwrap() + list.offset()).center()
+}
+
+/// Pin the current workspace's tabs in `tabs`, and draw the panel again,
+/// as the app does.
+fn pin_tabs(
+    harness: &crate::desktop::tests::BrowserHarness,
+    vcx: &mut gpui::VisualTestContext,
+    tabs: std::ops::Range<usize>,
+) {
+    harness
+        .window
+        .update(vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let ids: Vec<String> = model.workspace().unwrap().tabs[tabs]
+                .iter()
+                .map(|tab| tab.id.clone())
+                .collect();
+            for id in ids {
+                assert!(model.set_tab_pinned(&id, true));
+            }
+            cx.notify();
+        })
+        .unwrap();
+}
+
+/// Draw, then run what the panel asked for after that frame, and draw
+/// what it changed.
+fn settle(vcx: &mut gpui::VisualTestContext) {
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
+    vcx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
+}
+
+#[gpui::test]
+fn twelve_tabs_are_in_sight_and_one_that_needs_you_is_brought_back_from_below_or_above(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (harness, mut vcx) = tabs_and_agents(30, Some(16), 0, cx);
+    assert_eq!(in_sight(&harness, &mut vcx), (0..12).collect::<Vec<_>>());
+    // Below the twelve: shown at their foot, without choosing it.
+    show_needing(&mut vcx);
+    assert_eq!(in_sight(&harness, &mut vcx), (5..17).collect::<Vec<_>>());
+    harness
+        .window
+        .read_with(&vcx, |browser, _| {
+            assert!(browser.draft.is_none());
+            let model = browser.layout.as_ref().unwrap().model();
+            assert_eq!(model.tab().unwrap().name, "First");
+        })
+        .unwrap();
+    // Half a row past it, so it is cut at the top: shown whole again.
+    scroll_loose(&harness, &mut vcx, Some(16), 15.0);
+    assert!(!in_sight(&harness, &mut vcx).contains(&16));
+    show_needing(&mut vcx);
+    assert_eq!(in_sight(&harness, &mut vcx).first(), Some(&16));
+    // Scrolled past it to the end: shown at the top.
+    scroll_loose(&harness, &mut vcx, None, 0.0);
+    assert_eq!(in_sight(&harness, &mut vcx), (18..30).collect::<Vec<_>>());
+    show_needing(&mut vcx);
+    assert_eq!(in_sight(&harness, &mut vcx), (16..28).collect::<Vec<_>>());
+    // Three pinned stay in their well, and nine more are in sight.
+    pin_tabs(&harness, &mut vcx, 1..4);
+    settle(&mut vcx);
+    assert_eq!(in_sight(&harness, &mut vcx).len(), 9);
+    // Scrolled to the end of the rest, the pinned ones are still in sight.
+    scroll_loose(&harness, &mut vcx, None, 0.0);
+    harness
+        .window
+        .read_with(&vcx, |browser, _| {
+            let pins = &browser.pins_scroll;
+            let (well, list) = (pins.bounds(), browser.tabs_scroll.bounds());
+            assert!(well.bottom() <= list.top());
+            for row in 0..3 {
+                let row = pins.bounds_for_item(row).unwrap() + pins.offset();
+                assert!(row.top() >= well.top() && row.bottom() <= well.bottom());
+            }
+        })
+        .unwrap();
+    harness.close(&mut vcx);
+}
+
+#[gpui::test]
+fn in_a_short_window_the_tab_that_needs_you_is_still_brought_back_and_pins_scroll(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (harness, mut vcx) = tabs_and_agents(30, Some(16), 0, cx);
+    vcx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(480.0)));
+    settle(&mut vcx);
+    let shown = in_sight(&harness, &mut vcx);
+    assert!(
+        shown.len() < 10,
+        "fewer rows than the panel's twelve: {shown:?}"
+    );
+    show_needing(&mut vcx);
+    assert_eq!(in_sight(&harness, &mut vcx).last(), Some(&16));
+    // Within twelve rows of the top, yet below the short list's foot.
+    scroll_loose(&harness, &mut vcx, Some(6), 0.0);
+    assert!(!in_sight(&harness, &mut vcx).contains(&16));
+    show_needing(&mut vcx);
+    assert_eq!(in_sight(&harness, &mut vcx).last(), Some(&16));
+    // Scrolled past it to the end: shown at the top.
+    scroll_loose(&harness, &mut vcx, None, 0.0);
+    show_needing(&mut vcx);
+    assert_eq!(in_sight(&harness, &mut vcx).first(), Some(&16));
+    // Twelve pinned: their well shrinks and scrolls, above the rest.
+    pin_tabs(&harness, &mut vcx, 1..13);
+    settle(&mut vcx);
+    harness
+        .window
+        .read_with(&vcx, |browser, _| {
+            let (pins, list) = (&browser.pins_scroll, &browser.tabs_scroll);
+            assert!(pins.max_offset().y > gpui::px(0.0));
+            assert!(pins.bounds().bottom() <= list.bounds().top());
+            assert!(list.bounds().bottom() <= gpui::px(480.0));
+        })
+        .unwrap();
+    assert!(!in_sight(&harness, &mut vcx).is_empty());
+    harness.close(&mut vcx);
+}
+
+#[gpui::test]
+fn a_tab_that_needs_you_is_pointed_to_as_soon_as_its_workspace_is_shown(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Thirty tabs here, the last needing you; twelve in another workspace,
+    // so the list keeps the same height and offset across the switch.
+    let (harness, mut vcx) = tabs_and_agents(30, Some(29), 0, cx);
+    let here = harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let here = model.workspace().unwrap().id.clone();
+            model.add_workspace("Other".into());
+            for index in 0..12 {
+                assert!(model.add_tab(Some(format!("Other {index}")), "/work".into(), true));
+            }
+            let first = model.workspace().unwrap().tabs[0].id.clone();
+            assert!(model.choose_tab(&first));
+            browser.save(cx);
+            here
+        })
+        .unwrap();
+    harness.wait_for_save(&mut vcx);
+    settle(&mut vcx);
+    assert!(vcx.debug_bounds("show-tab-needing-you").is_none());
+    // Switched, and drawn as the app draws: once for the switch, then only
+    // as the panel asks after the next frame.
+    harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            assert!(model.choose_workspace(&here));
+            cx.notify();
+        })
+        .unwrap();
+    vcx.run_until_parked();
+    harness
+        .window
+        .read_with(&vcx, |browser, _| {
+            assert!(browser.tabs_scroll.bounds_for_item(29).is_some());
+        })
+        .unwrap();
+    vcx.update(|window, cx| window.simulate_next_frame(cx));
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("show-tab-needing-you").is_some());
+    harness.close(&mut vcx);
+}
+
+/// The agents' rows wholly in sight in their list, by their place in it.
+fn agents_in_sight(browser: &super::Browser) -> Vec<usize> {
+    let row = gpui::px(crate::desktop::design::tokens().size.row);
+    let sight = browser.agents_viewport_bounds();
+    let rows: Vec<_> = match (&browser.agents_list, browser.agents_list_virtual) {
+        // A row scrolled out of sight above has no bounds.
+        (Some(list), true) => (0..list.item_count())
+            .filter_map(|ix| list.bounds_for_item(ix).map(|bounds| (ix, bounds)))
+            .collect(),
+        _ => (0..)
+            .map_while(|ix| browser.agents_scroll.bounds_for_item(ix))
+            .map(|bounds| bounds + browser.agents_scroll.offset())
+            .enumerate()
+            .collect(),
+    };
+    rows.into_iter()
+        // A row's hairline below it is no part of it.
+        .filter(|(_, bounds)| {
+            let row = gpui::Bounds::new(bounds.origin, gpui::size(bounds.size.width, row));
+            wholly_in(row, sight)
+        })
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
+#[gpui::test]
+fn seven_agents_are_in_sight_then_the_list_scrolls(cx: &mut gpui::TestAppContext) {
+    let (harness, mut vcx) = tabs_and_agents(1, None, 11, cx);
+    settle(&mut vcx);
+    let in_sight = |vcx: &mut gpui::VisualTestContext| {
+        harness
+            .window
+            .read_with(vcx, |browser, _| agents_in_sight(browser))
+            .unwrap()
+    };
+    assert_eq!(in_sight(&mut vcx), (0..7).collect::<Vec<_>>());
+    // The wheel over the list takes it to its end, as far as a person can:
+    // turned twice, since the list measures its last row only once the
+    // first turn has brought it near.
+    let list = harness
+        .window
+        .read_with(&vcx, |browser, _| browser.agents_viewport_bounds())
+        .unwrap();
+    for _ in 0..2 {
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-1000.0))),
+            ..Default::default()
+        });
+        settle(&mut vcx);
+    }
+    assert_eq!(in_sight(&mut vcx), (5..12).collect::<Vec<_>>());
+    harness.close(&mut vcx);
+}
+
+#[gpui::test]
+fn in_a_short_panel_the_unpinned_tabs_give_way_first_and_nothing_overlaps(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (harness, mut vcx) = tabs_and_agents(21, None, 11, cx);
+    // Three pinned.
+    pin_tabs(&harness, &mut vcx, 1..4);
+    // How far each height has given way: the rest of the tabs, then the
+    // agents too, then the pinned tabs too.
+    for (height, given) in [(700.0, 1), (480.0, 2), (400.0, 3)] {
+        vcx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(height)));
+        settle(&mut vcx);
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                let (pins, loose) = (&browser.pins_scroll, &browser.tabs_scroll);
+                let agents = browser.agents_viewport_bounds();
+                // The pinned well, the rest, New tab and the agents, in order.
+                assert!(pins.bounds().bottom() <= loose.bounds().top(), "{height}");
+                assert!(loose.bounds().bottom() <= agents.top(), "{height}");
+                assert!(agents.bottom() <= gpui::px(height), "{height}");
+                let (agents, loose) = (agents_in_sight(browser), loose_in_sight(browser));
+                assert!(!agents.is_empty(), "{height}");
+                // First the rest of the tabs give way while all seven agents
+                // stay in sight, then the agents, with the rest at their
+                // least, two rows; last, the pinned ones.
+                if given == 1 {
+                    assert_eq!(agents.len(), 7, "{height}");
+                    assert!((3..9).contains(&loose.len()), "{height}: {loose:?}");
+                } else {
+                    assert!(agents.len() < 7, "{height}: {agents:?}");
+                    assert_eq!(loose.len(), 2, "{height}");
+                }
+                assert_eq!(pins.max_offset().y > gpui::px(0.0), given == 3, "{height}");
+            })
+            .unwrap();
+    }
+    harness.close(&mut vcx);
+}
+
+#[gpui::test]
+fn tabs_dragged_into_the_pinned_well_are_pinned_and_dragged_out_unpinned(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (harness, mut vcx) = tabs_and_agents(4, None, 0, cx);
+    let center = |vcx: &mut gpui::VisualTestContext, index: usize| {
+        harness
+            .window
+            .read_with(vcx, |browser, _| tab_center(browser, index))
+            .unwrap()
+    };
+    // Press on a tab, move far enough to drag it, then drop it where
+    // `onto` finds once the drag shows.
+    let drag =
+        |vcx: &mut gpui::VisualTestContext,
+         from: gpui::Point<gpui::Pixels>,
+         onto: &dyn Fn(&mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels>| {
+            vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(
+                from + point(px(0.0), px(6.0)),
+                Some(MouseButton::Left),
+                Modifiers::none(),
+            );
+            settle(vcx);
+            let to = onto(vcx);
+            vcx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+            settle(vcx);
+            vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            harness.wait_for_save(vcx);
+            settle(vcx);
+        };
+    // The saved tabs, in order, and which are pinned.
+    let saved = |expected: [(&str, bool); 4]| {
+        let model = harness.reload_model();
+        let tabs = &model.workspace().unwrap().tabs;
+        let tabs: Vec<_> = tabs
+            .iter()
+            .map(|tab| (tab.name.as_str(), tab.pinned))
+            .collect();
+        assert_eq!(tabs, expected);
+    };
+    // With none pinned, an empty well takes the first.
+    let from = center(&mut vcx, 2);
+    drag(&mut vcx, from, &|vcx| {
+        vcx.debug_bounds("pin-well")
+            .expect("an empty well while a tab is dragged")
+            .center()
+    });
+    saved([
+        ("Tab 2", true),
+        ("First", false),
+        ("Tab 1", false),
+        ("Tab 3", false),
+    ]);
+    // Onto a pinned tab: pinned beside it.
+    let (from, to) = (center(&mut vcx, 3), center(&mut vcx, 0));
+    drag(&mut vcx, from, &|_| to + point(px(0.0), px(8.0)));
+    saved([
+        ("Tab 2", true),
+        ("Tab 3", true),
+        ("First", false),
+        ("Tab 1", false),
+    ]);
+    // A pinned tab dropped among the rest: unpinned there.
+    let (from, to) = (center(&mut vcx, 0), center(&mut vcx, 3));
+    drag(&mut vcx, from, &|_| to + point(px(0.0), px(8.0)));
+    saved([
+        ("Tab 3", true),
+        ("First", false),
+        ("Tab 1", false),
+        ("Tab 2", false),
+    ]);
     harness.close(&mut vcx);
 }

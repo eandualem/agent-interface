@@ -10,8 +10,8 @@ use gpui::{Context, Window, prelude::*};
 use super::{
     Browser, Create, EditingName, NameEvent, NameField, ReconcileCache, Selection, Target,
     agent_status, creation_origin, edit_key, layout_edit, leave_view_proposal, navigation_origin,
-    open_browser_with_status, profile_shells, recent_agents, sidebar, tab_name, watch_swarm,
-    workspace, workspace_profiles,
+    open_browser_with_status, profile_shells, recent_agents, tab_name, watch_swarm, workspace,
+    workspace_profiles,
 };
 use crate::library::{Library, Update, WindowLayout};
 
@@ -450,9 +450,7 @@ impl Browser {
         self.workspace_profiles = workspace_profiles::Registry::default();
         self.workspace_rosters.clear();
         self.pane_owners.clear();
-        self.profile_picker = None;
-        self.profile_picker_requested = false;
-        self.profile_change = None;
+        self.close_menus();
         self.binding_report = None;
         self.profile_flow = None;
         // First run belongs to the default library: another library ends it,
@@ -485,11 +483,8 @@ impl Browser {
         self.pane_drag = None;
         self.pane_motion = None;
         self.name_click = None;
-        self.tab_menu = None;
-        self.agent_menu = None;
-        self.presence_menu = None;
         self.presence_notice = None;
-        self.expanded_agents.clear();
+        self.folded_agents.clear();
         self.collapsed_swarms.clear();
         self.reconcile = ReconcileCache::default();
         self.agent_actions_in_flight.clear();
@@ -513,16 +508,13 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let current = target.remote_profile.is_none() || self.agent_target_is_current(target);
-        let went = if current
-            && (self.select_agent_target(target)
-                || self.open_session_tab(target, &target.name, window, cx))
-        {
-            self.save_notice = None;
-            true
-        } else {
-            self.save_notice = Some("The original agent destination is unavailable.".into());
-            false
-        };
+        let found = current && self.select_agent_target(target);
+        let went = found || (current && self.open_session_tab(target, &target.name, window, cx));
+        self.save_notice = (!went).then(|| "The original agent destination is unavailable.".into());
+        // A tab made for it is shown once it is saved.
+        if found {
+            self.reveal_selected_tab();
+        }
         // An empty pane lists the quiet agents gone to last: only those
         // actually gone to.
         if went && let Some(profile) = target.origin.profile() {
@@ -643,11 +635,16 @@ impl Browser {
                 match layout.refresh(document, "layouts.db".as_ref()) {
                     Ok(result) if result.conflict => {
                         self.reset_focus = true;
+                        self.account_menu = None;
                         self.error =
                             Some("The library changed. Showing the latest saved layout.".into());
                     }
                     Ok(result) => {
                         self.reset_focus |= result.active_tree_changed;
+                        // Its pane may have moved from under it.
+                        if result.active_tree_changed {
+                            self.account_menu = None;
+                        }
                     }
                     Err(error) => self.error = Some(error.to_string()),
                 }
@@ -1324,6 +1321,7 @@ impl Browser {
                 match result {
                     Ok(result) => {
                         let drag = browser.pane_drag.take();
+                        let mut created = false;
                         if let Some(layout) = &mut browser.layout {
                             let follow = browser.creation_from.as_ref()
                                 .is_some_and(|original| original.unchanged(layout.model()));
@@ -1341,10 +1339,11 @@ impl Browser {
                             if follow && !result.conflict {
                                 layout_edit::select_created(layout.model_mut(), &local);
                                 browser.reset_focus = true;
-                                if let Some(space) = layout.model().workspace()
-                                    && let Some(index) = space.tabs.iter().position(|tab| tab.id == space.selected)
-                                { browser.tabs_scroll.scroll_to_item(sidebar::tab_row(&space.tabs, index)); }
+                                created = true;
                             }
+                        }
+                        if created {
+                            browser.reveal_selected_tab();
                         }
                         browser.creation_from = None;
                         if let Some((connection, ids)) = browser.shells_after_close.take()

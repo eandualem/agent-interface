@@ -13,7 +13,11 @@ use super::super::{
     notes::NoteDrag,
 };
 use super::section_toggle;
+use agent_interface_roster::swarm_integration::Stage;
 use ui::AgentState;
+
+/// The agents in sight before the list scrolls.
+const TEAM_MOST: usize = 7;
 
 fn row_agent_name(row: &agent_groups::Row) -> Option<&str> {
     match row {
@@ -25,12 +29,14 @@ fn row_agent_name(row: &agent_groups::Row) -> Option<&str> {
 }
 
 impl Browser {
-    /// Agents from Agent Interface Core, pinned above the switcher.
+    /// Agents from Agent Interface Core, at the foot of the tabs' column,
+    /// with their whole height, seven rows before the list scrolls, and the
+    /// least they keep in a short panel, a row.
     pub(super) fn agents_block(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<super::Part> {
         let show = self
             .layout
             .as_ref()
@@ -124,7 +130,7 @@ impl Browser {
             cx.notify();
         }));
         if self.agents_collapsed {
-            return Some(heading.into_any_element());
+            return Some((heading.into_any_element(), t.space.s28, t.space.s28));
         }
         let quiet = |label: SharedString, icon: Option<&'static str>| {
             ui::text(
@@ -140,19 +146,21 @@ impl Browser {
             .children(icon.map(|name| ui::icon(name, tokens().size.icon, colors().muted)))
             .child(label)
         };
-        let max_h =
-            (window.viewport_size().height * 0.4).min(px(t.size.row * 9.0 + t.size.hairline * 8.0));
         let mut rows = div()
             .id("agents")
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
             .gap(px(t.size.hairline))
+            // The right edge takes in the board's 4px scrollbar gutter.
             .px(px(t.space.s8))
-            .max_h(max_h)
             .overflow_y_scroll()
             .track_scroll(&self.agents_scroll)
             .on_scroll_wheel(cx.listener(|browser, _, _, cx| browser.close_peek(cx)));
         let mut virtual_rows: Option<AnyElement> = None;
+        // How many rows the list holds, a quiet line counting as one.
+        let mut count = 1;
         self.agents_list_virtual = false;
         match &entries {
             None if observed && not_answering => {
@@ -230,28 +238,20 @@ impl Browser {
                         let machine = self.active_agents()?.machine(name);
                         machine_index.tag(local_machine.as_deref(), machines_read, machine.as_ref())
                     },
-                    &self.expanded_agents,
+                    &entries
+                        .iter()
+                        .map(|(name, _)| name)
+                        .filter(|name| !self.folded_agents.contains(*name))
+                        .cloned()
+                        .collect(),
                     &self.collapsed_swarms,
                 );
                 self.listed_browsers(&tree, &records, cx);
+                count = tree.len().max(1);
                 if tree.is_empty() {
                     rows = rows.child(quiet("No active agents".into(), None));
                 } else {
-                    let stage_mask: Vec<bool> = tree
-                        .iter()
-                        .map(|row| match row {
-                            agent_groups::Row::Swarm { name, .. } => self
-                                .active_agents()
-                                .and_then(|agents| agents.swarm_label(name))
-                                .is_some(),
-                            _ => false,
-                        })
-                        .collect();
-                    let stage_count = stage_mask.iter().filter(|&&has| has).count();
-                    let content_h = px(tree.len() as f32 * t.size.row
-                        + tree.len().saturating_sub(1) as f32 * t.size.hairline
-                        + stage_count as f32 * t.size.row);
-                    if content_h > max_h {
+                    if tree.len() > TEAM_MOST {
                         let list_state = match self.agents_list.as_ref() {
                             Some(state) => {
                                 let old_len = state.item_count();
@@ -260,9 +260,6 @@ impl Browser {
                                     state.splice(old_len..old_len, new_len - old_len);
                                 } else if old_len > new_len {
                                     state.splice(new_len..old_len, 0);
-                                }
-                                if self.agents_list_stage_mask != stage_mask {
-                                    state.remeasure();
                                 }
                                 state.clone()
                             }
@@ -277,7 +274,6 @@ impl Browser {
                                 state
                             }
                         };
-                        self.agents_list_stage_mask = stage_mask;
                         self.agents_list_virtual = true;
                         let tree = Rc::new(tree);
                         let creation = self.creation_target();
@@ -299,13 +295,8 @@ impl Browser {
                                 let Some(row) = tree.get(ix) else {
                                     return div().into_any_element();
                                 };
-                                let above = ix.checked_sub(1).map_or(0, |prev| tree[prev].depth());
-                                let rendered = browser.render_agent_tree_row(
-                                    row,
-                                    above,
-                                    creation.as_ref(),
-                                    cx,
-                                );
+                                let rendered =
+                                    browser.render_agent_tree_row(row, creation.as_ref(), cx);
                                 if ix + 1 < row_count {
                                     div()
                                         .pb(px(tokens().size.hairline))
@@ -320,7 +311,8 @@ impl Browser {
                         virtual_rows = Some(
                             div()
                                 .id("agents")
-                                .h(max_h)
+                                .flex_1()
+                                .min_h_0()
                                 .px(px(t.space.s8))
                                 .on_drag_move(cx.listener(
                                     move |browser, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
@@ -349,35 +341,29 @@ impl Browser {
                         );
                     } else {
                         let creation = self.creation_target();
-                        // The depth of the row above: a level's line goes on from it
-                        // through the gap only while that row is at that level or deeper.
-                        let mut above = 0;
                         for row in &tree {
-                            let depth = row.depth();
-                            rows = rows.child(self.render_agent_tree_row(
-                                row,
-                                above,
-                                creation.as_ref(),
-                                cx,
-                            ));
-                            above = depth;
+                            rows =
+                                rows.child(self.render_agent_tree_row(row, creation.as_ref(), cx));
                         }
                     }
                 }
             }
         }
         let body = virtual_rows.unwrap_or_else(|| rows.into_any_element());
-        Some(
+        let scale = window.scale_factor();
+        let head = t.space.s28;
+        Some((
             div()
                 .flex()
                 .flex_col()
-                .flex_shrink_0()
-                .pt(px(t.space.s4))
-                .pb(px(t.space.s8))
+                .flex_1()
+                .min_h_0()
                 .child(heading)
                 .child(body)
                 .into_any_element(),
-        )
+            head + super::rows_height(count.min(TEAM_MOST), scale),
+            head + super::rows_height(1, scale),
+        ))
     }
 
     pub(in crate::desktop) fn agents_viewport_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
@@ -393,11 +379,13 @@ impl Browser {
     fn render_agent_tree_row(
         &self,
         row: &agent_groups::Row,
-        above: usize,
         creation: Option<&CreationTarget>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, c) = (tokens(), colors());
+        // A fold's target, a little smaller than an icon button, and
+        // nearer the row's end than its text.
+        let fold_target = t.size.icon_button - t.space.s2;
         // An agent row; `swarm` marks a member under its swarm, shown by `label`.
         #[allow(clippy::too_many_arguments)]
         let agent = |browser: &Self,
@@ -499,12 +487,11 @@ impl Browser {
             });
             // On hover the row's options cover the end of what is left of the
             // chevron, so they reserve no width.
-            let options_right = t.space.s10
-                + if chevron.is_some() {
-                    t.size.icon_button + t.space.s10
-                } else {
-                    0.0
-                };
+            let options_right = if chevron.is_some() {
+                t.space.s6 + fold_target + t.space.s4
+            } else {
+                t.space.s10
+            };
             let options = div()
                 .absolute()
                 .top_0()
@@ -626,6 +613,8 @@ impl Browser {
                 },
                 false,
             )
+            .size(px(fold_target))
+            .mr(px(t.space.s6 - t.space.s10))
         };
         let depth = row.depth();
         // A review's, browser's or swarm's symbol, and its label taking the room left.
@@ -651,8 +640,8 @@ impl Browser {
                     chevron(format!("agent-swarms/{name}"), *expanded)
                         .on_click(cx.listener(move |browser, _, _, cx| {
                             cx.stop_propagation();
-                            if !browser.expanded_agents.remove(&toggled) {
-                                browser.expanded_agents.insert(toggled.clone());
+                            if !browser.folded_agents.remove(&toggled) {
+                                browser.folded_agents.insert(toggled.clone());
                             }
                             cx.notify();
                         }))
@@ -814,44 +803,48 @@ impl Browser {
                 let stage = self
                     .active_agents()
                     .and_then(|agents| agents.swarm_label(name));
+                let merging = self.active_agents().is_some_and(|agents| {
+                    agents.swarms().iter().any(|swarm| {
+                        swarm.name == *name
+                            && swarm.initiator == *initiator
+                            && swarm
+                                .integration
+                                .as_ref()
+                                .is_some_and(|integration| integration.stage == Stage::Merging)
+                    })
+                });
                 let row_el = ui::nav_row(
                     SharedString::from(format!("swarm-{initiator}/{name}")),
                     false,
                 )
                 .children(symbol);
-                let row_el = match stage {
-                    Some(stage) => row_el
-                        .h_auto()
-                        .py(px(t.space.s4))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .children(label.map(|name| name.flex_none()))
-                                .child(
-                                    ui::text(
-                                        div().overflow_hidden().text_ellipsis().text_color(c.muted),
-                                        &t.text.meta,
-                                    )
-                                    .child(stage.clone()),
-                                ),
-                        )
-                        .tooltip(move |_, cx| {
-                            cx.new(|_| ui::Tip::new(stage.clone()).max_width(360.0))
-                                .into()
-                        }),
-                    None => row_el.children(label),
-                };
+                // One line, however it was started: its stage is its tip.
+                let row_el = row_el.children(label).when_some(stage, |row_el, stage| {
+                    row_el.tooltip(move |_, cx| {
+                        cx.new(|_| ui::Tip::new(stage.clone()).max_width(360.0))
+                            .into()
+                    })
+                });
                 let creation = creation.cloned();
                 let initiator = initiator.clone();
                 let name = name.clone();
                 let members = members.clone();
+                // While it merges, a merge glyph before its count.
                 row_el
-                    .children((*listed > 0).then(|| {
-                        ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                            .child(listed.to_string())
+                    .children((merging || *listed > 0).then(|| {
+                        ui::text(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(t.space.s4))
+                                .text_color(c.muted),
+                            &t.text.status,
+                        )
+                        .children(
+                            merging.then(|| ui::icon("git-merge", t.size.glance_icon, c.muted)),
+                        )
+                        .children((*listed > 0).then(|| listed.to_string()))
                     }))
                     .children(fold)
                     .on_click(cx.listener(move |browser, _, window, cx| {
@@ -883,6 +876,12 @@ impl Browser {
             )
             .into_any_element(),
         };
-        ui::nested(depth, line, 0.0, (t.size.hairline, above.min(depth))).into_any_element()
+        // Each level in by a symbol and its gap, so a row's symbol sits under
+        // the name of the row it is under; no lines join them.
+        div()
+            .flex_shrink_0()
+            .pl(px(depth as f32 * (t.size.agent_symbol + t.space.s10)))
+            .child(line)
+            .into_any_element()
     }
 }

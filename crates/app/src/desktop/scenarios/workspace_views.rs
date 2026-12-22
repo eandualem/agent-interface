@@ -1393,6 +1393,51 @@ fn reviews_open_only_over_a_service_that_keeps_them(cx: &mut TestAppContext) {
     }
 }
 
+/// The status row under a quick view is the row's to its top: a press
+/// there leaves the view its keys, and its words close and open views.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_press_on_the_status_rows_top_is_the_rows(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let core = FakeCore::start("quick-row-top");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx)
+        })
+        .expect("open a quick view");
+    // The row folds to the width it was last drawn at.
+    for _ in 0..2 {
+        vcx.run_until_parked();
+        vcx.refresh().expect("draw");
+    }
+    let keyed = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |browser, _| browser.quick.keyed())
+            .expect("read browser")
+    };
+    assert!(keyed(&vcx), "the view opened without the keys");
+    let row = vcx.debug_bounds("status-row").expect("the row");
+    let edge = gpui::point(row.left() + gpui::px(2.0), row.top() + gpui::px(1.0));
+    vcx.simulate_click(edge, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(keyed(&vcx), "a press on the row's top let the view go");
+    let usage = vcx.debug_bounds("quick-usage").expect("Usage in the row");
+    let top = gpui::point(usage.center().x, usage.top() + gpui::px(1.0));
+    vcx.simulate_click(top, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    let open = window
+        .read_with(&vcx, |browser, _| browser.quick.open())
+        .expect("read browser");
+    assert_eq!(open, None, "the top of Usage did not close its view");
+    close_browser(window, &mut vcx);
+}
+
 /// A press beside a quick view leaves it open, its keys going to what is
 /// beside: Escape there is no longer the view's.
 #[gpui::test]
@@ -1642,8 +1687,8 @@ fn a_note_typed_in_the_pad_is_kept_and_goes_to_the_agent_it_is_dropped_on(cx: &m
     close_browser(window, &mut vcx);
 }
 
-/// A new tab's finder takes the keys: menus over it close, and a quick
-/// view stays open without them.
+/// A new tab's or a split's finder takes the keys: menus over it close,
+/// and a quick view stays open without them.
 #[gpui::test]
 fn a_new_tab_takes_the_keys_from_what_is_open_over_its_finder(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
@@ -1654,6 +1699,7 @@ fn a_new_tab_takes_the_keys_from_what_is_open_over_its_finder(cx: &mut TestAppCo
         .update(&mut vcx, |browser, window, cx| {
             browser.open_quick(Quick::Notes, window, cx);
             browser.icon_picker = true;
+            browser.account_menu = Some("pane".into());
             let target = browser.creation_target();
             browser.begin_draft(None, target.as_ref(), window, cx);
             assert!(browser.draft.is_some(), "no finder opened");
@@ -1666,8 +1712,18 @@ fn a_new_tab_takes_the_keys_from_what_is_open_over_its_finder(cx: &mut TestAppCo
                 !browser.icon_picker,
                 "the icon picker stayed over the finder"
             );
+            assert!(browser.account_menu.is_none(), "a pane's accounts stayed");
+            // A split's finder as well.
+            assert!(browser.drop_draft(cx), "the new tab's finder stayed");
+            browser.account_menu = Some("pane".into());
+            let target = browser.creation_target();
+            let split = Some(agent_interface_model::Direction::Right);
+            browser.begin_draft(split, target.as_ref(), window, cx);
+            let draft = browser.draft.as_ref().expect("a split's finder");
+            assert!(draft.split.is_some());
+            assert!(browser.account_menu.is_none(), "a pane's accounts stayed");
         })
-        .expect("begin a new tab");
+        .expect("begin a new tab, then a split");
     close_browser(window, &mut vcx);
 }
 

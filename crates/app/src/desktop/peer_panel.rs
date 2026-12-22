@@ -63,7 +63,20 @@ enum Action {
     Disconnect,
 }
 
+/// The most lines a rejected rename's explanation takes under its row.
+const ERROR_LINES: usize = 2;
+
 impl Browser {
+    /// What a rejected rename's explanation adds under its row, at most.
+    pub(super) fn peer_name_error_height(&self) -> f32 {
+        let t = tokens();
+        if self.peer_edit.as_ref().is_some_and(|e| e.error.is_some()) {
+            t.space.s4 + ERROR_LINES as f32 * t.size.keycap
+        } else {
+            0.0
+        }
+    }
+
     pub(super) fn sync_peer_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .peer_menu
@@ -93,7 +106,12 @@ impl Browser {
         let (t, c) = (tokens(), colors());
         let name = entry.name.as_deref();
         let unnamed = name.is_none_or(|s| s.trim().is_empty());
-        let mark = peer_rows::peer_mark(name, t.size.agent_symbol);
+        let mark = ui::text(
+            peer_rows::peer_mark(name, t.size.agent_symbol),
+            &t.text.mark,
+        )
+        .rounded(px(t.radius.key))
+        .when(!unnamed, |mark| mark.bg(c.surface).border_0());
         if let Some(edit) = self.peer_edit.as_ref().filter(|e| e.target.matches(&entry)) {
             let field = edit.field.clone();
             let input = ui::field_frame(true)
@@ -111,13 +129,16 @@ impl Browser {
                     div()
                         .flex()
                         .items_center()
-                        .h(px(t.size.row))
+                        .h(px(t.space.s28))
                         .gap(px(t.space.s10))
                         .child(mark)
                         .child(input)
                         .when(edit.saving, |row| row.child("Saving…")),
                 )
                 .when_some(edit.error.as_ref(), |container, reason| {
+                    // Kept to two lines, and whole in its tooltip.
+                    let said = SharedString::from(format!("The name wasn’t saved. {reason}"));
+                    let tip = said.clone();
                     container.child(
                         div()
                             .flex()
@@ -127,17 +148,24 @@ impl Browser {
                             .child(
                                 ui::text(
                                     div()
+                                        .id("peer-name-error")
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| ui::Tip::new(tip.clone())).into()
+                                        })
                                         .flex_1()
                                         .min_w_0()
                                         .text_color(c.attention_text)
-                                        .pt(px(t.space.s4)),
+                                        .pt(px(t.space.s4))
+                                        .line_height(px(t.size.keycap))
+                                        .line_clamp(ERROR_LINES),
                                     &t.text.meta,
                                 )
-                                .child(format!("The name wasn’t saved. {reason}")),
+                                .child(said),
                             )
                             .when(entry.local_name == edit.original, |row| {
                                 row.child(
                                     ui::text_action("retry-peer-name", "Try again")
+                                        .debug_selector(|| "retry-peer-name".into())
                                         .flex_shrink_0()
                                         .text_color(c.accent_text)
                                         .on_click(cx.listener(move |b, _, window, cx| {
@@ -189,10 +217,9 @@ impl Browser {
             }))
             .child(options);
         ui::nav_row(id, false)
+            .h(px(t.space.s28))
             .mx(px(t.space.s8))
-            .pr(px(t.space.s4))
             .group(group)
-            .gap(px(t.space.s6))
             .child(mark)
             .child(
                 div()
@@ -459,6 +486,142 @@ mod tests {
     };
     use serde_json::{Value, json};
 
+    /// The service's Connections overview, with no review waiting: one
+    /// waiting is read from a route these tests do not serve, and the
+    /// summary would never come.
+    fn overview() -> Value {
+        let mut overview: Value = serde_json::from_str(include_str!(
+            "../../../roster/src/profiles/peers/fixtures/peer-overview.json"
+        ))
+        .unwrap();
+        overview["pending_reviews"] = json!(0);
+        overview["pending_share_reviews"] = json!(0);
+        overview
+    }
+
+    #[gpui::test]
+    fn in_a_short_window_the_connections_share_the_panel_above_the_switcher(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let service = FakeCore::start("sidebar-short");
+        route_default_core(&service);
+        service.enable_peer_stream();
+        let overview = overview();
+        service.route("GET", "/api/peer-connections", FakeReply::ok(&overview));
+        let (_dir, window, mut vcx) = open_bound_browser(&service, true, cx);
+        wait_until(&mut vcx, window, |b, cx| {
+            b.peer_inboxes
+                .values()
+                .any(|(_, i, _)| i.read(cx).summary.is_some())
+        });
+        for height in [900.0, 360.0] {
+            vcx.simulate_resize(gpui::size(px(1200.), px(height)));
+            // Drawn, then again once the panel has measured its column.
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            let switcher = vcx
+                .debug_bounds("workspace-switcher")
+                .expect("the switcher is drawn");
+            let rows = vcx
+                .debug_bounds("connection-rows")
+                .expect("the connections are drawn");
+            assert!(switcher.bottom() <= px(height), "{height}");
+            assert!(rows.bottom() <= switcher.top(), "{height}");
+            assert!(rows.size.height >= px(tokens().space.s28), "{height}");
+        }
+        close_browser(window, &mut vcx);
+    }
+
+    #[gpui::test]
+    fn in_a_panel_too_short_for_every_section_the_column_scrolls_to_reach_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let service = FakeCore::start("sidebar-cramped");
+        route_default_core(&service);
+        service.enable_peer_stream();
+        let overview = overview();
+        service.route("GET", "/api/peer-connections", FakeReply::ok(&overview));
+        let (_dir, window, mut vcx) = open_bound_browser(&service, true, cx);
+        wait_until(&mut vcx, window, |b, cx| {
+            b.peer_inboxes
+                .values()
+                .any(|(_, i, _)| i.read(cx).summary.is_some())
+        });
+        // Two pinned tabs, so their well can scroll too, and two more.
+        window
+            .update(&mut vcx, |b, _, cx| {
+                let model = b.layout.as_mut().unwrap().model_mut();
+                for index in 1..4 {
+                    assert!(model.add_tab(Some(format!("Tab {index}")), "/work".into(), true));
+                }
+                for index in 0..2 {
+                    let tab = model.workspace().unwrap().tabs[index].id.clone();
+                    assert!(model.set_tab_pinned(&tab, true));
+                }
+                cx.notify();
+            })
+            .unwrap();
+        // Drawn, then again once the panel has measured its column.
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+        };
+        vcx.simulate_resize(gpui::size(px(1200.), px(340.)));
+        draw(&mut vcx);
+        let bounds = |vcx: &mut gpui::VisualTestContext| {
+            let switcher = vcx.debug_bounds("workspace-switcher").unwrap();
+            (vcx.debug_bounds("connection-rows").unwrap(), switcher)
+        };
+        // Too short for it all at once: the column scrolls.
+        let max = window.read_with(&vcx, |b, _| b.tabs_column_scroll.max_offset());
+        assert!(max.unwrap().y > px(0.));
+        // The wheel over the row that makes a new tab scrolls the column.
+        let new_tab = window
+            .read_with(&vcx, |b, _| {
+                let list = b.tabs_scroll.bounds();
+                gpui::point(list.center().x, list.bottom() + px(tokens().size.row / 2.))
+            })
+            .unwrap();
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: new_tab,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        draw(&mut vcx);
+        let (rows, switcher) = bounds(&mut vcx);
+        assert!(switcher.bottom() <= px(340.));
+        assert!(rows.bottom() <= switcher.top());
+        assert!(rows.size.height >= px(tokens().space.s28));
+        // The pinned tab, scrolled away above, is brought back when it is
+        // gone to, as an agent in it is.
+        let pinned = |b: &Browser| {
+            let row = b.pins_scroll.bounds_for_item(0).unwrap() + b.pins_scroll.offset();
+            (row, b.tabs_column_scroll.bounds())
+        };
+        let (row, column) = window.read_with(&vcx, |b, _| pinned(b)).unwrap();
+        assert!(row.top() < column.top(), "scrolled away");
+        window
+            .update(&mut vcx, |b, _, cx| {
+                let model = b.layout.as_mut().unwrap().model_mut();
+                let first = model.workspace().unwrap().tabs[0].id.clone();
+                assert!(model.choose_tab(&first));
+                b.reveal_selected_tab();
+                cx.notify();
+            })
+            .unwrap();
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let (row, column) = window.read_with(&vcx, |b, _| pinned(b)).unwrap();
+        assert!(row.top() >= column.top() && row.bottom() <= column.bottom());
+        close_browser(window, &mut vcx);
+    }
+
     #[gpui::test]
     fn sidebar_refusal_keeps_the_draft_and_retry_renames_without_opening_a_pane(
         cx: &mut gpui::TestAppContext,
@@ -466,12 +629,7 @@ mod tests {
         let service = FakeCore::start("sidebar-alias");
         route_default_core(&service);
         service.enable_peer_stream();
-        let mut overview: Value = serde_json::from_str(include_str!(
-            "../../../roster/src/profiles/peers/fixtures/peer-overview.json"
-        ))
-        .unwrap();
-        overview["pending_reviews"] = json!(0);
-        overview["pending_share_reviews"] = json!(0);
+        let mut overview = overview();
         let peer = overview["connections"][0]["connection"]["peer_id"]
             .as_str()
             .unwrap()
@@ -552,6 +710,17 @@ mod tests {
                 .as_ref()
                 .is_some_and(|e| e.error.is_some() && e.field.read(cx).value() == "Harbor")
         });
+        // The explanation and its retry are in sight under the row, in a
+        // panel with room for them.
+        vcx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let rows = vcx.debug_bounds("connection-rows").unwrap();
+        let retry = vcx.debug_bounds("retry-peer-name").unwrap();
+        assert!(retry.top() >= rows.top() && retry.bottom() <= rows.bottom());
         service.route(
             "PATCH",
             &path,

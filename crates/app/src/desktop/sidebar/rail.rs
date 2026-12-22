@@ -70,7 +70,11 @@ impl Browser {
             .mb(px(t.space.s8))
             .tooltip(tip("Expand navigation"))
             .on_click(cx.listener(|browser, _, _, cx| browser.toggle_sidebar(cx)));
+        // Flush with the window's top, as the panel is, so the window
+        // controls sit in the same row either way.
         self.panel_card(width, window)
+            .ml(px(t.size.window_inset))
+            .mb(px(t.size.window_inset))
             .items_center()
             .child(tile)
             .child(expand)
@@ -107,8 +111,7 @@ impl Browser {
             let attention = self.workspace_attention_context(space);
             let pinned_count = space.tabs.iter().take_while(|tab| tab.pinned).count();
             // Where the pinned tabs end there is always a child, a pin or
-            // nothing, so a tab is the same child here as in the panel
-            // (`tab_row`).
+            // nothing, which `tab_row` counts to find a tab's row.
             let pin = || {
                 div().when(pinned_count > 0, |el| {
                     el.my(px(t.space.s4))

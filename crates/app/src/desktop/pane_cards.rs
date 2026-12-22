@@ -112,16 +112,7 @@ pub(super) fn cli_mark_spec(runtime: &str) -> Option<(&'static [&'static str], C
 /// header adds 1 layout node instead of 45–100 nested divs.
 pub(super) fn cli_mark(runtime: &str, display_scale: f32) -> Option<gpui::Canvas<()>> {
     let (rows, colour) = cli_mark_spec(runtime)?;
-    let scale = if display_scale.is_finite() && display_scale > 0.0 {
-        display_scale
-    } else {
-        1.0
-    };
-    // Match GPUI's `round_half_toward_zero` device-pixel snapping used for
-    // explicit layout lengths (`(v.abs() - 0.5).ceil()` for positive values).
-    let raw = (tokens().size.icon / 10.0) * scale;
-    let cell = px((raw - 0.5).ceil().max(1.0) / scale);
-    let cols = rows.iter().map(|row| row.len()).max().unwrap_or(0);
+    let (cell, cols) = mark_cell(rows, display_scale);
     let fallback = colors().text;
     Some(
         gpui::canvas(
@@ -162,8 +153,29 @@ pub(super) fn cli_mark(runtime: &str, display_scale: f32) -> Option<gpui::Canvas
     )
 }
 
+/// How wide a CLI's mark is drawn, when it has one.
+fn cli_mark_width(runtime: &str, display_scale: f32) -> Option<Pixels> {
+    let (cell, cols) = mark_cell(cli_mark_spec(runtime)?.0, display_scale);
+    Some(cell * cols as f32)
+}
+
+/// A mark's cell and how many cells wide it is.
+fn mark_cell(rows: &[&str], display_scale: f32) -> (Pixels, usize) {
+    let scale = if display_scale.is_finite() && display_scale > 0.0 {
+        display_scale
+    } else {
+        1.0
+    };
+    // Match GPUI's `round_half_toward_zero` device-pixel snapping used for
+    // explicit layout lengths (`(v.abs() - 0.5).ceil()` for positive values).
+    let raw = (tokens().size.icon / 10.0) * scale;
+    let cell = px((raw - 0.5).ceil().max(1.0) / scale);
+    let cols = rows.iter().map(|row| row.len()).max().unwrap_or(0);
+    (cell, cols)
+}
+
 /// A CLI by the name people know it by; one this list lacks, as reported.
-fn runtime_name(runtime: &str) -> &str {
+pub(super) fn runtime_name(runtime: &str) -> &str {
     match runtime {
         "claude" => "Claude Code",
         "codex" => "Codex",
@@ -262,6 +274,10 @@ impl Browser {
         let id = leaf.id.clone();
         let draft = cards.draft.is_some_and(|(pane, _)| pane == leaf.id);
         let focused = leaf.id == cards.focus && !draft;
+        // A stopped agent's card fills its main button only in this pane.
+        if let Some(terminal) = cards.terminals.get(&leaf.id) {
+            terminal.update(cx, |terminal, cx| terminal.set_focused(focused, cx));
+        }
         let is_view = leaf.view.is_some() || cards.browser_views.contains_key(&leaf.id);
         let state = cards.leaf_states.get(&leaf.id).copied();
         let group: SharedString = format!("pane-group-{id}").into();
@@ -762,128 +778,247 @@ impl Browser {
         };
         let shield = mode_shield(confinement);
         let account_cli = runs_on.clone();
-        // An agent's CLI by the mark it shows in its own terminal, named on
-        // hover; one without a mark here by name.
+        // An agent's CLI by the mark it shows in its own terminal; one
+        // without a mark here by name.
         let mark = runs_on
             .as_deref()
-            .and_then(|runtime| cli_mark(runtime, cards.display_scale))
-            .map(|mark| {
-                let name = runtime_name(runs_on.as_deref().unwrap_or_default()).to_owned();
+            .and_then(|runtime| cli_mark(runtime, cards.display_scale));
+        let mark_width = runs_on
+            .as_deref()
+            .and_then(|runtime| cli_mark_width(runtime, cards.display_scale));
+        let runs_on = runs_on
+            .filter(|_| mark.is_none())
+            .map(|runtime| runtime_name(&runtime).to_owned());
+        let named = |name: String| {
+            ui::text(
+                div()
+                    .flex_shrink_0()
+                    .px(px(t.space.s6))
+                    .rounded(px(t.radius.popover))
+                    .border(px(t.size.hairline))
+                    .border_color(c.line_strong)
+                    .text_color(c.text_2),
+                &t.text.meta,
+            )
+            .child(name)
+        };
+        let Some(account) = cards.leaf_accounts.get(&leaf.id).cloned() else {
+            // No account to say: the mark alone, named on hover.
+            let mark = mark.map(|mark| {
+                let name = runtime_name(account_cli.as_deref().unwrap_or_default()).to_owned();
                 div()
                     .id(SharedString::from(format!("pane-cli-{}", leaf.id)))
                     .flex_shrink_0()
                     .child(mark)
                     .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
             });
-        let runs_on = runs_on
-            .filter(|_| mark.is_none())
-            .map(|runtime| runtime_name(&runtime).to_owned());
-        let account = cards.leaf_accounts.get(&leaf.id).cloned().map(|account| {
-            // Outlined like a CLI's name; tinted while the account is low.
-            let (fill, edge, text) = if account.low {
-                (c.attention_soft, c.attention_soft, c.attention_text)
-            } else {
-                (c.surface, c.line_strong, c.text_2)
-            };
-            let tip = account.tip;
-            ui::text(
-                div()
-                    // Named by what it says, so a tooltip shown while it
-                    // changes is drawn again.
-                    .id(SharedString::from(format!(
-                        "pane-account-{}-{tip}",
-                        leaf.id
-                    )))
-                    .debug_selector(|| "pane-account".into())
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s4))
-                    .min_w_0()
-                    .px(px(t.space.s6))
-                    .rounded(px(t.radius.popover))
-                    .border(px(t.size.hairline))
-                    .border_color(edge)
-                    .bg(fill)
-                    .font_family(t.font.mono.clone())
-                    .text_color(text)
-                    .overflow_hidden(),
-                &t.text.meta,
-            )
-            // It gives way before the agent's name when the pane is narrow.
-            .map(|mut el| {
-                el.style().flex_shrink = Some(ACCOUNT_SHRINK);
-                el
-            })
-            .child(ui::icon("user", t.size.icon - t.space.s4, text).flex_shrink_0())
-            // Beside the tmux windows, which take what width is left, it is
-            // its mark alone, named on hover.
-            .when(!show_choices, |el| {
-                el.child(div().min_w_0().text_ellipsis().child(account.label))
-            })
-            // A convenience beside the CLI's own login in the terminal,
-            // which it never stands in the way of.
-            .children(
-                account
-                    .sign_in
-                    .zip(account_cli.clone())
-                    .zip(leaf.attachment.as_ref())
-                    .map(|((machine, runtime), attachment)| {
-                        let agent = attachment.session.clone();
-                        let origin = cards.origin.clone();
-                        div()
-                            .id(SharedString::from(format!("pane-sign-in-{}", leaf.id)))
-                            .debug_selector(|| "pane-sign-in".into())
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .hover(|el| el.text_color(c.text))
-                            .child("Sign in")
-                            .on_click(cx.listener(move |browser, _, window, cx| {
-                                if browser.selected_origin_is_current(origin.as_ref()) {
-                                    browser.sign_in_agent(&agent, &machine, &runtime, window, cx);
-                                }
-                            }))
-                    }),
-            )
-            // Signed out with no sign-in to offer: Usage says what to do.
-            .children(account.show.map(|(machine, id)| {
-                let origin = cards.origin.clone();
-                div()
-                    .id(SharedString::from(format!("pane-show-account-{}", leaf.id)))
-                    .debug_selector(|| "pane-show-account".into())
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .hover(|el| el.text_color(c.text))
-                    .child("Usage")
-                    .on_click(cx.listener(move |browser, _, window, cx| {
-                        if browser.selected_origin_is_current(origin.as_ref()) {
-                            browser.show_account(machine.clone(), id.clone(), window, cx);
-                        }
-                    }))
-            }))
-            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+            return row
+                .children(mark)
+                .children(runs_on.map(named))
+                .children(shield.map(|shield| Self::shield(&leaf.id, shield)));
+        };
+        // One button: the account, where it moves at the next start, and
+        // the CLI's mark.
+        let tag_color = if account.low {
+            c.attention_text
+        } else {
+            c.muted
+        };
+        // Beside the tmux windows, which take what width is left, it is
+        // the CLI's mark alone.
+        let tag = account.tag.clone().filter(|_| !show_choices).map(|tag| {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(tag_color)
+                .child(tag)
         });
-        row.children(account)
-            .children(mark)
-            .children(runs_on.map(|name| {
-                ui::text(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(t.space.s6))
-                        .rounded(px(t.radius.popover))
-                        .border(px(t.size.hairline))
-                        .border_color(c.line_strong)
-                        .text_color(c.text_2),
-                    &t.text.meta,
+        let next = account.next.clone().filter(|_| !show_choices).map(|next| {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(t.size.pane_account_gap))
+                .child(
+                    ui::icon("arrow-right", t.space.s12 - t.size.hairline, c.faint).flex_shrink_0(),
                 )
-                .child(name)
-            }))
-            .children(shield.map(|(icon, label)| {
-                div()
-                    .id(SharedString::from(format!("pane-mode-{}", leaf.id)))
-                    .flex_shrink_0()
-                    .child(ui::icon(icon, t.size.icon, c.muted))
-                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
-            }))
+                .child(
+                    div()
+                        .debug_selector(|| "pane-account-next".into())
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(c.accent_text)
+                        .child(next),
+                )
+        });
+        // Only the words give way, with the gap before the CLI's mark (an
+        // empty last child), never the mark.
+        let words = (tag.is_some() || next.is_some()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.size.pane_account_gap))
+                .min_w_0()
+                .overflow_hidden()
+                .children(tag)
+                .children(next)
+                .when(mark.is_some(), |el| el.child(div()))
+        });
+        // The button's least width is set: left to its content, it would
+        // be the words' whole text, which no shrinking inside it lowers.
+        let least = mark_width.unwrap_or_default() + px(2.0 * t.size.pane_account_inset);
+        let tip = account.tip.clone();
+        let button = ui::text(
+            div()
+                // Named by what it says, so a tooltip shown while it
+                // changes is drawn again.
+                .id(SharedString::from(format!(
+                    "pane-account-{}-{tip}",
+                    leaf.id
+                )))
+                .debug_selector(|| "pane-account".into())
+                .role(gpui::accesskit::Role::Button)
+                .aria_label(tip.clone())
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .min_w(least)
+                .h(px(t.size.pane_account))
+                .px(px(t.size.pane_account_inset))
+                .mr(px(-t.space.s4))
+                .rounded(px(t.radius.icon_button))
+                .hover(|el| el.bg(ui::wash(true))),
+            &t.text.status,
+        )
+        // It gives way before the agent's name when the pane is narrow.
+        .map(|mut el| {
+            el.style().flex_shrink = Some(ACCOUNT_SHRINK);
+            el
+        })
+        .children(words)
+        .children(mark.map(|mark| {
+            div()
+                .debug_selector(|| "pane-account-mark".into())
+                .flex_shrink_0()
+                .child(mark)
+        }))
+        .tooltip({
+            let account = account.clone();
+            move |_, cx| cx.new(|_| super::views::AccountTip(account.clone())).into()
+        })
+        .on_click({
+            let (origin, leaf) = (cards.origin.clone(), leaf.id.clone());
+            cx.listener(move |browser, _, _, cx| {
+                if browser.selected_origin_is_current(origin.as_ref()) {
+                    browser.open_account_menu(&leaf, cx);
+                }
+            })
+        });
+        // A CLI without a mark is named beside it, where nothing narrows it.
+        row.child(button)
+            .children(runs_on.map(named))
+            .children(shield.map(|shield| Self::shield(&leaf.id, shield)))
+    }
+
+    /// Open the account menu of the agent pane `leaf`, under its header at
+    /// its right. The terminal keeps the keys; Escape closes it.
+    fn open_account_menu(&mut self, leaf: &str, cx: &mut Context<Self>) {
+        let t = tokens();
+        let Some(card) = self.pane_bounds.borrow().get(leaf).copied() else {
+            return;
+        };
+        self.close_menus();
+        self.menu_at = Some(point(
+            card.right() - px(t.space.s6),
+            card.top() + px(t.size.pane_header + t.space.s2),
+        ));
+        self.account_menu = Some(leaf.to_owned());
+        cx.notify();
+    }
+
+    /// The account menu of the agent pane `leaf`: its CLI's accounts on the
+    /// machine, each leading to itself in Usage, a sign-in where the pane
+    /// offers one, and Usage; none once the pane is gone or out of sight,
+    /// or its account is no longer known.
+    pub(super) fn account_options(&self, leaf: &str, cx: &Context<Self>) -> Option<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        let model = self.layout.as_ref()?.model();
+        let tab = model.tab()?;
+        // In focus mode, only the focused pane is shown.
+        if model.focus_mode() && tab.focus != leaf {
+            return None;
+        }
+        let leaves = tab.tree.leaves();
+        let shown = *leaves.iter().find(|shown| shown.id == leaf)?;
+        let (_, agents) = self.tab_leaf_agents(model, &[shown]);
+        let mut accounts = self.tab_leaf_accounts(&[shown], &agents);
+        let account = accounts.remove(leaf)?;
+        let runtime = agents.get(leaf)?.0.clone()?;
+        let agent = shown.attachment.as_ref()?.session.clone();
+        let machine = account.machine.clone();
+        let item = |id: &'static str, icon: &'static str, label: &'static str| {
+            ui::menu_item(id, Some(ui::icon(icon, t.size.icon, c.muted)), label, None)
+                .debug_selector(move || id.into())
+        };
+        // A convenience beside the CLI's own login in the terminal, which it
+        // never stands in the way of.
+        let sign_in = account.sign_in.clone().map(|machine| {
+            let runtime = runtime.clone();
+            item("pane-sign-in", "user", "Sign in").on_click(cx.listener(
+                move |browser, _, window, cx| {
+                    browser.close_menus();
+                    browser.sign_in_agent(&agent, &machine, &runtime, window, cx);
+                    cx.notify();
+                },
+            ))
+        });
+        let choices = account.accounts.iter().map(|choice| {
+            let (machine, id) = (machine.clone(), choice.id.clone());
+            let key = SharedString::from(format!("pane-account-pick-{}", choice.id));
+            super::views::pane_choice(key.clone(), choice)
+                .debug_selector(move || key.to_string())
+                .on_click(cx.listener(move |browser, _, window, cx| {
+                    browser.close_menus();
+                    browser.show_account(machine.clone(), id.clone(), window, cx);
+                    cx.notify();
+                }))
+        });
+        // Usage, at the account it is signed out of, else the one checked.
+        let shows = account.show.clone().or_else(|| {
+            let on = account.accounts.iter().find(|choice| choice.on)?;
+            Some((machine.clone(), on.id.clone()))
+        });
+        let usage = item("pane-show-account", "chart-line", "Open Usage").on_click(cx.listener(
+            move |browser, _, window, cx| {
+                browser.close_menus();
+                match shows.clone() {
+                    Some((machine, id)) => browser.show_account(machine, id, window, cx),
+                    None => browser.open_usage_tab(super::views::UsageTab::Accounts, window, cx),
+                }
+                cx.notify();
+            },
+        ));
+        Some(
+            ui::menu()
+                .w(px(t.size.account_pop))
+                .child(ui::menu_heading(runtime_name(&runtime).to_uppercase()))
+                .children(sign_in)
+                .children(choices)
+                .child(ui::menu_rule())
+                .child(usage),
+        )
+    }
+
+    /// The shield for whether an agent starts sandboxed, named on hover.
+    fn shield(leaf: &str, (icon, label): (&'static str, &'static str)) -> impl IntoElement {
+        div()
+            .id(SharedString::from(format!("pane-mode-{leaf}")))
+            .flex_shrink_0()
+            .child(ui::icon(icon, tokens().size.icon, colors().muted))
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
     }
 
     fn chip(label: &'static str, fill: gpui::Rgba, color: gpui::Rgba) -> gpui::Div {
@@ -891,7 +1026,9 @@ impl Browser {
         ui::text(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
+                .h(px(t.size.pane_chip))
                 .px(px(t.space.s6))
                 .rounded(px(t.radius.popover))
                 .bg(fill)

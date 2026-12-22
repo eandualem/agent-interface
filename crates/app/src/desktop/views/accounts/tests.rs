@@ -96,16 +96,56 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     assert_eq!(
         account(&snapshot, "r1"),
         Some(super::PaneAccount {
-            label: "Personal".into(),
+            tag: Some("Personal".into()),
+            next: None,
+            uses: vec![
+                super::PaneUse {
+                    name: "Session",
+                    left: 0.66,
+                    low: false,
+                    again: String::new(),
+                },
+                super::PaneUse {
+                    name: "Week",
+                    left: 0.09,
+                    low: true,
+                    again: String::new(),
+                },
+            ],
+            scoped: Vec::new(),
             tip: "Runs on Personal · 9% left this week".into(),
             low: true,
             sign_in: None,
             show: None,
+            machine: snapshot.machine.clone(),
+            accounts: vec![
+                super::PaneChoice {
+                    id: "a".into(),
+                    name: "Personal".into(),
+                    left: Some(0.09),
+                    again: String::new(),
+                    on: true,
+                },
+                super::PaneChoice {
+                    id: "b".into(),
+                    name: "Work Max".into(),
+                    left: Some(0.78),
+                    again: String::new(),
+                    on: false,
+                },
+            ],
         })
     );
-    // Pinned to Personal from its next start, it still runs on Work Max.
+    // Pinned to Personal from its next start, it still runs on Work Max,
+    // and says where it moves.
     let editor = account(&snapshot, "r2").unwrap();
-    assert_eq!((editor.label.as_str(), editor.low), ("Work Max", false));
+    assert_eq!(
+        (editor.tag.as_deref(), editor.next.as_deref(), editor.low),
+        (Some("Work Max"), Some("Personal"), false)
+    );
+    // Its menu checks the account it moves to.
+    let on: Vec<_> = editor.accounts.iter().map(|choice| choice.on).collect();
+    assert_eq!(on, [true, false]);
     // Low this session alone: the session is named.
     snapshot.runtimes[0].items[1].quota.session_used_pct = Some(95.0);
     assert_eq!(
@@ -136,6 +176,68 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     assert_eq!(super::pane_account(&snapshot, "r1", "claude", true), None);
     snapshot.agents[0].effective_account_id = None;
     assert_eq!(account(&snapshot, "r1"), None);
+}
+
+/// A signed-out account in a pane's account menu says no time it is full
+/// again: it is not, until it is signed in.
+#[test]
+fn a_signed_out_account_in_a_panes_menu_is_never_full_again() {
+    let mut snapshot = snapshot();
+    let later = (Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+    for item in &mut snapshot.runtimes[0].items {
+        item.quota.week_resets_at = Some(later.clone());
+    }
+    snapshot.runtimes[0].items[1].quota.state = QuotaState::SignedOut;
+    let menu = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
+    let again: Vec<_> = menu.accounts.iter().map(|choice| &choice.again).collect();
+    assert!(again[0].starts_with("Full again"), "{again:?}");
+    assert!(again[1].is_empty(), "{again:?}");
+}
+
+#[test]
+fn a_pane_leaves_out_a_name_its_cli_gave_while_the_cli_has_no_other_account() {
+    let mut snapshot = snapshot();
+    let tag = |snapshot: &Snapshot| {
+        super::pane_account(snapshot, "r1", "codex", true)
+            .unwrap()
+            .tag
+    };
+    snapshot.runtimes[0].items[0].label = "Codex 2".into();
+    // Beside another account, said without the CLI's name.
+    assert_eq!(tag(&snapshot).as_deref(), Some("2"));
+    // So is the account it moves to.
+    snapshot.runtimes[0].items[1].label = "Codex 3".into();
+    snapshot.agents[0].next_account_id = Some("b".into());
+    let moves = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
+    assert_eq!(moves.next.as_deref(), Some("3"));
+    snapshot.agents[0].next_account_id = Some("a".into());
+    snapshot.runtimes[0].items.truncate(1);
+    // Low, it is said all the same: its colour is the header's warning.
+    assert_eq!(tag(&snapshot).as_deref(), Some("2"));
+    snapshot.runtimes[0].items[0].quota.week_used_pct = Some(10.0);
+    assert_eq!(tag(&snapshot), None);
+    // A name its owner gave is always said.
+    snapshot.runtimes[0].items[0].label = "Personal".into();
+    assert_eq!(tag(&snapshot).as_deref(), Some("Personal"));
+}
+
+#[test]
+fn a_window_is_full_again_in_hours_within_a_day_and_on_a_day_after() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 22, 10, 0, 0).unwrap();
+    let again = |at: &str| words::again(Some(at), &now);
+    assert_eq!(again("2026-12-22T12:36:00Z"), "2h 36m");
+    assert_eq!(again("2026-12-22T12:00:00Z"), "2h");
+    assert_eq!(again("2026-12-22T10:40:00Z"), "40m");
+    assert_eq!(again("2026-12-26T00:00:00Z"), "Sat");
+    assert_eq!(again("2026-12-22T09:00:00Z"), "");
+    // The day is the person's own: west of UTC, that midnight is Friday.
+    let west = now.with_timezone(&chrono::FixedOffset::west_opt(5 * 3600).unwrap());
+    assert_eq!(words::again(Some("2026-12-26T00:00:00Z"), &west), "Fri");
+    // As a sentence on an account in the menu: a time from now, or a day.
+    let full = |at: &str| words::full_again(Some(at), &now);
+    assert_eq!(full("2026-12-22T12:36:00Z"), "Full again in 2h 36m");
+    assert_eq!(full("2026-12-26T00:00:00Z"), "Full again Sat");
+    assert_eq!(full("2026-12-22T09:00:00Z"), "");
 }
 
 #[test]
@@ -175,9 +277,9 @@ fn a_pane_offers_sign_in_for_a_signed_out_account_or_a_first_one_where_core_can(
     snapshot.runtimes[0].items.clear();
     let first = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
     assert_eq!(
-        (first.label.as_str(), first.tip.as_str(), first.low),
+        (first.tag.as_deref(), first.tip.as_str(), first.low),
         (
-            "No account",
+            Some("No account"),
             "Codex has no account on this machine yet",
             true
         )
@@ -873,6 +975,15 @@ fn a_spent_model_limit_is_said_apart_from_the_account() {
         "{}",
         badge.tip
     );
+    // On hover, the bars are the account's own group's, the model's limit
+    // said under them.
+    let bars: Vec<_> = badge
+        .uses
+        .iter()
+        .map(|used| (used.name, used.left))
+        .collect();
+    assert_eq!(bars, [("Session", 0.8), ("Week", 0.25)]);
+    assert_eq!(badge.scoped.len(), 1);
     // The account's own week low is the account's warning, not Fable's.
     quota.groups.as_mut().unwrap()[0].windows[1].used_pct = Some(92.0);
     assert_eq!(words::state_tag(&quota), Some("Low"));

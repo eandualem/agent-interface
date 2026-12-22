@@ -10,7 +10,10 @@ use super::super::{
 use super::{Reorder, WorkspaceDrag, landing_line, section_toggle, start_drag};
 
 impl Browser {
-    pub(super) fn connections_block(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The connections of the current workspace's profile, at the foot of
+    /// the tabs' column, with their whole height and the least they keep in
+    /// a short panel: the heading and a row, the rest scrolling.
+    pub(super) fn connections_block(&self, cx: &mut Context<Self>) -> Option<super::Part> {
         use super::super::views::peer_rows;
         let space = self
             .connections_workspace()
@@ -73,9 +76,35 @@ impl Browser {
                 b.connections_collapsed = !b.connections_collapsed;
                 cx.notify();
             }));
-        let mut section = div().flex_shrink_0().pb(px(t.space.s8)).child(heading);
+        let head = t.space.s28;
+        let error = self.peer_name_error_height();
+        let section = |rows: Vec<AnyElement>| {
+            let count = rows.len() as f32;
+            (
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(heading)
+                    .child(
+                        div()
+                            .id("connection-rows")
+                            .debug_selector(|| "connection-rows".into())
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+                    .into_any_element(),
+                head + count * t.space.s28 + error,
+                head + count.min(1.0) * t.space.s28,
+            )
+        };
         if self.connections_collapsed {
-            return Some(section.into_any_element());
+            return Some(section(Vec::new()));
         }
         let key = self
             .peer_inboxes
@@ -87,6 +116,7 @@ impl Browser {
             let key = key.clone();
             let target = target.clone();
             ui::nav_row(id, false)
+                .h(px(t.space.s28))
                 .mx(px(t.space.s8))
                 .on_click(cx.listener(move |b, event: &gpui::ClickEvent, window, cx| {
                     if !b.saving
@@ -108,20 +138,21 @@ impl Browser {
             .unwrap_or_default();
         if entries.is_empty() {
             if !super::super::connections::offers_connect(summary.is_some(), unavailable) {
-                return Some(section.into_any_element());
+                return Some(section(Vec::new()));
             }
-            section = section.child(
+            return Some(section(vec![
                 open(
                     "connect-a-profile".into(),
                     Some(super::super::peer_inbox::Opening::Connect),
                 )
                 .text_color(c.text_2)
                 .child(ui::icon_slot("plus"))
-                .child("Connect a profile"),
-            );
-            return Some(section.into_any_element());
+                .child("Connect a profile")
+                .into_any_element(),
+            ]));
         }
         let (shown, more) = super::super::connections::panel_rows(entries, |entry| entry.needs);
+        let mut rows = Vec::new();
         for entry in shown {
             let id = match &entry.selection {
                 super::super::peer_inbox::Selection::Peer(g) => {
@@ -132,19 +163,19 @@ impl Browser {
                 }
             };
             if let (Some(origin), Some(key)) = (&target, &key) {
-                section =
-                    section.child(self.peer_row(id.into(), origin.clone(), key.clone(), entry, cx));
+                rows.push(self.peer_row(id.into(), origin.clone(), key.clone(), entry, cx));
             }
         }
         if more > 0 {
-            section = section.child(
+            rows.push(
                 open("connections-more".into(), None)
                     .text_color(c.muted)
                     .child(ui::symbol_slot(div()))
-                    .child(format!("{more} more")),
+                    .child(format!("{more} more"))
+                    .into_any_element(),
             );
         }
-        Some(section.into_any_element())
+        Some(section(rows))
     }
 
     /// One-click workspace switching, then Settings.
@@ -157,26 +188,33 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, c) = (tokens(), colors());
-        let row = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s2))
-            .mx(px(t.space.s8))
-            .mb(px(t.space.s6))
-            .map(|row| {
-                if rail {
-                    // Shrinks with the tabs and agents, but never below one
-                    // workspace and Settings.
-                    row.flex_col()
-                        .flex_shrink(1.)
-                        .min_h(px(t.size.slot * 2.0 + t.space.s2 + t.space.s4 * 2.0))
-                        .overflow_hidden()
-                        .py(px(t.space.s4))
-                } else {
-                    row.h(px(t.size.slot_row)).px(px(t.space.s2))
-                }
-            });
+        let row = div().flex().flex_shrink_0().items_center().map(|row| {
+            if rail {
+                // Shrinks with the tabs and agents, but never below one
+                // workspace and Settings.
+                row.flex_col()
+                    .gap(px(t.space.s2))
+                    .mx(px(t.space.s8))
+                    .mb(px(t.space.s6))
+                    .flex_shrink(1.)
+                    .min_h(px(t.size.slot * 2.0 + t.space.s2 + t.space.s4 * 2.0))
+                    .overflow_hidden()
+                    .py(px(t.space.s4))
+            } else {
+                // A strip in a well over the panel's foot, as wide as its
+                // slots up to the panel's width.
+                row.absolute()
+                    .left(px(t.space.s8))
+                    .bottom(px(t.space.s8))
+                    .max_w(width - px(2.0 * t.space.s8))
+                    .h(px(t.size.slot_row))
+                    .p(px(t.space.s4))
+                    .gap(px(t.size.slot_gap))
+                    .rounded(px(t.radius.well))
+                    .bg(c.well)
+                    .debug_selector(|| "workspace-switcher".into())
+            }
+        });
         let slot = |id: SharedString| {
             div()
                 .id(id)
@@ -191,17 +229,19 @@ impl Browser {
         };
         let mut slots = div()
             .id("workspace-slots")
-            .flex_1()
             .min_w_0()
             .min_h_0()
             .flex()
             .items_center()
-            .gap(px(t.space.s4))
             .map(|slots| {
                 if rail {
-                    slots.flex_col().overflow_y_scroll()
+                    slots
+                        .flex_1()
+                        .gap(px(t.space.s4))
+                        .flex_col()
+                        .overflow_y_scroll()
                 } else {
-                    slots.overflow_x_scroll()
+                    slots.gap(px(t.size.slot_gap)).overflow_x_scroll()
                 }
             })
             .track_scroll(&self.workspaces_scroll);
@@ -248,11 +288,12 @@ impl Browser {
                                         let position = event.event.position;
                                         // Slots side by side land left or
                                         // right; the rail's, above or below.
+                                        let visible = browser.workspaces_scroll.bounds();
                                         browser.track_landing(
                                             &target,
                                             event.bounds,
                                             position,
-                                            true,
+                                            visible,
                                             !rail,
                                             cx,
                                         );
@@ -289,13 +330,11 @@ impl Browser {
                             el.child(
                                 div()
                                     .absolute()
-                                    .top(px(t.space.s4))
-                                    .right(px(t.space.s4))
-                                    .child(
-                                        ui::dot(c.attention)
-                                            .border(px(t.space.s2))
-                                            .border_color(ui::window_at(1.0)),
-                                    ),
+                                    .top(px(t.size.slot_dot))
+                                    .right(px(t.size.slot_dot))
+                                    .size(px(t.size.slot_dot))
+                                    .rounded_full()
+                                    .bg(c.attention),
                             )
                         })
                         .on_mouse_down(
@@ -328,23 +367,47 @@ impl Browser {
                         })),
                 );
             }
-            // A new workspace, at the end of the row the plus moves along.
-            slots = slots.child(
-                slot("new-workspace-slot".into())
-                    .hover(|el| el.bg(ui::wash(false)))
-                    .child(ui::icon("plus", t.size.icon_large, c.muted))
-                    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New workspace")).into())
-                    .on_click(cx.listener(|browser, _, window, cx| {
-                        browser.close_menus();
-                        browser.begin_workspace(window, cx)
-                    })),
-            );
         }
-        row.child(slots)
+        // A new workspace: at the end of the rail's column, which it moves
+        // along; beside the strip's slots, which scroll without it.
+        let new = slot("new-workspace-slot".into())
+            .debug_selector(|| "new-workspace".into())
+            .hover(|el| el.bg(ui::wash(false)))
+            .child(ui::icon("plus", t.size.icon_large, c.muted))
+            .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New workspace")).into())
+            .on_click(
+                cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
+                    browser.close_menus();
+                    browser.begin_workspace(window, cx);
+                    // From the strip at the panel's foot it opens upward, just
+                    // above the strip; named in place, nothing opens.
+                    if !rail && browser.profile_picker_requested {
+                        let t = tokens();
+                        let above = t.size.window_inset + t.size.slot_row + t.space.s6;
+                        let foot = window.viewport_size().height - px(above);
+                        browser.menu_at = Some(gpui::point(event.position().x, foot));
+                        browser.menu_upward = true;
+                    }
+                }),
+            );
+        let new = self.layout.is_some().then_some(new);
+        // With no workspace the strip holds New workspace and Settings
+        // alone; the rail keeps its column, which spaces them.
+        let any = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| !layout.model().workspaces.is_empty());
+        let (slots, new) = if rail {
+            (Some(slots.children(new)), None)
+        } else {
+            (any.then_some(slots), new)
+        };
+        row.children(slots)
+            .children(new)
             .child(
                 slot("open-settings".into())
                     .hover(|el| el.bg(ui::wash(false)))
-                    .child(ui::icon("sliders-horizontal", t.size.icon_large, c.muted))
+                    .child(ui::icon("settings", t.size.icon_large, c.muted))
                     .on_click(cx.listener(|browser, _, _, cx| {
                         browser.close_menus();
                         cx.defer(super::super::settings_window::show);

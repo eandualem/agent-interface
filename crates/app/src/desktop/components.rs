@@ -360,10 +360,10 @@ pub fn menu() -> Div {
             .flex()
             .flex_col()
             .min_w(px(t.size.popover_min_width))
-            .p(px(t.size.popover_padding))
-            .bg(c.surface)
+            .p(px(t.size.menu_padding))
+            .bg(c.menu)
             .border(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(c.menu_line)
             .rounded(px(t.radius.popover))
             .shadow(popover_shadow())
             .font_family(t.font.ui.clone())
@@ -385,12 +385,19 @@ pub fn menu_item(
         .flex()
         .items_center()
         .gap(px(t.space.s10))
-        .h(px(t.size.row))
-        .px(px(t.space.s10))
+        .h(px(t.size.menu_row))
+        .px(px(t.space.s8))
         .rounded(px(t.radius.menu_item))
         .cursor_pointer()
-        .hover(|el| el.bg(colors().selected))
-        .child(div().w(px(t.size.icon)).flex_shrink_0().children(mark))
+        .hover(|el| el.bg(wash(true)))
+        .child(
+            div()
+                .w(px(t.size.icon_large))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .children(mark.map(|mark| mark.size(px(t.size.menu_icon)))),
+        )
         .child(
             div()
                 .flex_1()
@@ -410,8 +417,8 @@ pub fn menu_subject(name: impl Into<SharedString>, detail: impl IntoElement) -> 
         .flex()
         .items_center()
         .gap(px(t.space.s8))
-        .h(px(t.size.row))
-        .px(px(t.space.s10))
+        .h(px(t.size.menu_row))
+        .px(px(t.space.s8))
         .child(
             div()
                 .flex_1()
@@ -426,25 +433,28 @@ pub fn menu_subject(name: impl Into<SharedString>, detail: impl IntoElement) -> 
         .child(text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(detail))
 }
 
-/// A section heading inside a menu.
+/// A section heading inside a menu, its words at the foot, over what it
+/// heads.
 pub fn menu_heading(label: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
             .h(px(t.size.menu_heading))
-            .px(px(t.space.s10))
+            .px(px(t.space.s8))
+            .pb(px(t.size.menu_heading_foot))
             .flex()
-            .items_center()
+            .items_end()
             .text_color(c.muted),
         &t.text.label,
     )
     .child(label.into())
 }
 
-/// A rule between menu groups.
+/// A rule between menu groups, in the colour of the menu's edge.
 pub fn menu_rule() -> Div {
-    let (t, c) = (tokens(), colors());
-    div().my(px(t.space.s4)).h(px(t.size.hairline)).bg(c.line)
+    let t = tokens();
+    let line = super::design::with_lifted(colors).menu_line;
+    div().my(px(t.space.s4)).h(px(t.size.hairline)).bg(line)
 }
 
 pub use super::agent_status::AgentState;
@@ -580,10 +590,10 @@ pub fn script_symbol() -> Div {
         .size(px(t.size.agent_symbol))
         .flex()
         .items_center()
-        .child(icon("chevron-right", t.size.glance_icon, c.accent))
+        .child(icon("chevron-right", t.size.run_mark, c.accent))
         .child(script_cursor_mark(
             t.space.s4 + 1.0,
-            t.size.glance_icon - t.space.s2,
+            t.size.run_mark - t.space.s2,
             c.accent,
         ))
 }
@@ -716,7 +726,7 @@ pub fn glance_counts(
                 .flex_wrap()
                 .justify_end()
                 .whitespace_nowrap(),
-            &t.text.meta,
+            &t.text.status,
         )
         .child(div().w(px(0.)).h(px(line)))
         .children(items.into_iter().map(|(glance, number, tone)| {
@@ -738,7 +748,7 @@ pub fn glance_counts(
                 .pl(px(t.space.s8))
                 .flex()
                 .items_center()
-                .gap(px(t.space.s2 + 1.0))
+                .gap(px(t.space.s4))
                 .text_color(color)
                 .child(mark)
                 .children(number.map(|number| number.to_string()))

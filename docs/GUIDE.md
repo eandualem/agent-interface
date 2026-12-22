@@ -133,11 +133,14 @@ The navigation panel on the left stands on the window, the full height of it. It
 shows the current workspace (click it for the workspace menu) with its tab count
 and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Pinned tabs come first, above a row with a faint pin and **+**
-for a new tab; drag a tab above that row to pin it, or below to unpin it;
-dropping a tab on the row itself pins it, or unpins a pinned one. Hover a tab
-below the row and click its **×** to close it; a pinned tab shows a pin that unpins
-it instead and is never closed. The **+** at the end of the workspace row starts
+every workspace. Each tab shows a small picture of its panes, coloured where an
+agent needs you or is working. Pinned tabs stay at the top in a shaded block,
+which scrolls only when the window is too short for it; the rest scroll under them once twelve tabs are in sight, and **New tab** stays
+below. When a tab that needs you is scrolled out of sight, an arrow at the end
+of **New tab** brings it back into view. Hold Command (Alt on Linux) to see the
+keys of the first nine tabs. Hover a tab to pin it or close it with **×**; a
+pinned tab shows a pin that unpins it instead and is never closed. You can also
+drag a tab into the pinned block to pin it, or out of it to unpin it. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
 each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
@@ -946,9 +949,18 @@ waits 30 seconds between tries while shown or two minutes while hidden; a try
 never starts an agent or creates a session on its own. A pane showing an agent on
 another machine retries in the same way after a dropped connection, and while
 its agent restarts. When the pane shows a stopped
-Agent Interface Core agent, **Resume** asks Agent Interface Core to continue its saved conversation
-and **Start new** starts a new one, both with the agent's saved runtime and model;
-the pane connects once the agent's session appears. While Agent Interface Core restarts an
+Agent Interface Core agent, a card over its last output says how long ago it stopped.
+**Resume** asks Agent Interface Core to continue its saved conversation with the
+agent's saved runtime and model. **Start new** starts a new conversation in the
+agent's own CLI; when its machine can start it in others too, it opens a menu of
+them, its own first, and choosing another starts the new conversation in that
+CLI, which Agent Interface Core then keeps as the agent's runtime. The card says
+**Resuming** or **Starting in** the CLI until the agent's session appears and
+the pane connects. When Agent Interface Core refuses, the card says so with its
+reason, and **Start new** becomes the main button. When an agent on another
+machine starts but its pane cannot open, the card says why and offers **Open
+again**; an agent that stops again before it is listed running gets its
+buttons back. While Agent Interface Core restarts an
 agent that asked for a fresh session, its live terminal is marked **Restart
 pending**; once the old session ends, the pane says the agent is restarting,
 offers neither Resume nor Start new, and attaches the new session by itself. A

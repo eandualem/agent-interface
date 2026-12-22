@@ -111,6 +111,38 @@ pub(super) fn session_left(quota: &Quota) -> Left {
     left(quota, quota.session_left())
 }
 
+/// The session and week of the group an account is read by, with what is
+/// left of each and when it resets; a window switched off is left out.
+pub(super) fn windows(quota: &Quota) -> Vec<(&'static str, Left, Option<&str>)> {
+    let Some(groups) = &quota.groups else {
+        return vec![
+            (
+                "Session",
+                session_left(quota),
+                quota.session_resets_at.as_deref(),
+            ),
+            ("Week", week_left(quota), quota.week_resets_at.as_deref()),
+        ];
+    };
+    let Some(at) = tightest(quota).at else {
+        return Vec::new();
+    };
+    [("Session", "session"), ("Week", "week")]
+        .into_iter()
+        .filter_map(|(name, id)| {
+            let window = groups[at]
+                .windows
+                .iter()
+                .find(|window| window.id == id && !window.disabled)?;
+            Some((
+                name,
+                left(quota, window.left()),
+                window.resets_at.as_deref(),
+            ))
+        })
+        .collect()
+}
+
 /// Whether the account needs the owner: signed out, used up or low.
 pub(super) fn needs_attention(quota: &Quota) -> bool {
     state_tag(quota).is_some()
@@ -480,6 +512,49 @@ pub(super) fn under(account: &Account, reported: bool) -> Option<String> {
 pub(super) fn reset_at(at: Option<&str>) -> Option<String> {
     at.and_then(parse)
         .map(|at| at.format("%a %-d %b, %H:%M UTC").to_string())
+}
+
+/// When a window is full again, as a pane's account says it beside the
+/// window: "2h 36m" within a day, else the day in `now`'s time zone, "Sat";
+/// nothing once past or unknown.
+pub(super) fn again<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    until(at, now).map(|(said, _)| said).unwrap_or_default()
+}
+
+/// The same as a sentence, as an account in a pane's account menu says it
+/// on hover: "Full again in 2h 36m", "Full again Sat"; nothing once past or
+/// unknown.
+pub(super) fn full_again<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    match until(at, now) {
+        Some((day, true)) => format!("Full again {day}"),
+        Some((time, false)) => format!("Full again in {time}"),
+        None => String::new(),
+    }
+}
+
+/// When a window is full again, and whether that is said as a day rather
+/// than a time from now.
+fn until<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) -> Option<(String, bool)>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let at = at
+        .and_then(parse)
+        .map(|at| at.with_timezone(&now.timezone()))
+        .filter(|at| at >= now)?;
+    let minutes = at.clone().signed_duration_since(now).num_minutes();
+    Some(match (minutes / 60, minutes % 60) {
+        (hours, _) if hours >= 24 => (at.format("%a").to_string(), true),
+        (0, minutes) => (format!("{minutes}m"), false),
+        (hours, 0) => (format!("{hours}h"), false),
+        (hours, minutes) => (format!("{hours}h {minutes}m"), false),
+    })
 }
 
 /// Where an account stands, when the person should know: "Signed out",

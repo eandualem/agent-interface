@@ -819,12 +819,34 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
             let (_, leaf_agents) = browser.tab_leaf_agents(model, &leaves);
             let account = browser.tab_leaf_accounts(&leaves, &leaf_agents);
             let account = account.get(&pane_id).expect("the worker's account");
-            assert_eq!((account.label.as_str(), account.low), ("Personal", true));
+            assert_eq!(
+                (account.tag.as_deref(), account.low),
+                (Some("Personal"), true)
+            );
         })
         .expect("read the worker's account");
     agent.vcx.refresh().expect("draw the header");
     agent.vcx.run_until_parked();
-    assert!(agent.vcx.debug_bounds("pane-account").is_some());
+    let button = agent.vcx.debug_bounds("pane-account").expect("the button");
+
+    // It opens the CLI's accounts; the one picked is shown in Usage.
+    agent
+        .vcx
+        .simulate_click(button.center(), gpui::Modifiers::none());
+    agent.vcx.refresh().expect("draw the menu");
+    assert!(agent.vcx.debug_bounds("pane-show-account").is_some());
+    let work = agent.vcx.debug_bounds("pane-account-pick-b");
+    let work = work.expect("Work Max in the menu");
+    agent
+        .vcx
+        .simulate_click(work.center(), gpui::Modifiers::none());
+    agent
+        .window
+        .read_with(&agent.vcx, |browser, _| {
+            assert!(browser.account_menu.is_none());
+            assert_eq!(browser.quick.open(), Some(Quick::Usage));
+        })
+        .expect("read the window");
 
     // Once a read fails, the agent may have moved: no account is named.
     agent.core.route(
@@ -839,6 +861,55 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
     agent.vcx.refresh().expect("draw the header");
     agent.vcx.run_until_parked();
     assert!(agent.vcx.debug_bounds("pane-account").is_none());
+    agent.close();
+}
+
+/// The only pane's account button, its CLI's mark and the name of the
+/// account the agent moves to, drawn in a window `width` wide.
+#[cfg(debug_assertions)]
+fn account_parts(agent: &mut AgentPane, width: f32) -> [gpui::Bounds<gpui::Pixels>; 3] {
+    let vcx = &mut agent.vcx;
+    vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(760.0)));
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw the header");
+    vcx.run_until_parked();
+    ["pane-account", "pane-account-mark", "pane-account-next"]
+        .map(|name| vcx.debug_bounds(name).expect(name))
+}
+
+/// As its pane narrows, an agent's account button gives up the names of
+/// the account and of the one it moves to, never the CLI's mark: the mark
+/// stays whole, inside the button and clear of the names.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_narrow_pane_keeps_the_clis_mark_whole(cx: &mut TestAppContext) {
+    // The worker runs on Personal and moves to Work Max at its next start.
+    let mut accounts: Value = serde_json::from_str(ACCOUNTS_FIXTURE).unwrap();
+    accounts["agents"][0]["next_account_id"] = "b".into();
+    accounts["agents"][0]["pending_until_restart"] = true.into();
+    let mut agent = AgentPane::open("acc-narrow", &accounts.to_string(), cx);
+    let [_, whole, wide] = account_parts(&mut agent, 1200.0);
+    let mut width = 1200.0;
+    loop {
+        width -= 20.0;
+        assert!(width > 300.0, "the names never gave way");
+        let [button, mark, next] = account_parts(&mut agent, width);
+        assert_eq!(mark.size, whole.size, "at {width}");
+        let inside = button.left() <= mark.left()
+            && mark.right() <= button.right()
+            && button.top() <= mark.top()
+            && mark.bottom() <= button.bottom();
+        assert!(inside, "at {width}: {mark:?} outside {button:?}");
+        assert!(
+            next.right() <= mark.left(),
+            "at {width}: {next:?} over {mark:?}"
+        );
+        // Narrowed until the name it moves to has given up half its width.
+        if next.size.width * 2.0 < wide.size.width {
+            break;
+        }
+    }
     agent.close();
 }
 
@@ -883,7 +954,7 @@ fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
             let leaves = model.tab().unwrap().tree.leaves();
             let (_, names) = browser.tab_leaf_agents(model, &leaves);
             let badges = browser.tab_leaf_accounts(&leaves, &names);
-            assert_eq!(badges[&agent.pane_id].label, "Remote");
+            assert_eq!(badges[&agent.pane_id].tag.as_deref(), Some("Remote"));
         })
         .unwrap();
 
@@ -1270,6 +1341,13 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
         .expect("a free loopback port")
         .port();
     let detail = format!("/api/browsers/{id}");
+    // The service lists its pages and the one its holder is on, read as
+    // soon as its row is listed, open from the start.
+    held["pages"] = json!([
+        { "id": "P1", "url": "https://example.com/", "title": "Example" },
+        { "id": "P2", "url": "https://mail.example.com/inbox", "title": "" },
+    ]);
+    held["target"] = json!("P1");
     let hold = |token: &str| {
         let endpoint = format!("ws://127.0.0.1:{port}/devtools/browser/{token}");
         let mut detail = held.clone();
@@ -1307,29 +1385,14 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
     core.route("GET", &detail, reply);
     open_at(&second);
 
-    // The service lists its pages and the one its holder is on: the agent
-    // gets a row for each, named with the browser, and a row's page is the
-    // only one its view shows.
+    // The agent gets a row for each of its pages, named with the browser,
+    // and a row's page is the only one its view shows.
     let mut paged = held.clone();
     paged["devtools"] = json!(second);
-    paged["pages"] = json!([
-        { "id": "P1", "url": "https://example.com/", "title": "Example" },
-        { "id": "P2", "url": "https://mail.example.com/inbox", "title": "" },
-    ]);
-    paged["target"] = json!("P1");
-    core.route("GET", &detail, FakeReply::ok(&paged));
     let rows = |browser: &Browser, cx: &gpui::App| {
         let held = browser.held_browsers(cx).first().cloned()?;
         Some(browser.held_browser_rows(&held))
     };
-    // Its rows are listed once its agent is opened, and its pages are read
-    // while they are.
-    window
-        .update(&mut vcx, |browser, _, cx| {
-            browser.expanded_agents.insert("worker".into());
-            cx.notify();
-        })
-        .expect("open the worker's rows");
     wait_until(&mut vcx, window, |browser, cx| {
         rows(browser, cx).is_some_and(|rows| rows.len() == 2)
     });
