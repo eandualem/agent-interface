@@ -90,8 +90,9 @@ instance is resolved again for each workspace that shared its binding.
 Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
 A repaint that does not end within 15 seconds of the pane being shown, or a
 write the host does not take in time, counts as a lost connection. Showing the
-pane again starts that time anew, except while typed input waits for the
-repaint, so that it never arrives long after it was typed.
+pane again starts that time anew. Typed input that waits for the repaint keeps
+the time it had and is refused when that ends, so that it never arrives long
+after it was typed; only then does the show count.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.
@@ -316,15 +317,16 @@ tmux, up to 32 KiB wire payloads on remote terminals), preserving UTF-8 and
 CRLF pairs with one bracket pair and aborting on close or write failure. On
 remote terminals, a single dedicated writer thread owns the socket writer over
 a single-slot channel, flushing coalesced latest pause/resize state before and
-after each acknowledged input chunk and notifying the grid worker on successful
-pause/resume or write failure, so the grid worker performs zero blocking socket
-writes, keeps draining echoed output without deadlock, and never starts the
-repaint timeout before resume is actually sent.
+after each acknowledged input chunk and notifying the grid worker only of a
+write failure, so the grid worker performs zero blocking socket writes and keeps
+draining echoed output without deadlock. The grid worker reads whether its pane
+is shown, and since when, from the shared state, and counts the repaint timeout
+from the show; showing or hiding the pane wakes it.
 A remote terminal's modes are known only once a repaint ends, so the grid
 worker holds the key or paste the view is sending until then; the rest waits in
-the view's queue. If the stream ends first, or the repaint of a hidden view
-outlasts its timeout, that input and any after it in the same repaint are
-refused as not sent. A scroll or a click that reaches the worker during a
+the view's queue. If the stream ends first, or the repaint of a view hidden
+meanwhile outlasts its timeout, that input and any after it in the same repaint
+are refused as not sent. A scroll or a click that reaches the worker during a
 repaint is dropped. One made after a held key or paste waits behind it in the
 view's queue and follows it: it is applied once the repaint ends, or dropped if
 that input is refused. A watched terminal refuses typed input at once. Input
