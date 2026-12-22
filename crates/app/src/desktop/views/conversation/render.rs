@@ -1065,6 +1065,9 @@ impl Conversation {
             )
         });
         let focused = self.field.read(cx).focus.is_focused(window);
+        // Once the message wraps, the field spans the box until it is
+        // emptied: wider, it may fit one line again, and must not flip back.
+        self.tall = !self.draft(cx).is_empty() && (self.tall || self.field.read(cx).wraps());
         let card = ui::conversation_card()
             .child(ui::conversation_header(
                 if self.unchosen() { "" } else { &agent },
@@ -1113,27 +1116,19 @@ impl Conversation {
                 } else {
                     draft_notice.map(SharedString::from)
                 },
-                div()
-                    .id("conversation-actions")
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s4))
-                    .when(attachable, |actions| {
-                        actions.child(
-                            ui::icon_button("conversation-attach", "image-plus")
-                                .role(gpui::accesskit::Role::Button)
-                                .aria_label("Attach images")
-                                .on_click(cx.listener(|conversation, _, _, cx| {
-                                    conversation.choose_images(cx)
-                                })),
+                attachable.then(|| {
+                    ui::icon_button("conversation-attach", "image-plus")
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label("Attach images")
+                        .on_click(
+                            cx.listener(|conversation, _, _, cx| conversation.choose_images(cx)),
                         )
-                    })
-                    .child(
-                        ui::send_button("conversation-send", can_send)
-                            .role(gpui::accesskit::Role::Button)
-                            .aria_label("Send")
-                            .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
-                    ),
+                }),
+                ui::send_button("conversation-send", can_send)
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label("Send")
+                    .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
+                self.tall,
                 focused,
                 self.blocked,
             ));

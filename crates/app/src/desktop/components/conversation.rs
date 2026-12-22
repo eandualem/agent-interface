@@ -510,22 +510,38 @@ pub fn composer_choice(
 }
 
 /// The message box at the bottom of a conversation: who to ask and what the
-/// message refers to, the field, then a note and the send button. `focused`
-/// rings it in the accent; `held` dims it while nothing can be sent.
+/// message refers to, then the field between the button that adds images
+/// and the send button, on one line. Once the message takes more than a line
+/// (`tall`) the field spans the box with the buttons under it. A note goes
+/// last. `focused` rings it in the accent; `held` dims it while nothing can be sent.
+#[allow(clippy::too_many_arguments, reason = "each part of the box is the caller's")]
 pub fn composer(
     above: Option<Div>,
     field: impl IntoElement,
     note: Option<SharedString>,
+    attach: Option<Stateful<Div>>,
     send: Stateful<Div>,
+    tall: bool,
     focused: bool,
     held: bool,
 ) -> Div {
     let (t, c) = (tokens(), colors());
+    let field = div()
+        .min_w_0()
+        .map(|el| {
+            if tall {
+                el.px(px(t.space.s6)).pt(px(t.space.s4))
+            } else {
+                el.flex_1().px(px(t.space.s4))
+            }
+        })
+        .child(field);
+    let row = div().flex().items_center().gap(px(t.space.s4));
     div()
         .w_full()
         .flex_shrink_0()
-        .px(px(t.space.s12))
-        .pb(px(t.space.s12))
+        .px(px(t.space.s10))
+        .pb(px(t.space.s10))
         .child(
             div()
                 .w_full()
@@ -547,21 +563,19 @@ pub fn composer(
                     (false, false) => el.bg(c.panel).border_color(rule()),
                 })
                 .children(above)
-                .child(div().px(px(t.space.s4)).pt(px(t.space.s4)).child(field))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s8))
-                        .pl(px(t.space.s4))
-                        .children(note.map(|note| {
-                            text(div().min_w_0().text_color(c.muted), &t.text.label)
-                                .font_weight(t.text.meta.weight())
-                                .child(note)
-                        }))
-                        .child(div().flex_1())
-                        .child(send),
-                ),
+                .map(|el| {
+                    if tall {
+                        el.child(field)
+                            .child(row.children(attach).child(div().flex_1()).child(send))
+                    } else {
+                        el.child(row.children(attach).child(field).child(send))
+                    }
+                })
+                .children(note.map(|note| {
+                    text(div().min_w_0().px(px(t.space.s4)).text_color(c.muted), &t.text.label)
+                        .font_weight(t.text.meta.weight())
+                        .child(note)
+                })),
         )
 }
 

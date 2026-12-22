@@ -357,6 +357,8 @@ pub(super) struct Conversation {
     /// kept so a read marker that failed is asked again by the poll, which
     /// no longer redraws when nothing changed.
     painted: Option<u64>,
+    /// The message box lays its field across the box, its buttons under it.
+    tall: bool,
     /// Last presented `(draft_is_empty, can_send)` pair, so typing characters
     /// that keep both unchanged does not notify the conversation panel.
     presented_draft: (bool, bool),
@@ -1233,6 +1235,7 @@ impl Conversation {
             thread_focus: cx.focus_handle(),
             clock: super::Clock::default(),
             painted: None,
+            tall: false,
             presented_draft: (true, false),
             draft_images: Vec::new(),
             loading_images: 0,
