@@ -1,10 +1,12 @@
 //! Shared conversation UI primitives: avatar, Chat toggle, panel, thread items,
 //! message bubbles, composer and sending spinner.
 
-use gpui::{BoxShadow, Div, Rgba, SharedString, Stateful, div, point, prelude::*, px, relative};
+use gpui::{
+    AnyElement, BoxShadow, Div, Rgba, SharedString, Stateful, div, point, prelude::*, px, relative,
+};
 
 use super::super::design::{colors, tokens};
-use super::{AgentState, agent_symbol, icon, link, rule, rule_strong, spinner, text};
+use super::{AgentState, agent_symbol, icon, link, rule, rule_strong, spinner, text, wash};
 
 // One conversation beside every authored thing a person can talk about. The
 // pieces stay the same whatever the conversation is about; only the reference
@@ -44,9 +46,10 @@ pub fn conversation_avatar(name: &str, size: f32, round: bool) -> Div {
     }
 }
 
-/// The word in its reader's toolbar or header that opens and closes a
-/// conversation: "Chat", then how many replies are new, or the agent's state
-/// while it works or needs the person. Pressed while the conversation is open.
+/// The pill in its reader's toolbar or header that opens and closes a
+/// conversation: a message icon and "Chat", then how many replies are new,
+/// or the agent's state while it works or needs the person. Filled faintly
+/// while closed, more strongly while open or under the pointer.
 pub fn conversation_toggle(
     button: Stateful<Div>,
     open: bool,
@@ -59,15 +62,10 @@ pub fn conversation_toggle(
         None
     } else if unread > 0 {
         Some(
-            text(
-                div()
-                    .font_family(t.font.mono.clone())
-                    .text_color(c.accent_text),
-                &t.text.label,
-            )
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(unread.to_string())
-            .into_any_element(),
+            div()
+                .text_color(c.accent_text)
+                .child(unread.to_string())
+                .into_any_element(),
         )
     } else if state.working() || state.needs_you() {
         Some(agent_symbol(state).into_any_element())
@@ -81,43 +79,51 @@ pub fn conversation_toggle(
             .items_center()
             .gap(px(t.space.s6))
             .h(px(t.size.icon_button + t.space.s2))
-            .px(px(t.space.s8))
+            .px(px(t.space.s10))
             .rounded(px(t.radius.icon_button))
             .cursor_pointer()
+            .text_color(c.text)
             .map(|el| {
                 if open {
-                    el.bg(c.selected).text_color(c.text)
+                    el.bg(wash(true))
                 } else {
-                    el.text_color(c.text_2)
-                        .hover(|el| el.bg(colors().hover).text_color(colors().text))
+                    el.bg(wash(false)).hover(|el| el.bg(wash(true)))
                 }
             }),
-        &t.text.status,
+        &t.text.body,
     )
+    .font_weight(t.text.label.weight())
+    .child(icon("message-square", t.size.icon, c.muted))
     .child("Chat")
     .children(tail)
 }
 
-/// Where an open conversation sits beside a reader: the width it was dragged
-/// to, else a share of the reader, never narrower than `conversation_width`.
-/// It holds a [`conversation_card`], inset from the reader's edges.
-pub fn conversation_panel() -> Div {
+/// Where an open conversation sits beside a reader in a pane `pane` wide
+/// (0 before it is measured): the width it was dragged to, else
+/// `conversation_wide`, or `conversation_slim` in a pane narrower than
+/// `conversation_slim_pane`; never narrower than `conversation_width`. It
+/// holds a [`conversation_card`], inset from the reader's edges.
+pub fn conversation_panel(pane: f32) -> Div {
     let t = tokens();
+    let width = match super::super::settings::conversation_width() {
+        Some(width) => width as f32,
+        None if pane > 0.0 && pane < t.size.conversation_slim_pane => t.size.conversation_slim,
+        None => t.size.conversation_wide,
+    };
     div()
         .relative()
         .flex_shrink_0()
-        .map(|panel| match super::super::settings::conversation_width() {
-            Some(width) => panel.w(px(width as f32)),
-            None => panel.w(gpui::relative(0.38)),
-        })
+        .w(px(width))
         .min_w(px(t.size.conversation_width))
         .max_w(gpui::relative(0.75))
         .h_full()
         .min_h_0()
         .flex()
         .flex_col()
-        .py(px(t.space.s8))
-        .pr(px(t.space.s8))
+        .pt(px(t.space.s10))
+        .pb(px(t.space.s10))
+        .pr(px(t.space.s10))
+        .pl(px(t.space.s6))
 }
 
 /// The card an open conversation is drawn on.
@@ -130,101 +136,118 @@ pub fn conversation_card() -> Div {
         .flex()
         .flex_col()
         .overflow_hidden()
-        .rounded(px(t.radius.card))
+        .rounded(px(t.radius.composer))
         .border(px(t.size.hairline))
         .border_color(c.line_strong)
         .bg(c.field)
         .shadow(super::popover_shadow())
 }
 
-/// The top of an open conversation: "Chat", who it is with and what it is
-/// about, the agent's state while it works or needs the person, and the
-/// button that minimizes it.
-pub fn conversation_header(
-    agent: &str,
-    about: &str,
-    status: Option<Div>,
-    minimize: Stateful<Div>,
-) -> Div {
+/// The top of an open conversation: "Chat", who it is with, and the button
+/// that minimizes it. What it is about sits beside it, so it is not named.
+pub fn conversation_header(agent: Option<impl IntoElement>, minimize: Stateful<Div>) -> Div {
     let (t, c) = (tokens(), colors());
-    let with = (!agent.is_empty()).then(|| {
+    text(
         div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s8))
+            .h(px(t.size.conversation_header))
+            .pt(px(t.space.s2))
+            .pl(px(t.space.s20))
+            .pr(px(t.space.s8)),
+        &t.text.row,
+    )
+    .child(
+        div()
+            .flex_shrink_0()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(c.text)
+            .child("Chat"),
+    )
+    .child(
+        div()
+            .flex_1()
             .min_w_0()
             .overflow_hidden()
+            .whitespace_nowrap()
             .text_ellipsis()
-            .font_family(t.font.mono.clone())
-            .text_color(c.text_2)
-            .child(SharedString::from(agent.to_owned()))
-    });
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(t.space.s8))
-        .h(px(t.size.conversation_header))
-        .pl(px(t.space.s16))
-        .pr(px(t.space.s8))
-        .child(
-            text(div().flex_shrink_0().text_color(c.text), &t.text.body)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Chat"),
-        )
-        .child(
-            text(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .gap(px(t.space.s4))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(c.muted),
-                &t.text.meta,
-            )
-            .children(with)
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(SharedString::from(
-                        match (agent.is_empty(), about.is_empty()) {
-                            (false, false) => format!("· {about}"),
-                            _ => about.to_owned(),
-                        },
-                    )),
-            ),
-        )
-        .children(status.map(|status| {
-            text(
-                status.flex().min_w_0().items_center().gap(px(t.space.s4)),
-                &t.text.meta,
-            )
-        }))
-        .child(div().flex_1())
-        .child(minimize)
+            .text_color(c.muted)
+            .children(agent),
+    )
+    .child(minimize)
 }
 
-/// A marker across a thread: a day, centred, or how many messages are new
-/// (`new`), in the accent between two rules.
+/// A marker across a thread: a day, centred, or where the new messages
+/// begin (`new`), "New" in the accent between two soft rules.
 pub fn thread_divider(label: impl Into<SharedString>, new: bool) -> Div {
     let (t, c) = (tokens(), colors());
-    let rule = || div().flex_1().h(px(t.size.hairline)).bg(c.focus);
-    let row = text(
+    let rule = || {
+        div()
+            .flex_1()
+            .h(px(t.size.hairline))
+            .bg(c.accent)
+            .opacity(t.size.thread_new_rule)
+    };
+    let row = div().flex().flex_shrink_0().items_center().justify_center();
+    if new {
+        text(row, &t.text.status)
+            .h(px(t.size.thread_new))
+            .mt(px(t.space.s4))
+            .gap(px(t.space.s12))
+            .font_weight(t.text.label.weight())
+            .text_color(c.accent_text)
+            .child(rule())
+            .child(label.into())
+            .child(rule())
+    } else {
+        text(row.py(px(t.space.s4)), &t.text.label)
+            .text_color(c.muted)
+            .child(label.into())
+    }
+}
+
+/// A day across a chat's thread, centred in the room the chat gives it.
+pub fn chat_day(label: impl Into<SharedString>) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
         div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .gap(px(t.space.s10))
-            .py(px(t.space.s4))
-            .text_color(if new { c.accent_text } else { c.muted }),
-        &t.text.label,
-    );
-    if new {
-        row.child(rule()).child(label.into()).child(rule())
-    } else {
-        row.child(label.into())
-    }
+            .h(px(t.size.thread_day)),
+        &t.text.status,
+    )
+    .text_color(c.muted)
+    .child(label.into())
+}
+
+/// At the foot of a thread while its agent works or needs the person: the
+/// agent's symbol, its name and what it is doing.
+pub fn thread_live(symbol: Div, agent: &str, status: Div) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s8))
+            .h(px(t.size.conversation_chip))
+            .mt(px(t.space.s12))
+            .min_w_0(),
+        &t.text.row,
+    )
+    .child(symbol)
+    .child(
+        div()
+            .flex_shrink_0()
+            .font_weight(t.text.row_selected.weight())
+            .text_color(c.text)
+            .child(SharedString::from(agent.to_owned())),
+    )
+    .child(status)
 }
 
 /// Something the artifact did, in its thread: an icon, what happened and
@@ -260,6 +283,33 @@ pub fn thread_event(
     .child(div().flex_shrink_0().child(time.into()))
 }
 
+/// Over the foot of a thread scrolled away from its end: a round button
+/// that goes back to the latest.
+pub fn thread_latest(button: Stateful<Div>) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px(t.space.s6))
+        .flex()
+        .justify_center()
+        .child(
+            button
+                .size(px(t.size.latest_button))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border(px(t.size.hairline))
+                .border_color(c.line_strong)
+                .bg(c.selected)
+                .shadow(super::popover_shadow())
+                .cursor_pointer()
+                .child(icon("chevron-down", t.size.icon + 1.0, c.text_2)),
+        )
+}
+
 /// A published revision in a thread: its event line in a centred pill.
 pub fn thread_pill(event: Div) -> Div {
     let t = tokens();
@@ -281,7 +331,7 @@ pub fn thread_pill(event: Div) -> Div {
 
 /// Above the message box when Core stopped answering: what the thread
 /// still shows, and a way to ask again.
-pub fn thread_alert(message: impl Into<SharedString>, retry: Stateful<Div>) -> Div {
+pub fn thread_alert(message: impl IntoElement, retry: Stateful<Div>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -300,11 +350,12 @@ pub fn thread_alert(message: impl Into<SharedString>, retry: Stateful<Div>) -> D
         &t.text.meta,
     )
     .child(icon("unplug", t.size.icon - 2.0, c.attention_text))
-    .child(div().flex_1().min_w_0().child(message.into()))
+    .child(div().flex_1().min_w_0().child(message))
     .child(link(retry.underline()).text_color(c.attention_text))
 }
 
-/// The small line under a message: its state, or its time and actions.
+/// The small line under a message: its state, or its time and actions,
+/// as tall as its buttons either way so it keeps its height as it changes.
 pub fn message_meta() -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -313,7 +364,7 @@ pub fn message_meta() -> Div {
             .flex_wrap()
             .items_center()
             .gap(px(t.space.s6))
-            .min_h(px(t.size.anchor))
+            .min_h(px(t.size.message_action))
             .text_color(c.muted),
         &t.text.label,
     )
@@ -326,11 +377,11 @@ pub fn message_action(id: impl Into<SharedString>, name: &str) -> Stateful<Div> 
     div()
         .id(id.into())
         .flex_shrink_0()
-        .size(px(t.size.anchor))
+        .size(px(t.size.message_action))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(t.radius.key))
+        .rounded(px(t.radius.icon_button))
         .cursor_pointer()
         .hover(|el| el.bg(colors().selected))
         .child(icon(name, t.size.icon - 2.0, c.muted))
@@ -353,10 +404,10 @@ pub fn message_sent(
         .gap(px(t.space.s4))
         .min_w_0()
         .max_w_full()
-        .px(px(t.space.s12 + 1.0))
-        .py(px(t.space.s8))
+        .px(px(t.space.s14))
+        .pt(px(t.space.s8 + 1.0))
+        .pb(px(t.space.s10))
         .rounded(px(t.radius.bubble))
-        .rounded_br(px(t.radius.icon_button))
         .children(reference)
         .child(body);
     div()
@@ -366,6 +417,7 @@ pub fn message_sent(
         .flex_col()
         .items_end()
         .gap(px(t.space.s2))
+        .mt(px(t.space.s10))
         .self_end()
         .max_w(relative(0.86))
         .child(if failed {
@@ -379,21 +431,32 @@ pub fn message_sent(
         .child(meta)
 }
 
-/// What a message refers to, atop its bubble: a revision, a section or cells.
+/// The group of a button holding a [`message_reference`], which brightens
+/// it to the text while the pointer is over the button.
+pub const MESSAGE_REFERENCE_GROUP: &str = "message-reference";
+
+/// What a message refers to, atop its bubble: a revision, a section or
+/// cells, after an arrow pointing down into it.
 pub fn message_reference(label: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
             .flex()
             .items_center()
-            .gap(px(t.space.s4 + 1.0))
+            .gap(px(t.space.s6))
             .min_w_0()
-            .font_family(t.font.mono.clone())
-            .text_color(c.accent_text),
-        &t.text.label,
+            .text_color(c.muted)
+            .group_hover(MESSAGE_REFERENCE_GROUP, |style| {
+                style.text_color(colors().text)
+            }),
+        &t.text.body,
     )
-    .font_weight(t.text.meta.weight())
-    .child(icon("corner-down-right", t.size.icon - 3.0, c.muted))
+    .child(
+        icon("corner-down-right", t.size.icon - 1.0, c.muted)
+            .group_hover(MESSAGE_REFERENCE_GROUP, |style| {
+                style.text_color(colors().text)
+            }),
+    )
     .child(
         div()
             .min_w_0()
@@ -421,6 +484,7 @@ pub fn message_reply(
         .flex_shrink_0()
         .flex_col()
         .gap(px(t.space.s4))
+        .mt(px(t.space.s8))
         .children(author.map(|name| {
             text(
                 div()
@@ -436,6 +500,55 @@ pub fn message_reply(
         }))
         .child(body)
         .child(meta)
+}
+
+/// Under an agent's reply that made a revision: **Changed**, then a
+/// [`changed_chip`] for each place it changed.
+pub fn message_changes(chips: impl IntoIterator<Item = Stateful<Div>>) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(t.space.s6))
+            .mt(px(t.space.s4))
+            .mb(px(t.space.s6))
+            .text_color(c.muted),
+        &t.text.body,
+    )
+    .child(div().mr(px(t.space.s2)).child("Changed"))
+    .children(chips)
+}
+
+/// One place a revision changed, as a round-ended button that shows it.
+pub fn changed_chip(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let label = label.into();
+    text(
+        div()
+            .id(id.into())
+            .flex()
+            .items_center()
+            .h(px(t.size.conversation_chip))
+            .px(px(t.space.s10))
+            .rounded_full()
+            .border(px(t.size.hairline))
+            .border_color(c.line)
+            .text_color(c.text_2)
+            .cursor_pointer()
+            .hover(|chip| {
+                let c = colors();
+                chip.bg(c.selected)
+                    .border_color(c.line_strong)
+                    .text_color(c.text)
+            }),
+        &t.text.body,
+    )
+    .role(gpui::accesskit::Role::Button)
+    .aria_label(format!("Show {label}"))
+    .debug_selector(|| "conversation-changed".into())
+    .child(label)
 }
 
 /// What a message refers to, such as a revision or a cell range.
@@ -458,20 +571,10 @@ pub fn anchor(label: impl Into<SharedString>) -> Div {
     .child(label.into())
 }
 
-/// In the message box: what the next message will refer to.
+/// In the message box: what the next message will refer to, drawn as a
+/// [`message_reference`].
 pub fn composer_reference(label: impl Into<SharedString>) -> Div {
-    let (t, c) = (tokens(), colors());
-    text(
-        div()
-            .min_w_0()
-            .px(px(t.space.s4))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_color(c.muted),
-        &t.text.label,
-    )
-    .child(SharedString::from(format!("About {}", label.into())))
+    message_reference(label).px(px(tokens().space.s4))
 }
 
 /// In the message box: one agent the person may ask, filled while chosen.
@@ -510,25 +613,63 @@ pub fn composer_choice(
 }
 
 /// The message box at the bottom of a conversation: who to ask and what the
-/// message refers to, the field, then a note and the send button. `focused`
-/// rings it in the accent; `held` dims it while nothing can be sent.
+/// message refers to, then the field between the button that adds images
+/// and the send button, on one line. Once the message takes more than a line
+/// (`tall`) the field spans the box with the buttons under it. A note goes
+/// last. `focused` rings it in the accent; `held` dims it while nothing can be sent.
+/// `docked`, before the first message, it stands alone at the reader's foot,
+/// raised on the card's surface. Short of room, the field gives up height
+/// down to a line, and the rest of the box none.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each part of the box is the caller's"
+)]
 pub fn composer(
     above: Option<Div>,
     field: impl IntoElement,
-    note: Option<SharedString>,
+    note: Option<AnyElement>,
+    attach: Option<Stateful<Div>>,
     send: Stateful<Div>,
+    tall: bool,
     focused: bool,
     held: bool,
+    docked: bool,
 ) -> Div {
     let (t, c) = (tokens(), colors());
+    let field = div()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .map(|el| {
+            if tall {
+                el.px(px(t.space.s6)).pt(px(t.space.s4))
+            } else {
+                el.flex_1().px(px(t.space.s4))
+            }
+        })
+        .child(field);
+    let row = div().flex().items_center().gap(px(t.space.s4));
+    let (fill, edge) = if docked {
+        (c.field, c.line_strong)
+    } else {
+        (c.panel, c.line)
+    };
+    let mut shadow = if docked {
+        super::popover_shadow()
+    } else {
+        Vec::new()
+    };
     div()
         .w_full()
-        .flex_shrink_0()
-        .px(px(t.space.s12))
-        .pb(px(t.space.s12))
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .when(!docked, |el| el.px(px(t.space.s10)).pb(px(t.space.s10)))
         .child(
             div()
                 .w_full()
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))
@@ -536,33 +677,53 @@ pub fn composer(
                 .rounded(px(t.radius.composer))
                 .border(px(t.size.hairline))
                 .map(|el| match (held, focused) {
-                    (true, _) => el.bg(c.surface).border_color(rule()),
-                    (false, true) => el.bg(c.panel).border_color(c.focus).shadow(vec![BoxShadow {
-                        color: c.focus_halo.into(),
-                        offset: point(px(0.0), px(0.0)),
-                        blur_radius: px(0.0),
-                        spread_radius: px(t.size.focus_halo),
-                        inset: false,
-                    }]),
-                    (false, false) => el.bg(c.panel).border_color(rule()),
+                    (true, _) => el.bg(c.surface).border_color(edge).shadow(shadow),
+                    (false, true) => {
+                        shadow.push(BoxShadow {
+                            color: c.focus_halo.into(),
+                            offset: point(px(0.0), px(0.0)),
+                            blur_radius: px(0.0),
+                            spread_radius: px(t.size.focus_halo),
+                            inset: false,
+                        });
+                        el.bg(fill).border_color(c.accent).shadow(shadow)
+                    }
+                    (false, false) => el.bg(fill).border_color(edge).shadow(shadow),
                 })
                 .children(above)
-                .child(div().px(px(t.space.s4)).pt(px(t.space.s4)).child(field))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s8))
-                        .pl(px(t.space.s4))
-                        .children(note.map(|note| {
-                            text(div().min_w_0().text_color(c.muted), &t.text.label)
-                                .font_weight(t.text.meta.weight())
-                                .child(note)
-                        }))
-                        .child(div().flex_1())
-                        .child(send),
-                ),
+                .map(|el| {
+                    if tall {
+                        el.child(field)
+                            .child(row.children(attach).child(div().flex_1()).child(send))
+                    } else {
+                        el.child(row.children(attach).child(field).child(send))
+                    }
+                })
+                .children(note.map(|note| {
+                    text(
+                        div().min_w_0().px(px(t.space.s4)).text_color(c.muted),
+                        &t.text.label,
+                    )
+                    .font_weight(t.text.meta.weight())
+                    .child(note)
+                })),
         )
+}
+
+/// The message box's button that adds pictures, round like the send button.
+pub fn attach_button(id: impl Into<SharedString>) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id.into())
+        .flex_shrink_0()
+        .size(px(t.size.send_button))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|el| el.bg(colors().selected))
+        .child(icon("image-plus", t.size.icon + 1.0, c.muted))
 }
 
 /// The composer's send button: the accent once there is something to send.

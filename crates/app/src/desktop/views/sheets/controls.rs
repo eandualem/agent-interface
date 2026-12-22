@@ -1,5 +1,4 @@
 use super::*;
-use gpui::ClipboardItem;
 
 impl Sheets {
     /// An open workbook's controls elevated into the shared top bar:
@@ -855,127 +854,6 @@ impl Sheets {
         )
     }
 
-    pub(super) fn feedback_receipt_controls(
-        &self,
-        receipt: &FeedbackReceipt,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let receipt = receipt.clone();
-        ui::view_toolbar()
-            .px_0()
-            .h_auto()
-            .flex_wrap()
-            .child(format!("Last feedback: {}", receipt.delivery.message()))
-            .child(
-                ui::chip("sheet-feedback-receipt", "Copy feedback receipt", false).on_click(
-                    cx.listener(move |_, _, _, cx| {
-                        if let Ok(text) = serde_json::to_string_pretty(&receipt) {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        }
-                    }),
-                ),
-            )
-    }
-    pub(super) fn send_feedback(
-        &mut self,
-        conversation: Entity<Conversation>,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) {
-        if self.busy || self.pending.is_some() {
-            conversation.update(cx, |c, cx| {
-                c.complete(
-                    index,
-                    Outcome::Refused("Wait for the earlier message to finish.".into()),
-                    cx,
-                )
-            });
-            return;
-        }
-        let Some((client, open)) = self.client.as_ref().zip(self.open.as_ref()) else {
-            conversation.update(cx, |c, cx| {
-                c.complete(index, Outcome::Refused("No workbook is open.".into()), cx)
-            });
-            return;
-        };
-        let (text, req_id_str, captured_draft_gen, preserved_rev) = {
-            let conv = conversation.read(cx);
-            (
-                conv.text(index).to_owned(),
-                conv.request_id(index).to_owned(),
-                conv.captured_draft_gen(index),
-                conv.preserved_revision(index)
-                    .map(|(id, label)| (id.to_owned(), label.map(ToOwned::to_owned))),
-            )
-        };
-        let current_rev = open.record.revision_id.to_string();
-        if let Some((orig_rev, orig_label)) = preserved_rev
-            && orig_rev != current_rev
-        {
-            let shown = orig_label.unwrap_or_else(|| short_revision_label(&orig_rev));
-            conversation.update(cx, |c, cx| {
-                c.complete(
-                    index,
-                    Outcome::Refused(format!(
-                        "This draft was written on {shown}. Open that revision from History, or click Edit to send it on the current revision."
-                    )),
-                    cx,
-                )
-            });
-            return;
-        }
-        let Some(request_id) = Id::parse(&req_id_str) else {
-            conversation.update(cx, |c, cx| {
-                c.complete(
-                    index,
-                    Outcome::Refused("Invalid feedback request ID.".into()),
-                    cx,
-                )
-            });
-            return;
-        };
-        let anchor_label = self.anchor(open);
-        match prepare_feedback_with_id(
-            client,
-            &open.record,
-            &open.grid,
-            self.selection,
-            &text,
-            request_id,
-        ) {
-            Ok((request, anchor)) => {
-                let identity = self.source.identity().clone();
-                let sheet_id = open.record.sheet_id.to_string();
-                let observed_revision_id = open.record.revision_id.to_string();
-                let key = DraftKey::Discussion(DiscussionKey::Artifact {
-                    kind: ConversationKind::Sheet,
-                    id: sheet_id.clone(),
-                });
-                self.pending_meta = Some(PendingMeta {
-                    profile_id: identity.profile_id.clone(),
-                    key,
-                    outgoing: Outgoing {
-                        request_id: req_id_str,
-                        origin: Origin::from_identity(&identity),
-                        was_uncertain: false,
-                        replay_conflicted: false,
-                        refused_reason: None,
-                        payload: OutgoingPayload::SheetFeedback {
-                            sheet_id,
-                            observed_revision_id: observed_revision_id.clone(),
-                            text: text.clone(),
-                            anchor: anchor.as_ref().map(PersistedSheetAnchor::from_anchor),
-                            anchor_label,
-                        },
-                    },
-                    captured_draft_gen,
-                });
-                self.submit(request, conversation.clone(), index, cx)
-            }
-            Err(e) => conversation.update(cx, |c, cx| {
-                c.complete(index, Outcome::Refused(e.message().into()), cx)
-            }),
-        }
     }
     pub(super) fn export(&mut self, format: Format, cx: &mut Context<Self>) {
         if !self.clean(cx) {
@@ -1146,45 +1024,6 @@ fn tab_names(record: &Record) -> String {
         .map(|tab| tab.name.as_str())
         .collect::<Vec<_>>()
         .join(" · ")
-}
-
-#[cfg(test)]
-pub(super) fn prepare_feedback(
-    client: &Client,
-    record: &Record,
-    grid: &Grid,
-    selection: Option<Selection>,
-    text: &str,
-) -> Result<Prepared, api::Error> {
-    prepare_feedback_with_id(client, record, grid, selection, text, new_id()).map(|(req, _)| req)
-}
-
-fn prepare_feedback_with_id(
-    client: &Client,
-    record: &Record,
-    grid: &Grid,
-    selection: Option<Selection>,
-    text: &str,
-    request_id: Id,
-) -> Result<(Prepared, Option<Anchor>), api::Error> {
-    let anchor = selection.map(|selection| {
-        let (rows, columns) = selection.bounds();
-        Anchor {
-            tab_id: grid.tab_id.clone(),
-            row_ids: rows.map(|r| grid.rows[r].row_id.clone()).collect(),
-            column_ids: columns.map(|c| grid.columns[c].column_id.clone()).collect(),
-        }
-    });
-    let feedback = api::Feedback::operator(
-        request_id,
-        record.revision_id.clone(),
-        FeedbackKind::Feedback,
-        text.into(),
-        anchor.clone(),
-    );
-    client
-        .prepare_feedback(&record.sheet_id, &feedback)
-        .map(|prepared| (prepared, anchor))
 }
 
 #[cfg(test)]

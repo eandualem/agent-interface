@@ -7,13 +7,13 @@ use super::conversation::{
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
-    drafts::{
-        self, DiscussionKey, DraftKey, Origin, Outgoing, OutgoingPayload, PersistedSheetAnchor,
-        ReplayCheck,
-    },
+    drafts::{self, DiscussionKey, DraftKey, Outgoing, OutgoingPayload, ReplayCheck},
 };
 use agent_interface_roster::{
-    conversations::Kind as ConversationKind,
+    conversations::{
+        Anchor as ConversationAnchor, Kind as ConversationKind,
+        SheetAnchor as ConversationSheetAnchor,
+    },
     feedback::Outcome,
     profiles::{Connection, Identity},
     sheets::{self as api, *},
@@ -129,7 +129,6 @@ struct PendingMeta {
     profile_id: String,
     key: DraftKey,
     outgoing: Outgoing,
-    captured_draft_gen: Option<u64>,
 }
 
 enum SheetSubmitError {
@@ -161,6 +160,8 @@ pub(super) struct Sheets {
     /// open it again on its button.
     more_dismissed: Option<((), std::time::Instant)>,
     selection: Option<Selection>,
+    /// Cells a message points at, selected once their tab is read.
+    showing: Option<ConversationSheetAnchor>,
     /// A left-button press on a cell is extending the selection.
     dragging: bool,
     /// Which copy the "Copied" indicator belongs to, and whether it shows.
@@ -178,9 +179,7 @@ pub(super) struct Sheets {
     /// saves it as a file.
     pub(super) share: Entity<super::share_menu::ShareMenu>,
     pending: Option<Prepared>,
-    pending_uncertain: bool,
     pending_meta: Option<PendingMeta>,
-    feedback_receipt: Option<FeedbackReceipt>,
     /// Whether the pane holding it can be seen.
     visible: std::rc::Rc<std::cell::Cell<bool>>,
     /// Redraws the shelf when an age it shows changes.
@@ -246,8 +245,7 @@ impl Sheets {
     ) -> Self {
         let focus = cx.focus_handle();
         let conversation = cx.new(|cx| {
-            Conversation::delivered_by_owner("about this sheet", visible.clone(), window, cx)
-                .with_return_focus(focus.clone())
+            Conversation::unbound(visible.clone(), window, cx).with_return_focus(focus.clone())
         });
         let input = Self::watch(&conversation, cx);
         // Its shelf marks which workbooks were opened; an open one does not,
@@ -327,6 +325,7 @@ impl Sheets {
             more: false,
             more_dismissed: None,
             selection: None,
+            showing: None,
             dragging: false,
             copied: (0, false),
             compared: Default::default(),
@@ -335,9 +334,7 @@ impl Sheets {
             message: None,
             share,
             pending: None,
-            pending_uncertain: false,
             pending_meta: None,
-            feedback_receipt: None,
             visible,
             clock: super::Clock::default(),
             shown: true,
@@ -365,11 +362,14 @@ impl Sheets {
         state
     }
 
-    /// Its pane shows again: read the shelf if it never was, then draw.
+    /// Its pane shows again: read the shelf if it never was, and the open
+    /// workbook's conversation, then draw.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if self.shelf_reads == 0 {
             self.catalog(cx);
         }
+        self.conversation
+            .update(cx, |conversation, cx| conversation.read_now(cx));
         cx.notify();
     }
     /// Whether its section is selected; another section's drop its clock,
@@ -389,9 +389,8 @@ impl Sheets {
             self.list.reset();
             self.search.update(cx, |field, cx| field.clear(cx));
             self.clock = super::Clock::default();
-            self.conversation
-                .update(cx, |conversation, _| conversation.rest());
         }
+        self.sync_conversation(cx);
     }
     /// The outer pane may have taken focus on mouse-down before the notice did.
     pub(super) fn notice_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
@@ -475,7 +474,7 @@ impl Sheets {
     /// expired (or origin changed) while keeping the message, original text,
     /// and warning in the conversation so Edit as new and selection work.
     fn release_expired_pending(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.pending_uncertain || self.pending.is_none() {
+        if self.busy || self.pending.is_none() {
             return;
         }
         let blocked = self.pending_meta.as_ref().is_some_and(|meta| {
@@ -484,22 +483,19 @@ impl Sheets {
         });
         if blocked {
             self.pending = None;
-            self.pending_uncertain = false;
             self.pending_meta = None;
             self.sync_conversation(cx);
         }
     }
 
-    /// Whether the pane may close this view: no feedback draft and no
-    /// feedback request still waiting for its answer. Says why when not.
+    /// Whether the pane may close this view: no draft and no feedback an
+    /// earlier version left with an unknown outcome. Says why when not.
     pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
         self.release_expired_pending(cx);
         let message = if !self.conversation.read(cx).draft(cx).is_empty() {
             "Send or clear the feedback draft before leaving Sheets."
-        } else if self.pending_uncertain {
-            "Retry the feedback whose delivery is unknown before leaving Sheets."
         } else if self.pending.is_some() {
-            "Wait for the feedback to be sent before leaving Sheets."
+            "Retry the feedback whose delivery is unknown before leaving Sheets."
         } else {
             return true;
         };
@@ -599,8 +595,6 @@ impl Sheets {
         if !self.clean(cx) {
             return;
         }
-        // The last feedback's receipt belongs to the workbook it was for.
-        self.feedback_receipt = None;
         self.begin(cx);
         self.shelf_reads += 1;
         let source = self.source.clone();
@@ -862,7 +856,6 @@ impl Sheets {
             return;
         }
         self.asking = None;
-        self.feedback_receipt = None;
         // Another workbook reads its own history again.
         if self.open.as_ref().map(|open| &open.record.sheet_id) != Some(&record.sheet_id) {
             self.unversioned = None;
@@ -931,6 +924,7 @@ impl Sheets {
                 let _ = this.update(cx, |s, cx| {
                     s.busy = false;
                     let jump = s.compared.take_jump();
+                    let showing = s.showing.take();
                     if s.follow_link(cx) {
                         return;
                     }
@@ -970,7 +964,9 @@ impl Sheets {
                             s.versions = None;
                             s.more = false;
                             s.attach_conversation(window, cx);
-                            if jump == Some(tab) {
+                            if let Some(sheet) = showing {
+                                s.select_anchor(&sheet, cx);
+                            } else if jump == Some(tab) {
                                 s.select_first_change(cx);
                             }
                         }
@@ -1122,33 +1118,124 @@ impl Sheets {
     }
     /// Route a conversation's sends and retries to this view's delivery.
     fn watch(conversation: &Entity<Conversation>, cx: &mut Context<Self>) -> Subscription {
-        cx.subscribe(conversation, |s, conversation, event, cx| match *event {
-            ConversationEvent::Send(index) => s.send_feedback(conversation, index, cx),
+        cx.subscribe(conversation, |s, conversation, event, cx| match event {
             ConversationEvent::Retry(index) => {
                 s.release_expired_pending(cx);
                 let same = s
                     .message
                     .as_ref()
-                    .is_some_and(|(pending, at)| *pending == conversation && *at == index);
+                    .is_some_and(|(pending, at)| *pending == conversation && at == index);
                 if let Some(request) = s.pending.clone().filter(|_| same) {
-                    s.submit(request, conversation, index, cx);
+                    s.submit(request, conversation, *index, cx);
                 }
             }
             ConversationEvent::ClearUncertain(index) => {
                 let same = s
                     .message
                     .as_ref()
-                    .is_some_and(|(pending, at)| *pending == conversation && *at == index);
+                    .is_some_and(|(pending, at)| *pending == conversation && at == index);
                 if same {
                     s.pending = None;
-                    s.pending_uncertain = false;
                     s.message = None;
                     s.pending_meta = None;
                     s.sync_conversation(cx);
                     cx.notify();
                 }
             }
+            ConversationEvent::Show(anchor) => {
+                if let Some(sheet) = &anchor.sheet {
+                    s.show_anchor(sheet.clone(), cx);
+                }
+            }
         })
+    }
+    /// Select the cells a message points at, opening their tab first.
+    fn show_anchor(&mut self, sheet: ConversationSheetAnchor, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        if open.grid.tab_id.to_string() == sheet.tab_id {
+            self.select_anchor(&sheet, cx);
+            return;
+        }
+        let Some(tab) = open
+            .record
+            .tabs
+            .iter()
+            .find(|tab| tab.tab_id.to_string() == sheet.tab_id)
+            .map(|tab| tab.tab_id.clone())
+        else {
+            return;
+        };
+        let record = open.record.clone();
+        if !self.clean(cx) {
+            return;
+        }
+        self.showing = Some(sheet);
+        self.open_record(record, Some(tab), 0, 0, cx);
+    }
+    /// Select the shown cells among `sheet`'s rows and columns; cells on
+    /// another page are not found.
+    fn select_anchor(&mut self, sheet: &ConversationSheetAnchor, cx: &mut Context<Self>) {
+        self.release_expired_pending(cx);
+        if self.busy {
+            return;
+        }
+        if self.pending.is_some() {
+            self.fail(
+                "Retry the feedback whose delivery is unknown before changing the selection.",
+                cx,
+            );
+            return;
+        }
+        let Some(open) = &self.open else {
+            return;
+        };
+        // Where the anchor's rows and columns are shown, in page order, and
+        // the one it names first.
+        let found = |ids: &[String], shown: Vec<String>| {
+            let at: Vec<usize> = (0..shown.len())
+                .filter(|&at| ids.contains(&shown[at]))
+                .collect();
+            let first = ids
+                .iter()
+                .find_map(|id| shown.iter().position(|it| it == id));
+            (at, first)
+        };
+        let (rows, first_row) = found(
+            &sheet.row_ids,
+            open.grid
+                .rows
+                .iter()
+                .map(|row| row.row_id.to_string())
+                .collect(),
+        );
+        let (columns, first_column) = found(
+            &sheet.column_ids,
+            open.grid
+                .columns
+                .iter()
+                .map(|column| column.column_id.to_string())
+                .collect(),
+        );
+        let (Some(row), Some(column)) = (first_row, first_column) else {
+            return;
+        };
+        let side_by_side = |at: &[usize]| at.windows(2).all(|pair| pair[0] + 1 == pair[1]);
+        // Cells no longer side by side, as after a sort, are not widened to
+        // the cells now between them: only the first is selected.
+        let (anchor, end) = match (rows.first(), rows.last(), columns.first(), columns.last()) {
+            (Some(&top), Some(&bottom), Some(&left), Some(&right))
+                if side_by_side(&rows) && side_by_side(&columns) =>
+            {
+                ((top, left), (bottom, right))
+            }
+            _ => ((row, column), (row, column)),
+        };
+        self.text_selection.borrow_mut().clear();
+        self.selection = Some(Selection { anchor, end });
+        self.sync_conversation(cx);
+        cx.notify();
     }
     fn submit(
         &mut self,
@@ -1163,16 +1250,10 @@ impl Sheets {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let was_uncertain = self.pending_uncertain;
         let meta = self.pending_meta.clone();
-        let sent_request_id = meta.as_ref().map(|m| m.outgoing.request_id.clone());
         if let Some(meta) = &meta
-            && let Err(why) = drafts::mark_outgoing(
-                &meta.profile_id,
-                &meta.key,
-                meta.outgoing.clone(),
-                meta.captured_draft_gen,
-            )
+            && let Err(why) =
+                drafts::mark_outgoing(&meta.profile_id, &meta.key, meta.outgoing.clone(), None)
         {
             conversation.update(cx, |c, cx| {
                 c.complete(index, Outcome::Refused(why.into()), cx)
@@ -1193,17 +1274,9 @@ impl Sheets {
                 )
                 .is_err()
             {
-                let settlement = drafts::settle_refused_on_worker(
-                    &meta.profile_id,
-                    &meta.key,
-                    &meta.outgoing.request_id,
-                    None,
-                    Some(drafts::not_saved(was_uncertain)),
-                );
-                return (Err(SheetSubmitError::PersistFailed), settlement);
+                return Err(SheetSubmitError::PersistFailed);
             }
             let result = client.submit(&request).map_err(SheetSubmitError::Api);
-            let mut settlement = drafts::RefusalSettlement::Cleared;
             if let Some(meta) = &meta {
                 match &result {
                     Ok(_) => drafts::settle_accepted_on_worker(
@@ -1212,50 +1285,34 @@ impl Sheets {
                         &meta.outgoing.request_id,
                         &[],
                     ),
-                    Err(SheetSubmitError::Api(error)) => {
-                        if unresolved_mutation(was_uncertain, error) {
-                            drafts::settle_uncertain_on_worker(
-                                &meta.profile_id,
-                                &meta.key,
-                                &meta.outgoing.request_id,
-                            );
-                        } else if *error == api::Error::RequestConflict && was_uncertain {
-                            // After prior uncertainty, RequestConflict keeps text
-                            // and "may have been sent" across restart while
-                            // stopping retries of this ID.
-                            drafts::settle_conflict_after_uncertain_on_worker(
-                                &meta.profile_id,
-                                &meta.key,
-                                &meta.outgoing.request_id,
-                            );
-                        } else {
-                            settlement = drafts::settle_refused_on_worker(
-                                &meta.profile_id,
-                                &meta.key,
-                                &meta.outgoing.request_id,
-                                None,
-                                Some(error.message()),
-                            );
-                        }
+                    // Only feedback whose earlier attempt's outcome is
+                    // unknown is sent. A conflict keeps its text and "may
+                    // have been sent" across a restart while stopping
+                    // retries of its ID; anything else stays unknown.
+                    Err(SheetSubmitError::Api(api::Error::RequestConflict)) => {
+                        drafts::settle_conflict_after_uncertain_on_worker(
+                            &meta.profile_id,
+                            &meta.key,
+                            &meta.outgoing.request_id,
+                        )
                     }
+                    Err(SheetSubmitError::Api(_)) => drafts::settle_uncertain_on_worker(
+                        &meta.profile_id,
+                        &meta.key,
+                        &meta.outgoing.request_id,
+                    ),
                     Err(SheetSubmitError::PersistFailed) => {}
                 }
             }
-            (result, settlement)
+            result
         });
         cx.spawn(async move |this, cx| {
-            let (result, settlement) = work.await;
+            let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
-                if let Some(req_id) = sent_request_id.as_deref() {
-                    conversation.update(cx, |c, _| {
-                        c.apply_refusal_settlement(index, settlement, req_id);
-                    });
-                }
                 match result {
                     Ok(receipt) => {
                         s.pending = None;
-                        s.pending_uncertain = false;
                         s.pending_meta = None;
                         conversation.update(cx, |c, cx| {
                             c.complete(
@@ -1264,32 +1321,18 @@ impl Sheets {
                                 cx,
                             )
                         });
-                        s.notice = Some(receipt.delivery.message().into());
-                        s.feedback_receipt = Some(receipt);
                     }
                     Err(SheetSubmitError::PersistFailed) => {
-                        if !s.pending_uncertain {
-                            s.pending = None;
-                            s.pending_meta = None;
-                        }
                         conversation.update(cx, |c, cx| {
-                            c.complete(
-                                index,
-                                Outcome::Refused(drafts::not_saved(was_uncertain).into()),
-                                cx,
-                            )
+                            c.complete(index, Outcome::Refused(drafts::not_saved(true).into()), cx)
                         });
                     }
                     Err(SheetSubmitError::Api(error)) => {
-                        let prior_uncertain = s.pending_uncertain;
-                        let outcome =
-                            feedback_error(&mut s.pending, &mut s.pending_uncertain, &error);
+                        let outcome = feedback_error(&mut s.pending, &error);
                         if s.pending.is_none() {
                             s.pending_meta = None;
-                        } else if let Some(meta) = &mut s.pending_meta {
-                            meta.outgoing.was_uncertain = s.pending_uncertain;
                         }
-                        if error == api::Error::RequestConflict && prior_uncertain {
+                        if error == api::Error::RequestConflict {
                             let reason = match outcome {
                                 Outcome::Unknown(msg) | Outcome::Refused(msg) => msg,
                                 _ => error.message().into(),
@@ -1317,6 +1360,39 @@ impl Sheets {
     }
 }
 impl Sheets {
+    /// What a message written now points at: the shown revision, the
+    /// selected cells by their stable identities, and their label.
+    fn place(&self, open: &Open) -> Option<ConversationAnchor> {
+        let sheet = match self.selection {
+            Some(selection) => {
+                let (rows, columns) = selection.bounds();
+                Some(ConversationSheetAnchor {
+                    tab_id: open.grid.tab_id.to_string(),
+                    row_ids: open
+                        .grid
+                        .rows
+                        .get(rows)?
+                        .iter()
+                        .map(|row| row.row_id.to_string())
+                        .collect(),
+                    column_ids: open
+                        .grid
+                        .columns
+                        .get(columns)?
+                        .iter()
+                        .map(|column| column.column_id.to_string())
+                        .collect(),
+                })
+            }
+            None => None,
+        };
+        Some(ConversationAnchor {
+            revision_id: Some(open.record.revision_id.to_string()),
+            sheet,
+            label: self.anchor(open),
+        })
+    }
+
     /// What a message refers to: the selected cells on their tab, such as
     /// `Runs!C4` or `Runs!B2:F9`, or the whole workbook without a selection.
     fn anchor(&self, open: &Open) -> Option<String> {
@@ -1398,29 +1474,19 @@ fn seen_keys(record: &Record, origin: &Identity) -> [String; 2] {
     ]
 }
 
-fn feedback_error(
-    pending: &mut Option<Prepared>,
-    uncertain: &mut bool,
-    error: &api::Error,
-) -> Outcome {
-    let was_uncertain = *uncertain;
-    *uncertain = unresolved_mutation(was_uncertain, error);
-    if *uncertain {
-        Outcome::Unknown(error.message().into())
-    } else if was_uncertain && *error == api::Error::RequestConflict {
+/// What became of feedback sent again after its earlier attempt's outcome
+/// was unknown. A request conflict means that attempt may have arrived, so
+/// it is sent no more; anything else leaves it unknown, to retry.
+fn feedback_error(pending: &mut Option<Prepared>, error: &api::Error) -> Outcome {
+    if *error == api::Error::RequestConflict {
         *pending = None;
         Outcome::Unknown(
             "May have been sent; Agent Interface Core reported a conflict on this request ID. Check the sheet, then Edit as new or Discard."
                 .into(),
         )
     } else {
-        *pending = None;
-        Outcome::Refused(error.message().into())
+        Outcome::Unknown(error.message().into())
     }
-}
-
-fn unresolved_mutation(previously_uncertain: bool, error: &api::Error) -> bool {
-    *error != api::Error::RequestConflict && (previously_uncertain || *error == api::Error::Unknown)
 }
 
 fn select_cell(
@@ -1500,8 +1566,9 @@ impl Sheets {
             } else {
                 let focus = self.focus.clone();
                 let conversation = cx.new(|cx| {
-                    Conversation::delivered_by_owner(
-                        "about this sheet",
+                    Conversation::about_sheet(
+                        self.source.0.clone(),
+                        open.record.sheet_id.to_string(),
                         self.visible.clone(),
                         window,
                         cx,
@@ -1523,9 +1590,9 @@ impl Sheets {
                 conversation
             };
             if shown != self.conversation {
-                // The workbook left keeps its thread, but not its clock.
+                // The workbook left keeps its thread, but reads Core no more.
                 std::mem::replace(&mut self.conversation, shown)
-                    .update(cx, |conversation, _| conversation.rest());
+                    .update(cx, |conversation, cx| conversation.set_active(false, cx));
             }
             let identity = self.source.identity().clone();
             let sheet_id = open.record.sheet_id.to_string();
@@ -1596,13 +1663,11 @@ impl Sheets {
                     )
                 {
                     self.pending = Some(prepared);
-                    self.pending_uncertain = true;
                     self.message = Some((self.conversation.clone(), idx));
                     self.pending_meta = Some(PendingMeta {
                         profile_id: identity.profile_id,
                         key: draft_key,
                         outgoing,
-                        captured_draft_gen: None,
                     });
                 }
             }
@@ -1610,21 +1675,20 @@ impl Sheets {
         self.sync_conversation(cx);
     }
 
-    /// Keep the active conversation's clock, recipient, anchor, and read-only
+    /// Keep the active conversation's reads, recipient, place, and read-only
     /// hold in sync with sheet state transitions (never called from `render()`).
     pub(super) fn sync_conversation(&mut self, cx: &mut Context<Self>) {
-        if self.open.is_none() {
-            self.conversation
-                .update(cx, |conversation, _| conversation.rest());
-        }
+        // Only a workbook's cells, shown, read Core.
+        let active = self.shown && self.open.is_some();
         let frozen = self.busy || self.pending.is_some();
-        let (agent, anchor) = self
+        let (agent, place) = self
             .open
             .as_ref()
-            .map(|open| (open.record.author_name.clone(), self.anchor(open)))
+            .map(|open| (open.record.author_name.clone(), self.place(open)))
             .unwrap_or_default();
         self.conversation.update(cx, |conversation, cx| {
-            conversation.set_context(agent, anchor, frozen, cx)
+            conversation.set_active(active, cx);
+            conversation.set_context(agent, place, frozen, cx)
         });
     }
 
@@ -1640,9 +1704,6 @@ impl Sheets {
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .when_some(self.feedback_receipt.clone(), |e, receipt| {
-                    e.child(self.feedback_receipt_controls(&receipt, cx))
-                })
                 .when(self.busy, |e| {
                     let busy_text = if self.pending.is_some() {
                         "Sending feedback. Wait to change the selection."
@@ -1701,12 +1762,17 @@ impl Sheets {
                         .clone()
                         .map(|(id, title)| self.question(id, title, cx)),
                 );
+            // Before the first message the chat is a strip under the
+            // workbook, not a panel beside it.
+            let strip = self.conversation.read(cx).strip();
             div()
                 .relative()
                 .flex_1()
                 .min_h_0()
                 .flex()
+                .when(strip, |el| el.flex_col())
                 .child(centered)
+                .child(Conversation::measure_pane(&self.conversation, cx))
                 .child(self.conversation.clone())
                 .into_any_element()
         } else {
@@ -1829,7 +1895,7 @@ fn reveal_column(
 mod tests {
     use super::*;
     #[test]
-    fn conflicting_feedback_unlocks_selection_and_the_next_send_uses_a_new_request() {
+    fn conflicting_feedback_after_an_unknown_outcome_unlocks_selection() {
         use crate::roster::content::tests::{Reply, provider};
         use serde_json::json;
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -1855,28 +1921,42 @@ mod tests {
                     ..reply(200, json!(null))
                 },
                 reply(409, json!({"detail":{"code":"request_conflict"}})),
-                reply(200, fixture["feedback"].clone()),
             ],
         );
         let client = Client::bound(connection);
-        let send = |selection| {
-            controls::prepare_feedback(&client, &record, &grid, selection, "Check these cells")
-                .unwrap()
-        };
-        let mut pending = Some(send(None));
-        let mut uncertain = false;
+        let feedback = api::Feedback::operator(
+            new_id(),
+            record.revision_id.clone(),
+            FeedbackKind::Feedback,
+            "Check these cells".into(),
+            None,
+        );
+        let mut pending = Some(
+            client
+                .prepare_feedback(&record.sheet_id, &feedback)
+                .unwrap(),
+        );
+        // Restored feedback is sent only while its earlier outcome is unknown;
+        // any error but a conflict keeps it for a retry of the same request.
         let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
         assert!(matches!(
-            feedback_error(&mut pending, &mut uncertain, &err),
+            feedback_error(&mut pending, &err),
             Outcome::Unknown(_)
         ));
+        for error in [api::Error::Refused(401), api::Error::Unavailable] {
+            assert_eq!(
+                feedback_error(&mut pending, &error),
+                Outcome::Unknown(error.message().into())
+            );
+        }
+        assert!(pending.is_some());
         assert!(select_cell(&grid, pending.as_ref(), None, (0, 0), false).is_none());
         let original = requests.try_recv().unwrap();
 
         let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
         assert_eq!(err, api::Error::RequestConflict);
         assert_eq!(
-            feedback_error(&mut pending, &mut uncertain, &err),
+            feedback_error(&mut pending, &err),
             Outcome::Unknown(
                 "May have been sent; Agent Interface Core reported a conflict on this request ID. Check the sheet, then Edit as new or Discard."
                     .into()
@@ -1884,26 +1964,8 @@ mod tests {
         );
         assert_eq!(requests.try_recv().unwrap(), original);
         assert!(pending.is_none());
-        assert!(!uncertain);
-        let selection = select_cell(&grid, pending.as_ref(), None, (0, 0), false).unwrap();
-        assert!(client.submit(&send(Some(selection))).is_ok());
-        let (new_id, new_body) = requests.try_recv().unwrap();
-        assert_ne!(new_id, original.0);
-        let body: serde_json::Value = serde_json::from_slice(&new_body).unwrap();
-        assert_eq!(body["anchor"]["row_ids"], json!([grid.rows[0].row_id]));
-        assert_eq!(
-            body["anchor"]["column_ids"],
-            json!([grid.columns[0].column_id])
-        );
+        assert!(select_cell(&grid, pending.as_ref(), None, (0, 0), false).is_some());
         server.join().unwrap();
-    }
-
-    #[test]
-    fn uncertain_feedback_retains_its_original_request() {
-        assert!(unresolved_mutation(false, &api::Error::Unknown));
-        assert!(unresolved_mutation(true, &api::Error::Refused(401)));
-        assert!(unresolved_mutation(true, &api::Error::Unavailable));
-        assert!(!unresolved_mutation(false, &api::Error::Refused(422)));
     }
 
     #[test]
@@ -2046,6 +2108,29 @@ mod tests {
             setup: impl FnOnce(&crate::desktop::views::test_core::FakeCore),
             cx: &mut gpui::TestAppContext,
         ) -> BoundViewHarness {
+            // Core keeps every workbook's conversation; a test may say more.
+            let setup = |core: &crate::desktop::views::test_core::FakeCore| {
+                core.route_prefix(
+                    "GET",
+                    "/api/conversations/sheet/",
+                    FakeReply::ok(json!({
+                        "kind": "sheet",
+                        "artifact_id": "674071ef70e145c9ba59e9d4a9fae63a",
+                        "responsible": {
+                            "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                            "name": "builder",
+                            "status": "active",
+                            "responsible": true
+                        },
+                        "total": 0,
+                        "unread": 0,
+                        "read_through": null,
+                        "entries": [],
+                        "older": null
+                    })),
+                );
+                setup(core);
+            };
             let mut harness = BoundViewHarness::open_section(label, Section::Sheets, setup, cx);
             harness.wait_until(|pane, cx| {
                 pane.sheets
@@ -2057,6 +2142,20 @@ mod tests {
         }
 
         fn open_first_workbook(harness: &mut BoundViewHarness) {
+            choose_first_workbook(harness);
+            // Open, and Core has said whether it keeps the conversation.
+            harness.wait_until(|pane, cx| {
+                pane.sheets.as_ref().is_some_and(|s| {
+                    let s = s.read(cx);
+                    !s.busy
+                        && s.open.is_some()
+                        && s.conversation.read(cx).stored_for_test().0.is_some()
+                })
+            });
+            harness.draw();
+        }
+
+        fn choose_first_workbook(harness: &mut BoundViewHarness) {
             harness.update(|pane, window, cx| {
                 let sheets = pane.sheets.clone().expect("sheets entity");
                 sheets.update(cx, |s, cx| {
@@ -2074,12 +2173,6 @@ mod tests {
                     assert!(s.list_key(&enter, window, cx));
                 });
             });
-            harness.wait_until(|pane, cx| {
-                pane.sheets
-                    .as_ref()
-                    .is_some_and(|s| !s.read(cx).busy && s.read(cx).open.is_some())
-            });
-            harness.draw();
         }
 
         #[gpui::test]
@@ -2183,8 +2276,31 @@ mod tests {
                 cx,
             );
             let since = harness.core.requests().len();
-            open_first_workbook(&mut harness);
+            // Its pane is hidden while the workbook loads: the workbook's
+            // chat waits to read Core until the pane shows.
+            harness.update(|pane, _, cx| {
+                let _ = pane.set_visible(false, false, cx);
+            });
+            choose_first_workbook(&mut harness);
             harness.drive_until_request(since, "GET", &expected_path);
+            harness.wait_until(|pane, cx| {
+                pane.sheets.as_ref().is_some_and(|s| {
+                    let s = s.read(cx);
+                    !s.busy && s.open.is_some()
+                })
+            });
+            harness.visual.run_until_parked();
+            assert!(
+                !harness.core.requests()[since..]
+                    .iter()
+                    .any(|r| r.path.starts_with("/api/conversations/")),
+                "a hidden workbook's chat read Core"
+            );
+            harness.update(|pane, _, cx| {
+                let _ = pane.set_visible(true, false, cx);
+                pane.wake(cx);
+            });
+            harness.drive_until_request_prefix(since, "GET", "/api/conversations/sheet/");
 
             let (rows, cols, seen_rev) = harness.read(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
@@ -2485,26 +2601,141 @@ mod tests {
         }
 
         #[gpui::test]
-        fn sheet_feedback_submission_records_accepted_receipt(cx: &mut gpui::TestAppContext) {
+        fn showing_a_message_selects_the_cells_it_points_at(cx: &mut gpui::TestAppContext) {
             let fixture = sheets_api_fixture();
             let list_body = fixture["list"].clone();
             let range = view_range_from_fixture(&fixture);
-            let feedback_reply = fixture["feedback"].clone();
             let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
             let rev_id = "c861dbc9e9d246db8da8c36058eee229";
             let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
             let range_path = format!(
                 "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
             );
-            let feedback_path = format!("/api/sheets/{sheet_id}/feedback");
-            let expected_feedback_path = feedback_path.clone();
-
             let mut harness = open_sheets_shelf(
-                "sheets-feedback-accept",
+                "sheets-show-anchor",
                 move |core| {
                     core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
                     core.route("GET", &range_path, FakeReply::ok(range));
-                    core.route("POST", &feedback_path, FakeReply::ok(feedback_reply));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            let label = harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                let anchor = sheets.update(cx, |s, cx| {
+                    assert!(s.select(1, 0, false, cx));
+                    assert!(s.select(2, 1, true, cx));
+                    let anchor = s.place(s.open.as_ref().unwrap()).unwrap();
+                    assert!(s.select(0, 0, false, cx));
+                    anchor
+                });
+                let label = anchor.label.clone();
+                let conversation = sheets.read(cx).conversation.clone();
+                conversation.update(cx, |_, cx| cx.emit(ConversationEvent::Show(anchor)));
+                label
+            });
+            let shown = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                (
+                    s.selection
+                        .map(|selection| (selection.anchor, selection.end)),
+                    s.anchor(s.open.as_ref().unwrap()),
+                )
+            });
+            assert_eq!(shown.0, Some(((1, 0), (2, 1))));
+            assert_eq!(shown.1, label);
+
+            // Rows a sort moved apart are not widened to the row now between
+            // them: only the first cell named is selected.
+            harness.update(|pane, _, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                let open = s.open.as_ref().unwrap();
+                let mut anchor = s.place(open).unwrap();
+                let row = |at: usize| open.grid.rows[at].row_id.to_string();
+                anchor.sheet.as_mut().unwrap().row_ids = vec![row(2), row(0)];
+                let conversation = s.conversation.clone();
+                conversation.update(cx, |_, cx| cx.emit(ConversationEvent::Show(anchor)));
+            });
+            let shown = harness.read(|pane, cx| {
+                pane.sheets
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .selection
+                    .map(|selection| (selection.anchor, selection.end))
+            });
+            assert_eq!(shown, Some(((2, 0), (2, 0))));
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_message_about_cells_goes_once_to_the_stored_conversation_and_its_answer_shows(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let range = view_range_from_fixture(&fixture);
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+            let base = format!("/api/conversations/sheet/{sheet_id}");
+            let read_path = format!("{base}?limit=50");
+            let messages_path = format!("{base}/messages");
+            let page = |entries: Vec<Value>| {
+                json!({
+                    "kind": "sheet",
+                    "artifact_id": sheet_id,
+                    "responsible": {
+                        "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                        "name": "builder",
+                        "status": "active",
+                        "responsible": true
+                    },
+                    "total": entries.len(),
+                    "unread": 0,
+                    "read_through": null,
+                    "entries": entries,
+                    "older": null
+                })
+            };
+            let entry = |id: u64, owner: bool, text: &str| {
+                let author = if owner {
+                    json!({ "type": "owner" })
+                } else {
+                    json!({
+                        "type": "agent",
+                        "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                        "name": "builder"
+                    })
+                };
+                json!({
+                    "id": id,
+                    "kind": "message",
+                    "created_at": "2026-12-22T10:00:00Z",
+                    "author": author,
+                    "text": text
+                })
+            };
+            let sent = entry(1, true, "Why this stage?");
+            let answered = page(vec![sent.clone(), entry(2, false, "It closed last week.")]);
+            let (setup_read, setup_messages) = (read_path.clone(), messages_path.clone());
+
+            let mut harness = open_sheets_shelf(
+                "sheets-stored-conversation",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                    core.route("GET", &setup_read, FakeReply::ok(page(Vec::new())));
+                    core.route(
+                        "POST",
+                        &setup_messages,
+                        FakeReply::ok(json!({ "result": "accepted", "entry": sent })),
+                    );
                 },
                 cx,
             );
@@ -2516,131 +2747,59 @@ mod tests {
                 sheets.update(cx, |s, cx| {
                     assert!(s.select(1, 0, false, cx));
                     let conv = s.conversation.clone();
-                    conv.update(cx, |c, cx| c.submit_draft("Please verify this stage", cx));
+                    conv.update(cx, |c, cx| c.submit_draft("Why this stage?", cx));
                 });
             });
-            let req = harness.drive_until_request(since, "POST", &expected_feedback_path);
-            let body: Value = serde_json::from_slice(&req.body).expect("feedback json");
-            assert_eq!(body["observed_revision_id"], json!(rev_id));
-            assert_eq!(body["text"], json!("Please verify this stage"));
-            assert_eq!(body["anchor"]["tab_id"], json!(tab_id));
+            let req = harness.drive_until_request(since, "POST", &messages_path);
+            let body: Value = serde_json::from_slice(&req.body).expect("message json");
+            assert_eq!(body["text"], json!("Why this stage?"));
+            assert_eq!(body["anchor"]["revision_id"], json!(rev_id));
+            assert_eq!(body["anchor"]["sheet"]["tab_id"], json!(tab_id));
             assert_eq!(
-                body["anchor"]["row_ids"],
+                body["anchor"]["sheet"]["row_ids"],
                 json!(["754a529cad9b5ddcbf68287f2fc35f14"])
             );
-            assert!(req.header("x-agent-interface-request-id").is_some());
+            assert_eq!(
+                body["anchor"]["sheet"]["column_ids"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(1)
+            );
+            assert!(
+                body["anchor"]["label"]
+                    .as_str()
+                    .is_some_and(|label| label.starts_with("Opportunities!"))
+            );
 
+            // The author answers; the next read shows it.
+            harness
+                .core
+                .route("GET", &read_path, FakeReply::ok(answered));
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    s.conversation.update(cx, |c, cx| c.read_now(cx));
+                });
+            });
             harness.wait_until(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
-                !s.busy && s.feedback_receipt.is_some()
+                let (supported, texts) = s.conversation.read(cx).stored_for_test();
+                supported == Some(true) && texts.iter().any(|text| text == "It closed last week.")
             });
             harness.draw();
-            assert!(harness.read(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                s.pending.is_none() && !s.pending_uncertain
-            }));
+            let requests = harness.core.requests();
+            let posts = |path: &str| {
+                requests[since..]
+                    .iter()
+                    .filter(|r| r.method == "POST" && r.path.ends_with(path))
+                    .count()
+            };
+            assert_eq!(posts("/messages"), 1);
+            assert_eq!(posts("/feedback"), 0);
 
             harness.finish();
         }
 
-        #[gpui::test]
-        fn sheet_feedback_refusal_clears_pending_state(cx: &mut gpui::TestAppContext) {
-            let fixture = sheets_api_fixture();
-            let list_body = fixture["list"].clone();
-            let range = view_range_from_fixture(&fixture);
-            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
-            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
-            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
-            let range_path = format!(
-                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
-            );
-            let feedback_path = format!("/api/sheets/{sheet_id}/feedback");
-            let expected_feedback_path = feedback_path.clone();
-
-            let mut harness = open_sheets_shelf(
-                "sheets-feedback-refused",
-                move |core| {
-                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    core.route("GET", &range_path, FakeReply::ok(range));
-                    core.route(
-                        "POST",
-                        &feedback_path,
-                        FakeReply::json(422, json!({ "detail": { "code": "invalid" } })),
-                    );
-                },
-                cx,
-            );
-            open_first_workbook(&mut harness);
-
-            let since = harness.core.requests().len();
-            harness.update(|pane, _, cx| {
-                let sheets = pane.sheets.clone().unwrap();
-                sheets.update(cx, |s, cx| {
-                    let conv = s.conversation.clone();
-                    conv.update(cx, |c, cx| c.submit_draft("Bad feedback", cx));
-                });
-            });
-            harness.drive_until_request(since, "POST", &expected_feedback_path);
-            harness.wait_until(|pane, cx| !pane.sheets.as_ref().unwrap().read(cx).busy);
-            harness.draw();
-
-            assert!(harness.read(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                let conv = s.conversation.read(cx);
-                s.pending.is_none()
-                    && !s.pending_uncertain
-                    && s.feedback_receipt.is_none()
-                    && conv.not_sent_message(0) == Some(api::Error::Refused(422).message())
-            }));
-
-            // Propagated RefusalSettlement lets Edit accept the auto-restored draft
-            // (not rejected as newer), and Discard removes it from disk cleanly.
-            harness.update(|pane, window, cx| {
-                let sheets = pane.sheets.clone().unwrap();
-                sheets.update(cx, |s, cx| {
-                    s.conversation.update(cx, |c, cx| {
-                        c.edit(0, window, cx);
-                        assert_eq!(c.draft(cx), "Bad feedback");
-                    });
-                });
-            });
-            harness.draw();
-            let since2 = harness.core.requests().len();
-            harness.update(|pane, _, cx| {
-                let sheets = pane.sheets.clone().unwrap();
-                sheets.update(cx, |s, cx| {
-                    s.conversation
-                        .update(cx, |c, cx| c.submit_draft("Bad feedback 2", cx));
-                });
-            });
-            harness.drive_until_request(since2, "POST", &expected_feedback_path);
-            harness.wait_until(|pane, cx| !pane.sheets.as_ref().unwrap().read(cx).busy);
-            harness.draw();
-
-            let profile_id = harness.core.profile_id().to_owned();
-            let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
-                kind: ConversationKind::Sheet,
-                id: sheet_id.into(),
-            });
-            harness.update(|pane, _, cx| {
-                let sheets = pane.sheets.clone().unwrap();
-                sheets.update(cx, |s, cx| {
-                    s.conversation.update(cx, |c, cx| {
-                        c.discard_not_sent(1, cx);
-                    });
-                });
-            });
-            harness.draw();
-            drafts::reload_profile_for_test(&profile_id);
-            assert!(
-                drafts::get(&profile_id, &draft_key).is_none(),
-                "Discard after 422 refusal must clear the auto-restored Sheet draft"
-            );
-
-            harness.finish();
-        }
-
-        /// A shelf that stops updating says so, and stops once it is read again.
         #[gpui::test]
         fn a_failed_background_check_marks_the_shelf_until_one_succeeds(
             cx: &mut gpui::TestAppContext,
@@ -2687,7 +2846,9 @@ mod tests {
         }
 
         #[gpui::test]
-        fn sheet_feedback_unknown_outcome_blocks_leaving_sheets(cx: &mut gpui::TestAppContext) {
+        fn feedback_an_earlier_version_left_unknown_holds_the_workbook_and_goes_once_as_feedback(
+            cx: &mut gpui::TestAppContext,
+        ) {
             let fixture = sheets_api_fixture();
             let list_body = fixture["list"].clone();
             let range = view_range_from_fixture(&fixture);
@@ -2695,42 +2856,63 @@ mod tests {
             let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
             let rev_id = "c861dbc9e9d246db8da8c36058eee229";
             let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let row_id = "754a529cad9b5ddcbf68287f2fc35f14";
+            let column_id = "91bd155629085c8a8ea32b37068ecfdd";
             let range_path = format!(
                 "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
             );
             let feedback_path = format!("/api/sheets/{sheet_id}/feedback");
             let expected_feedback_path = feedback_path.clone();
+            let label = "sheets-feedback-unknown";
+            let profile_id = format!("profile-{label}");
+            let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+                kind: ConversationKind::Sheet,
+                id: sheet_id.into(),
+            });
+            let recent_ts_ms = drafts::now_ms().saturating_sub(60_000);
+            let req_id = format!("{recent_ts_ms:012x}70008000000000000000");
 
             let mut harness = open_sheets_shelf(
-                "sheets-feedback-unknown",
+                label,
                 move |core| {
                     core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
                     core.route("GET", &range_path, FakeReply::ok(range));
-                    core.enqueue(
-                        "POST",
-                        &feedback_path,
-                        FakeReply::json(500, json!({ "detail": "internal" })),
-                    );
                     core.route("POST", &feedback_path, FakeReply::ok(feedback_reply));
                 },
                 cx,
             );
+            // Feedback an earlier version sent, its outcome never read.
+            let identity = harness.core.connection().identity().clone();
+            drafts::mark_outgoing(
+                &profile_id,
+                &draft_key,
+                Outgoing {
+                    request_id: req_id.clone(),
+                    origin: drafts::Origin::from_identity(&identity),
+                    was_uncertain: false,
+                    replay_conflicted: false,
+                    refused_reason: None,
+                    payload: OutgoingPayload::SheetFeedback {
+                        sheet_id: sheet_id.into(),
+                        observed_revision_id: rev_id.into(),
+                        text: "Uncertain feedback".into(),
+                        anchor: Some(drafts::PersistedSheetAnchor {
+                            tab_id: tab_id.into(),
+                            row_ids: vec![row_id.into()],
+                            column_ids: vec![column_id.into()],
+                        }),
+                        anchor_label: None,
+                    },
+                },
+                None,
+            )
+            .unwrap();
+            drafts::reload_profile_for_test(&profile_id);
             open_first_workbook(&mut harness);
-
-            let since = harness.core.requests().len();
-            harness.update(|pane, _, cx| {
-                let sheets = pane.sheets.clone().unwrap();
-                sheets.update(cx, |s, cx| {
-                    let conv = s.conversation.clone();
-                    conv.update(cx, |c, cx| c.submit_draft("Uncertain feedback", cx));
-                });
-            });
-            harness.drive_until_request(since, "POST", &expected_feedback_path);
-            harness.wait_until(|pane, cx| {
+            assert!(harness.read(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
-                !s.busy && s.pending_uncertain
-            });
-            harness.draw();
+                s.pending.is_some()
+            }));
 
             let can_leave = harness.update(|pane, _, cx| {
                 pane.sheets
@@ -2788,12 +2970,31 @@ mod tests {
                     assert!(s.error.is_none());
                 });
             });
-            harness.drive_until_request(since, "POST", &expected_feedback_path);
+            let req = harness.drive_until_request(since, "POST", &expected_feedback_path);
+            assert_eq!(
+                req.header("x-agent-interface-request-id"),
+                Some(req_id.as_str())
+            );
+            // The cells it was written about, as the earlier version saved them.
+            assert_eq!(
+                req.json()["anchor"],
+                json!({"tab_id": tab_id, "row_ids": [row_id], "column_ids": [column_id]})
+            );
             harness.wait_until(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
-                !s.busy && s.feedback_receipt.is_some()
+                !s.busy && s.pending.is_none()
             });
             harness.draw();
+            // Once, and never as a conversation message.
+            let requests = harness.core.requests();
+            let posts = |path: &str| {
+                requests
+                    .iter()
+                    .filter(|r| r.method == "POST" && r.path.ends_with(path))
+                    .count()
+            };
+            assert_eq!(posts("/feedback"), 1);
+            assert_eq!(posts("/messages"), 0);
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
@@ -3357,7 +3558,7 @@ mod tests {
                 &draft_key,
                 Outgoing {
                     request_id: req_id.clone(),
-                    origin: Origin::from_identity(&identity),
+                    origin: drafts::Origin::from_identity(&identity),
                     was_uncertain: false,
                     replay_conflicted: false,
                     refused_reason: None,
@@ -3381,7 +3582,7 @@ mod tests {
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
-                    assert!(s.pending.is_some() && s.pending_uncertain);
+                    assert!(s.pending.is_some());
                     assert_eq!(
                         s.conversation.read(cx).preserved_revision(0),
                         Some((rev_a, Some("rev …aaaaaaaa")))
@@ -3390,12 +3591,12 @@ mod tests {
                         meta.outgoing.request_id = expired_id.clone();
                     }
                     s.release_expired_pending(cx);
-                    assert!(s.pending.is_none() && !s.pending_uncertain);
+                    assert!(s.pending.is_none());
                 });
             });
             harness.draw();
 
-            // Edit as new carries rev A into the draft and refuses silent retarget onto rev B.
+            // Edit as new keeps rev A: the message names rev A, never rev B.
             let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 let sheets = pane.sheets.clone().unwrap();
@@ -3411,52 +3612,16 @@ mod tests {
                     });
                 });
             });
-            harness.draw();
-            let refused = harness.read(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                s.conversation
-                    .read(cx)
-                    .not_sent_message(1)
-                    .map(str::to_owned)
-            });
-            assert!(
-                refused
-                    .as_deref()
-                    .is_some_and(|m| m.contains("rev …aaaaaaaa")),
-                "expected revision-mismatch refusal, got: {refused:?}"
-            );
+            let messages_path = format!("/api/conversations/sheet/{sheet_id}/messages");
+            let req = harness.drive_until_request(since, "POST", &messages_path);
+            let body: Value = serde_json::from_slice(&req.body).expect("message json");
+            assert_eq!(body["anchor"]["revision_id"], json!(rev_a));
             assert!(
                 !harness.core.requests()[since..]
                     .iter()
                     .any(|r| r.method == "POST" && r.path.ends_with("/feedback")),
-                "rev A draft must not silently POST against rev B"
+                "a new message goes to the workbook's conversation"
             );
-
-            // Subsequent Edit moves onto rev B while preserving the prior-may-have-arrived warning.
-            harness.update(|pane, window, cx| {
-                let sheets = pane.sheets.clone().unwrap();
-                sheets.update(cx, |s, cx| {
-                    s.conversation.update(cx, |c, cx| {
-                        c.edit(1, window, cx);
-                    });
-                });
-            });
-            harness.draw();
-            let (draft_after_edit, prior_warn, mismatch_after_edit) = harness.read(|pane, cx| {
-                let s = pane.sheets.as_ref().unwrap().read(cx);
-                let c = s.conversation.read(cx);
-                (
-                    c.draft(cx).to_owned(),
-                    c.prior_may_have_arrived(),
-                    c.draft_revision_mismatch(),
-                )
-            });
-            assert_eq!(draft_after_edit, "Check totals on rev A");
-            assert!(
-                prior_warn,
-                "Edit after revision-mismatch refusal must preserve prior_may_have_arrived warning"
-            );
-            assert!(mismatch_after_edit.is_none());
             harness.finish();
         }
     }

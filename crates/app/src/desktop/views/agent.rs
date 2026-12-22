@@ -258,7 +258,7 @@ pub(super) fn skills_section<V: 'static>(
     let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
     let summary = match &loadout.runtime_skills {
         RuntimePreview::Unsupported => format!(
-            "{total} skill{} load for {}. Each says why it reaches this agent.",
+            "{total} skill{} load for {}.",
             if total == 1 { "" } else { "s" },
             agent.name
         ),
@@ -411,15 +411,10 @@ pub(super) fn policies_section<V: 'static>(
         Some(Err(error)) => return failed(error),
         Some(Ok(brief)) => brief,
     };
-    let mut column = div().child(ui::group_note(if brief.size.tokens > 0 {
-        format!(
-            "What it receives at its next start, in order. Each says why. About {} tokens \
-             in all.",
-            count(brief.size.tokens)
-        )
-    } else {
-        "What it receives at its next start, in order. Each says why.".to_owned()
-    }));
+    let mut column = div().children(
+        (brief.size.tokens > 0)
+            .then(|| ui::group_note(format!("About {} tokens in all.", count(brief.size.tokens)))),
+    );
     if !brief.enabled {
         column = column.child(ui::group_note(
             "Agent Interface Core does not inject a brief into this agent.",
@@ -1293,10 +1288,12 @@ pub(super) fn connections<V: Selectable>(view: &V, agent: &Agent, cx: &Context<V
                 ui::text(div().text_color(c.text), &t.text.body)
                     .child(selection::text(view, &main, cx)),
             )
-            .child(
-                ui::text(div().text_color(c.muted), &t.text.meta)
-                    .child(selection::text(view, &sub, cx)),
-            )
+            .when(!sub.is_empty(), |card| {
+                card.child(
+                    ui::text(div().text_color(c.muted), &t.text.meta)
+                        .child(selection::text(view, &sub, cx)),
+                )
+            })
     };
     let github = card(
         "GITHUB",
@@ -1337,7 +1334,7 @@ pub(super) fn connections<V: Selectable>(view: &V, agent: &Agent, cx: &Context<V
             .subscriptions
             .first()
             .map(|s| format!("Priority {}.", s.priority))
-            .unwrap_or_else(|| "Added with agent-interface subscribe.".into()),
+            .unwrap_or_default(),
     );
     list("agent-connections")
         .px(px(t.space.s18))

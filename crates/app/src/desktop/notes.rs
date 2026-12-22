@@ -1063,7 +1063,6 @@ struct Flash {
 /// How the word under the list is coloured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ink {
-    Muted,
     Accent,
     Attention,
 }
@@ -1498,28 +1497,17 @@ impl NotesPad {
         cx.notify();
     }
 
-    /// What just happened, else why the notes aren't saved, else how a
-    /// note is sent.
-    fn hint(&self) -> (SharedString, Ink) {
+    /// What just happened, else why the notes aren't saved.
+    fn hint(&self) -> Option<(SharedString, Ink)> {
         if let Some(flash) = &self.flash {
             let ink = if flash.attention {
                 Ink::Attention
             } else {
                 Ink::Accent
             };
-            return (flash.text.clone(), ink);
+            return Some((flash.text.clone(), ink));
         }
-        match unsaved() {
-            Some(why) => (why.into(), Ink::Attention),
-            None if self.list => (
-                "Drag a note onto an agent to send it, or into an input to paste it".into(),
-                Ink::Muted,
-            ),
-            None => (
-                "Drag its name above onto an agent, or into an input".into(),
-                Ink::Muted,
-            ),
-        }
+        unsaved().map(|why| (why.into(), Ink::Attention))
     }
 
     /// Say what became of the note sent to `agent`.
@@ -1527,12 +1515,7 @@ impl NotesPad {
         match outcome {
             // Marked sent by the caller, which outlives a closed window.
             Outcome::Accepted(_) => {
-                self.say(
-                    format!("Sent to {agent} · the note stays here").into(),
-                    false,
-                    None,
-                    cx,
-                );
+                self.say(format!("Sent to {agent}").into(), false, None, cx);
             }
             Outcome::Refused(why) | Outcome::Unknown(why) => self.say(why.into(), true, None, cx),
         }
@@ -1605,7 +1588,6 @@ impl Render for NotesPad {
                     .whitespace_nowrap()
                     .child(name.clone()),
             )
-            .tooltip(tip("Drag onto an agent to send it, or into an input"))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|pad, _, _, cx| {
@@ -1678,10 +1660,8 @@ impl Render for NotesPad {
                 .tooltip(tip("Close"))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(PadEvent::Close))),
         );
-        let hint = {
-            let (text, ink) = self.hint();
+        let hint = self.hint().map(|(text, ink)| {
             let ink = match ink {
-                Ink::Muted => c.muted,
                 Ink::Accent => c.accent_text,
                 Ink::Attention => c.attention_text,
             };
@@ -1718,7 +1698,7 @@ impl Render for NotesPad {
                     .on_click(cx.listener(|pad, _, window, cx| pad.undo(window, cx))),
                 )
             })
-        };
+        });
         let rows = shown.iter().map(|note| {
             let id = note.id;
             let selected = Some(id) == self.selected;
@@ -1787,7 +1767,6 @@ impl Render for NotesPad {
                     )
                     .child(format!("sent to {agent}"))
                 }))
-                .tooltip(tip("Drag onto an agent to send it, or into an input"))
                 .on_click(cx.listener(move |pad, _, window, cx| {
                     pad.select(Some(id), window, cx);
                     pad.focus_body(window, cx);
@@ -2011,7 +1990,7 @@ impl Render for NotesPad {
                                 .top_0()
                                 .left_0()
                                 .text_color(c.muted)
-                                .child("Write it down. It is kept as you type."),
+                                .child("Write…"),
                         )
                     })
                     .children(cues),
@@ -2019,8 +1998,8 @@ impl Render for NotesPad {
                 .children(strip),
         );
         let (list, editor) = match list {
-            Some(list) => (Some(list.child(hint)), editor),
-            None => (None, editor.child(hint)),
+            Some(list) => (Some(list.children(hint)), editor),
+            None => (None, editor.children(hint)),
         };
         div()
             .size_full()
@@ -2254,18 +2233,11 @@ mod tests {
         mode(0o500).unwrap();
         flush();
         mode(0o700).unwrap();
-        let (text, ink) = pad.read_with(vcx, |pad, _| pad.hint());
+        let (text, ink) = pad.read_with(vcx, |pad, _| pad.hint()).unwrap();
         assert!(text.starts_with("Not saved: "), "{text}");
         assert_eq!(ink, Ink::Attention);
         flush();
-        let (text, ink) = pad.read_with(vcx, |pad, _| pad.hint());
-        assert_eq!(
-            (text.as_ref(), ink),
-            (
-                "Drag a note onto an agent to send it, or into an input to paste it",
-                Ink::Muted
-            )
-        );
+        assert_eq!(pad.read_with(vcx, |pad, _| pad.hint()), None);
         assert!(
             std::fs::read_to_string(path().unwrap())
                 .unwrap()
@@ -2304,7 +2276,7 @@ mod tests {
         let note = pad.read_with(vcx, |pad, cx| {
             // What could not be kept is taken out again, and why said.
             assert_eq!(text(&pad.body, cx), "See [Image #1] now");
-            assert_eq!(pad.hint().0, "Not an image");
+            assert_eq!(pad.hint().unwrap().0, "Not an image");
             pad.selected.and_then(note).unwrap()
         });
         let [image] = note.image_files().try_into().unwrap();
@@ -2338,7 +2310,7 @@ mod tests {
         vcx.run_until_parked();
         pad.update(vcx, |pad, cx| {
             assert_eq!(text(&pad.body, cx), "word [Image #1] ");
-            assert_eq!(pad.hint().0, "Not an image");
+            assert_eq!(pad.hint().unwrap().0, "Not an image");
             // After a word, the space put before the name goes with it.
             pad.body.update(cx, |field, cx| field.insert("x", cx));
             pad.add_images(vec![views::ImageSource::Refused("Not an image")], cx);

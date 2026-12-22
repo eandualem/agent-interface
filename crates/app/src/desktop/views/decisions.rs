@@ -881,8 +881,7 @@ fn note_field(
     }
     // A note keeps its line breaks: Enter starts a line, ⌘↵ submits. It
     // takes any length, so a long paste stays and is said to be too long.
-    // One line shows; its lines scroll to the caret.
-    let height = tokens().size.decision_note - tokens().space.s12;
+    // It grows with its lines, as every writing field does.
     let locked = pane
         .reports
         .waiting
@@ -894,7 +893,7 @@ fn note_field(
         .note_drafts
         .remove(&decision.decision_id);
     let field = cx.new(|cx| {
-        let mut field = NameField::feedback(window, cx).with_height(height);
+        let mut field = NameField::feedback(window, cx);
         field.set_read_only(locked);
         if let Some(note) = &restored {
             field.set_value(note, cx);

@@ -13,6 +13,7 @@ use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*, px
 use super::{
     TeamAgentAction, ViewPane,
     plan_words::{self, Group, Place},
+    selection::{row_text, text as selectable},
 };
 use crate::desktop::{
     agent_status::{AgentState, LiveAgents, Status},
@@ -410,12 +411,15 @@ pub(super) struct Tree<'a> {
     pub sight: &'a super::listing::Reveal,
 }
 
-/// Do `act` when clicked.
+/// Do `act` when clicked, not when its words were dragged over to select.
 fn act(
     act: Act,
 ) -> impl Fn(&mut ViewPane, &gpui::ClickEvent, &mut gpui::Window, &mut Context<ViewPane>) {
-    move |pane, _, _, cx| {
+    move |pane, event, _, cx| {
         cx.stop_propagation();
+        if pane.selection.borrow().dragged(event) {
+            return;
+        }
         if let Some(plans) = &pane.plans {
             let act = act.clone();
             plans.update(cx, |plans, cx| plans.press(act, cx));
@@ -429,8 +433,11 @@ fn go_to(
     author: String,
     node: String,
 ) -> impl Fn(&mut ViewPane, &gpui::ClickEvent, &mut gpui::Window, &mut Context<ViewPane>) {
-    move |pane, _, _, cx| {
+    move |pane, event, _, cx| {
         cx.stop_propagation();
+        if pane.selection.borrow().dragged(event) {
+            return;
+        }
         if let Some(plans) = &pane.plans {
             let (author, node) = (author.clone(), node.clone());
             plans.update(cx, |plans, cx| plans.go_to(author, node, cx));
@@ -443,8 +450,11 @@ fn decide(
     decision: String,
 ) -> impl Fn(&mut ViewPane, &gpui::ClickEvent, &mut gpui::Window, &mut Context<ViewPane>) {
     // Plans stays on what it shows: Decisions is a quick view of its own.
-    move |_, _, _, cx| {
+    move |pane, event, _, cx| {
         cx.stop_propagation();
+        if pane.selection.borrow().dragged(event) {
+            return;
+        }
         cx.emit(super::ViewEvent::Decide(Some(decision.clone())));
     }
 }
@@ -535,7 +545,11 @@ fn agent_row(
     let direction = plan_words::current_direction(plan);
     let work = direction.and_then(|direction| plan_words::current(direction.below()));
     let on = match work.or(direction) {
-        Some(node) => ui::text(div().text_color(c.text), &t.text.row).child(node.title.clone()),
+        Some(node) => ui::text(div().text_color(c.text), &t.text.row).child(row_text(
+            tree.pane,
+            &node.title,
+            cx,
+        )),
         None => ui::text(div().text_color(c.muted), &t.text.row).child("No open direction"),
     };
     let symbol = match (group, status.as_deref()) {
@@ -562,7 +576,7 @@ fn agent_row(
                     .text_color(c.muted),
                 &t.text.status,
             )
-            .child(since)
+            .child(row_text(tree.pane, &since, cx))
         });
     let chevron = if opened {
         "chevron-down"
@@ -591,7 +605,7 @@ fn agent_row(
                 .text_color(c.text),
             &t.text.row_selected,
         )
-        .child(plan.name().to_owned()),
+        .child(row_text(tree.pane, plan.name(), cx)),
     )
     .child(
         div()
@@ -602,7 +616,15 @@ fn agent_row(
             .gap(px(t.space.s2))
             .py(px(t.space.s8))
             .child(on)
-            .children(under(plan, group, status.as_deref(), direction, work, cx)),
+            .children(under(
+                tree,
+                plan,
+                group,
+                status.as_deref(),
+                direction,
+                work,
+                cx,
+            )),
     )
     .children(since)
     .children(action(tree, plan, group, status.as_deref(), direction, cx))
@@ -615,6 +637,7 @@ fn agent_row(
 /// The line under an agent's work: the step it is on, or what it waits on,
 /// after a word saying which. The words after it are its agent's.
 fn under(
+    tree: &Tree<'_>,
     plan: &Plan,
     group: Group,
     status: Option<&Status>,
@@ -632,9 +655,14 @@ fn under(
                 .text_color(c.muted),
             &t.text.status,
         )
-        .child(div().flex_shrink_0().text_color(c.text_2).child(word))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(c.text_2)
+                .child(row_text(tree.pane, &word, cx)),
+        )
         .when(!said.is_empty(), |el| {
-            el.child(div().min_w_0().child(said.to_owned()))
+            el.child(div().min_w_0().child(row_text(tree.pane, said, cx)))
         })
     };
     match group {
@@ -897,6 +925,14 @@ fn draw(
     let (t, c) = (tokens(), colors());
     let reading = |id: &str| tree.unfolded.detail.as_deref() == Some(id);
     let does = key.as_ref().and_then(|(_, does)| does.clone());
+    // Its words select; on a line that opens, a click still reaches it.
+    let words = |text: &str| {
+        if does.is_some() {
+            row_text(tree.pane, text, cx)
+        } else {
+            selectable(tree.pane, text, cx)
+        }
+    };
     let faint_icon = |name| ui::icon(name, t.size.icon - 2., c.muted);
     // A line of the list: its mark, its words, and what it opens.
     let row = |id: String, chevron: Option<bool>| {
@@ -939,7 +975,7 @@ fn draw(
             div().flex_shrink_0().whitespace_nowrap().text_color(color),
             &t.text.status,
         )
-        .child(text)
+        .child(words(&text))
     };
     // Past a line's mark, where its title starts.
     let inset = t.space.s8 + t.size.plan_dot + t.space.s10;
@@ -966,7 +1002,7 @@ fn draw(
                     ui::text(row.text_color(c.text), &t.text.group_title)
                         // Level with a title a size larger.
                         .child(mark(direction).pt(px(t.space.s6)))
-                        .child(div().flex_1().min_w_0().child(direction.title.clone()))
+                        .child(div().flex_1().min_w_0().child(words(&direction.title)))
                         .children(
                             plan_words::done(direction.below())
                                 .filter(|_| !direction.shown_as.closed())
@@ -977,7 +1013,7 @@ fn draw(
                 .children(open.then(|| {
                     detail(tree, direction, "WHY THESE, IN THIS ORDER", cx).ml(px(t.space.s12))
                 }))
-                .children(waits(plan, direction, cx).map(|el| el.pl(px(t.space.s8))))
+                .children(waits(tree, plan, direction, cx).map(|el| el.pl(px(t.space.s8))))
         }
         Line::Note(text, under) => below(
             if under { 2 } else { 1 },
@@ -989,7 +1025,7 @@ fn draw(
                         .text_color(c.muted),
                     &t.text.status,
                 )
-                .child(text),
+                .child(selectable(tree.pane, &text, cx)),
             ),
         ),
         Line::Fold(fold, label, open) => {
@@ -1051,7 +1087,7 @@ fn draw(
                     .child(
                         if chosen { div().min_w_0() } else { one_line() }
                             .flex_1()
-                            .child(work.title.clone()),
+                            .child(words(&work.title)),
                     )
                     .children(said)
                     .children(chevron),
@@ -1059,7 +1095,7 @@ fn draw(
                 .children(open.then(|| detail(tree, work, "WHY THIS IS NEEDED", cx).ml(px(inset))))
                 .children(
                     chosen
-                        .then(|| waits(plan, work, cx))
+                        .then(|| waits(tree, plan, work, cx))
                         .flatten()
                         .map(|el| el.pl(px(inset))),
                 );
@@ -1078,11 +1114,11 @@ fn draw(
                             _ => c.text_2,
                         })
                         .child(mark(step))
-                        .child(div().min_w_0().child(step.title.clone()))
+                        .child(div().min_w_0().child(words(&step.title)))
                         .children(chevron),
                 )
                 .children(open.then(|| detail(tree, step, "", cx).ml(px(inset))))
-                .children(waits(plan, step, cx).map(|el| el.pl(px(inset))));
+                .children(waits(tree, plan, step, cx).map(|el| el.pl(px(inset))));
             below(2, line)
         }
         Line::Other(direction) => {
@@ -1095,7 +1131,7 @@ fn draw(
                         c.text_2
                     })
                     .child(mark(direction))
-                    .child(one_line().flex_1().child(direction.title.clone()))
+                    .child(one_line().flex_1().child(words(&direction.title)))
                     .children(
                         plan_words::done(direction.below())
                             .filter(|_| !direction.shown_as.closed())
@@ -1140,7 +1176,7 @@ fn open_wait(plan: &Plan, node: &Node) -> Option<String> {
 
 /// What `node` waits on, each a link to it; none once it is closed, whatever
 /// its dependencies still say.
-fn waits(plan: &Plan, node: &Node, cx: &mut Context<ViewPane>) -> Option<Div> {
+fn waits(tree: &Tree<'_>, plan: &Plan, node: &Node, cx: &mut Context<ViewPane>) -> Option<Div> {
     let (t, c) = (tokens(), colors());
     if node.shown_as.closed() || open(&node.waits_on).next().is_none() {
         return None;
@@ -1165,7 +1201,7 @@ fn waits(plan: &Plan, node: &Node, cx: &mut Context<ViewPane>) -> Option<Div> {
                 .text_color(color)
                 .cursor_pointer()
                 .hover(|el| el.underline())
-                .child(format!("{text} ›"))
+                .child(row_text(tree.pane, &format!("{text} ›"), cx))
         };
         column = column.child(match &held.on {
             On::Decision { decision_id } => link(
@@ -1184,7 +1220,11 @@ fn waits(plan: &Plan, node: &Node, cx: &mut Context<ViewPane>) -> Option<Div> {
             .into_any_element(),
             On::Unknown => div()
                 .text_color(c.muted)
-                .child(format!("Waits on · {}", held.title))
+                .child(selectable(
+                    tree.pane,
+                    &format!("Waits on · {}", held.title),
+                    cx,
+                ))
                 .into_any_element(),
         });
     }
@@ -1264,13 +1304,17 @@ fn detail(tree: &Tree<'_>, node: &Node, why: &'static str, cx: &mut Context<View
                 .text_color(c.info)
                 .cursor_pointer()
                 .hover(|el| el.underline())
-                .child(format!(
-                    "{} · {} ›",
-                    agent_name.as_deref().unwrap_or("a former agent"),
-                    waiter.title
+                .child(row_text(
+                    tree.pane,
+                    &format!(
+                        "{} · {} ›",
+                        agent_name.as_deref().unwrap_or("a former agent"),
+                        waiter.title
+                    ),
+                    cx,
                 ))
                 .on_click(cx.listener(go_to(author_id.clone(), node_id.clone()))),
-            _ => line.child(waiter.title.clone()),
+            _ => line.child(selectable(tree.pane, &waiter.title, cx)),
         });
     }
     if any {
@@ -1279,6 +1323,7 @@ fn detail(tree: &Tree<'_>, node: &Node, why: &'static str, cx: &mut Context<View
     if !node.links.is_empty() {
         block = block.child(
             part("WHAT IT PRODUCED, AND HOW IT WAS CHECKED").child(links(
+                tree,
                 &node.node_id,
                 &node.links,
                 cx,
@@ -1303,6 +1348,7 @@ fn detail(tree: &Tree<'_>, node: &Node, why: &'static str, cx: &mut Context<View
 /// before its title: documents, responses and sheets open in their
 /// sections, issues and pull requests on GitHub. Only the chip opens it.
 fn links(
+    tree: &Tree<'_>,
     id: &str,
     links: &[agent_interface_roster::views::decisions::Link],
     cx: &mut Context<ViewPane>,
@@ -1345,20 +1391,28 @@ fn links(
         });
         // One no longer found, or of a kind this app does not open, is text.
         list = list.child(if link.state == LinkState::Missing {
-            chip.text_color(c.muted).child(
-                div()
-                    .min_w_0()
-                    .child(format!("{} (no longer found)", link.title)),
-            )
+            chip.text_color(c.muted)
+                .child(div().min_w_0().child(selectable(
+                    tree.pane,
+                    &format!("{} (no longer found)", link.title),
+                    cx,
+                )))
         } else if !super::decisions::opens(&link.target) {
             chip.text_color(c.text_2)
-                .child(div().min_w_0().child(link.title.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .child(selectable(tree.pane, &link.title, cx)),
+                )
         } else {
             chip.text_color(c.text)
                 .cursor_pointer()
                 .hover(|el| el.border_color(colors().faint))
-                .child(div().min_w_0().child(link.title.clone()))
-                .on_click(cx.listener(move |pane, _, window, cx| {
+                .child(div().min_w_0().child(row_text(tree.pane, &link.title, cx)))
+                .on_click(cx.listener(move |pane, event, window, cx| {
+                    if pane.selection.borrow().dragged(event) {
+                        return;
+                    }
                     super::decisions::open_link(pane, &link, window, cx);
                 }))
         });

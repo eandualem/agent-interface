@@ -570,12 +570,16 @@ fn reader(
     let authored = |text: &str, look: &markdown::Look, cx: &mut Context<ViewPane>| {
         markdown::render_in(&markdown::authored(text), look, pane, cx)
     };
-    let mut column = ui::reader_column().gap(px(t.space.s16)).children(
-        pane.reports
-            .waiting
-            .link_failure()
-            .map(|failure| ui::notice("triangle-alert", failure.to_owned(), None)),
-    );
+    let mut column =
+        ui::reader_column()
+            .gap(px(t.space.s16))
+            .children(pane.reports.waiting.link_failure().map(|failure| {
+                ui::notice_with(
+                    "triangle-alert",
+                    super::selection::text(pane, failure, cx),
+                    None,
+                )
+            }));
     match &item.content {
         ReportContent::Document(_) => unreachable!("document has an isolated reader"),
         ReportContent::Response {
@@ -587,9 +591,13 @@ fn reader(
             ..
         } => {
             if let Some(id) = *superseded_by {
-                column = column.child(ui::notice(
+                column = column.child(ui::notice_with(
                     "history",
-                    format!("{} published a correction to this answer.", item.author),
+                    super::selection::text(
+                        pane,
+                        &format!("{} published a correction to this answer.", item.author),
+                        cx,
+                    ),
                     Some(
                         div()
                             .id("read-correction")
@@ -649,7 +657,6 @@ fn reader(
                     ));
         }
     }
-    let note = "authored answer · read-only";
     let mut hints = vec![("esc", "back")];
     if !pane.from_interactions {
         hints.push(("[ ]", "newer · older"));
@@ -673,7 +680,7 @@ fn reader(
                 .pb(px(t.space.s24))
                 .child(column),
         )
-        .child(ui::view_footer(&hints, note));
+        .child(ui::view_footer(&hints, ""));
     reader_frame(pane, reader_toolbar(pane, page, item, cx), content, cx)
 }
 

@@ -431,14 +431,10 @@ impl Pane {
         }
         if rows.is_empty() {
             let query = !self.filter.read(cx).value().trim().is_empty();
-            let (title, body, label) = if query {
-                (
-                    "No matching connections",
-                    "Names and connection IDs are searched.",
-                    "Clear filter",
-                )
+            let (title, label) = if query {
+                ("No matching connections", "Clear filter")
             } else {
-                ("Nothing needs you", "", "Show all")
+                ("Nothing needs you", "Show all")
             };
             let clear = self.live_button(
                 "clear-filter",
@@ -453,19 +449,11 @@ impl Pane {
                 },
             );
             return self.page(
-                column.child(
-                    div().pt(px(t.space.s24)).child(ui::empty_state(
-                        ui::empty_tile("search", c.selected, c.muted),
-                        title,
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(t.space.s12))
-                            .when(!body.is_empty(), |el| el.child(body))
-                            .child(clear),
-                    )),
-                ),
+                column.child(div().pt(px(t.space.s24)).child(ui::empty_state(
+                    ui::empty_tile("search", c.selected, c.muted),
+                    title,
+                    clear,
+                ))),
                 narrow,
                 &scroll,
             );
@@ -506,23 +494,22 @@ impl Pane {
                         .children(reveal),
                 );
             }
-            groups = groups.child(group_label(group, end - i)).child(card).when(
-                lone_request,
-                |el| {
-                    el.child(
-                        ui::text(
-                            div()
-                                .px(px(t.space.s4))
-                                .pt(px(t.space.s8))
-                                .text_color(c.muted),
-                            &t.text.meta,
+            groups =
+                groups
+                    .child(group_label(group, end - i))
+                    .child(card)
+                    .when(lone_request, |el| {
+                        el.child(
+                            ui::text(
+                                div()
+                                    .px(px(t.space.s4))
+                                    .pt(px(t.space.s8))
+                                    .text_color(c.muted),
+                                &t.text.meta,
+                            )
+                            .child("No message flows until they accept."),
                         )
-                        .child(
-                            "No message flows until they accept. Open the request to name it or withdraw it.",
-                        ),
-                    )
-                },
-            );
+                    });
             i = end;
         }
         self.page(column.child(groups), narrow, &scroll)
@@ -539,8 +526,8 @@ impl Pane {
         )
     }
 
-    /// The list's title, what it holds, Copy my ID and Connect a profile
-    /// with its popover under it.
+    /// The list's title, Copy my ID and Connect a profile with its popover
+    /// under it.
     fn list_heading(
         &self,
         local: &str,
@@ -550,15 +537,6 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = tokens();
-        let profile = self.profile_name.as_deref().map_or_else(
-            || "this profile\u{2019}s".to_owned(),
-            |name| format!("{name}\u{2019}s"),
-        );
-        let line = if narrow {
-            String::new()
-        } else {
-            format!("Other profiles that {profile} agents can message. You decide what crosses.")
-        };
         let copy: gpui::AnyElement = if narrow {
             let copied = self.copied.as_deref() == Some("copy-my-id");
             let mine = local.to_owned();
@@ -591,17 +569,9 @@ impl Pane {
             .px(px(t.space.s4))
             .pt(px(t.space.s20))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        ui::text(div().text_color(c.text), &t.text.page_title).child("Connections"),
-                    )
-                    .when(!line.is_empty(), |el| {
-                        el.child(ui::text(div().text_color(c.muted), &t.text.status).child(line))
-                    }),
+                div().flex_1().min_w_0().flex().flex_col().child(
+                    ui::text(div().text_color(c.text), &t.text.page_title).child("Connections"),
+                ),
             )
             .child(
                 div()
@@ -738,7 +708,7 @@ impl Pane {
                 .items_center()
                 .gap(px(t.space.s12))
                 .child(format!(
-                    "Connect {profile} to another Agent Interface Core profile so your agents can message each other. You review what crosses in each direction."
+                    "Connect {profile} to another Agent Interface Core profile so your agents can message each other. You review what crosses."
                 ))
                 .child(
                     div()
@@ -754,10 +724,6 @@ impl Pane {
                             false,
                             cx,
                         )),
-                )
-                .child(
-                    ui::text(div().text_color(c.muted), &t.text.meta)
-                        .child("Either of you can send the request. The other accepts."),
                 )
                 .children(self.free_line(cx)),
         )

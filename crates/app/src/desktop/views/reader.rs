@@ -60,7 +60,6 @@ fn framed(frame: &Frame<'_>, pane: &ViewPane, cx: &mut Context<ViewPane>) -> Div
     };
     let before = words(frame.before, cx);
     let after = words(frame.after, cx);
-    let bare = before.is_none() && after.is_none();
     let place = ui::callout(
         ui::Callout::Follows,
         None,
@@ -79,15 +78,6 @@ fn framed(frame: &Frame<'_>, pane: &ViewPane, cx: &mut Context<ViewPane>) -> Div
         .flex()
         .flex_col()
         .gap(px(t.space.s12))
-        .when(bare, |column| {
-            column.child(
-                ui::text(div().text_color(c.text_2), &t.text.doc_body).child(selection::text(
-                    pane,
-                    "This brief has no words of its own, so an agent's brief is its policies alone.",
-                    cx,
-                )),
-            )
-        })
         .children(before)
         .child(place)
         .children(after)

@@ -640,8 +640,7 @@ fn an_agents_mode_line_names_the_cli_the_machine_and_why() {
 /// is managed in both.
 #[test]
 fn shared_modes_claim_no_more_than_holds() {
-    const REST: &str =
-        "Choose a name to keep it fixed, or Use default to reset. Changes apply at the next start.";
+    const REST: &str = "Changes apply at the next start.";
     let mut snapshot = snapshot();
     let with_agents = snapshot
         .runtimes

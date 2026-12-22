@@ -1,4 +1,7 @@
 //! Native name, filter and multiline feedback input, including composition.
+//! A multiline field is one line while empty and grows with what is written,
+//! up to a share of the window or the room what holds it gives, past which
+//! its lines scroll.
 
 use std::ops::Range;
 
@@ -67,6 +70,9 @@ enum Enter {
     Send,
     Newline,
 }
+
+/// A multiline field's line height, as a multiple of its font size.
+const LINE: f32 = 1.5;
 
 /// Caret position for byte `index` across wrapped lines of height `line_height`.
 pub(super) fn wrapped_position(
@@ -247,11 +253,12 @@ pub(super) struct NameField {
     blank_caret_hidden: bool,
     /// A paste of images goes to the owner as [`PastedImages`].
     takes_images: bool,
-    /// The height a multiline field is drawn at instead of a composer's; its
-    /// lines scroll to the caret within it.
-    height: Option<f32>,
     /// A multiline field that takes the height its parent gives it.
     fills: bool,
+    /// The width a growing field last measured its lines at, and whether
+    /// they took more than one line there.
+    measured: Option<Pixels>,
+    wraps: bool,
     _blur: Subscription,
 }
 
@@ -287,8 +294,9 @@ impl NameField {
             bare: false,
             blank_caret_hidden: false,
             takes_images: false,
-            height: None,
             fills: false,
+            measured: None,
+            wraps: false,
             _blur: blur,
         }
     }
@@ -357,7 +365,8 @@ impl NameField {
         cx.notify();
     }
 
-    /// A multiline feedback field that keeps the current keyboard focus.
+    /// A multiline feedback field that keeps the current keyboard focus. It
+    /// is one line while empty and grows with its lines.
     pub fn feedback(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut field = Self::filter(window, cx);
         field.text.search = false;
@@ -370,13 +379,6 @@ impl NameField {
     pub fn set_multiline(&mut self, multiline: bool, cx: &mut Context<Self>) {
         self.text.feedback = multiline;
         cx.notify();
-    }
-
-    /// The same multiline field drawn `height` tall, such as one line inside
-    /// a caller's one-line frame.
-    pub fn with_height(mut self, height: f32) -> Self {
-        self.height = Some(height);
-        self
     }
 
     /// The same multiline field taking all the height its parent gives it.
@@ -489,6 +491,67 @@ impl NameField {
         &self.text.value
     }
 
+    /// Whether a growing field's text takes more than one line.
+    pub fn wraps(&self) -> bool {
+        self.wraps
+    }
+
+    /// Draw the field, and what holds it, again on the next frame: a change
+    /// asked for while drawing is dropped.
+    fn again(window: &mut Window, cx: &mut Context<Self>) {
+        let field = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = field.update(cx, |_, cx| cx.notify());
+        });
+    }
+
+    /// A multiline field that does not fill its parent.
+    fn grows(&self) -> bool {
+        self.text.feedback && !self.fills
+    }
+
+    /// The height a growing field asks for: its lines at the width it was
+    /// last drawn, from one line to `writing_most` of the window's height,
+    /// and that one line, the least it gives up to what holds it.
+    fn grown(&mut self, window: &mut Window) -> (Pixels, Pixels) {
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line = font_size * LINE;
+        self.measured = self.bounds.map(|bounds| bounds.size.width);
+        // The lines painted last, where neither the text nor its size
+        // changed since: a caret moved or a wheel turned shapes nothing.
+        let painted = self.feedback_text == self.text.value && self.line_height == line;
+        let tall = match self.measured.filter(|_| !self.text.value.is_empty()) {
+            Some(_) if painted => self.feedback_height(),
+            Some(width) => window
+                .text_system()
+                .shape_text(
+                    self.text.value.clone().into(),
+                    font_size,
+                    &[TextRun {
+                        len: self.text.value.len(),
+                        font: style.font(),
+                        color: style.color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    Some(width - px(2.)),
+                    None,
+                )
+                .map_or(line, |lines| {
+                    lines
+                        .iter()
+                        .fold(px(0.), |sum, shaped| sum + shaped.size(line).height)
+                }),
+            // Not drawn yet: a line for each line break.
+            None => line * (self.text.value.matches('\n').count() + 1) as f32,
+        };
+        self.wraps = tall > line;
+        let most = window.viewport_size().height * super::design::tokens().size.writing_most;
+        (tall.min(most).max(line), line)
+    }
+
     fn hit(&self, position: Point<Pixels>) -> usize {
         if self.text.feedback {
             let Some(bounds) = self
@@ -521,9 +584,6 @@ impl NameField {
     }
 
     fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
-            return;
-        }
         // The platform input method owns navigation and confirmation while composing.
         if self.text.marked.is_some() {
             return;
@@ -531,6 +591,10 @@ impl NameField {
         let key = &event.keystroke;
         let mods = key.modifiers;
         let command = super::shortcuts::command_modifier(mods);
+        // Read-only text can still be selected whole and copied.
+        if self.read_only && !(command && matches!(key.key.as_str(), "a" | "c")) {
+            return;
+        }
         let before = self.text.value.clone();
         let range = self.text.selection();
         match key.key.as_str() {
@@ -751,7 +815,7 @@ impl NameField {
     ) {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        self.line_height = font_size * 1.5;
+        self.line_height = font_size * LINE;
         let selected = self.text.selection();
         let mut boundaries = vec![0, self.text.value.len(), selected.start, selected.end];
         if let Some(marked) = &self.text.marked {
@@ -790,6 +854,10 @@ impl NameField {
         ) else {
             return;
         };
+        // Grown for another width: grow again.
+        if self.grows() && !self.text.value.is_empty() && self.measured != Some(bounds.size.width) {
+            Self::again(window, cx);
+        }
         self.feedback_lines = lines.into_vec();
         self.feedback_text.clone_from(&self.text.value);
         let caret = self.feedback_position(self.text.cursor).unwrap_or_default();
@@ -950,25 +1018,31 @@ impl EntityInputHandler for NameField {
 }
 
 impl Render for NameField {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         // A name is edited in place, one cell high in the selection's colors,
         // as the source's inline editor is; the chooser's filter keeps a frame.
         let search = self.text.search;
         let feedback = self.text.feedback;
+        let wrapped = self.wraps;
+        let grown = self.grows().then(|| self.grown(window));
+        // What holds it may lay it out otherwise once it wraps.
+        if self.wraps != wrapped {
+            Self::again(window, cx);
+        }
         div()
             .w_full()
             .min_w_0()
             .when(self.fills, |field| field.flex_1().min_h_0())
-            .when(!self.fills, |field| {
-                field.h(px(if feedback {
-                    self.height
-                        .unwrap_or(super::design::tokens().size.composer_field)
-                } else if search || self.bare {
+            .when(!self.fills, |field| match grown {
+                // Given less room than its lines, down to one, it scrolls
+                // them to the caret there.
+                Some((height, line)) => field.h(height).min_h(line),
+                None => field.h(px(if search || self.bare {
                     super::design::tokens().size.jump_field
                 } else {
                     super::design::tokens().size.row - super::design::tokens().space.s8
-                }))
+                })),
             })
             .text_color(super::design::colors().text)
             // A message field sits bare inside the conversation's composer frame.
@@ -1088,8 +1162,7 @@ mod tests {
 
     #[gpui::test]
     fn the_wheel_scrolls_a_long_note_and_it_stays_scrolled(cx: &mut gpui::TestAppContext) {
-        let (field, vcx) =
-            cx.add_window_view(|window, cx| NameField::feedback(window, cx).with_height(100.));
+        let (field, vcx) = cx.add_window_view(NameField::feedback);
         field.update(vcx, |field, cx| field.set_value(&"line\n".repeat(40), cx));
         vcx.run_until_parked();
         vcx.refresh().unwrap();
@@ -1110,6 +1183,103 @@ mod tests {
             "the wheel did not scroll, or drawing undid it"
         );
         assert_eq!(cursor, "line\n".len() * 40, "the wheel moved the caret");
+    }
+
+    /// What holds a note in a test: `width` wide, and `room` high when set.
+    struct Holder {
+        field: gpui::Entity<NameField>,
+        width: Pixels,
+        room: Option<Pixels>,
+    }
+
+    impl Render for Holder {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(self.width)
+                .flex()
+                .flex_col()
+                .when_some(self.room, |holder, room| holder.h(room))
+                .child(self.field.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn a_note_grows_with_its_lines_to_its_limit_then_scrolls(cx: &mut gpui::TestAppContext) {
+        let (holder, vcx) = cx.add_window_view(|window, cx| Holder {
+            field: cx.new(|cx| NameField::feedback(window, cx)),
+            width: px(600.),
+            room: None,
+        });
+        let field = holder.read_with(vcx, |holder, _| holder.field.clone());
+        // A frame drawn as the window is: the test context's own refresh
+        // only queues one, and the test window runs no next-frame callbacks.
+        let shown = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, _| window.refresh());
+            field.read_with(vcx, |field, _| {
+                let height = field.bounds.unwrap().size.height;
+                (
+                    f32::from(height),
+                    f32::from(field.line_height),
+                    field.scroll,
+                )
+            })
+        };
+        let drawn = |text: &str, vcx: &mut gpui::VisualTestContext| {
+            field.update(vcx, |field, cx| field.set_value(text, cx));
+            shown(vcx)
+        };
+        let close = |a: f32, b: f32| (a - b).abs() < 1.0;
+        drawn("", vcx);
+        let (height, line, _) = drawn("", vcx);
+        assert!(
+            close(height, line),
+            "an empty note is one line, not {height}"
+        );
+        let (height, line, scroll) = drawn("one\ntwo\nthree", vcx);
+        assert!(
+            close(height, line * 3.0),
+            "three lines are not {height} tall"
+        );
+        assert_eq!(scroll, px(0.), "lines that fit scrolled");
+        // One long line with no break wraps to the width it is drawn at.
+        let window = vcx.update(|window, _| f32::from(window.viewport_size().height));
+        let most = window * super::super::design::tokens().size.writing_most;
+        let (wide, line, _) = drawn(&"word ".repeat(60), vcx);
+        assert!(wide > line * 1.5, "a long line did not wrap: {wide}");
+        assert!(wide + line < most, "the long line already fills {most}");
+        assert!(field.read_with(vcx, |field, _| field.wraps()));
+        // Narrower with nothing typed, it settles on the frame after.
+        holder.update(vcx, |holder, cx| {
+            holder.width = px(300.);
+            cx.notify();
+        });
+        shown(vcx);
+        let (narrow, line, _) = shown(vcx);
+        assert!(
+            narrow > wide + line / 2.0,
+            "narrower, the line still takes {narrow}, as at {wide}"
+        );
+        let (height, _, scroll) = drawn(&"line\n".repeat(200), vcx);
+        assert!(
+            close(height, most),
+            "a long note is {height} tall, not {most}"
+        );
+        assert!(scroll > px(0.), "the caret at its end is not scrolled to");
+        // Given less room than that, it takes the room and still scrolls.
+        holder.update(vcx, |holder, cx| {
+            holder.room = Some(px(100.));
+            cx.notify();
+        });
+        let (height, _, scroll) = shown(vcx);
+        assert!(close(height, 100.), "in 100 of room the note is {height}");
+        assert!(scroll > px(0.), "in less room the caret is not scrolled to");
+        holder.update(vcx, |holder, cx| {
+            holder.room = None;
+            cx.notify();
+        });
+        let (height, line, _) = drawn("", vcx);
+        assert!(close(height, line), "an emptied note did not shrink back");
     }
 
     #[test]
@@ -1261,7 +1431,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn read_only_name_field_blocks_key_and_ime_edits(cx: &mut gpui::TestAppContext) {
+    fn read_only_name_field_blocks_edits_but_copies(cx: &mut gpui::TestAppContext) {
         let window = cx.add_window(|window, cx| {
             let mut field = NameField::feedback(window, cx);
             field.set_value("hello\nworld", cx);
@@ -1296,8 +1466,31 @@ mod tests {
                 assert_eq!(field.value(), "hello\nworld");
                 assert!(!field.composing());
 
+                // Its text can still be selected whole and copied.
+                field.key(&super::super::edit_key("a"), window, cx);
+                field.key(&super::super::edit_key("c"), window, cx);
+                assert_eq!(
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("hello\nworld")
+                );
+                field.key(&super::super::edit_key("x"), window, cx);
+                assert_eq!(field.value(), "hello\nworld");
+
                 // Unlocking permits IME composition and unmark_text emits Changed for multiline fields.
+                // The caret goes to the end first: typing now would replace
+                // what Select All chose.
                 field.set_read_only(false);
+                field.key(
+                    &gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("end").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
                 field.replace_and_mark_text_in_range(None, "!", None, window, cx);
                 assert!(field.composing());
                 assert_eq!(field.value(), "hello\nworld!");

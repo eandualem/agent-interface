@@ -956,11 +956,10 @@ impl Pane {
         view.child(self.footer(s, cx))
     }
 
-    /// The pane's bottom row: Escape back to the list from a page, the
-    /// note, and what waits on the person, which opens the next of it.
+    /// The pane's bottom row: Escape back to the list from a page, and what
+    /// waits on the person, which opens the next of it.
     fn footer(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let narrow = self.width == peers::Width::Narrow;
         let waiting = s.summary.reviews();
         let requests = s.summary.requests();
         let count = [
@@ -991,17 +990,7 @@ impl Pane {
         .when(self.live.selected.is_some(), |el| {
             el.child(ui::keycap("esc")).child("Connections")
         })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .when(!narrow, |el| {
-                    el.child("Agents write here. You decide what crosses a review gate.")
-                }),
-        );
+        .child(div().flex_1());
         // The count opens the next connection waiting on the person.
         let next = peers::next_waiting(&peers::entries(&s.summary), self.live.selected.as_ref());
         if !count.is_empty()

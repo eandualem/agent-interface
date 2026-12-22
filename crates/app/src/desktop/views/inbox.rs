@@ -837,7 +837,11 @@ pub(super) fn body(
             cx,
         ))
         .children(pane.reports.waiting.link_failure().map(|failure| {
-            ui::column_strip(ui::notice("triangle-alert", failure.to_owned(), None))
+            ui::column_strip(ui::notice_with(
+                "triangle-alert",
+                super::selection::text(pane, failure, cx),
+                None,
+            ))
         }))
         .child(listing::over_bottom(split, undo_note(pane, cx)))
         .into_any_element()
@@ -971,24 +975,29 @@ fn list(
             });
         }
     }
+    // Only where the rest went, or that there is none.
     let note = match state.tab {
+        _ if count == 0 && !pane.reports.list.query.is_empty() => Some("No matches.".to_owned()),
         Tab::Unread => {
             let read = entries
                 .iter()
                 .filter(|entry| !entry.unread && !entry.archived && !entry.pinned)
                 .count();
             match read {
-                0 => "Unread and pinned only; nothing is ever removed.".to_owned(),
-                1 => "Unread and pinned only. 1 read response is under All.".to_owned(),
-                read => format!("Unread and pinned only. {read} read responses are under All."),
+                0 if count == 0 => Some("Nothing unread.".to_owned()),
+                0 => None,
+                1 => Some("1 read response is under All.".to_owned()),
+                read => Some(format!("{read} read responses are under All.")),
             }
         }
-        Tab::All => "Every response that is not archived, newest first.".to_owned(),
-        Tab::Archived if count == 0 => "Nothing is archived.".to_owned(),
-        Tab::Archived => "Archived responses stay here until you restore them.".to_owned(),
+        Tab::All if count == 0 => Some("No responses.".to_owned()),
+        Tab::Archived if count == 0 => Some("Nothing is archived.".to_owned()),
+        Tab::All | Tab::Archived => None,
     };
-    items.push(ListRow::Note(note));
-    keys.push(SharedString::from("note"));
+    if let Some(note) = note {
+        items.push(ListRow::Note(note));
+        keys.push(SharedString::from("note"));
+    }
     if let Some(next) = page.next.clone() {
         items.push(ListRow::Older(next));
         keys.push(SharedString::from("older"));
@@ -1222,13 +1231,10 @@ fn empty_reader(pane: &ViewPane, entries: &[Entry<'_>]) -> Div {
     let state = &pane.reports.inbox;
     let caught_up =
         state.tab == Tab::Unread && !entries.iter().any(|entry| entry.unread && !entry.archived);
-    let (title, body) = if caught_up {
-        (
-            "You are caught up",
-            "New answers appear here the moment an agent finishes one.",
-        )
+    let title = if caught_up {
+        "You are caught up"
     } else {
-        ("Nothing is open", "Pick a response on the left to read it.")
+        "Nothing is open"
     };
     div()
         .flex_1()
@@ -1241,16 +1247,6 @@ fn empty_reader(pane: &ViewPane, entries: &[Entry<'_>]) -> Div {
         .gap(px(t.space.s6))
         .px(px(t.space.s16))
         .child(ui::text(div().text_color(c.text), &t.text.empty_title).child(title))
-        .child(
-            ui::text(
-                div()
-                    .max_w(px(t.size.empty_width))
-                    .text_center()
-                    .text_color(c.muted),
-                &t.text.row,
-            )
-            .child(body),
-        )
 }
 
 /// How an answer's own text reads: body text a little more open than a
@@ -1345,10 +1341,10 @@ fn reader(
     }
     meta = meta
         .child(
-            ui::text(div().text_color(c.muted), &t.text.status).child(format!(
-                "Answered by {} · {}",
-                item.author,
-                asked(&item.created_at)
+            ui::text(div().text_color(c.muted), &t.text.status).child(super::selection::text(
+                pane,
+                &format!("Answered by {} · {}", item.author, asked(&item.created_at)),
+                cx,
             )),
         )
         .child(div().flex_1());
@@ -1364,10 +1360,13 @@ fn reader(
             );
     } else if !named(key) {
         // Its chain is not named, so no pin or archive can be kept for it.
-        meta = meta.child(
-            ui::text(div().text_color(c.muted), &t.text.status)
-                .child("Its first answer could not be read: no pin or archive yet"),
-        );
+        meta = meta.child(ui::text(div().text_color(c.muted), &t.text.status).child(
+            super::selection::text(
+                pane,
+                "Its first answer could not be read: no pin or archive yet",
+                cx,
+            ),
+        ));
     } else {
         // Pinned, the pin itself is in the accent: no ground behind it, and
         // the word says so, as Archived does.
@@ -1389,8 +1388,7 @@ fn reader(
                     .on_click(cx.listener(|pane, _, _, cx| archive_open(pane, cx))),
             );
     }
-    // A long question is clamped to three lines until asked for whole;
-    // whole, it can be selected.
+    // A long question is clamped to three lines until asked for whole.
     let long = question.chars().count() > 240 || question.lines().count() > 3;
     let full = pane.reports.inbox.full;
     let question_look = look(&t.text.doc_body, c.text, 1.55);
@@ -1414,7 +1412,7 @@ fn reader(
                     .line_clamp(3),
                 &t.text.doc_body,
             )
-            .child(question.clone())
+            .child(super::selection::text(pane, question, cx))
             .into_any_element()
         } else {
             markdown::render_in(&markdown::paragraph(question), &question_look, pane, cx)
@@ -1448,13 +1446,15 @@ fn reader(
             corrected(page, key)
                 .then(|| correction_of(page, key, item))
                 .flatten()
-                .map(|to| correction_note(item, to, cx)),
+                .map(|to| correction_note(pane, item, to, cx)),
         )
         .child(asked)
         .child(self::answer(pane, answer, blocks, cx));
     // The plan item it belongs to, which opens in Plans.
     if let Some(link) = part_of {
-        let line = |tone: gpui::Rgba| {
+        let title = format!("Part of {}", link.title);
+        // Its words select, or pass a click to the line when it opens.
+        let line = |tone: gpui::Rgba, opens: bool, cx: &mut Context<ViewPane>| {
             ui::text(
                 div()
                     .id(SharedString::from(format!("response-part-of-{}", item.id)))
@@ -1469,19 +1469,26 @@ fn reader(
                 &t.text.status,
             )
             .child(ui::icon("link-2", t.size.icon - 2.0, tone))
-            .child(div().min_w_0().child(format!("Part of {}", link.title)))
+            .child(div().min_w_0().child(if opens {
+                super::selection::row_text(pane, &title, cx)
+            } else {
+                super::selection::text(pane, &title, cx)
+            }))
         };
         use agent_interface_roster::views::decisions::{LinkState, Target};
         // Only a plan item opens: Plans is where its failures show.
         let plan_item = matches!(link.target, Target::PlanNode { .. });
         column = column.child(if link.state == LinkState::Missing || !plan_item {
-            line(c.muted)
+            line(c.muted, false, cx)
         } else {
             let link = link.clone();
-            line(c.info)
+            line(c.info, true, cx)
                 .cursor_pointer()
                 .hover(|el| el.text_color(colors().text))
-                .on_click(cx.listener(move |pane, _, window, cx| {
+                .on_click(cx.listener(move |pane, event, window, cx| {
+                    if pane.selection.borrow().dragged(event) {
+                        return;
+                    }
                     super::decisions::open_link(pane, &link, window, cx);
                 }))
         });
@@ -1552,7 +1559,7 @@ fn correction_of(page: &ReportPage, key: &str, item: &ReportItem) -> Option<u64>
 
 /// The note over a corrected answer, with the way to the correction: read
 /// by its number, whatever page or search it is on.
-fn correction_note(item: &ReportItem, to: u64, cx: &mut Context<ViewPane>) -> Div {
+fn correction_note(pane: &ViewPane, item: &ReportItem, to: u64, cx: &mut Context<ViewPane>) -> Div {
     let item = item.clone();
     let (t, c) = (tokens(), colors());
     ui::callout(
@@ -1562,7 +1569,11 @@ fn correction_note(item: &ReportItem, to: u64, cx: &mut Context<ViewPane>) -> Di
             .flex()
             .flex_col()
             .gap(px(t.space.s6))
-            .child("Its author has published a correction to this answer.")
+            .child(super::selection::text(
+                pane,
+                "Its author has published a correction to this answer.",
+                cx,
+            ))
             .child(
                 ui::text(
                     div()

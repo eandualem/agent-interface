@@ -1783,9 +1783,7 @@ pub(super) fn agents_lead(snapshot: Option<&Snapshot>) -> String {
     } else {
         ""
     };
-    format!(
-        "{modes}Choose a name to keep it fixed, or Use default to reset. Changes apply at the next start."
-    )
+    format!("{modes}Changes apply at the next start.")
 }
 
 /// The machine the app runs on, as the machine column names it.
@@ -1890,9 +1888,7 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
 
 /// The note at the foot of an agent's account menu.
 pub(super) fn pin_note(agent: &str) -> String {
-    format!(
-        "A named account stays fixed. Choose Use default to reset. Changes apply at {agent}'s next start."
-    )
+    format!("A named account stays fixed. Changes apply at {agent}'s next start.")
 }
 
 /// What an offline machine's page says of it.

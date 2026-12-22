@@ -590,6 +590,323 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn opening_on_unread_replies_shows_where_they_begin(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let reply: String = (1..=120)
+            .map(|line| format!("Line {line} of a long reply.\n\n"))
+            .collect();
+        let initial = conversation_page(
+            vec![
+                entry_json(10, true, "What changed?", Some("delivered")),
+                entry_json(11, false, &reply, None),
+            ],
+            Some(10),
+            None,
+        );
+        let mut harness = ConvHarness::open(
+            "conv-reveal-new",
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.route(
+                    "POST",
+                    &read_path,
+                    FakeReply::ok(json!({ "read_through": 11, "unread": 0, "total": 2 })),
+                );
+            },
+            cx,
+        );
+        draw_window(&mut harness.visual);
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                let (height, offset, most) = (
+                    c.scroll.bounds().size.height,
+                    c.scroll.offset().y,
+                    c.scroll.max_offset().y,
+                );
+                assert!(most > gpui::px(0.), "the reply fits the thread");
+                assert!(
+                    !at_latest(height, offset, most),
+                    "the thread opened at its foot, past where the unread begin"
+                );
+                assert!(!c.reveal_new.get());
+            })
+            .unwrap();
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn a_reply_read_after_reopening_shows_where_it_begins(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let reply: String = (1..=120)
+            .map(|line| format!("Line {line} of a long reply.\n\n"))
+            .collect();
+        let read = vec![
+            entry_json(9, true, "What changed?", Some("delivered")),
+            entry_json(10, false, "Nothing yet.", None),
+        ];
+        let mut later = read.clone();
+        later.push(entry_json(11, false, &reply, None));
+        let (read, later) = (
+            conversation_page(read, Some(10), None),
+            conversation_page(later, Some(10), None),
+        );
+        let (get, post) = (path.clone(), read_path.clone());
+        let mut harness = ConvHarness::open(
+            "conv-reveal-late",
+            move |core| {
+                core.route("GET", &get, FakeReply::ok(read));
+                core.route(
+                    "POST",
+                    &post,
+                    FakeReply::ok(json!({ "read_through": 11, "unread": 0, "total": 3 })),
+                );
+            },
+            cx,
+        );
+        // Put away, then opened again; the read bringing #11 has not landed.
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| {
+                assert!(c.open);
+                c.toggle(window, cx);
+            })
+            .unwrap();
+        harness.core.enqueue("GET", &path, FakeReply::ok(later));
+        // The update that reopens it draws it, from what it had. A test runs
+        // background work on its own thread, so its read waits for the next
+        // run of the executor, which this check does not do.
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| c.toggle(window, cx))
+            .unwrap();
+        harness
+            .window
+            .read_with(&harness.visual, |c, _| {
+                assert!(
+                    c.scroll.bounds().size.height > gpui::px(0.),
+                    "the reopened chat was not drawn"
+                );
+                let stored = c.stored.as_ref().unwrap();
+                assert!(stored.reading, "its read is not under way");
+                assert!(
+                    stored
+                        .page
+                        .as_ref()
+                        .is_some_and(|p| p.entries.iter().all(|entry| entry.id != 11)),
+                    "#11 landed before the reopened chat was drawn"
+                );
+                assert!(
+                    c.reveal_new.get(),
+                    "drawn from what it had, it stopped looking"
+                );
+            })
+            .unwrap();
+        let since = harness.core.request_cursor();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored
+                .as_ref()
+                .and_then(|s| s.page.as_ref())
+                .is_some_and(|p| p.entries.iter().any(|entry| entry.id == 11))
+        });
+        draw_window(&mut harness.visual);
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                let (height, offset, most) = (
+                    c.scroll.bounds().size.height,
+                    c.scroll.offset().y,
+                    c.scroll.max_offset().y,
+                );
+                assert!(most > gpui::px(0.), "the reply fits the thread");
+                assert!(
+                    !at_latest(height, offset, most),
+                    "the thread followed its foot past where #11 begins"
+                );
+                assert!(!c.reveal_new.get());
+            })
+            .unwrap();
+        assert!(
+            harness.core.requests()[since..]
+                .iter()
+                .all(|request| request.path != read_path),
+            "#11 was marked read before its end was reached"
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn a_reply_read_after_a_failed_read_shows_where_it_begins(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let reply: String = (1..=120)
+            .map(|line| format!("Line {line} of a long reply.\n\n"))
+            .collect();
+        let unread = conversation_page(
+            vec![
+                entry_json(10, true, "What changed?", Some("delivered")),
+                entry_json(11, false, &reply, None),
+            ],
+            Some(10),
+            None,
+        );
+        let core = FakeCore::start("conv-reveal-after-error");
+        core.route("GET", &path, FakeReply::raw(503, "{}"));
+        core.route(
+            "POST",
+            &read_path,
+            FakeReply::ok(json!({ "read_through": 11, "unread": 0, "total": 2 })),
+        );
+        let connection = core.connection();
+        let (window, mut visual) = open_window(cx, move |window, cx| {
+            let mut conv = Conversation::about_reference(
+                ReferenceTarget {
+                    connection,
+                    kind: Kind::Document,
+                    id: DOC_ID.into(),
+                },
+                Rc::new(Cell::new(true)),
+                window,
+                cx,
+            );
+            conv.set_active(true, cx);
+            conv
+        });
+        // Opened with no page kept, and Core does not answer.
+        wait_until(&mut visual, window, TEST_TIMEOUT, |c, _| {
+            c.read_error.is_some() && c.stored.as_ref().is_some_and(|s| !s.reading)
+        });
+        draw_window(&mut visual);
+        let mut harness = ConvHarness {
+            core,
+            window,
+            visual,
+        };
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                assert!(c.reveal_new.get(), "a failed read stopped it looking");
+            })
+            .unwrap();
+        // Try again brings a long reply past what was read.
+        harness.core.route("GET", &path, FakeReply::ok(unread));
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.retry_refresh(cx))
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored
+                .as_ref()
+                .and_then(|s| s.page.as_ref())
+                .is_some_and(|p| p.entries.iter().any(|entry| entry.id == 11))
+        });
+        draw_window(&mut harness.visual);
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                let (height, offset, most) = (
+                    c.scroll.bounds().size.height,
+                    c.scroll.offset().y,
+                    c.scroll.max_offset().y,
+                );
+                assert!(most > gpui::px(0.), "the reply fits the thread");
+                assert!(
+                    !at_latest(height, offset, most),
+                    "the thread opened at its foot, past where #11 begins"
+                );
+                assert!(!c.reveal_new.get());
+            })
+            .unwrap();
+        harness.finish();
+    }
+
+    // `debug_bounds` is recorded only with debug assertions.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_reply_shows_the_cells_its_revision_changed(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let mut reply = entry_json(3, false, "Done, see rev 2.", None);
+        reply["resulting_revision_id"] = json!("2");
+        let initial = conversation_page(
+            vec![
+                entry_json(1, true, "Could the totals add up?", Some("delivered")),
+                json!({
+                    "id": 2,
+                    "kind": "revision",
+                    "created_at": "2026-11-10T10:00:00Z",
+                    "author": {
+                        "type": "agent",
+                        "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
+                        "name": "builder"
+                    },
+                    "revision": {
+                        "revision_id": "2",
+                        "label": "rev 2",
+                        "changed": [{
+                            "label": "Runs!B3",
+                            "sheet": { "tab_id": "tab-1", "row_ids": ["row-3"], "column_ids": ["col-2"] }
+                        }]
+                    }
+                }),
+                reply,
+            ],
+            Some(3),
+            None,
+        );
+        let mut harness = ConvHarness::open(
+            "conv-changed-chips",
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.route(
+                    "POST",
+                    &read_path,
+                    FakeReply::ok(json!({ "read_through": 3, "unread": 0, "total": 3 })),
+                );
+            },
+            cx,
+        );
+        let shown = Rc::new(RefCell::new(None));
+        let into = Rc::clone(&shown);
+        harness
+            .window
+            .update(&mut harness.visual, |_, _, cx| {
+                let this = cx.entity();
+                cx.subscribe(&this, move |_, _, event: &ConversationEvent, _| {
+                    if let ConversationEvent::Show(anchor) = event {
+                        *into.borrow_mut() = Some(anchor.clone());
+                    }
+                })
+                .detach();
+            })
+            .unwrap();
+        draw_window(&mut harness.visual);
+        let chip = harness
+            .visual
+            .debug_bounds("conversation-changed")
+            .expect("no Changed chip under the reply");
+        harness
+            .visual
+            .simulate_click(chip.center(), gpui::Modifiers::none());
+        harness.visual.run_until_parked();
+        let anchor = shown.borrow_mut().take().expect("the chip showed nothing");
+        assert_eq!(anchor.revision_id.as_deref(), Some("2"));
+        assert_eq!(anchor.label.as_deref(), Some("Runs!B3"));
+        let cells = anchor.sheet.expect("the chip showed no cells");
+        assert_eq!(
+            (cells.tab_id.as_str(), cells.row_ids, cells.column_ids),
+            ("tab-1", vec!["row-3".to_owned()], vec!["col-2".to_owned()])
+        );
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn closing_from_inside_with_nowhere_to_return_gives_the_keys_back(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -648,9 +965,11 @@ mod view_tests {
             .window
             .update(&mut harness.visual, |c, window, cx| {
                 assert!(c.open && c.return_focus.is_none());
+                // Nothing said yet: only the message box, at the reader's foot.
+                assert!(c.strip());
                 window.focus(&reader, cx);
                 c.toggle(window, cx);
-                assert!(!c.open);
+                assert!(!c.open && !c.strip());
                 assert!(reader.is_focused(window), "the reader lost its keys");
             })
             .unwrap();
@@ -2252,7 +2571,7 @@ fn receive_reports_changes_and_text_invalidation_without_cloning() {
 fn per_message_markdown_cache_reuses_ast_and_invalidates_on_update(cx: &mut gpui::TestAppContext) {
     let visible = Rc::new(Cell::new(true));
     let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
-        Conversation::delivered_by_owner("about this document", visible.clone(), window, cx)
+        Conversation::unbound(visible.clone(), window, cx)
     });
     let long_msg =
         "line one\nline two\nline three\nline four\nline five\nline six\nline seven\n**bold**";
@@ -2289,25 +2608,50 @@ fn per_message_markdown_cache_reuses_ast_and_invalidates_on_update(cx: &mut gpui
 }
 
 #[gpui::test]
+fn more_cells_than_a_message_points_at_hold_send_and_say_so(cx: &mut gpui::TestAppContext) {
+    let visible = Rc::new(Cell::new(true));
+    let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
+        Conversation::unbound(visible.clone(), window, cx)
+    });
+    let place = |rows: usize| stored::Anchor {
+        revision_id: Some("rev".into()),
+        sheet: Some(stored::SheetAnchor {
+            tab_id: "tab".into(),
+            row_ids: (0..rows).map(|row| row.to_string()).collect(),
+            column_ids: (0..10).map(|column| column.to_string()).collect(),
+        }),
+        label: Some("Runs!A1:J11".into()),
+    };
+    window
+        .update(cx, |c, _, cx| {
+            c.field.update(cx, |f, cx| f.set_value("Why these?", cx));
+            c.set_context("builder".into(), Some(place(11)), false, cx);
+            assert_eq!(
+                c.place_note().as_deref(),
+                Some("A message can point at 100 cells.")
+            );
+            assert!(!c.can_send(cx));
+            c.set_context("builder".into(), Some(place(10)), false, cx);
+            assert!(c.place_note().is_none());
+            assert!(c.can_send(cx));
+        })
+        .unwrap();
+    crate::desktop::views::test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
 fn retained_conversations_lru_evicts_oldest_disposable_and_protects_drafts(
     cx: &mut gpui::TestAppContext,
 ) {
     let visible = Rc::new(Cell::new(true));
     let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
-        Conversation::delivered_by_owner("about this sheet", visible.clone(), window, cx)
+        Conversation::unbound(visible.clone(), window, cx)
     });
     window
         .update(cx, |_root, window, cx| {
             let mut cache = RetainedConversations::new(2);
             let make = |window: &mut Window, cx: &mut App| {
-                cx.new(|cx| {
-                    Conversation::delivered_by_owner(
-                        "about this sheet",
-                        visible.clone(),
-                        window,
-                        cx,
-                    )
-                })
+                cx.new(|cx| Conversation::unbound(visible.clone(), window, cx))
             };
             let c1 = make(window, cx);
             let c2 = make(window, cx);
