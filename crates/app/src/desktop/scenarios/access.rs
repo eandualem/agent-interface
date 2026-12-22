@@ -1270,6 +1270,13 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
         .expect("a free loopback port")
         .port();
     let detail = format!("/api/browsers/{id}");
+    // The service lists its pages and the one its holder is on, read as
+    // soon as its row is listed, open from the start.
+    held["pages"] = json!([
+        { "id": "P1", "url": "https://example.com/", "title": "Example" },
+        { "id": "P2", "url": "https://mail.example.com/inbox", "title": "" },
+    ]);
+    held["target"] = json!("P1");
     let hold = |token: &str| {
         let endpoint = format!("ws://127.0.0.1:{port}/devtools/browser/{token}");
         let mut detail = held.clone();
@@ -1307,27 +1314,14 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
     core.route("GET", &detail, reply);
     open_at(&second);
 
-    // The service lists its pages and the one its holder is on: the agent
-    // gets a row for each, named with the browser, and a row's page is the
-    // only one its view shows.
+    // The agent gets a row for each of its pages, named with the browser,
+    // and a row's page is the only one its view shows.
     let mut paged = held.clone();
     paged["devtools"] = json!(second);
-    paged["pages"] = json!([
-        { "id": "P1", "url": "https://example.com/", "title": "Example" },
-        { "id": "P2", "url": "https://mail.example.com/inbox", "title": "" },
-    ]);
-    paged["target"] = json!("P1");
-    core.route("GET", &detail, FakeReply::ok(&paged));
     let rows = |browser: &Browser, cx: &gpui::App| {
         let held = browser.held_browsers(cx).first().cloned()?;
         Some(browser.held_browser_rows(&held))
     };
-    // Its rows are listed under its agent, open from the start, and its
-    // pages are read while they are: again on the next turn, two seconds
-    // on, as they were read before the service listed them.
-    vcx.run_until_parked();
-    vcx.executor()
-        .advance_clock(std::time::Duration::from_secs(2));
     wait_until(&mut vcx, window, |browser, cx| {
         rows(browser, cx).is_some_and(|rows| rows.len() == 2)
     });

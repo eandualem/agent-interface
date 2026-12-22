@@ -569,7 +569,7 @@ mod tests {
             vcx.run_until_parked();
             vcx.refresh().unwrap();
         };
-        vcx.simulate_resize(gpui::size(px(1200.), px(376.)));
+        vcx.simulate_resize(gpui::size(px(1200.), px(340.)));
         draw(&mut vcx);
         let bounds = |vcx: &mut gpui::VisualTestContext| {
             let switcher = vcx.debug_bounds("workspace-switcher").unwrap();
@@ -592,7 +592,7 @@ mod tests {
         });
         draw(&mut vcx);
         let (rows, switcher) = bounds(&mut vcx);
-        assert!(switcher.bottom() <= px(376.));
+        assert!(switcher.bottom() <= px(340.));
         assert!(rows.bottom() <= switcher.top());
         assert!(rows.size.height >= px(tokens().space.s28));
         // The pinned tab, scrolled away above, is brought back when it is
