@@ -164,9 +164,11 @@ extending an existing component to drawing a similar one in a view.
   `quick_split` wide, the first item open; the open item's name, its actions and a `Quiet` **Copy**, and whom it
   reaches in `reach_pill`s stay above its scrolling text, at most
   `quick_prose` wide, which a skill's description leads as a plain
-  paragraph. The lifted page is `chrome` a step toward `text`, its wells a
+  paragraph. Quick views have colours of their own, not the lifted ones of
+  menus and Settings: the page is `chrome` a step toward `text`, its wells a
   step below it and its rules and well edges one colour, a step toward
-  `muted`; a light theme keeps its page. Quick view headers carry no subtitle. Narrower, list and reader take turns. Plans groups the agents by how they are, a card
+  `muted`; a light theme keeps its page. The frame alone paints the page, so
+  no square corner shows past its rounded one. Quick view headers carry no subtitle. Narrower, list and reader take turns. Plans groups the agents by how they are, a card
   a group and one row each, and opens an agent in its place. Notes lists its
   notes by name alone, the bin beside the name (there on the open note, under
   the pointer on the others); the open note's name stays put while its text

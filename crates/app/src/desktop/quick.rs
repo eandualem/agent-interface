@@ -1690,7 +1690,7 @@ impl Browser {
             .into_any_element()
     }
 
-    /// The lifted panel `quick` is drawn in, in the lifted colours: at most
+    /// The lifted panel `quick` is drawn in, in a quick view's colours: at most
     /// its own size and centred until it is moved by its header or sized by
     /// its edges. `over` is drawn on top of `content`.
     fn lifted_panel(
@@ -1701,7 +1701,7 @@ impl Browser {
         over: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let (t, c) = (tokens(), design::with_lifted(colors));
+        let (t, c) = (tokens(), design::with_quick(colors));
         let hairline = px(t.size.hairline);
         let (place, largest) = quick.panel();
         let drawn = self.quick.drawn.clone();
@@ -1810,8 +1810,8 @@ impl Browser {
             // A press stays in the view, and never focuses the panel itself.
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(measure)
-            .child(design::Lifted(content))
-            .children(over.into_iter().map(design::Lifted))
+            .child(design::QuickPage(content))
+            .children(over.into_iter().map(design::QuickPage))
             .children(grips)
     }
 

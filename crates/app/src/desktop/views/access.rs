@@ -3318,7 +3318,6 @@ impl Pane {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c.surface)
             // Whatever the person presses next, a Watch still being read
             // must not close Access under it.
             .capture_any_mouse_down(cx.listener(|pane, _, _, _| {

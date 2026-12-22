@@ -927,7 +927,7 @@ fn legend() -> gpui::Div {
     div()
         .flex_1()
         .min_w_0()
-        .ml(px(t.space.s10))
+        .ml(px(t.space.s8))
         .h(px(tall))
         .overflow_hidden()
         .flex()

@@ -548,20 +548,39 @@ pub fn colors() -> &'static Colors {
 }
 
 /// Run `draw` with the current theme's colours for a view lifted over the
-/// panes, such as a quick view.
+/// panes, such as a menu or Settings.
 pub fn with_lifted<R>(draw: impl FnOnce() -> R) -> R {
-    static LIFTED_OF: Mutex<Vec<(usize, &'static Colors)>> = Mutex::new(Vec::new());
+    with_palette(false, draw)
+}
+
+/// Run `draw` with the current theme's colours for a quick view: its own
+/// page, wells and rules, lifted over the panes as the boards draw it.
+pub fn with_quick<R>(draw: impl FnOnce() -> R) -> R {
+    with_palette(true, draw)
+}
+
+/// Run `draw` with the lifted colours, or a quick view's when `quick`.
+fn with_palette<R>(quick: bool, draw: impl FnOnce() -> R) -> R {
+    static LIFTED_OF: Mutex<Vec<(usize, bool, &'static Colors)>> = Mutex::new(Vec::new());
     let design = tokens();
     let key = std::ptr::from_ref(design) as usize;
     let lifted = {
         let mut known = LIFTED_OF
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match known.iter().find(|(of, _)| *of == key) {
-            Some((_, colors)) => *colors,
+        match known
+            .iter()
+            .find(|(of, kind, _)| *of == key && *kind == quick)
+        {
+            Some((_, _, colors)) => *colors,
             None => {
-                let colors: &'static Colors = Box::leak(Box::new(lift(design)));
-                known.push((key, colors));
+                let colors = if quick {
+                    quick_colors(design)
+                } else {
+                    lift(design)
+                };
+                let colors: &'static Colors = Box::leak(Box::new(colors));
+                known.push((key, quick, colors));
                 colors
             }
         }
@@ -577,11 +596,35 @@ pub fn with_lifted<R>(draw: impl FnOnce() -> R) -> R {
     draw()
 }
 
-/// An element drawn in the lifted colours, as a quick view or overlay:
-/// views and entities inside it read them from [`colors`] unaware.
+/// An element drawn in the lifted colours, as an overlay: views and entities
+/// inside it read them from [`colors`] unaware.
 pub struct Lifted(pub AnyElement);
 
 impl IntoElement for Lifted {
+    type Element = Scoped;
+
+    fn into_element(self) -> Scoped {
+        Scoped(self.0, false)
+    }
+}
+
+/// An element drawn in a quick view's colours, as [`Lifted`] is in the
+/// lifted ones.
+pub struct QuickPage(pub AnyElement);
+
+impl IntoElement for QuickPage {
+    type Element = Scoped;
+
+    fn into_element(self) -> Scoped {
+        Scoped(self.0, true)
+    }
+}
+
+/// An element drawn in the lifted colours, or a quick view's when its flag
+/// is set.
+pub struct Scoped(AnyElement, bool);
+
+impl IntoElement for Scoped {
     type Element = Self;
 
     fn into_element(self) -> Self {
@@ -589,7 +632,7 @@ impl IntoElement for Lifted {
     }
 }
 
-impl Element for Lifted {
+impl Element for Scoped {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
@@ -608,7 +651,7 @@ impl Element for Lifted {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (with_lifted(|| self.0.request_layout(window, cx)), ())
+        (with_palette(self.1, || self.0.request_layout(window, cx)), ())
     }
 
     fn prepaint(
@@ -620,7 +663,7 @@ impl Element for Lifted {
         window: &mut Window,
         cx: &mut App,
     ) {
-        with_lifted(|| self.0.prepaint(window, cx));
+        with_palette(self.1, || self.0.prepaint(window, cx));
     }
 
     fn paint(
@@ -633,15 +676,60 @@ impl Element for Lifted {
         window: &mut Window,
         cx: &mut App,
     ) {
-        with_lifted(|| self.0.paint(window, cx));
+        with_palette(self.1, || self.0.paint(window, cx));
     }
 }
 
-/// A theme's colours for a lifted view. A dark theme's page is a step
-/// lighter than the window, with darker wells, lighter rows and rules a step
-/// toward its muted text; a light theme keeps its page, with wells a step
-/// toward the window and rules a step toward its strong lines.
+/// A dark theme's colours for a lifted view: its page a step lighter than
+/// the window, with darker wells, lighter rows and white rules laid over it.
+/// A light theme's lifted views keep its colours.
 fn lift(design: &Design) -> Colors {
+    let c = &design.colors;
+    if design.light {
+        return c.clone();
+    }
+    let over = |under: Rgba, top: Rgba, amount: f32| Rgba {
+        r: under.r + (top.r - under.r) * amount,
+        g: under.g + (top.g - under.g) * amount,
+        b: under.b + (top.b - under.b) * amount,
+        a: 1.0,
+    };
+    let (black, white) = (
+        Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        },
+        Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        },
+    );
+    let page = over(c.chrome, c.text, 0.03);
+    let well = over(page, black, 0.2);
+    Colors {
+        surface: page,
+        panel: well,
+        field: well,
+        hover: over(page, c.text, 0.045),
+        selected: over(page, c.text, 0.1),
+        line: over(page, white, 0.08),
+        line_strong: over(page, white, 0.12),
+        // A step lighter, so muted text keeps 4.5:1 on the lifted ground.
+        muted: over(c.muted, c.text, 0.1),
+        ..c.clone()
+    }
+}
+
+/// A theme's colours for a quick view, as the boards draw one. A dark
+/// theme's page is a step lighter than the window, with darker wells, rules
+/// a step toward its muted text and rows lighter still; a light theme keeps
+/// its page, with wells a step toward the window and rules a step toward its
+/// strong lines.
+fn quick_colors(design: &Design) -> Colors {
     let c = &design.colors;
     let over = |under: Rgba, top: Rgba, amount: f32| Rgba {
         r: under.r + (top.r - under.r) * amount,
@@ -676,7 +764,7 @@ fn lift(design: &Design) -> Colors {
         selected: over(page, c.text, 0.1),
         line: rule,
         line_strong: rule,
-        // A step lighter, so muted text keeps 4.5:1 on the lifted ground.
+        // A step lighter, so muted text keeps 4.5:1 on the quick page.
         muted: over(c.muted, c.text, 0.1),
         ..c.clone()
     }
@@ -793,11 +881,11 @@ mod tests {
     fn a_lifted_view_in_the_dark_theme_takes_the_designed_lifted_page() {
         let dark = builtin(false);
         let lifted = lift(dark);
-        // The design's #2b2c30, to within a step of one channel.
+        // The design's #2f3035, to within a step of one channel.
         let designed = Rgba {
-            r: 43.0 / 255.0,
-            g: 44.0 / 255.0,
-            b: 48.0 / 255.0,
+            r: 47.0 / 255.0,
+            g: 48.0 / 255.0,
+            b: 53.0 / 255.0,
             a: 1.0,
         };
         let near = |one: f32, two: f32| (one - two).abs() <= 1.5 / 255.0;
@@ -809,8 +897,16 @@ mod tests {
         );
         // Its wells sit below its page, as fields and cards in it.
         assert!(lifted.field.r < lifted.surface.r);
+        assert_eq!(lift(builtin(true)), builtin(true).colors);
+    }
+
+    #[test]
+    fn a_quick_view_in_the_dark_theme_takes_the_boards_page() {
+        let quick = quick_colors(builtin(false));
+        assert_eq!(to_hex(quick.surface), "#2b2c30");
+        assert_eq!(to_hex(quick.panel), "#25262a");
         // A light theme keeps its page, with its wells below it.
-        let light = lift(builtin(true));
+        let light = quick_colors(builtin(true));
         assert_eq!(light.surface, builtin(true).colors.surface);
         assert!(light.panel.r < light.surface.r);
     }

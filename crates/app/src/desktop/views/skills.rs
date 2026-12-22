@@ -812,7 +812,13 @@ fn runtime_column(
     (column, shown)
 }
 
-fn index_page(pane: &ViewPane, header: Div, mut column: Div, shown: usize) -> AnyElement {
+fn index_page(
+    pane: &ViewPane,
+    header: Div,
+    mut column: Div,
+    shown: usize,
+    cx: &gpui::App,
+) -> AnyElement {
     let t = tokens();
     let search = div()
         .flex_shrink_0()
@@ -825,7 +831,7 @@ fn index_page(pane: &ViewPane, header: Div, mut column: Div, shown: usize) -> An
                 .w_full()
                 .max_w(px(t.size.grouped_width))
                 .h(px(t.size.jump_field))
-                .child(div().flex_1().min_w_0().child(field))
+                .child(super::connections::hinted(&field, "Find a skill", cx))
         }));
     if shown == 0 && !pane.query.trim().is_empty() {
         column = column.child(ui::group_note("Nothing by that name."));
@@ -932,7 +938,7 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         column = column.child(entries);
         shown += count;
     }
-    index_page(pane, header, column, shown)
+    index_page(pane, header, column, shown, cx)
 }
 
 /// A skill being read: its summary, and its SKILL.md.

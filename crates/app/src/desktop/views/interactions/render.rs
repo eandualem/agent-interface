@@ -1414,7 +1414,6 @@ impl Interactions {
             .min_w_0()
             .flex()
             .flex_col()
-            .bg(c.surface)
             .child(quick_header(self, cx))
             // Side by side, the messages have a bar of their own.
             .when(!split, |frame| frame.child(toolbar(self, cx)));

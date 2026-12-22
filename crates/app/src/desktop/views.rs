@@ -2878,15 +2878,22 @@ impl ViewPane {
         if let Some(connections) = &self.connections {
             return div().size_full().child(connections.clone());
         }
+        // A quick view's frame paints its page, round at its corners: a
+        // square page of its own would show past them.
+        let page = if self.quick {
+            gpui::transparent_black()
+        } else {
+            colors().surface.into()
+        };
         if let Some(access) = &self.access {
-            return div().size_full().child(access.clone());
+            return div().size_full().bg(page).child(access.clone());
         }
         if let Some(accounts) = self.accounts.clone() {
             return div()
                 .size_full()
                 .flex()
                 .flex_col()
-                .bg(colors().surface)
+                .bg(page)
                 .child(usage::toolbar(self, cx))
                 .child(
                     div()
@@ -2908,7 +2915,7 @@ impl ViewPane {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
             }
             // It draws its own header.
-            return div().size_full().bg(colors().surface).child(view);
+            return div().size_full().bg(page).child(view);
         }
         if let Some(view) = self
             .reviews
@@ -2919,7 +2926,7 @@ impl ViewPane {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
             }
             // It draws its own header.
-            return div().size_full().bg(colors().surface).child(view);
+            return div().size_full().bg(page).child(view);
         }
         let sheets = self.sheets.clone().filter(|_| self.shown == Shown::Sheets);
         let plans = self.plans.clone().filter(|_| self.shown == Shown::Plans);
@@ -2956,7 +2963,7 @@ impl ViewPane {
             return div()
                 .relative()
                 .size_full()
-                .bg(colors().surface)
+                .bg(page)
                 .child(body)
                 .child(selection::events(cx));
         }
@@ -3113,7 +3120,7 @@ impl ViewPane {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c.surface)
+            .bg(page)
             .when(self.quick, |el| {
                 el.child(listing::measure(&self.split, &cx.entity()))
             })
