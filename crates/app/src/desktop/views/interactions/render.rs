@@ -368,7 +368,7 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
         let name = SharedString::from(agent_name(view, agent));
         first.push(
             ui::interaction_back_button("interactions-back", back.clone())
-                .flex_shrink()
+                .flex_shrink(1.)
                 .min_w_0()
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(back.clone())).into())
                 .on_click(cx.listener(|view, _, _, cx| view.back_agent(cx)))
