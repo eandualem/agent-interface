@@ -470,7 +470,7 @@ impl Conversation {
             if let Some(local) = local
                 && day.is_none_or(|day| !day.same_day(&local))
             {
-                out.push(ui::thread_divider(local.day_name(&now), false).into_any_element());
+                out.push(ui::chat_day(local.day_name(&now)).into_any_element());
                 *day = Some(local);
             }
             if first_new == Some(at) {
@@ -756,7 +756,7 @@ impl Conversation {
             if let Some(local) = local
                 && day.is_none_or(|day| !day.same_day(&local))
             {
-                thread = thread.child(ui::thread_divider(local.day_name(&now), false));
+                thread = thread.child(ui::chat_day(local.day_name(&now)));
                 day = Some(local);
             }
             let time = local.map(|local| local.time()).unwrap_or_default();

@@ -184,12 +184,10 @@ pub fn thread_divider(label: impl Into<SharedString>, new: bool) -> Div {
             .bg(c.accent)
             .opacity(0.4)
     };
-    let row = text(
-        div().flex().flex_shrink_0().items_center().justify_center(),
-        &t.text.status,
-    );
+    let row = div().flex().flex_shrink_0().items_center().justify_center();
     if new {
-        row.h(px(t.size.thread_new))
+        text(row, &t.text.status)
+            .h(px(t.size.thread_new))
             .mt(px(t.space.s4))
             .gap(px(t.space.s12))
             .font_weight(t.text.label.weight())
@@ -198,10 +196,26 @@ pub fn thread_divider(label: impl Into<SharedString>, new: bool) -> Div {
             .child(label.into())
             .child(rule())
     } else {
-        row.h(px(t.size.thread_day))
+        text(row.py(px(t.space.s4)), &t.text.label)
             .text_color(c.muted)
             .child(label.into())
     }
+}
+
+/// A day across a chat's thread, centred in the room the chat gives it.
+pub fn chat_day(label: impl Into<SharedString>) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .h(px(t.size.thread_day)),
+        &t.text.status,
+    )
+    .text_color(c.muted)
+    .child(label.into())
 }
 
 /// At the foot of a thread while its agent works or needs the person: the
