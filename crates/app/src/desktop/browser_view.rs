@@ -1096,11 +1096,12 @@ fn page_point(
 }
 
 /// Where the page point `at` is in the window: the inverse of [`page_point`].
+/// A point beyond the page, kept from when it was larger, is at its edge.
 fn window_point(at: (f32, f32), shown: Bounds<Pixels>, page: (f32, f32)) -> Point<Pixels> {
     shown.origin
         + gpui::point(
-            shown.size.width * (at.0 / page.0),
-            shown.size.height * (at.1 / page.1),
+            shown.size.width * (at.0 / page.0).min(1.),
+            shown.size.height * (at.1 / page.1).min(1.),
         )
 }
 
@@ -3434,9 +3435,14 @@ mod tests {
                     &click,
                     page_point(click.position, shown(100., 100.), page, false),
                 );
-                let mut at = |shown| bv.bounds_for_range(0..0, shown, window, cx).unwrap().origin;
-                assert_eq!(at(shown(100., 100.)), click.position);
-                assert_eq!(at(shown(200., 200.)), gpui::point(px(250.), px(140.)));
+                let mut at = |bv: &mut BrowserView, shown| {
+                    bv.bounds_for_range(0..0, shown, window, cx).unwrap().origin
+                };
+                assert_eq!(at(bv, shown(100., 100.)), click.position);
+                assert_eq!(at(bv, shown(200., 200.)), gpui::point(px(250.), px(140.)));
+                // Laid out narrower than the point clicked, a quarter across.
+                bv.frame.as_mut().unwrap().width = page.0 / 8.;
+                assert_eq!(at(bv, shown(100., 100.)), gpui::point(px(200.), px(90.)));
             })
             .unwrap();
 
