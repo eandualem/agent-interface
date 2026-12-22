@@ -1367,7 +1367,9 @@ day at most, so its read covers the last 24 hours and the view
 six hours before the span, so a state that began within those six hours is
 drawn from the span's start. Core records a state only when it changes, so an
 agent that has worked or waited for longer has none there: the newest
-observation of each such agent is read by itself. A whole read follows the
+observation of each such agent is read by itself, once what they ran is read,
+except of an agent of a swarm begun in the span, whose line starts with it.
+A whole read follows the
 `before_id` cursor for up to 4, 16 or 96 pages of 500 by span, says so when
 that limit leaves the oldest observations unread, and stops when the view
 closes. The next read of the same span keeps a complete history and asks only

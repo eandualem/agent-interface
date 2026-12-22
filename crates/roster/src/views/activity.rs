@@ -245,8 +245,16 @@ fn history(api: &Api<'_>, since: u64, pages: usize, known: Option<&History>) -> 
 /// from before: an agent observed only in the span, or not at all while it
 /// works or waits on its person. Core records a state only when it changes,
 /// so only this says what the agent was doing then, and since when. Each is
-/// asked once: what is found stays in the history.
-fn predecessors(api: &Api<'_>, members: &[Member], span: u64, history: &mut History) {
+/// asked once: what is found stays in the history. The agents of a swarm
+/// of `swarms` that began in the span are not asked: their lines start when
+/// it began.
+fn predecessors(
+    api: &Api<'_>,
+    members: &[Member],
+    swarms: &Part<SwarmRun>,
+    span: u64,
+    history: &mut History,
+) {
     let History::Observed {
         changes,
         complete,
@@ -269,11 +277,11 @@ fn predecessors(api: &Api<'_>, members: &[Member], span: u64, history: &mut Hist
             member.state.as_str(),
             "busy" | "starting" | "waiting_for_human" | "blocked"
         );
-        // A swarm's agents are drawn from when their swarm began.
-        let crew = matches!(
-            member.role.as_deref(),
-            Some("swarm_member" | "swarm_coordinator")
-        );
+        let crew = swarms.as_ref().is_ok_and(|swarms| {
+            swarms.iter().any(|swarm| {
+                swarm.began >= span && swarm.members.iter().any(|it| it.name == member.name)
+            })
+        });
         if crew
             || asked.contains(&member.name)
             || (own.is_empty() && !active)
@@ -791,8 +799,8 @@ pub(super) fn read(
         return Err(UNAVAILABLE);
     }
     let members = Team::members(&api.get("/api/agents")?)?;
-    predecessors(api, &members, since, &mut history);
     let ran = Ran::read(api, since as f64);
+    predecessors(api, &members, &ran.swarms, since, &mut history);
     if !api.live() {
         return Err(UNAVAILABLE);
     }
@@ -852,7 +860,6 @@ mod tests {
                 agent("waits", waits),
                 agent("quiet", "idle"),
                 agent("gone", "offline"),
-                {"name": "crew", "state": "busy", "role": "swarm_member"},
             ]})
         };
         let ok = |value: serde_json::Value| (200, value.to_string());
@@ -866,11 +873,11 @@ mod tests {
                 ok(states(9, "seen", "busy", ago(60))),
                 ok(agents("waiting_for_human")),
                 none(),
+                none(),
+                none(),
+                none(),
+                none(),
                 ok(states(3, "waits", "waiting_for_human", ago(3 * day))),
-                none(),
-                none(),
-                none(),
-                none(),
             ],
         );
         let live = || true;
@@ -885,8 +892,8 @@ mod tests {
                  HTTP/1.1"
             )
         };
-        assert_eq!(requests[2].0, asked("seen", "&before_id=9"));
-        assert_eq!(requests[3].0, asked("waits", ""));
+        assert_eq!(requests[6].0, asked("seen", "&before_id=9"));
+        assert_eq!(requests[7].0, asked("waits", ""));
         let waited = ("waits".to_owned(), Some((now - 3 * day) as f64));
         let seen = ("seen".to_owned(), Some((now - 60) as f64));
         assert_eq!(observed(&first), [waited.clone(), seen.clone()]);
@@ -952,11 +959,11 @@ mod tests {
                 ok(states(4, "seen", ago(100))),
                 ok(agents.clone()),
                 none(),
+                none(),
+                none(),
+                none(),
+                none(),
                 ok(states(5, "late", ago(10))),
-                none(),
-                none(),
-                none(),
-                none(),
             ],
         );
         let live = || true;
@@ -987,12 +994,58 @@ mod tests {
             format!("GET /api/agents/states?since={}&limit=500 HTTP/1.1", ago(100))
         );
         assert_eq!(
-            requests[2].0,
+            requests[6].0,
             "GET /api/agents/states?since=1970-01-01T00:00:00Z&agent=late&limit=1&before_id=5 \
              HTTP/1.1"
         );
         let late = ("late".to_owned(), Some((now - 10) as f64));
         assert_eq!(observed(&second), [seen, late]);
+    }
+
+    #[test]
+    fn only_the_agents_of_a_swarm_begun_in_the_span_are_not_asked() {
+        use crate::{transport::tests::served_connection, views::tests::serve_requests};
+        use serde_json::json;
+
+        let now = now();
+        let ago = |seconds: u64| iso(now - seconds);
+        let hour = 3_600;
+        let crew = |name: &str| json!({"name": name, "state": "busy", "role": "swarm_member"});
+        let swarm = |name: &str, began: String, member: &str| {
+            json!({"name": name, "initiator": "lead", "status": "active",
+                   "created_at": began, "members": [{"name": member}]})
+        };
+        let ok = |value: serde_json::Value| (200, value.to_string());
+        let none = || ok(json!({"items": []}));
+        let (_dir, connection, listener) = served_connection();
+        // `long`'s swarm began nine hours ago, and `long` has worked for
+        // eight: nothing in the history says so.
+        let server = serve_requests(
+            listener,
+            vec![
+                none(),
+                ok(json!({"items": [crew("long"), crew("new")]})),
+                ok(json!({"items": [swarm("old", ago(9 * hour), "long"),
+                                    swarm("fresh", ago(600), "new")]})),
+                none(),
+                none(),
+                none(),
+                ok(json!({"items": [{"id": 3, "agent": "long", "state": "busy",
+                                     "at": ago(8 * hour)}], "has_more": false})),
+            ],
+        );
+        let live = || true;
+        let api = Api::new(&connection, &live);
+        let activity = read(&api, Span::Hour, None).unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[6].0,
+            "GET /api/agents/states?since=1970-01-01T00:00:00Z&agent=long&limit=1 HTTP/1.1"
+        );
+        assert_eq!(
+            observed(&activity),
+            [("long".to_owned(), Some((now - 8 * hour) as f64))]
+        );
     }
 
     #[test]
@@ -1105,13 +1158,13 @@ mod tests {
             vec![
                 ok(states(7, ago(100))),
                 ok(agents.clone()),
-                // Nothing before its first observation.
-                ok(json!({"items": []})),
                 ok(swarms),
                 ok(reviews.clone()),
                 ok(commands),
                 ok(browsers),
                 ok(sessions),
+                // Nothing before its first observation.
+                ok(json!({"items": []})),
                 // The second read: Core no longer lists swarms, and serves
                 // neither command runs nor browsers.
                 ok(states(8, ago(10))),
@@ -1212,13 +1265,13 @@ mod tests {
             [
                 whole.as_str(),
                 "GET /api/agents HTTP/1.1",
-                "GET /api/agents/states?since=1970-01-01T00:00:00Z&agent=lead&limit=1&before_id=7 \
-                 HTTP/1.1",
                 "GET /api/swarms HTTP/1.1",
                 "GET /api/reviews?limit=100 HTTP/1.1",
                 "GET /api/command-runs?limit=200 HTTP/1.1",
                 "GET /api/browsers HTTP/1.1",
                 "GET /api/browsers/b1/sessions?limit=100 HTTP/1.1",
+                "GET /api/agents/states?since=1970-01-01T00:00:00Z&agent=lead&limit=1&before_id=7 \
+                 HTTP/1.1",
                 tail.as_str(),
                 "GET /api/agents HTTP/1.1",
                 "GET /api/swarms HTTP/1.1",

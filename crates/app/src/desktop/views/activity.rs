@@ -174,6 +174,29 @@ impl Frame {
         placed
     }
 
+    /// What a bar standing for `marks` says when pointed at: what each was,
+    /// when, and how long it took. Each of a joined bar says what it was
+    /// even where its row does, as its colour is lost in the bar's.
+    fn when(&self, marks: &[Mark]) -> When {
+        let joined = marks.len() > 1;
+        let said = |mark: &Mark| Said {
+            name: mark
+                .name
+                .clone()
+                .or_else(|| tone_word(mark.tone).filter(|_| joined).map(str::to_owned))
+                .map(Into::into),
+            times: format!(
+                "{} – {}",
+                self.clock(mark.began),
+                mark.ended
+                    .map_or_else(|| "now".to_owned(), |ended| self.clock(ended))
+            )
+            .into(),
+            length: length(mark.ended.unwrap_or(self.window.end) - mark.began).into(),
+        };
+        When(marks.iter().map(said).collect())
+    }
+
     /// `marks` as bars `height` tall, `top` under the row's edge; each says
     /// when it was, and what where its row does not, when pointed at. Those
     /// that need the person are drawn last, so nothing covers one.
@@ -187,23 +210,9 @@ impl Frame {
         };
         bars.sort_by_key(you);
         let bars = bars.into_iter().map(|bar| {
-            let (first, last) = (&marks[bar.first], &marks[bar.last]);
+            let first = &marks[bar.first];
             let color = tone_color(if you(&bar) { Tone::You } else { first.tone });
-            let tip = When {
-                name: first
-                    .name
-                    .clone()
-                    .filter(|_| bar.first == bar.last)
-                    .map(Into::into),
-                times: format!(
-                    "{} – {}",
-                    self.clock(first.began),
-                    last.ended
-                        .map_or_else(|| "now".to_owned(), |ended| self.clock(ended))
-                )
-                .into(),
-                length: length(last.ended.unwrap_or(self.window.end) - first.began).into(),
-            };
+            let tip = self.when(&marks[bar.first..=bar.last]);
             div()
                 .id(SharedString::from(format!("activity-{id}-{}", bar.first)))
                 .absolute()
@@ -230,9 +239,13 @@ struct Placed {
     width: f32,
 }
 
-/// What a bar says when pointed at: what it was, when, and how long it took.
+/// What a bar says when pointed at: a line for each mark it stands for.
 #[derive(Clone)]
-struct When {
+struct When(Vec<Said>);
+
+/// What a mark was, when, and how long it took.
+#[derive(Clone)]
+struct Said {
     name: Option<SharedString>,
     times: SharedString,
     length: SharedString,
@@ -241,18 +254,35 @@ struct When {
 impl Render for When {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
+        let line = |said: &Said| {
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_x(px(t.space.s8))
+                .children(said.name.clone())
+                .child(said.times.clone())
+                .child(div().text_color(c.muted).child(said.length.clone()))
+        };
         ui::text(ui::menu(), &t.text.status)
             .min_w_0()
             .max_w(px(t.size.plan_peek))
-            .flex_row()
-            .flex_wrap()
-            .gap_x(px(t.space.s8))
+            .flex_col()
+            .gap_y(px(t.space.s4))
             .px(px(t.space.s10))
             .py(px(t.space.s6))
             .rounded(px(t.radius.row))
-            .children(self.name.clone())
-            .child(self.times.clone())
-            .child(div().text_color(c.muted).child(self.length.clone()))
+            .children(self.0.iter().map(line))
+    }
+}
+
+/// What a mark of `tone` was, as the key says, where its colour says more
+/// than its row.
+fn tone_word(tone: Tone) -> Option<&'static str> {
+    match tone {
+        Tone::Work => Some("working"),
+        Tone::You => Some("waiting on you"),
+        Tone::Ran | Tone::Other => None,
     }
 }
 
@@ -1173,5 +1203,67 @@ mod tests {
         let joins = frame.placed(&marks, 8.0);
         let joins: Vec<_> = joins.iter().map(|bar| (bar.first, bar.last)).collect();
         assert_eq!(joins, [(0, 0), (1, 2)]);
+    }
+
+    #[test]
+    fn a_joined_bar_says_what_each_of_its_marks_was_and_when() {
+        type Line = (Option<String>, String, String);
+        let frame = Frame {
+            window: timeline::Window {
+                start: 0.0,
+                end: 7_200.0,
+                pause: 0.0,
+            },
+            name: 0.0,
+            time: 100.0,
+            now: None,
+        };
+        let said = |marks: &[Mark]| -> Vec<Line> {
+            let line = |said: Said| {
+                let name = said.name.map(|name| name.to_string());
+                (name, said.times.to_string(), said.length.to_string())
+            };
+            frame.when(marks).0.into_iter().map(line).collect()
+        };
+        let mark = |began, ended, tone| Mark::new(began, ended, tone);
+        let times = |began: f64, ended: Option<f64>| {
+            let ended = ended.map_or_else(|| "now".to_owned(), |ended| frame.clock(ended));
+            format!("{} – {ended}", frame.clock(began))
+        };
+        // Work, a wait on the person, and work again, joined near now.
+        let marks = [
+            mark(6_000.0, Some(6_600.0), Tone::Work),
+            mark(6_600.0, Some(6_900.0), Tone::You),
+            mark(6_900.0, None, Tone::Work),
+        ];
+        let line = |name: &str, began, ended, took: &str| -> Line {
+            (Some(name.into()), times(began, ended), took.into())
+        };
+        assert_eq!(
+            said(&marks),
+            [
+                line("working", 6_000.0, Some(6_600.0), "10m"),
+                line("waiting on you", 6_600.0, Some(6_900.0), "5m"),
+                line("working", 6_900.0, None, "5m"),
+            ]
+        );
+        // Runs keep their outcomes.
+        let run = |began: f64, word: &str, tone| Mark {
+            name: Some(format!("gh · {word}")),
+            ..mark(began, Some(began + 120.0), tone)
+        };
+        let names = |marks: &[Mark]| -> Vec<Option<String>> {
+            said(marks).into_iter().map(|(name, ..)| name).collect()
+        };
+        let runs = [
+            run(6_000.0, "failed", Tone::You),
+            run(6_600.0, "passed", Tone::Other),
+        ];
+        assert_eq!(
+            names(&runs),
+            [Some("gh · failed".to_owned()), Some("gh · passed".to_owned())]
+        );
+        // A bar of one mark leaves what it was to its row.
+        assert_eq!(names(&marks[..1]), [None]);
     }
 }
