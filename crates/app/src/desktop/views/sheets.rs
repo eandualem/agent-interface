@@ -1048,6 +1048,23 @@ impl Sheets {
             cx.notify();
         }
     }
+    /// Select nothing; refused while busy or pending, as selecting is.
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.release_expired_pending(cx);
+        if self.busy {
+            return;
+        }
+        if self.pending.is_some() {
+            self.fail(
+                "Retry the feedback whose delivery is unknown before changing the selection.",
+                cx,
+            );
+            return;
+        }
+        self.selection = None;
+        self.sync_conversation(cx);
+        cx.notify();
+    }
     /// Show "Copied" briefly; a later copy keeps it up for its own while.
     fn flash_copied(&mut self, cx: &mut Context<Self>) {
         let copy = self.copied.0 + 1;

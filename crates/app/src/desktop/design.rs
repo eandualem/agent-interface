@@ -303,6 +303,7 @@ group!(
         sheet_number: f32 = number,
         sheet_pill: f32 = number, sheet_column: f32 = number, sheet_short: f32 = number,
         sheet_prose: f32 = number, sheet_prose_max: f32 = number,
+        sheet_range: f32 = number,
         decision_heading: f32 = number,
         decision_mark: f32 = number, decision_option: f32 = number,
         decision_radio: f32 = number, decision_radio_dot: f32 = number,

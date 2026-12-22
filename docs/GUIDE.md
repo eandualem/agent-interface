@@ -2609,6 +2609,9 @@ range. Click a column's name or a row number to select that column or row on the
 displayed page, and Shift-click another to select several. Arrow keys and Tab move the selection.
 **⌘C** (Ctrl+C on Linux) copies the selection as tab-separated rows, and
 double-clicking a cell copies its value; **Copied** shows briefly under the grid.
+While more than one cell is selected and the conversation is closed, a pill
+over the foot of the grid names the range, with **Copy**, **Ask**, which opens
+the conversation about those cells, and a button that clears the selection.
 The workbook's tabs sit under the grid. Row and column paging keep large
 workbooks bounded: when a tab has more rows or columns than one page, the rows
 and columns shown and the arrows to the others sit beside the tabs; labels

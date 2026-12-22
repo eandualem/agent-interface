@@ -315,9 +315,109 @@ impl Sheets {
             .min_h_0()
             .flex()
             .flex_col()
+            .relative()
             .child(table)
             .child(self.page_controls(cx))
+            .children(self.range_pill(open, cx))
             .into_any_element()
+    }
+
+    /// Over the grid's foot while more than one cell is selected and the
+    /// chat is closed: the range, Copy, Ask, and a button that selects
+    /// nothing.
+    fn range_pill(&self, open: &Open, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let range = self.selection.is_some_and(|s| s.anchor != s.end);
+        if !range || self.conversation.read(cx).panel_is_open() {
+            return None;
+        }
+        let anchor = self.anchor(open)?;
+        let cells = anchor
+            .rsplit_once('!')
+            .map_or(anchor.as_str(), |(_, cells)| cells)
+            .to_owned();
+        let (t, c) = (tokens(), colors());
+        let button = |id: &'static str, icon: &str, words: &'static str| {
+            ui::text(
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(t.space.s6))
+                    .h(px(t.size.reader_control))
+                    .px(px(t.space.s10))
+                    .rounded(px(t.radius.tab))
+                    .bg(ui::wash(false))
+                    .hover(|el| el.bg(ui::wash(true)))
+                    .text_color(c.text)
+                    .whitespace_nowrap()
+                    .cursor_pointer(),
+                &t.text.body,
+            )
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .child(ui::icon(icon, t.size.icon - 1.0, c.text_2))
+            .child(words)
+        };
+        let clear = div()
+            .id("sheet-range-clear")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .size(px(t.size.reader_control))
+            .rounded(px(t.radius.icon_button))
+            .cursor_pointer()
+            .hover(|el| el.bg(ui::wash(false)))
+            .role(gpui::accesskit::Role::Button)
+            .aria_label("Clear the selection")
+            .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Clear the selection")).into())
+            .child(ui::icon("x", t.size.icon, c.muted))
+            .on_click(cx.listener(|s, _, _, cx| s.clear_selection(cx)));
+        let pill = ui::menu()
+            .debug_selector(|| "sheet-range".into())
+            .flex_row()
+            .items_center()
+            .min_w(px(0.0))
+            .h(px(t.size.sheet_range))
+            .py_0()
+            .pl(px(t.space.s14))
+            .pr(px(t.space.s6))
+            .gap(px(t.space.s6))
+            .occlude()
+            .child(
+                ui::text(
+                    div()
+                        .mr(px(t.space.s8))
+                        .font_family(t.font.mono.clone())
+                        .text_color(c.text)
+                        .whitespace_nowrap(),
+                    &t.text.status,
+                )
+                .child(cells),
+            )
+            .child(
+                button("sheet-range-copy", "copy", "Copy")
+                    .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
+            )
+            .child(
+                button("sheet-range-ask", "message-square", "Ask").on_click(cx.listener(
+                    |s, _, window, cx| {
+                        s.conversation
+                            .update(cx, |conversation, cx| conversation.open_panel(window, cx));
+                    },
+                )),
+            )
+            .child(clear);
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(t.size.sheet_tabs + t.space.s16))
+                .flex()
+                .justify_center()
+                .child(pill),
+        )
     }
 
     fn row(&self, row: usize, looks: &[Look], cx: &mut Context<Self>) -> gpui::Div {
