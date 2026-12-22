@@ -1390,20 +1390,29 @@ impl Hub {
 /// What a row holds, then its state and a note on it; the note gives way
 /// first.
 fn said(value: impl IntoElement, tag: Option<(&'static str, Tone)>, note: Option<String>) -> Div {
+    said_of(Some(value), tag, note)
+}
+
+/// [`said`], with nothing in the value's place when there is none.
+fn said_of(
+    value: Option<impl IntoElement>,
+    tag: Option<(&'static str, Tone)>,
+    note: Option<String>,
+) -> Div {
     let (t, c) = (tokens(), colors());
     div()
         .flex()
         .min_w_0()
         .items_center()
         .gap(px(t.space.s12))
-        .child(
+        .children(value.map(|value| {
             div()
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
                 .text_color(c.text_2)
-                .child(value),
-        )
+                .child(value)
+        }))
         .children(tag.map(|(label, tone)| ui::tag(label, tone).flex_shrink_0()))
         .children(note.map(|note| {
             ui::text(
@@ -1426,17 +1435,18 @@ fn quiet(text: &'static str) -> Div {
 
 /// The App's row: its bot, what GitHub last said of it, and how many
 /// repositories it reaches.
-fn app_said(read: &Read) -> Div {
+fn app_said(view: &GitHub, read: &Read, cx: &Context<GitHub>) -> Div {
     let Some(identity) = read.identity.as_ref() else {
         return said(quiet("Couldn't read"), None, None);
     };
-    if !app_configured(Some(identity)) {
-        let note = "agents acting as the bot are refused".to_owned();
-        return said(quiet("None"), None, Some(note));
-    }
+    // As app_configured tells it: a service from before the App's state was
+    // reported says only whether it is ready.
     let tag = match identity.app_state {
-        None => ("Ready", Tone::Done),
-        Some(AppState::None) => ("Not set up", Tone::Quiet),
+        None if identity.app_ready => ("Ready", Tone::Done),
+        None | Some(AppState::None) => {
+            let note = "agents acting as the bot are refused".to_owned();
+            return said(quiet("None"), None, Some(note));
+        }
         Some(AppState::Connected) => ("Connected", Tone::Done),
         Some(AppState::Refused) => ("Refused", Tone::Attention),
         Some(AppState::Uninstalled) => ("Uninstalled", Tone::Attention),
@@ -1450,8 +1460,12 @@ fn app_said(read: &Read) -> Div {
         .and_then(|setup| setup.installations.as_deref())
         .and_then(|installations| installations.iter().find(|i| i.selected))
         .map(covers);
-    let login = identity.bot_login.clone().filter(|login| !login.is_empty());
-    said(login.map(ui::mono).unwrap_or_else(div), Some(tag), reach)
+    let login = identity
+        .bot_login
+        .as_deref()
+        .filter(|login| !login.is_empty())
+        .map(|login| ui::mono_with(selection::row_text(view, login, cx)));
+    said_of(login, Some(tag), reach)
 }
 
 /// The owner's token: whether it is stored, and since when.
@@ -1468,11 +1482,20 @@ fn token_said(identity: Option<&Identity>) -> Div {
 }
 
 /// The Git author's name, or its email, as its row says it.
-fn author_said(identity: Option<&Identity>, email: bool) -> Div {
+fn author_said(
+    view: &GitHub,
+    identity: Option<&Identity>,
+    email: bool,
+    cx: &Context<GitHub>,
+) -> Div {
     let author = identity.and_then(|identity| identity.author.as_ref());
     match (author, identity) {
-        (Some(author), _) if email => said(ui::mono(author.email.clone()), None, None),
-        (Some(author), _) => said(author.name.clone(), None, None),
+        (Some(author), _) if email => said(
+            ui::mono_with(selection::row_text(view, &author.email, cx)),
+            None,
+            None,
+        ),
+        (Some(author), _) => said(selection::row_text(view, &author.name, cx), None, None),
         // Not read is not unset.
         (None, None) => said(quiet("Couldn't read"), None, None),
         (None, Some(_)) => said(quiet("None"), None, None),
@@ -1535,10 +1558,12 @@ impl GitHub {
         if member(read) {
             let account = self.head(Hub::Account, token_said(identity), false, cx);
             let mut rows: Vec<Fold> = self.acts_as(read, cx).into_iter().collect();
-            rows.push((self.head(Hub::App, app_said(read), false, cx), None));
+            rows.push((self.head(Hub::App, app_said(self, read, cx), false, cx), None));
             rows.push((account, None));
-            let name = self.head(Hub::Name, author_said(identity, false), false, cx);
-            let email = self.head(Hub::Email, author_said(identity, true), false, cx);
+            let name = author_said(self, identity, false, cx);
+            let name = self.head(Hub::Name, name, false, cx);
+            let email = author_said(self, identity, true, cx);
+            let email = self.head(Hub::Email, email, false, cx);
             return body
                 .child(section("ON GITHUB", None, self.card_of(rows)))
                 .child(section(
@@ -1572,7 +1597,7 @@ impl GitHub {
                         .child(selection::text(self, &place, cx)),
                 );
             let mut rows: Vec<Fold> = self.acts_as(read, cx).into_iter().collect();
-            let app = self.head(Hub::App, app_said(read), false, cx);
+            let app = self.head(Hub::App, app_said(self, read, cx), false, cx);
             rows.push((app, Some(lock)));
             return body.child(section("ON GITHUB", None, self.card_of(rows)));
         }
@@ -1587,12 +1612,14 @@ impl GitHub {
         width > 0.0 && width < tokens().size.access_stacked
     }
 
-    /// Whether a row is open: the one chosen, or one that a step under way,
-    /// or something said of it, holds open so it stays in sight.
+    /// Whether a row is open: the one chosen, or one held open.
     fn opened(&self, hub: Hub) -> bool {
-        if self.fold == Some(hub) {
-            return true;
-        }
+        self.fold == Some(hub) || self.held(hub)
+    }
+
+    /// Whether a step under way, or something said of a row, holds it open
+    /// so it stays in sight, whichever row is chosen.
+    fn held(&self, hub: Hub) -> bool {
         let failed = |form: Form| {
             self.form_error
                 .as_ref()
@@ -1672,21 +1699,29 @@ impl GitHub {
             return head;
         }
         let open = self.opened(hub);
+        let head = head.child(ui::icon(
+            if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            t.size.icon - 2.0,
+            c.muted,
+        ));
+        // A row held open can't be closed: it is no button until it is let go.
+        if self.held(hub) {
+            return head;
+        }
         head.role(gpui::accesskit::Role::Button)
             .aria_label(hub.label())
             .aria_expanded(open)
             .cursor_pointer()
             .hover(|el| el.bg(colors().hover))
-            .child(ui::icon(
-                if open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                t.size.icon - 2.0,
-                c.muted,
-            ))
-            .on_click(cx.listener(move |view, _, _, cx| {
+            .on_click(cx.listener(move |view, event, _, cx| {
+                // A drag over its words selects them.
+                if view.selection.borrow().dragged(event) {
+                    return;
+                }
                 view.fold = if view.fold == Some(hub) {
                     None
                 } else {
@@ -1735,7 +1770,8 @@ impl GitHub {
         let identity = read.identity.as_ref();
         let mut rows: Vec<Fold> = self.acts_as(read, cx).into_iter().collect();
         let app = self.opened(Hub::App).then(|| self.app(read, cx));
-        rows.push((self.head(Hub::App, app_said(read), true, cx), app));
+        let head = self.head(Hub::App, app_said(self, read, cx), true, cx);
+        rows.push((head, app));
         // What a new App may write is chosen before it is set up, or when it
         // replaces the one there is.
         let setting_up = read
@@ -1847,7 +1883,7 @@ impl GitHub {
         let opens = identity.is_some();
         let mut rows = Vec::new();
         for (hub, email) in [(Hub::Name, false), (Hub::Email, true)] {
-            let head = self.head(hub, author_said(identity, email), opens, cx);
+            let head = self.head(hub, author_said(self, identity, email, cx), opens, cx);
             let lines = self.opened(hub).then(|| self.author_lines(identity, cx));
             rows.push((head, lines));
         }
