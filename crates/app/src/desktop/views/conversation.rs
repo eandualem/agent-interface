@@ -1798,11 +1798,27 @@ impl Conversation {
         self.presented_draft = self.draft_state(cx);
     }
 
+    /// Bound draft store entry when a real profile ID backs it; an empty
+    /// profile ID has no store to follow.
+    fn stored_draft_binding(&self) -> Option<DraftBinding> {
+        self.draft_binding
+            .as_ref()
+            .filter(|binding| !binding.profile_id.is_empty())
+            .cloned()
+    }
+
+    /// Read back `(edit_gen, draft_present)` from the store after a write so
+    /// our tracked state always agrees with what the store actually kept.
+    fn refresh_draft_state(&mut self, binding: &DraftBinding) {
+        (self.draft_edit_gen, self.draft_present) =
+            drafts::draft_state(&binding.profile_id, &binding.key);
+    }
+
     /// Bring this composer in line with the shared draft store when another
     /// pane or revision edited, cleared, or sent the draft. Keeps local
     /// attached images and defers replacement while an IME is composing.
     pub(super) fn sync_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(binding) = self.draft_binding.clone() else {
+        let Some(binding) = self.stored_draft_binding() else {
             return;
         };
         if drafts::draft_state(&binding.profile_id, &binding.key)
@@ -1812,6 +1828,8 @@ impl Conversation {
             return;
         }
         if self.field.read(cx).composing() {
+            // Defer sync while composing: if the person changes text before
+            // committing, their edit is newer and wins on composition end.
             if self.draft_deferred_sync.is_none() {
                 self.draft_deferred_sync = Some(self.draft(cx).to_owned());
             }
@@ -1828,11 +1846,10 @@ impl Conversation {
         self.restored_dropped_images.clear();
         self.dropped_images_notice = None;
         self.prior_may_have_arrived = false;
-        if let Some(new_gen) =
-            drafts::clear_draft_if_gen(&binding.profile_id, &binding.key, self.draft_edit_gen, cx)
+        if drafts::clear_draft_if_gen(&binding.profile_id, &binding.key, self.draft_edit_gen, cx)
+            .is_some()
         {
-            self.draft_edit_gen = new_gen;
-            self.draft_present = false;
+            self.refresh_draft_state(binding);
         }
     }
 
@@ -1840,7 +1857,7 @@ impl Conversation {
     /// state `(draft_edit_gen, draft_present)` so a stale view never overwrites
     /// a newer edit or resurrects a cleared draft.
     pub(super) fn persist_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(binding) = self.draft_binding.clone() else {
+        let Some(binding) = self.stored_draft_binding() else {
             return;
         };
         let text = self.field.read(cx).value().to_owned();
@@ -1849,16 +1866,17 @@ impl Conversation {
             return;
         }
         let data = self.build_draft_data(&binding, text);
-        if let Some(new_gen) = drafts::save_draft_if_state(
+        if drafts::save_draft_if_state(
             &binding.profile_id,
             &binding.key,
             self.draft_edit_gen,
             self.draft_present,
             data,
             cx,
-        ) {
-            self.draft_edit_gen = new_gen;
-            self.draft_present = true;
+        )
+        .is_some()
+        {
+            self.refresh_draft_state(&binding);
         } else {
             self.sync_draft(cx);
         }
@@ -1867,7 +1885,7 @@ impl Conversation {
     /// Explicit override for text the person changed while an IME composition
     /// deferred a store sync: their committed text is the newest edit and wins.
     fn persist_draft_override(&mut self, cx: &mut Context<Self>) {
-        let Some(binding) = self.draft_binding.clone() else {
+        let Some(binding) = self.stored_draft_binding() else {
             return;
         };
         let text = self.field.read(cx).value().to_owned();
@@ -1876,15 +1894,15 @@ impl Conversation {
             return;
         }
         let data = self.build_draft_data(&binding, text);
-        self.draft_edit_gen = drafts::save_draft(&binding.profile_id, &binding.key, Some(data), cx);
-        self.draft_present = true;
+        let _ = drafts::save_draft(&binding.profile_id, &binding.key, Some(data), cx);
+        self.refresh_draft_state(&binding);
     }
 
     /// Update draft recipient metadata only while this pane holds the active
     /// non-empty draft at `draft_edit_gen`. Never writes or clears on an empty
     /// chooser click.
     pub(super) fn persist_draft_metadata(&mut self, cx: &mut Context<Self>) {
-        let Some(binding) = self.draft_binding.clone() else {
+        let Some(binding) = self.stored_draft_binding() else {
             return;
         };
         let text = self.field.read(cx).value().to_owned();
@@ -1895,22 +1913,24 @@ impl Conversation {
             return;
         }
         let data = self.build_draft_data(&binding, text);
-        if let Some(new_gen) = drafts::save_draft_if_gen(
+        if drafts::save_draft_if_state(
             &binding.profile_id,
             &binding.key,
             self.draft_edit_gen,
+            true,
             data,
             cx,
-        ) {
-            self.draft_edit_gen = new_gen;
-            self.draft_present = true;
+        )
+        .is_some()
+        {
+            self.refresh_draft_state(&binding);
         }
     }
 
     /// Persist image attachment additions/removals gated on `draft_edit_gen` so
     /// a stale pane never clears or overwrites another pane's newer draft.
     pub(super) fn persist_draft_images(&mut self, cx: &mut Context<Self>) {
-        let Some(binding) = self.draft_binding.clone() else {
+        let Some(binding) = self.stored_draft_binding() else {
             return;
         };
         if !drafts::draft_state_matches(
@@ -1927,16 +1947,17 @@ impl Conversation {
             return;
         }
         let data = self.build_draft_data(&binding, text);
-        if let Some(new_gen) = drafts::save_draft_if_state(
+        if drafts::save_draft_if_state(
             &binding.profile_id,
             &binding.key,
             self.draft_edit_gen,
             self.draft_present,
             data,
             cx,
-        ) {
-            self.draft_edit_gen = new_gen;
-            self.draft_present = true;
+        )
+        .is_some()
+        {
+            self.refresh_draft_state(&binding);
         }
     }
 
@@ -3159,7 +3180,7 @@ impl Conversation {
         if !self.can_send(cx) {
             return;
         }
-        if let Some(binding) = &self.draft_binding
+        if let Some(binding) = self.stored_draft_binding()
             && !drafts::draft_state_matches(
                 &binding.profile_id,
                 &binding.key,
@@ -3335,12 +3356,11 @@ impl Conversation {
             cx.notify();
             return;
         }
-        if let Some(binding) = &self.draft_binding {
+        if let Some(binding) = self.draft_binding.clone() {
             if let Some(refused_id) = self.messages[index].persisted_refused_id.take() {
                 drafts::clear_outgoing(&binding.profile_id, &binding.key, Some(&refused_id), cx);
             }
-            (self.draft_edit_gen, self.draft_present) =
-                drafts::draft_state(&binding.profile_id, &binding.key);
+            self.refresh_draft_state(&binding);
         } else if let Some(g) = self.messages[index].captured_draft_gen {
             self.draft_edit_gen = g;
         }
@@ -3458,7 +3478,7 @@ impl Conversation {
             .collect();
         let chosen = (self.recipient.clone(), self.missing_recipient.clone());
         self.restore_recipient(self.messages[index].recipient.clone());
-        if let Some(binding) = &self.draft_binding {
+        if let Some(binding) = self.draft_binding.clone() {
             let draft_data = DraftData::Discussion {
                 text: text.clone(),
                 revision_id: orig_rev_id.clone().or_else(|| binding.revision_id.clone()),
@@ -3479,10 +3499,7 @@ impl Conversation {
                 draft_data,
                 cx,
             ) {
-                Ok(edit_gen) => {
-                    self.draft_edit_gen = edit_gen;
-                    self.draft_present = true;
-                }
+                Ok(_) => self.refresh_draft_state(&binding),
                 Err(why) => {
                     (self.recipient, self.missing_recipient) = chosen;
                     self.messages[index].delivery = Delivery::Unconfirmed(why.into());

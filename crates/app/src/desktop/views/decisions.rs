@@ -657,10 +657,11 @@ pub(super) fn persist_note_metadata(
         .or_else(|| waiting.revisions.get(decision_id).copied())
         .unwrap_or(0);
     let option_id = pick.and_then(|p| p.option.clone());
-    if let Some(new_gen) = drafts::save_draft_if_gen(
+    if let Some(new_gen) = drafts::save_draft_if_state(
         &profile_id,
         &key,
         expected_gen,
+        true,
         DraftData::DecisionNote {
             note,
             wording_revision,

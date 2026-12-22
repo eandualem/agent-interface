@@ -594,12 +594,6 @@ impl Store {
         state
     }
 
-    fn profile_changes(&self, profile_id: &str) -> u64 {
-        self.profiles
-            .get(profile_id)
-            .map_or(0, |state| state.changes)
-    }
-
     fn get(&mut self, profile_id: &str, key: &DraftKey) -> Option<Record> {
         if profile_id.is_empty() {
             return None;
@@ -761,19 +755,6 @@ impl Store {
         let needs_timer = !state.timer_scheduled;
         state.timer_scheduled = true;
         Some((next_gen, needs_timer))
-    }
-
-    /// Update an existing draft's metadata/text ONLY when `record.draft` is
-    /// still present at `expected_gen` and `draft` is persistable. Never clears
-    /// or overwrites a newer edit from another pane.
-    fn set_draft_if_gen(
-        &mut self,
-        profile_id: &str,
-        key: &DraftKey,
-        expected_gen: u64,
-        draft: DraftData,
-    ) -> Option<(u64, bool)> {
-        self.set_draft_if_state(profile_id, key, expected_gen, true, draft)
     }
 
     /// Explicitly clear `key`'s draft ONLY when its current `edit_gen` matches
@@ -1646,31 +1627,6 @@ pub(in crate::desktop) fn draft_state_matches(
     Store::state_matches(draft_state(profile_id, key), expected_gen, expected_present)
 }
 
-fn finish_ui_mutation(profile_id: &str, changed: bool, needs_timer: bool, cx: &mut gpui::App) {
-    if changed {
-        notify_changed(cx);
-    }
-    if needs_timer {
-        schedule_debounced_flush(profile_id.to_owned(), cx);
-    }
-}
-
-fn mutate_ui<R>(
-    profile_id: &str,
-    cx: &mut gpui::App,
-    f: impl FnOnce(&mut Store) -> Option<(R, bool)>,
-) -> Option<R> {
-    let (result, changed, needs_timer) = {
-        let mut store = lock_store();
-        let before = store.profile_changes(profile_id);
-        let (result, needs_timer) = f(&mut store)?;
-        let changed = store.profile_changes(profile_id) != before;
-        (result, changed, needs_timer)
-    };
-    finish_ui_mutation(profile_id, changed, needs_timer, cx);
-    Some(result)
-}
-
 /// Read the current persisted record for `(profile_id, key)`.
 pub(in crate::desktop) fn get(profile_id: &str, key: &DraftKey) -> Option<Record> {
     lock_store().get(profile_id, key)
@@ -1690,10 +1646,12 @@ pub(in crate::desktop) fn save_draft(
     draft: Option<DraftData>,
     cx: &mut gpui::App,
 ) -> u64 {
-    mutate_ui(profile_id, cx, |store| {
-        Some(store.set_draft(profile_id, key, draft))
-    })
-    .unwrap_or(0)
+    let (edit_gen, needs_timer) = lock_store().set_draft(profile_id, key, draft);
+    notify_changed(cx);
+    if needs_timer {
+        schedule_debounced_flush(profile_id.to_owned(), cx);
+    }
+    edit_gen
 }
 
 /// Save editable draft text ONLY when `key` currently matches
@@ -1707,23 +1665,13 @@ pub(in crate::desktop) fn save_draft_if_state(
     draft: DraftData,
     cx: &mut gpui::App,
 ) -> Option<u64> {
-    mutate_ui(profile_id, cx, |store| {
-        store.set_draft_if_state(profile_id, key, expected_gen, expected_present, draft)
-    })
-}
-
-/// Update editable draft metadata/text ONLY if `key` currently holds a draft at
-/// `expected_gen`. Returns the new `edit_gen` if updated, `None` if stale/empty.
-pub(in crate::desktop) fn save_draft_if_gen(
-    profile_id: &str,
-    key: &DraftKey,
-    expected_gen: u64,
-    draft: DraftData,
-    cx: &mut gpui::App,
-) -> Option<u64> {
-    mutate_ui(profile_id, cx, |store| {
-        store.set_draft_if_gen(profile_id, key, expected_gen, draft)
-    })
+    let (edit_gen, needs_timer) =
+        lock_store().set_draft_if_state(profile_id, key, expected_gen, expected_present, draft)?;
+    notify_changed(cx);
+    if needs_timer {
+        schedule_debounced_flush(profile_id.to_owned(), cx);
+    }
+    Some(edit_gen)
 }
 
 /// Explicitly clear `key`'s draft ONLY when its `edit_gen` matches `expected_gen`.
@@ -1733,9 +1681,12 @@ pub(in crate::desktop) fn clear_draft_if_gen(
     expected_gen: u64,
     cx: &mut gpui::App,
 ) -> Option<u64> {
-    mutate_ui(profile_id, cx, |store| {
-        store.clear_draft_if_gen(profile_id, key, expected_gen)
-    })
+    let (edit_gen, needs_timer) = lock_store().clear_draft_if_gen(profile_id, key, expected_gen)?;
+    notify_changed(cx);
+    if needs_timer {
+        schedule_debounced_flush(profile_id.to_owned(), cx);
+    }
+    Some(edit_gen)
 }
 
 /// Transition an uncertain outgoing send (matching `expected_request_id`) into
@@ -1748,15 +1699,12 @@ pub(in crate::desktop) fn edit_uncertain(
     draft: DraftData,
     cx: &mut gpui::App,
 ) -> Result<u64, &'static str> {
-    let (edit_gen, changed, needs_timer) = {
-        let mut store = lock_store();
-        let before = store.profile_changes(profile_id);
-        let (edit_gen, needs_timer) =
-            store.edit_uncertain(profile_id, key, expected_request_id, draft)?;
-        let changed = store.profile_changes(profile_id) != before;
-        (edit_gen, changed, needs_timer)
-    };
-    finish_ui_mutation(profile_id, changed, needs_timer, cx);
+    let (edit_gen, needs_timer) =
+        lock_store().edit_uncertain(profile_id, key, expected_request_id, draft)?;
+    notify_changed(cx);
+    if needs_timer {
+        schedule_debounced_flush(profile_id.to_owned(), cx);
+    }
     Ok(edit_gen)
 }
 
@@ -1920,15 +1868,8 @@ pub(in crate::desktop) fn clear_outgoing_keeping_warning(
     mark_prior_keys: &[DraftKey],
     cx: &mut gpui::App,
 ) {
-    let changed = {
-        let mut store = lock_store();
-        let before = store.profile_changes(profile_id);
-        store.clear_outgoing(profile_id, key, request_id, mark_prior_keys);
-        store.profile_changes(profile_id) != before
-    };
-    if changed {
-        notify_changed(cx);
-    }
+    lock_store().clear_outgoing(profile_id, key, request_id, mark_prior_keys);
+    notify_changed(cx);
     let profile_id = profile_id.to_owned();
     cx.background_executor()
         .spawn(async move {

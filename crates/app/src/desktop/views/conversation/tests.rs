@@ -3505,6 +3505,57 @@ mod view_tests {
             "second active window allowed a duplicate send: {msg_posts:?}"
         );
     }
+
+    #[gpui::test]
+    fn empty_profile_id_draft_stays_across_changes_and_sends(cx: &mut gpui::TestAppContext) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-empty-profile-draft");
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(301, true, "No profile draft", Some("delivered"))
+            })),
+        );
+        let (win, mut vis) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win.update(&mut vis, |c, _, cx| {
+            if let Some(binding) = &mut c.draft_binding {
+                binding.profile_id.clear();
+            }
+            c.set_draft_for_test("No profile draft", cx);
+            drafts::notify_changed(cx);
+        })
+        .unwrap();
+        vis.run_until_parked();
+        let kept = win.read_with(&vis, |c, cx| c.draft(cx).to_owned()).unwrap();
+        assert_eq!(kept, "No profile draft");
+
+        win.update(&mut vis, |c, _, cx| c.send(cx)).unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .last()
+                .is_some_and(|m| m.delivery == Delivery::Stored)
+        });
+        let sent: Vec<Value> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| r.json())
+            .collect();
+        close_doc_conv(win, &mut vis);
+        drop(core);
+
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["text"], json!("No profile draft"));
+    }
 }
 
 #[gpui::test]
