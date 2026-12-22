@@ -1300,20 +1300,42 @@ impl Sheets {
             .find(|tab| tab.tab_id == open.grid.tab_id)?
             .name
             .clone();
-        let (rows, columns) = selection.bounds();
-        let rows: Vec<_> = open.grid.rows.get(rows)?.iter().map(|r| r.index).collect();
-        let columns: Vec<_> = open
-            .grid
-            .columns
-            .get(columns)?
-            .iter()
-            .map(|c| c.index)
-            .collect();
+        let (rows, columns) = selected(open, selection)?;
         selection_label(&tab, &rows, &columns)
+    }
+    /// The selected cells without their tab, for the range pill.
+    fn cells(&self, open: &Open) -> Option<String> {
+        let (rows, columns) = selected(open, self.selection?)?;
+        cells_label(&rows, &columns).map(|(cells, _)| cells)
     }
 }
 
+/// The workbook's own row and column numbers of the selected cells.
+fn selected(open: &Open, selection: Selection) -> Option<(Vec<usize>, Vec<usize>)> {
+    let (rows, columns) = selection.bounds();
+    let rows = open.grid.rows.get(rows)?.iter().map(|r| r.index).collect();
+    let columns = open
+        .grid
+        .columns
+        .get(columns)?
+        .iter()
+        .map(|c| c.index)
+        .collect();
+    Some((rows, columns))
+}
+
 fn selection_label(tab: &str, rows: &[usize], columns: &[usize]) -> Option<String> {
+    let (cells, block) = cells_label(rows, columns)?;
+    Some(if block {
+        format!("{tab}!{cells}")
+    } else {
+        format!("{tab}: {cells}")
+    })
+}
+
+/// The selected cells as "C4" or "C4:E9", or how many when they are not one
+/// block, and whether they are.
+fn cells_label(rows: &[usize], columns: &[usize]) -> Option<(String, bool)> {
     let mut rows = rows.to_vec();
     let mut columns = columns.to_vec();
     rows.sort_unstable();
@@ -1326,11 +1348,14 @@ fn selection_label(tab: &str, rows: &[usize], columns: &[usize]) -> Option<Strin
             .all(|pair| pair[0].checked_add(1) == Some(pair[1]))
     };
     Some(if !contiguous(&rows) || !contiguous(&columns) {
-        format!("{tab}: {} selected cells", rows.len() * columns.len())
+        (
+            format!("{} selected cells", rows.len() * columns.len()),
+            false,
+        )
     } else if start == end {
-        format!("{tab}!{start}")
+        (start, true)
     } else {
-        format!("{tab}!{start}:{end}")
+        (format!("{start}:{end}"), true)
     })
 }
 

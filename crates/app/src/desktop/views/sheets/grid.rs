@@ -362,11 +362,7 @@ impl Sheets {
         if !range || self.conversation.read(cx).panel_is_open() {
             return None;
         }
-        let anchor = self.anchor(open)?;
-        let cells = anchor
-            .rsplit_once('!')
-            .map_or(anchor.as_str(), |(_, cells)| cells)
-            .to_owned();
+        let cells = self.cells(open)?;
         let (t, c) = (tokens(), colors());
         let button = |id: &'static str, icon: &str, words: &'static str| {
             ui::text(
@@ -413,6 +409,7 @@ impl Sheets {
             .flex_row()
             .items_center()
             .min_w(px(0.0))
+            .max_w_full()
             .h(px(t.size.sheet_range))
             .py_0()
             .pl(px(t.space.s14))
@@ -422,7 +419,10 @@ impl Sheets {
             .child(
                 ui::text(
                     div()
+                        .min_w_0()
                         .mr(px(t.space.s8))
+                        .overflow_hidden()
+                        .text_ellipsis()
                         .font_family(t.font.mono.clone())
                         .text_color(c.text)
                         .whitespace_nowrap(),
