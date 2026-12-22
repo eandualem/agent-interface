@@ -1,5 +1,7 @@
-//! Editing the displayed policy and reading its immutable history. These modes
-//! occupy the whole quick view so list navigation cannot replace a draft.
+//! Editing the displayed policy and reading its immutable history, in the
+//! place of its text beside the list, or across the whole view when the
+//! pane is too narrow for the list. Choosing another policy or audience
+//! while a changed draft is open asks to discard it first.
 
 use super::*;
 use crate::desktop::name::{NameEvent, NameField};
@@ -125,6 +127,50 @@ impl ViewPane {
             _ => {}
         }
         self.leave_policy_mode(window, cx);
+    }
+
+    /// Whether another policy or audience may take the open policy's place:
+    /// an unchanged draft closes, and a changed one asks to be discarded
+    /// first, so nothing moves until the person says.
+    pub(super) fn release_policy(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editor().is_some_and(|editor| editor.discard) {
+            return false;
+        }
+        if self.editing_policy() {
+            self.cancel_policy(window, cx);
+        }
+        !self.editing_policy()
+    }
+
+    /// Open the editor on the earlier version being read: saving it makes
+    /// that text current again, checked as any edit is.
+    fn restore_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(Mode::History(history)) = &open.policy_mode else {
+            return;
+        };
+        let Some(text) = history
+            .selected
+            .as_ref()
+            .and_then(|snapshot| snapshot.content.clone())
+        else {
+            return;
+        };
+        // An edit replaces the current version, so that is read first.
+        if !open
+            .bound
+            .as_ref()
+            .and_then(|bound| bound.snapshot.as_ref())
+            .is_some_and(|current| current.content.is_some())
+        {
+            return;
+        }
+        open.policy_mode = None;
+        self.edit_policy(window, cx);
+        if let Some(editor) = self.editor() {
+            let field = editor.field.clone();
+            field.update(cx, |field, cx| field.set_value(&text, cx));
+        }
     }
 
     fn leave_policy_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -360,25 +406,129 @@ impl ViewPane {
     }
 }
 
+/// The whole body of a pane too narrow for the list beside the policy: its
+/// name, when an earlier version was written and what can be done, over the
+/// editor or the versions.
 pub(super) fn body(
     pane: &ViewPane,
     mode: &Mode,
     name: &str,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let t = tokens();
-    let root = div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .p(px(t.space.s16))
-        .gap(px(t.space.s12));
-    let mut bar = div()
+    let (t, c) = (tokens(), colors());
+    let bar = div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(px(t.space.s8))
-        .child(ui::text(div().flex_1().min_w_0(), &t.text.group_title).child(name.to_owned()));
+        .child(ui::text(div().flex_1().min_w_0(), &t.text.group_title).child(name.to_owned()))
+        .children(
+            stamp(mode)
+                .map(|stamp| ui::text(div().text_color(c.muted), &t.text.status).child(stamp)),
+        )
+        .child(controls(mode, cx));
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .p(px(t.space.s16))
+        .gap(px(t.space.s12))
+        .child(bar)
+        .child(content(pane, mode, cx))
+        .into_any_element()
+}
+
+/// A quiet text button, as the reader's own are.
+fn quiet(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
+    ui::button(id, label, ui::Button::Quiet)
+}
+
+/// What can be done in a mode, beside the policy's name: Cancel and Save
+/// while editing, or whether to discard; Back from the versions; Restore and
+/// Back from an earlier version.
+pub(super) fn controls(mode: &Mode, cx: &mut Context<ViewPane>) -> Div {
+    let t = tokens();
+    let bar = div().flex().flex_wrap().items_center().gap(px(t.space.s8));
+    match mode {
+        Mode::Edit(editor) if editor.discard => bar
+            .child("Discard your changes?")
+            .child(
+                quiet("policy-keep", "Keep editing").on_click(
+                    cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx)),
+                ),
+            )
+            .child(
+                ui::button("policy-discard", "Discard", ui::Button::Danger).on_click(
+                    cx.listener(|pane, _, window, cx| pane.leave_policy_mode(window, cx)),
+                ),
+            ),
+        Mode::Edit(editor) if matches!(editor.state, Save::Pending) => {
+            bar.child("Saving and checking…")
+        }
+        Mode::Edit(editor) => bar
+            .child(
+                quiet("policy-cancel", "Cancel")
+                    .on_click(cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx))),
+            )
+            .when(!matches!(editor.state, Save::Check { shown: false, .. }), |bar| {
+                bar.child(
+                    ui::button("policy-save", "Save", ui::Button::Primary)
+                        .h(px(t.size.button - t.space.s4))
+                        .px(px(t.space.s10))
+                        .debug_selector(|| "policy-save".into())
+                        .on_click(cx.listener(|pane, _, window, cx| pane.save_policy(window, cx))),
+                )
+            }),
+        Mode::History(history) => bar
+            .when_some(
+                history
+                    .selected
+                    .as_ref()
+                    .filter(|snapshot| snapshot.content.is_some()),
+                |bar, _| {
+                    bar.child(
+                        ui::icon_label_button(
+                            "policy-restore",
+                            "history",
+                            "Restore",
+                            ui::Button::Quiet,
+                        )
+                        .on_click(
+                            cx.listener(|pane, _, window, cx| pane.restore_version(window, cx)),
+                        ),
+                    )
+                },
+            )
+            .child(
+                ui::icon_label_button("policy-back", "chevron-left", "Back", ui::Button::Quiet)
+                    .on_click(cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx))),
+            ),
+    }
+}
+
+/// When an earlier version open in the versions was written.
+pub(super) fn stamp(mode: &Mode) -> Option<String> {
+    match mode {
+        Mode::History(history) => history
+            .selected
+            .as_ref()
+            .map(|snapshot| written(&snapshot.created_at)),
+        Mode::Edit(_) => None,
+    }
+}
+
+/// A version's time as the person reads it, such as "Mon 27 Oct, 14:30";
+/// as Core wrote it when it is not a time.
+fn written(at: &str) -> String {
+    super::super::clock::epoch(at)
+        .and_then(super::super::clock::Local::at)
+        .map_or_else(|| at.to_owned(), |at| format!("{}, {}", at.date(), at.time()))
+}
+
+/// The editor in its well, with what stopped a save over it; or the
+/// versions; or an earlier version's text.
+pub(super) fn content(pane: &ViewPane, mode: &Mode, cx: &mut Context<ViewPane>) -> AnyElement {
+    let (t, c) = (tokens(), colors());
     match mode {
         Mode::Edit(editor) => {
             let mut body = div()
@@ -387,36 +537,13 @@ pub(super) fn body(
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s8));
-            if editor.discard {
-                bar = bar
-                    .child("Discard your changes?")
-                    .child(
-                        ui::button("policy-keep", "Keep editing", ui::Button::Secondary).on_click(
-                            cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx)),
-                        ),
-                    )
-                    .child(
-                        ui::button("policy-discard", "Discard", ui::Button::Danger).on_click(
-                            cx.listener(|pane, _, window, cx| pane.leave_policy_mode(window, cx)),
-                        ),
-                    );
-            } else if matches!(editor.state, Save::Pending) {
-                bar = bar.child("Saving and checking…");
-            } else {
-                bar = bar.child(
-                    ui::button("policy-cancel", "Cancel", ui::Button::Secondary).on_click(
-                        cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx)),
-                    ),
-                );
-                if !matches!(editor.state, Save::Check { shown: false, .. }) {
-                    bar = bar.child(
-                        ui::button("policy-save", "Save", ui::Button::Primary)
-                            .debug_selector(|| "policy-save".into())
-                            .on_click(
-                                cx.listener(|pane, _, window, cx| pane.save_policy(window, cx)),
-                            ),
-                    );
-                }
+            let current = pane.open.as_ref().and_then(|open| open.bound.as_ref());
+            if let Some(notice) = current
+                .and_then(|bound| bound.policy())
+                .and_then(super::standalone_review_notice)
+            {
+                body =
+                    body.child(ui::text(div().text_color(c.muted), &t.text.status).child(notice));
             }
             match &editor.state {
                 Save::Refused(message) => {
@@ -429,10 +556,7 @@ pub(super) fn body(
                     shown,
                 } => {
                     body = body.child(super::super::access::inline_error(message.clone()));
-                    if let Some(current) = pane
-                        .open
-                        .as_ref()
-                        .and_then(|open| open.bound.as_ref())
+                    if let Some(current) = current
                         .and_then(|bound| bound.snapshot.as_ref())
                         .filter(|_| *available)
                     {
@@ -454,117 +578,151 @@ pub(super) fn body(
                                 .child("Your draft");
                         } else {
                             body = body.child(
-                                ui::button(
-                                    "policy-compare",
-                                    "Compare current text",
-                                    ui::Button::Secondary,
-                                )
-                                .on_click(cx.listener(|pane, _, _, cx| pane.compare_policy(cx))),
+                                div().flex().child(
+                                    quiet("policy-compare", "Compare current text").on_click(
+                                        cx.listener(|pane, _, _, cx| pane.compare_policy(cx)),
+                                    ),
+                                ),
                             );
                         }
                     } else {
                         let message = message.clone();
                         let unconfirmed = unconfirmed.clone();
                         body = body.child("Could not read the current policy.").child(
-                            ui::button("policy-recheck", "Check again", ui::Button::Secondary)
-                                .on_click(cx.listener(move |pane, _, window, cx| {
+                            div().flex().child(quiet("policy-recheck", "Check again").on_click(
+                                cx.listener(move |pane, _, window, cx| {
                                     pane.check_policy(
                                         message.clone(),
                                         unconfirmed.clone(),
                                         window,
                                         cx,
                                     )
-                                })),
+                                }),
+                            )),
                         );
                     }
                 }
                 _ => {}
             }
-            root.child(bar)
-                .child(body.child(editor.field.clone()))
-                .into_any_element()
+            // The text is edited in a recessed well, in the mono font.
+            let well = ui::text(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .px(px(t.space.s16))
+                    .py(px(t.space.s14))
+                    .rounded(px(t.radius.popover))
+                    .bg(c.field)
+                    .border(px(t.size.hairline))
+                    .border_color(ui::rule())
+                    .font_family(t.font.mono.clone()),
+                &t.text.status,
+            )
+            .child(editor.field.clone());
+            body.child(well).into_any_element()
         }
         Mode::History(history) => {
-            bar = bar.child(
-                ui::button("policy-current", "Back to current", ui::Button::Secondary).on_click(
-                    cx.listener(|pane, _, window, cx| pane.leave_policy_mode(window, cx)),
-                ),
-            );
             let mut body = div()
-                .id("policy-history")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll();
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s12))
+                .max_w(px(t.size.reader_width));
             if let Some(snapshot) = &history.selected {
-                bar = bar.child(
-                    ui::button("policy-history-list", "Versions", ui::Button::Secondary).on_click(
-                        cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx)),
-                    ),
-                );
-                body = body
-                    .child(format!(
-                        "{} · {} · read only",
-                        snapshot.label, snapshot.created_at
-                    ))
+                return body
                     .child(match &snapshot.content {
                         Some(text) => {
                             markdown::render(&markdown::document(text), pane, cx).into_any_element()
                         }
-                        None => div()
+                        None => ui::text(div().text_color(c.muted), &t.text.body)
                             .child("No text was recorded for this version.")
                             .into_any_element(),
-                    });
-            } else {
-                body = body.child("Versions · newest first");
-                if history.reading.is_some() {
-                    body = body.child(div().child("Reading…"));
-                }
-                if let Some(error) = history.error {
-                    body = body.child(super::super::access::inline_error(error));
-                }
-                if let Some(page) = &history.page {
-                    if page.items.is_empty() {
-                        body = body.child(div().child("No versions recorded."));
-                    }
-                    for version in &page.items {
-                        let revision = version.revision_id.clone();
-                        let label = format!(
-                            "{} · {} · {}",
-                            version.label,
-                            version.changed_by.as_deref().unwrap_or("Unknown author"),
-                            version.created_at
-                        );
-                        body = body.child(
-                            ui::button(
-                                format!("policy-version-{revision}"),
-                                label,
-                                ui::Button::Quiet,
-                            )
-                            .on_click(cx.listener(
-                                move |pane, _, _, cx| {
-                                    pane.policy_versions(None, Some(revision.clone()), cx)
-                                },
-                            )),
-                        );
-                    }
-                    if let Some(before) = page.before {
-                        body = body.child(
-                            ui::button("policy-older", "Older versions", ui::Button::Secondary)
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.policy_versions(Some(before), None, cx)
-                                })),
-                        );
-                    }
-                }
-                if history.error.is_some() || history.page.is_some() {
-                    body = body.child(
-                        ui::button("policy-newest", "Read newest", ui::Button::Secondary).on_click(
-                            cx.listener(|pane, _, _, cx| pane.policy_versions(None, None, cx)),
-                        ),
-                    );
-                }
+                    })
+                    .into_any_element();
             }
-            root.child(bar).child(body).into_any_element()
+            let said = |words: &'static str| {
+                ui::text(div().text_color(c.muted), &t.text.body).child(words)
+            };
+            if history.reading.is_some() {
+                body = body.child(said("Reading…"));
+            }
+            if let Some(error) = history.error {
+                body = body.child(super::super::access::inline_error(error));
+            }
+            if let Some(page) = &history.page {
+                if page.items.is_empty() {
+                    body = body.child(said("No versions recorded."));
+                }
+                let current = pane
+                    .open
+                    .as_ref()
+                    .and_then(|open| open.bound.as_ref())
+                    .and_then(|bound| bound.snapshot.as_ref())
+                    .map(|snapshot| snapshot.revision_id.as_str());
+                let mut card = (!page.items.is_empty()).then(ui::group_card);
+                for (at, version) in page.items.iter().enumerate() {
+                    let revision = version.revision_id.clone();
+                    let now = current == Some(revision.as_str());
+                    let row = ui::text(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s12))
+                            .min_h(px(t.size.group_row))
+                            .px(px(t.space.s16))
+                            .when(at > 0, |row| {
+                                row.border_t(px(t.size.hairline)).border_color(ui::rule())
+                            }),
+                        &t.text.row,
+                    )
+                    .child(div().flex_shrink_0().child(written(&version.created_at)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(c.muted)
+                            .child(
+                                version
+                                    .changed_by
+                                    .clone()
+                                    .unwrap_or_else(|| "author not recorded".into()),
+                            ),
+                    )
+                    .child(if now {
+                        ui::text(div().text_color(c.muted), &t.text.status)
+                            .child("current")
+                            .into_any_element()
+                    } else {
+                        ui::button(
+                            SharedString::from(format!("policy-version-{revision}")),
+                            "Read",
+                            ui::Button::Quiet,
+                        )
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.policy_versions(None, Some(revision.clone()), cx)
+                        }))
+                        .into_any_element()
+                    });
+                    card = card.map(|card| card.child(row));
+                }
+                body = body.children(card).children(page.before.map(|before| {
+                    div().flex().child(quiet("policy-older", "Older versions").on_click(
+                        cx.listener(move |pane, _, _, cx| {
+                            pane.policy_versions(Some(before), None, cx)
+                        }),
+                    ))
+                }));
+            }
+            if history.error.is_some() || history.page.is_some() {
+                body = body.child(div().flex().child(quiet("policy-newest", "Read newest").on_click(
+                    cx.listener(|pane, _, _, cx| pane.policy_versions(None, None, cx)),
+                )));
+            }
+            body.into_any_element()
         }
     }
 }

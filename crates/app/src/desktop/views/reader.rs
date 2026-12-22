@@ -21,6 +21,8 @@ pub(super) enum Text<'a> {
     /// No text to read at all: what is known of it is said above.
     None,
     Ready(&'a std::sync::Arc<str>),
+    /// What a view puts in the text's place, such as a policy's editor.
+    Shown(AnyElement),
 }
 
 /// One open document.
@@ -48,9 +50,8 @@ pub(super) struct Frame<'a> {
     /// Its own words before and after that place; either may be blank.
     pub before: &'a str,
     pub after: &'a str,
-    /// What goes there, and which.
+    /// What goes there.
     pub place: &'static str,
-    pub note: &'static str,
 }
 
 /// A frame as the reader draws it: its words, with the place its policies
@@ -66,15 +67,7 @@ fn framed(frame: &Frame<'_>, pane: &ViewPane, cx: &mut Context<ViewPane>) -> Div
     let place = ui::callout(
         ui::Callout::Follows,
         None,
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s2))
-            .child(selection::text(pane, frame.place, cx))
-            .child(
-                ui::text(div().text_color(c.muted), &t.text.meta)
-                    .child(selection::text(pane, frame.note, cx)),
-            ),
+        selection::text(pane, frame.place, cx),
     );
     div()
         .w_full()
@@ -201,6 +194,7 @@ pub(super) fn render(
             .child(selection::text(pane, note, cx))
             .into_any_element(),
         Text::None => div().into_any_element(),
+        Text::Shown(shown) => shown,
         Text::Ready(text) => match &page.frame {
             Some(frame) => framed(frame, pane, cx).into_any_element(),
             None => div()
@@ -447,6 +441,7 @@ pub(super) fn side(pane: &ViewPane, side: Side<'_>, cx: &mut Context<ViewPane>) 
             .child(selection::text(pane, note, cx))
             .into_any_element(),
         Text::None => div().into_any_element(),
+        Text::Shown(shown) => shown,
         Text::Ready(text) => match &side.frame {
             Some(frame) => framed(frame, pane, cx).into_any_element(),
             None => div()

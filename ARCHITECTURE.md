@@ -3644,7 +3644,12 @@ across the client's connections until it hears one.
 The Policies quick view shows the catalog's `role:reviewer` audience for the
 review policy. Edits apply to new reviewer sessions. Core captures the policy
 text for each independent review when it queues the request.
-`policies::manage` gives an edit or version history the whole reader. Drafts
+`policies::manage` puts an edit or version history in the open policy's
+place beside the list (`reader::Text::Shown`), or across the whole reader
+when the quick view is narrow; a list or audience choice goes through
+`release_policy`, which closes an unchanged draft and asks to discard a
+changed one. Restoring an earlier version opens the editor with its text and
+saves it as any edit, replacing the current revision. Drafts
 stay in the native multiline field in memory. Catalog polling cannot change
 the revision an edit replaces. A conflict or unconfirmed save
 reads the captured artifact's catalog metadata and exact snapshot again.

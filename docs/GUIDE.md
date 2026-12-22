@@ -432,9 +432,11 @@ is still running in one.
 
 **Policies**, in the status row, lists the whole policy library beside the
 policy you open, the first one open until you choose another. **Find a
-policy** searches the list, and **given to** narrows it to what one audience
-receives: everyone, a role, a swarm role or a tag, each with how many policies
-it is given. When the quick view is narrow, the list and the open policy take
+policy** searches the list, and **Given to**, at the header's end, narrows it
+to what one audience receives: everyone, a role, a swarm role or a tag. The
+open policy says whom it is given to under its name; choose one of those to
+list what that audience receives. Its file, its size and whether it is
+built in are at its foot. When the quick view is narrow, the list and the open policy take
 turns. The list keeps each policy once with every scope it
 is given to: **Universal** (every agent or every agent outside a
 swarm, whatever else it names, or more than one role with no tag), **Core
@@ -448,19 +450,22 @@ model, and its row says which; set one with `agent-interface templates amend`.
 Open **Policies** → **Core roles** → **role-reviewer** to read the built-in
 review policy. By default it goes only to reviewers, including independent
 reviews and persistent agents with the reviewer role; adding a scope gives it
-to the agents that scope matches as well. Choose **reviewer** under **given to**
+to the agents that scope matches as well. Choose **reviewer** under **Given to**
 to see what reviewers receive. Edits apply to independent reviews requested
 afterwards and to reviewer sessions started afterwards.
 
 Opening a policy or an amendment reads its text. To change a policy, choose
-**Edit**, change its text and choose **Save**. If someone else changed it,
+**Edit**, change its text in place of the policy's text and choose **Save**;
+the list stays beside it. Choosing another policy or audience while the draft
+has changes asks whether to discard it first. If someone else changed it,
 **Compare current text** shows their version alongside your draft. Save again
 to replace that version, or cancel and confirm that you want to discard the
 draft. If Core cannot confirm a save, the app checks the current text. It
 keeps your draft open unless the saved text matches.
 
-**Versions** lists changes newest first. Choose a version to read it, then
-**Back to current** to return. An opened policy of your own
+**Versions** lists changes newest first, with when and by whom. Choose
+**Read** on a version to read it, then **Back** to return, or **Restore** to
+open the editor with that version's text: **Save** makes it current again. An opened policy of your own
 has **Delete**: once you confirm, it is given to no one and leaves the list,
 and its earlier versions stay readable. A built-in policy whose text you
 changed has **Restore default** instead, which brings back Agent Interface Core's
