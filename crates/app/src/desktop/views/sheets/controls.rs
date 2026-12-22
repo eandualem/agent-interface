@@ -3,7 +3,7 @@ use gpui::ClipboardItem;
 
 impl Sheets {
     /// An open workbook's controls elevated into the shared top bar:
-    /// Versions, origin, Share, Export, More and Chat, their menus at most
+    /// Versions, origin, Share, More and Chat, their menus at most
     /// `menu_height` tall; when `narrow`, Versions is in More. On the shelf,
     /// the list's sort, with the Share menu cleared.
     pub fn header_controls(
@@ -48,7 +48,6 @@ impl Sheets {
                 cx,
             )));
         };
-        let (t, c) = (tokens(), colors());
         let latest = open.record.current_revision_id == open.record.revision_id;
         let revision = open.record.revision_id.to_string();
         let label = format!("rev {}", &revision[..revision.len().min(8)]);
@@ -56,51 +55,10 @@ impl Sheets {
             sheet_id: open.record.sheet_id.to_string(),
             revision_id: revision.clone(),
         };
-        self.share
-            .update(cx, |share, cx| share.show(Some(shown), cx));
-        let mut export = ui::action("sheet-export", "download", "Export")
-            .debug_selector(|| "sheet-export".into())
-            .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
-            .on_click(cx.listener(|s, _, window, cx| {
-                window.focus(&s.focus, cx);
-                // A press on the button of the menu it just closed only closes it.
-                let dismissed = ui::just_dismissed(&mut s.export_dismissed, ());
-                s.export_open = !s.export_open && !dismissed;
-                cx.notify();
-            }));
-        if self.export_open {
-            let mut menu = ui::menu()
-                .absolute()
-                .top(px(t.size.action + t.space.s4))
-                .right_0()
-                .id("sheet-export-menu")
-                .occlude()
-                .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                    s.export_open = false;
-                    s.export_dismissed = Some(((), std::time::Instant::now()));
-                    cx.notify();
-                }));
-            for format in [Format::Json, Format::Xlsx, Format::Csv, Format::Tsv] {
-                menu = menu.child(
-                    ui::menu_item(
-                        SharedString::from(format!("sheet-export-{}", format.name())),
-                        None,
-                        format.name(),
-                        None,
-                    )
-                    .on_click(cx.listener(move |s, _, window, cx| {
-                        cx.stop_propagation();
-                        window.focus(&s.focus, cx);
-                        s.export_open = false;
-                        s.export(format, cx);
-                        cx.notify();
-                    })),
-                );
-            }
-            export = export
-                .relative()
-                .child(gpui::deferred(menu).with_priority(1));
-        }
+        self.share.update(cx, |share, cx| {
+            share.show(Some(shown), cx);
+            share.set_narrow(narrow);
+        });
         Some(
             super::super::reader_bar::controls()
                 .debug_selector(|| "sheet-header-controls".into())
@@ -148,7 +106,6 @@ impl Sheets {
                     open.record.origin.as_ref(),
                 ))
                 .child(self.share.clone())
-                .child(export)
                 .child(self.more_control(&open.record, menu_height, narrow, cx))
                 .child(
                     self.conversation
@@ -1047,11 +1004,10 @@ impl Sheets {
                     .map_err(|e| e.message())?;
                 let mut file =
                     tempfile::NamedTempFile::new_in(path.parent().ok_or("Invalid destination.")?)
-                        .map_err(|_| "Could not create export file.")?;
+                        .map_err(|_| "Could not save the file.")?;
                 file.write_all(&bytes.bytes)
-                    .map_err(|_| "Could not write export file.")?;
-                file.persist(&path)
-                    .map_err(|_| "Could not finish saving export file.")?;
+                    .map_err(|_| "Could not save the file.")?;
+                file.persist(&path).map_err(|_| "Could not save the file.")?;
                 Ok::<_, &str>(bytes.warnings)
             });
             let result = worker.await;
@@ -1060,11 +1016,11 @@ impl Sheets {
                 match result {
                     Ok(warnings) => {
                         s.notice = Some(if !warnings.is_empty() {
-                            format!("Exported with warnings: {}", warnings.join("; "))
+                            format!("Saved with warnings: {}", warnings.join("; "))
                         } else if matches!(format, Format::Csv | Format::Tsv) {
-                            "Exported one tab as values only.".into()
+                            "Saved one tab as values only.".into()
                         } else {
-                            "Exported the displayed immutable revision.".into()
+                            "Saved the revision shown.".into()
                         });
                     }
                     Err(e) => s.error = Some(e.into()),

@@ -1201,6 +1201,12 @@ impl ViewPane {
                 .push(cx.subscribe(share, |_, _, _: &share_menu::Connect, cx| {
                     cx.emit(ViewEvent::Connect)
                 }));
+            pane._search
+                .push(cx.subscribe(share, |pane, _, share_menu::Save(format), cx| {
+                    if format.is_none() {
+                        documents::save(pane, cx);
+                    }
+                }));
         }
         // Another pane opened a record: a record list marks which were
         // opened, an open record does not.

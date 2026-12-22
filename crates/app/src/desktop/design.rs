@@ -274,6 +274,7 @@ group!(
         versions_menu: f32 = number, version_stamp: f32 = number,
         bar_menu_max: f32 = number,
         more_menu: f32 = number,
+        share_menu: f32 = number, share_mark: f32 = number, share_save: f32 = number,
         view_footer: f32 = number, view_tile: f32 = number,
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,

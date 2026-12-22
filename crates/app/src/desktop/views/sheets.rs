@@ -168,9 +168,8 @@ pub(super) struct Sheets {
     conversations: RetainedConversations,
     /// The message whose request is pending, and its conversation.
     message: Option<(Entity<Conversation>, usize)>,
-    export_open: bool,
-    export_dismissed: Option<((), std::time::Instant)>,
-    /// Shares the open workbook's revision with a connected profile.
+    /// Shares the open workbook's revision with a connected profile, or
+    /// saves it as a file.
     pub(super) share: Entity<super::share_menu::ShareMenu>,
     pending: Option<Prepared>,
     pending_uncertain: bool,
@@ -291,6 +290,11 @@ impl Sheets {
         });
         let share = cx
             .new(|_| super::share_menu::ShareMenu::new(source.0.clone()).with_focus(focus.clone()));
+        let saved = cx.subscribe(&share, |sheets, _, super::share_menu::Save(format), cx| {
+            if let Some(format) = *format {
+                sheets.export(format, cx);
+            }
+        });
         let mut state = Self {
             text_selection: Default::default(),
             window: window.window_handle(),
@@ -313,8 +317,6 @@ impl Sheets {
             conversation,
             conversations: RetainedConversations::new(RETAINED_CONVERSATION_CAP),
             message: None,
-            export_open: false,
-            export_dismissed: None,
             share,
             pending: None,
             pending_uncertain: false,
@@ -337,7 +339,7 @@ impl Sheets {
             asking: None,
             previews: Default::default(),
             _input: input,
-            _inputs: vec![opened, pinned, archived, searched],
+            _inputs: vec![opened, pinned, archived, searched, saved],
             _poll: poll,
         };
         // Made in a hidden window, it reads the shelf once it shows.
@@ -359,8 +361,7 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
-            // Neither menu left open reopens on return.
-            self.export_open = false;
+            // The menu left open does not reopen on return.
             self.share.update(cx, |share, cx| {
                 share.dismiss(cx);
             });
@@ -501,11 +502,7 @@ impl Sheets {
         {
             return true;
         }
-        if self.export_open {
-            self.export_open = false;
-        } else {
-            self.back(cx);
-        }
+        self.back(cx);
         cx.notify();
         true
     }
@@ -518,7 +515,6 @@ impl Sheets {
 
     /// Back from a workbook to the shelf, as clicking Sheets in the top bar goes.
     pub fn back(&mut self, cx: &mut Context<Self>) {
-        self.export_open = false;
         self.versions = None;
         self.more = false;
         self.share.update(cx, |share, cx| {
@@ -836,7 +832,6 @@ impl Sheets {
             return;
         }
         self.asking = None;
-        self.export_open = false;
         self.feedback_receipt = None;
         // Another workbook reads its own history again.
         if self.open.as_ref().map(|open| &open.record.sheet_id) != Some(&record.sheet_id) {
@@ -2614,10 +2609,10 @@ mod tests {
                 .visual
                 .debug_bounds("sheet-more")
                 .expect("More button");
-            let export = harness
+            let share = harness
                 .visual
-                .debug_bounds("sheet-export")
-                .expect("Export action");
+                .debug_bounds("share-open")
+                .expect("Share action");
             let column = harness
                 .visual
                 .debug_bounds("sheet-column")
@@ -2640,8 +2635,8 @@ mod tests {
                 "sheet controls should sit inside the top bar: controls={controls:?} bar={open_bar:?}"
             );
             assert!(
-                more.origin.y >= open_bar.origin.y && export.bottom() <= open_bar.bottom(),
-                "More and export actions should sit inside the top bar"
+                more.origin.y >= open_bar.origin.y && share.bottom() <= open_bar.bottom(),
+                "More and Share should sit inside the top bar"
             );
             // The bar spans the pane; the opened sheet's column stays centred
             // under it.
@@ -2860,7 +2855,7 @@ mod tests {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
                     s.select(0, 0, false, cx);
-                    s.export_open = true;
+                    s.more = true;
                     let conv = s.conversation.clone();
                     conv.update(cx, |c, cx| c.set_draft_for_test("Unsent cell note", cx));
                 });
@@ -2878,17 +2873,17 @@ mod tests {
                 .simulate_click(sheets_tab.center(), Modifiers::none());
             harness.draw();
 
-            let (is_open, export_open, error) = harness.read(|pane, cx| {
+            let (is_open, more, error) = harness.read(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
-                (s.is_open(), s.export_open, s.error.clone())
+                (s.is_open(), s.more, s.error.clone())
             });
             assert!(
                 is_open,
                 "clicking Sheets must keep workbook open when a feedback draft exists"
             );
             assert!(
-                !export_open,
-                "single click on Sheets should dismiss an open Export menu while invoking back"
+                !more,
+                "single click on Sheets should dismiss an open More menu while invoking back"
             );
             assert_eq!(
                 error.as_deref(),

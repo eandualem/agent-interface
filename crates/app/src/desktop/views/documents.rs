@@ -7,7 +7,7 @@ mod versions;
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -1733,19 +1733,87 @@ fn too_large(bytes: usize) -> String {
     )
 }
 
+/// Save the revision read as a file where the person chooses: its stored
+/// HTML with its pictures written in. Why it could not be saved shows
+/// beside Share.
+pub(super) fn save(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let (Some(page), Some(metadata)) = (pane.documents.page(), pane.documents.loaded.as_ref())
+    else {
+        return;
+    };
+    let page = page.clone();
+    let shown = super::share_menu::Shown::Document {
+        revision_id: metadata.id,
+    };
+    let directory = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let picker = cx.prompt_for_new_path(&directory, Some(&file_name(&metadata.title)));
+    cx.spawn(async move |pane, cx| {
+        let written = match picker.await {
+            Ok(Ok(Some(path))) => {
+                let write = async move { write_file(&page, &path) };
+                cx.background_executor().spawn(write).await
+            }
+            Ok(Ok(None)) => return,
+            _ => Err("Could not open the save dialog."),
+        };
+        if let Err(why) = written {
+            let _ = pane.update(cx, |pane, cx| {
+                if let Some(share) = &pane.share {
+                    share.update(cx, |share, cx| share.not_saved(shown, why.into(), cx));
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// A file name for a Document titled `title`, with nothing in it a folder
+/// or a file system would read otherwise.
+fn file_name(title: &str) -> String {
+    let name: String = title
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || "/\\:*?\"<>|".contains(ch) {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let name = name.trim().trim_start_matches('.').trim();
+    format!("{}.html", if name.is_empty() { "document" } else { name })
+}
+
+/// Write `page` as a file at `path`, whole or not at all.
+fn write_file(page: &Page, path: &Path) -> Result<(), &'static str> {
+    use std::io::Write;
+    const FAILED: &str = "Could not save the file.";
+    let bytes = page.file_bytes().map_err(|_| FAILED)?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or(FAILED)?).map_err(|_| FAILED)?;
+    file.write_all(&bytes).map_err(|_| FAILED)?;
+    file.persist(path).map_err(|_| FAILED)?;
+    Ok(())
+}
+
 pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let selected_meta = selected(pane).expect("selected document reader");
     let metadata = pane.documents.loaded.as_ref().unwrap_or(selected_meta);
     let id = metadata.id;
+    let narrow = super::reader_bar::narrow(pane);
     if let Some(share) = &pane.share {
         let shown = super::share_menu::Shown::Document { revision_id: id };
-        share.update(cx, |share, cx| share.show(Some(shown), cx));
+        share.update(cx, |share, cx| {
+            share.show(Some(shown), cx);
+            share.set_narrow(narrow);
+        });
     }
     // A bar menu dropped with the revision it was over shows the page again.
     let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     let next = next_revision(metadata, pane.documents.newest);
-    let narrow = super::reader_bar::narrow(pane);
     // Only a newest revision that is known, straight to it: the arrows
     // step one at a time.
     let newest = pane

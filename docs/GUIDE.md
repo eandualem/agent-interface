@@ -1429,17 +1429,21 @@ Document or Sheet, the agent you chose is no longer registered, or it is
 calculating another Sheet at that moment; choose the keep again once that
 has passed.
 
-To share a Document or Sheet, open it and choose **Share** in its bar, then
-the connected profile to send it to. The revision you are reading is the one
-sent, at most 2 MiB. The bar then says it was shared and waits for their
-review, or why it wasn't, in Agent Interface Core's words: too large, its title
-can't be shared, the connection stopped, or four shares already wait to
-leave. If Agent Interface Core stops answering mid-way, the bar says it isn't known
-whether the share went, with **Retry**, which sends the same request again
-and never makes a second share. **Share** shows where the profile has
-Connections; with no profile connected its menu says so. Without Pro it shows
-too: its menu offers **Share with a profile**, which opens the Pro card beside
-it, and once you are signed in, **Connect a profile** if none is connected yet. Escape closes the menu.
+To share a Document or Sheet, open it, choose **Share** in its bar, then
+**Share** beside the connected profile to send it to. The revision you are
+reading is the one sent, at most 2 MiB. The menu stays open: under the
+profile's name it then says the share waits for their review, or why it
+wasn't, in Agent Interface Core's words: too large, its title can't be
+shared, the connection stopped, or four shares already wait to leave. If
+Agent Interface Core stops answering mid-way, it says it isn't known whether
+the share went, with **Retry**, which sends the same request again and never
+makes a second share. The menu lists the connected profiles where the profile
+has Connections; with no profile connected it says so. Without Pro it offers
+**Share with a profile**, which opens the Pro card beside it, and once you
+are signed in, **Connect a profile** if none is connected yet. Below them,
+the same menu saves what you are reading as a file: **Save as a file** for a
+Document, **Save as** XLSX, CSV, TSV or JSON for a Sheet. In a pane narrower
+than 900 points **Share** is its icon alone. Escape closes the menu.
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
@@ -2289,7 +2293,9 @@ newest**, which opens the newest revision known in one step. The bar's
 **More** menu (**⋯**) pins or unpins the document, shows **More from** its
 author, archives it (back to the list, with **Undo**) or restores it once
 archived, and **Read it again** rereads the revision, its correction
-information and any local Git figures. In a pane narrower than 900 points the
+information and any local Git figures. **Save as a file** in the **Share**
+menu saves the revision as one HTML file, its pictures written in; when it
+can't, the bar says so beside **Share**. In a pane narrower than 900 points the
 bar has no room for when the revision was kept: **Versions** is then the first
 choice in **More**, with that time beside it. While a menu of the bar is open,
 Escape closes it and other keys wait.
@@ -2608,8 +2614,8 @@ refers to the tab and whole workbook revision. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
 its answer, and until a message whose delivery is unknown has been retried.
-In a workbook, Escape closes an open **Share**, **Versions**, **More** or
-**Export** menu, or the archive question, first, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
+In a workbook, Escape closes an open **Share**, **Versions** or **More**
+menu, or the archive question, first, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
 original operation without creating another feedback message. A message that
 was not sent offers **Edit**, so you can resend it with the current selection.
 Each workbook keeps its own conversation. Delivery status
@@ -2633,7 +2639,9 @@ larger than one page it says **Copy the shown cells** and copies those.
 ⌘C (Ctrl-C on Linux) copies the selected cells, and a double-click one
 cell. Text values that could
 be interpreted as formulas receive a leading apostrophe for pasting into a spreadsheet;
-numeric values are preserved. **Export** saves the displayed revision. JSON/XLSX preserve supported workbook features, while CSV/TSV
-export one tab as values only. Read any export warnings. This is not a claim of full
+numeric values are preserved. **Save as** in the **Share** menu saves the
+displayed revision as XLSX, CSV, TSV or JSON. JSON/XLSX preserve supported
+workbook features, while CSV/TSV save one tab as values only. Read any
+warnings it reports. This is not a claim of full
 Excel or Google Sheets compatibility. Cell editing, workbook creation and import
 are managed by agents, with no editing controls in this view.
