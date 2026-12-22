@@ -73,10 +73,10 @@ impl Sheets {
                         ),
                     )
                 })
-                .child(
+                .children(
                     if self.unversioned.as_ref() == Some(&open.record.sheet_id) {
                         let parent = open.record.parent_revision_id.clone();
-                        ui::revision_stepper(
+                        Some(ui::revision_stepper(
                             ui::revision_step("sheet-older", "chevron-left", parent.is_some())
                                 .on_click(cx.listener(move |s, _, window, cx| {
                                     window.focus(&s.focus, cx);
@@ -94,12 +94,12 @@ impl Sheets {
                                     }
                                 }),
                             ),
-                        )
+                        ))
                     } else if narrow {
                         // In More instead.
-                        div()
+                        None
                     } else {
-                        self.versions_control(&open.record, menu_height, cx)
+                        Some(self.versions_control(&open.record, menu_height, cx))
                     },
                 )
                 .children(super::super::share_menu::origin_line(
@@ -818,6 +818,16 @@ impl Sheets {
             )
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.asking = None;
+                let open = s
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.record.sheet_id.to_string() == id);
+                // An open workbook is left as it is archived: nothing is
+                // archived while it may not be left, which says why.
+                if open && !s.clean(cx) {
+                    cx.notify();
+                    return;
+                }
                 super::super::archive::set(
                     s.source.identity(),
                     super::super::archive::Kind::Sheet,
@@ -825,8 +835,7 @@ impl Sheets {
                     true,
                     cx,
                 );
-                let shown = s.open.as_ref().map(|open| &open.record.sheet_id);
-                if shown.is_some_and(|sheet| sheet.to_string() == id) {
+                if open {
                     s.back(cx);
                 }
                 cx.notify();

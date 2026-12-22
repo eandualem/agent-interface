@@ -50,8 +50,12 @@ pub(super) fn control(
                 )
                 .on_click(cx.listener(|pane, _, _, cx| {
                     cx.stop_propagation();
-                    close(pane, cx);
+                    // Versions opens before the page may show again, so it
+                    // never shows between the two menus.
+                    pane.documents.more = false;
                     versions::toggle(pane, cx);
+                    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
+                    cx.notify();
                 })),
             );
         }

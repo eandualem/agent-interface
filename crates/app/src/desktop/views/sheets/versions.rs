@@ -22,20 +22,16 @@ fn exact(at: &str) -> String {
     listing::exact(at)
 }
 
-/// Know the first of the newest page of `sheet`'s history as the open
-/// workbook's newest revision when the one known so far is below it, so
-/// Show the newest appears; it is never lowered.
+/// Know the top of the newest page of `sheet`'s history, newest first, as
+/// the open workbook's newest revision, so Show the newest appears when it
+/// is not the one read: the one known before was once the newest, however
+/// many came since.
 fn know_newest(open: Option<&mut Open>, sheet: &Id, page: &[Record]) {
-    let Some(open) = open else {
+    let Some(open) = open.filter(|open| open.record.sheet_id == *sheet) else {
         return;
     };
-    let known = &open.record.current_revision_id;
-    let below = page
-        .iter()
-        .skip(1)
-        .any(|record| record.revision_id == *known);
-    if open.record.sheet_id == *sheet && below {
-        open.record.current_revision_id = page[0].revision_id.clone();
+    if let Some(top) = page.first() {
+        open.record.current_revision_id = top.revision_id.clone();
     }
 }
 
@@ -89,18 +85,13 @@ impl Sheets {
                     .editor_name
                     .clone()
                     .unwrap_or_else(|| record.editor_kind.clone());
-                let revision = record.revision_id.to_string();
                 let to = record.clone();
                 list = list.child(
                     reader_bar::version_row(
                         SharedString::from(format!("sheet-version-{}", record.revision_id)),
                         stamp(&record.updated_at),
                         writer,
-                        format!(
-                            "{} · rev {}",
-                            exact(&record.updated_at),
-                            &revision[..revision.len().min(8)]
-                        ),
+                        format!("{} · rev {}", exact(&record.updated_at), record.revision_id),
                         current,
                     )
                     .on_click(cx.listener(move |s, _, window, cx| {

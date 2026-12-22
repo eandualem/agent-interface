@@ -84,8 +84,13 @@ impl Sheets {
                         None,
                     ),
                     move |s, cx| {
-                        // The list then shows that writer's workbooks.
-                        s.list.pick(listing::Pick::Writer(writer.clone()));
+                        // Only once the workbook may be left, the list then
+                        // shows that writer's workbooks.
+                        if !s.clean(cx) {
+                            return;
+                        }
+                        s.list.pick(listing::Pick::Shelf(listing::Shelf::All));
+                        s.list.agent = Some(writer.clone());
                         s.back(cx);
                     },
                     cx,

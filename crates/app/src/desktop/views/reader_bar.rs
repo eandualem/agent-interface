@@ -305,6 +305,8 @@ pub(super) fn menu_row(
         words,
         None,
     )
+    // In a menu at its tallest, rows scroll rather than squash.
+    .flex_shrink_0()
     .debug_selector(move || id.to_string())
     .children(
         end.map(|end| {

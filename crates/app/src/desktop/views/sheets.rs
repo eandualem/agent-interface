@@ -517,6 +517,7 @@ impl Sheets {
     pub fn back(&mut self, cx: &mut Context<Self>) {
         self.versions = None;
         self.more = false;
+        self.asking = None;
         self.share.update(cx, |share, cx| {
             share.dismiss(cx);
         });
@@ -593,7 +594,10 @@ impl Sheets {
                         s.shelf_failed = false;
                         s.shelf_whole_at = Some(std::time::Instant::now());
                         s.catalog = records;
-                        s.open = None;
+                        // A question asked over the workbook left goes with it.
+                        if s.open.take().is_some() {
+                            s.asking = None;
+                        }
                         s.versions = None;
                         s.more = false;
                         // The next visit to a workbook reads its history again.
@@ -2681,6 +2685,15 @@ mod tests {
                 selection.map(|sel| sel.end),
                 Some((0, 1)),
                 "Right arrow should still move selection after clicking Copy"
+            );
+            let copied = harness
+                .visual
+                .read_from_clipboard()
+                .and_then(|item| item.text());
+            assert_eq!(
+                copied.as_deref().and_then(|text| text.lines().next()),
+                Some("Opportunity\tStage\tApplied\tInitial response\tNext action\tUpdated"),
+                "Copy the whole tab copies the tab's cells, its first row first"
             );
 
             // Read it again reads the workbook's newest revision.

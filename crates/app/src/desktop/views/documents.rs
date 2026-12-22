@@ -1834,9 +1834,9 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .debug_selector(|| "document-header-controls".into())
         .min_w_0()
         .children(newest)
-        .child(
+        .children(
             if pane.documents.unversioned.as_ref() == Some(&metadata.document_id) {
-                ui::revision_stepper(
+                Some(ui::revision_stepper(
                     revision_step(
                         metadata,
                         "document-revision-older",
@@ -1853,12 +1853,12 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                         next,
                         cx,
                     ),
-                )
+                ))
             } else if narrow {
                 // In More instead.
-                div()
+                None
             } else {
-                versions::control(pane, metadata, cx)
+                Some(versions::control(pane, metadata, cx))
             },
         )
         .children(super::share_menu::origin_line(metadata.origin.as_ref()))
