@@ -143,13 +143,15 @@ impl Quick {
     }
 
     /// The panel it is lifted in: which place it keeps, and the most it
-    /// takes until it is sized. Notes is a pad and Activity a wide clock, so
-    /// each has its own; the rest share one.
+    /// takes until it is sized. Notes is a pad, and Activity and Interactions
+    /// are wide timelines sharing one; the rest share one.
     fn panel(self) -> (usize, Size<Pixels>) {
         let t = tokens();
         let (place, width, height) = match self {
             Self::Notes => (1, t.size.notes_width, t.size.notes_height),
-            Self::Activity => (2, t.size.activity_width, t.size.activity_height),
+            Self::Activity | Self::Interactions => {
+                (2, t.size.activity_width, t.size.activity_height)
+            }
             _ => (0, t.size.quick_width, t.size.quick_height),
         };
         (place, size(px(width), px(height)))

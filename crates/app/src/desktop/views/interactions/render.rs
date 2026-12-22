@@ -18,25 +18,45 @@ fn summary(view: &Interactions) -> Option<&api::Summary> {
         .or(view.roster.as_ref())
 }
 
+/// The agents that need you, then those working, then the rest, each by
+/// their latest message.
 pub(super) fn ordered(view: &Interactions) -> Vec<&api::AgentSummary> {
-    // Each time is parsed once, not on every comparison.
-    let mut agents: Vec<(Option<f64>, &api::AgentSummary)> = summary(view)
+    // Each time and state is read once, not on every comparison.
+    let mut agents: Vec<(u8, Option<f64>, &api::AgentSummary)> = summary(view)
         .map(|s| {
             s.items
                 .iter()
-                .map(|a| (a.latest.as_ref().map(|l| epoch(&l.time)), a))
+                .map(|a| {
+                    let at = a.latest.as_ref().map(|l| epoch(&l.time));
+                    (urgency(view, a), at, a)
+                })
                 .collect()
         })
         .unwrap_or_default();
-    agents.sort_by(|(at, a), (bt, b)| {
+    agents.sort_by(|(au, at, a), (bu, bt, b)| {
         let newest = match (at, bt) {
             (Some(at), Some(bt)) => bt.total_cmp(at),
             // An agent without a latest interaction goes last.
             _ => bt.is_some().cmp(&at.is_some()),
         };
-        newest.then(a.agent.name.cmp(&b.agent.name))
+        au.cmp(bu)
+            .then(newest)
+            .then(a.agent.name.cmp(&b.agent.name))
     });
-    agents.into_iter().map(|(_, agent)| agent).collect()
+    agents.into_iter().map(|(_, _, agent)| agent).collect()
+}
+/// 0 for an agent that needs you, 1 for one working, 2 otherwise; a stale
+/// or retired agent's last state is not its state now.
+fn urgency(view: &Interactions, agent: &api::AgentSummary) -> u8 {
+    if agent.agent.retired {
+        return 2;
+    }
+    let status = view.agents.get(&agent.agent.name);
+    if status.stale {
+        2
+    } else {
+        status.rank().min(2)
+    }
 }
 pub(super) fn time(at: f64) -> String {
     Local::at(at)
@@ -194,59 +214,36 @@ fn refresh(id: &'static str, cx: &mut Context<Interactions>) -> gpui::Stateful<g
         .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
 }
 
-/// A quick view's header: its name, the window and its range, newer
-/// messages waiting, and refresh.
+/// A quick view's header: its name, the way back to Decisions, the window
+/// with its exact span on hover, newer messages waiting, and refresh.
 fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
-    ui::text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap_x(px(t.space.s12))
-            .w_full()
-            .h(px(t.size.quick_header))
-            .pl(px(t.space.s20))
-            .pr(px(t.size.quick_actions))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_color(c.muted)
-            .border_b(px(t.size.hairline))
-            .border_color(ui::rule()),
-        &t.text.status,
-    )
-    // Side by side the toolbar is gone: opened from Decisions, its way back
-    // leads the header.
-    .when(view.split() && view.return_on_back, |el| {
-        el.child(
-            ui::interaction_back_button("interactions-return", "Decisions")
-                .flex_shrink_0()
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.back.clear();
-                    view.back_agent(cx);
-                })),
-        )
-    })
-    .child(
-        ui::text(div().flex_shrink_0().text_color(c.text), &t.text.view_title)
-            .child("Interactions"),
-    )
-    .child(div().flex_1())
-    .child(ranges(view, cx).flex_shrink_0())
-    // Narrower, the range and refresh are on the toolbar under it.
-    .when(view.split(), |el| {
-        el.child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(view.window.label()),
-        )
-        .when(view.pending.is_some(), |el| {
-            el.child(new_activity(view, cx).flex_shrink_0())
+    let span = SharedString::from(view.window.label());
+    ui::quick_header("Interactions")
+        // Side by side the toolbar is gone: opened from Decisions, its way
+        // back follows the name.
+        .when(view.split() && view.return_on_back, |el| {
+            el.child(
+                ui::interaction_back_button("interactions-return", "Decisions")
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.back.clear();
+                        view.back_agent(cx);
+                    })),
+            )
         })
-        .child(refresh("interaction-refresh", cx).flex_shrink_0())
-    })
+        .child(div().flex_1())
+        .child(
+            ranges(view, cx)
+                .flex_shrink_0()
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(span.clone())).into()),
+        )
+        // Narrower, newer messages and refresh are on the toolbar under it.
+        .when(view.split(), |el| {
+            el.when(view.pending.is_some(), |el| {
+                el.child(new_activity(view, cx).flex_shrink_0())
+            })
+            .child(refresh("interaction-refresh", cx).flex_shrink_0())
+        })
 }
 
 fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
@@ -256,8 +253,7 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
         .min_h(px(t.size.view_toolbar))
         .py(px(t.space.s6))
         .flex_wrap();
-    // Narrow, the agent, the range and refresh keep the
-    // first line to themselves; the range gives way first.
+    // Narrow, the agent and refresh keep the first line to themselves.
     let mut first: Vec<AnyElement> = Vec::new();
     if let Some(agent) = &view.agent {
         let name = view
@@ -288,20 +284,6 @@ fn toolbar(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
             .into_any_element(),
         );
     }
-    // The windows are in the header.
-    first.push(
-        ui::text(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_color(colors().muted)
-                .child(view.window.label()),
-            &t.text.meta,
-        )
-        .into_any_element(),
-    );
     bar = bar.child(
         div()
             .w_full()
@@ -655,12 +637,6 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         );
     }
     column = column.child(ui::text(legend.text_color(c.muted), &t.text.meta));
-    column = column.child(ui::text(
-        div()
-            .text_color(c.muted)
-            .child("Sent marks above the line · received below · states are sampled observations"),
-        &t.text.meta,
-    ));
     if let Some(s) = &view.snapshot {
         if let Some(at) = s
             .summary
@@ -680,9 +656,9 @@ fn agents(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
         }
         if s.summary.items.iter().any(|agent| agent.ticks_truncated) {
             column = column.child(ui::text(
-                div().text_color(c.muted).child(
-                    "Activity marks are limited. Open an agent to read its retained history.",
-                ),
+                div()
+                    .text_color(c.muted)
+                    .child("Activity marks are limited."),
                 &t.text.meta,
             ));
         }
@@ -865,12 +841,9 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
             .child(ui::empty_state(
                 ui::empty_tile("arrow-left-right", c.selected, c.text_2),
                 "No interactions in this window",
-                "Choose a longer window to see earlier recorded messages.",
-            ))
-            .child(
                 ui::interaction_chip("interactions-show-day", "Show 24 hours", false)
                     .on_click(cx.listener(|v, _, _, cx| v.change_window(Preset::Day, cx))),
-            )
+            ))
             .into_any_element();
     }
     let agent = view.agent.as_deref().unwrap_or_default();
@@ -1216,7 +1189,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                             .items_center()
                             .text_color(c.muted)
                             .child(format!(
-                                "{} {} · {}",
+                                "{} {}",
                                 if history_edge {
                                     "History starts"
                                 } else {
@@ -1225,11 +1198,6 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                                 Local::at(at)
                                     .map(|l| format!("{}, {}", l.date(), l.time()))
                                     .unwrap_or_default(),
-                                if history_edge {
-                                    "nothing earlier was recorded"
-                                } else {
-                                    "choose 24 hours to see earlier messages"
-                                }
                             )),
                         &t.text.meta,
                     )
@@ -1545,15 +1513,10 @@ fn quick_split(
     // Too narrow for three columns, the agents step aside while a message
     // is open.
     let agents_shown = !open
-        || view.width.get()
-            >= t.size.quick_agents_narrow + t.size.quick_messages + t.size.quick_reader;
+        || view.width.get() >= t.size.quick_list + t.size.quick_messages + t.size.quick_reader;
     let agents = quick_agents(view, cx);
     let agents = div()
-        .w(px(if open {
-            t.size.quick_agents_narrow
-        } else {
-            t.size.quick_agents
-        }))
+        .w(px(t.size.quick_list))
         .flex_shrink_0()
         .h_full()
         .border_r(px(t.size.hairline))
@@ -1611,8 +1574,8 @@ fn quick_split(
     row.into_any_element()
 }
 
-/// The quick view's agents: search, then each agent with its state, its
-/// undelivered messages and when it last spoke.
+/// The quick view's agents: search, then a line for each with its state, a
+/// warning when a message of its was not delivered, and when it last spoke.
 fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let query = view.find.read(cx).value().to_lowercase();
@@ -1630,83 +1593,72 @@ fn quick_agents(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
         } else {
             &item.agent.name
         });
-        let meta = match &item.latest {
-            Some(latest) => format!("{} · latest {}", status.label, time(epoch(&latest.time))),
-            None => status.label.to_string(),
-        };
         let failed = item.counts.not_delivered;
+        let latest = item.latest.as_ref().map(|l| time(epoch(&l.time)));
         rows = rows.child(
-            div()
-                .id(SharedString::from(format!("interaction-agent-{id}")))
-                .flex()
-                .flex_col()
-                .flex_shrink_0()
-                .gap(px(t.space.s2))
-                .px(px(t.space.s8))
-                .py(px(t.space.s6))
-                .rounded(px(t.radius.row))
-                .cursor_pointer()
-                .when(chosen, |row| row.bg(c.selected))
-                .when(!chosen, |row| row.hover(|row| row.bg(c.hover)))
-                .aria_label(format!(
-                    "{}: {} sent, {} received, {failed} not delivered",
-                    item.agent.name, item.counts.sent, item.counts.received
+            ui::text(
+                div()
+                    .id(SharedString::from(format!("interaction-agent-{id}")))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .h(px(t.size.interaction_agent))
+                    .pl(px(t.space.s10))
+                    .pr(px(t.space.s8))
+                    .rounded(px(t.radius.row))
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .when(chosen, |row| row.bg(c.selected))
+                    .when(!chosen, |row| row.hover(|row| row.bg(c.hover)))
+                    .aria_label(format!(
+                        "{}, {}: {} sent, {} received, {failed} not delivered",
+                        item.agent.name, status.label, item.counts.sent, item.counts.received
+                    )),
+                &t.text.row,
+            )
+            .child(ui::agent_symbol(ui::shown_state(
+                status.state,
+                status.stale,
+            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(if chosen { c.text } else { c.text_2 })
+                    .child(item.agent.name.clone()),
+            )
+            .when(failed > 0, |row| {
+                let tip = SharedString::from(format!("{failed} not delivered"));
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("interaction-agent-failed-{id}")))
+                        .flex_shrink_0()
+                        .flex()
+                        .child(ui::icon("triangle-alert", t.size.icon - 1., c.attention_text))
+                        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
+                )
+            })
+            .when_some(latest, |row, latest| {
+                row.child(ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(t.font.mono.clone())
+                        .text_color(c.muted)
+                        .child(latest),
+                    &t.text.key,
                 ))
-                .child(
-                    ui::text(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s8))
-                            .whitespace_nowrap(),
-                        &t.text.row,
-                    )
-                    .child(ui::agent_symbol(ui::shown_state(
-                        status.state,
-                        status.stale,
-                    )))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .font_family(t.font.mono.clone())
-                            .text_color(if chosen { c.text } else { c.text_2 })
-                            .child(item.agent.name.clone()),
-                    )
-                    .when(failed > 0, |line| {
-                        line.child(ui::text(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(t.font.mono.clone())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(c.attention_text)
-                                .child(format!("! {failed}")),
-                            &t.text.key,
-                        ))
-                    }),
-                )
-                .child(
-                    ui::text(
-                        div()
-                            .pl(px(t.size.agent_symbol + t.space.s8))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(c.muted),
-                        &t.text.meta,
-                    )
-                    .child(meta),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if view.agent.as_ref() != Some(&id) {
-                        // Another agent beside it keeps the way back.
-                        let returning = view.return_on_back;
-                        view.open_agent(id.clone(), cx);
-                        view.return_on_back = returning;
-                    }
-                })),
+            })
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if view.agent.as_ref() != Some(&id) {
+                    // Another agent beside it keeps the way back.
+                    let returning = view.return_on_back;
+                    view.open_agent(id.clone(), cx);
+                    view.return_on_back = returning;
+                }
+            })),
         );
     }
     crate::desktop::views::reader::list_column(

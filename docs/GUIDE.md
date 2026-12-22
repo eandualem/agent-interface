@@ -2477,7 +2477,8 @@ and step, how much of each is done, and what follows.
 
 **Interactions**, in the status row, shows how
 agents and you have exchanged messages. The time window at the top is **Last hour**, **7 hours**, **24
-hours** or **Custom…**, a start and end in local time. The list shows each
+hours** or **Custom…**, a start and end in local time; hover it for the
+exact span. The list shows each
 agent's sent and received counts, messages not delivered and retained
 activity; choose an agent to see its messages under hour headings, each marked
 with its direction and the other party. With an agent open, **Both**, **Sent**
@@ -2502,8 +2503,10 @@ quiet stretch does not mean the agent was inactive.
 
 Wide enough, the quick view puts the agents,
 the chosen agent's messages and the open message side by side. **Find an
-agent** searches the agents; each says its state, how many of its messages
-were not delivered and when it last spoke, and the newest opens by itself.
+agent** searches the agents, those that need you first, then those
+working, then the rest by when they last spoke. Each shows its state, a
+warning when a message of its was not delivered (hover it for how many) and
+when it last spoke, and the first opens by itself.
 The messages keep their groups, **Expand** and the timeline; in a narrow
 column a row shows the time, the other party and the state, without the text.
 A chosen message opens in the third column, and a recorded conversation
