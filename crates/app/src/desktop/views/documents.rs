@@ -1,6 +1,7 @@
 //! Native navigation around an isolated, explicitly loaded document revision.
 
 mod media;
+mod more;
 mod versions;
 
 use std::{
@@ -88,6 +89,11 @@ pub(super) struct State {
     /// When a press outside closed the Versions menu, so that press does not
     /// open it again on its button.
     versions_dismissed: Option<((), Instant)>,
+    /// Whether the More menu is open.
+    more: bool,
+    /// When a press outside closed the More menu, so that press does not
+    /// open it again on its button.
+    more_dismissed: Option<((), Instant)>,
     /// The document whose history could not be read on this visit, by ID:
     /// its bar keeps the older and newer arrows until it is opened again or
     /// read again.
@@ -368,7 +374,7 @@ impl Drop for Figures {
 impl State {
     /// Whether a menu of the reader's bar is open over its page.
     pub fn menu_open(&self) -> bool {
-        self.versions.is_some()
+        self.versions.is_some() || self.more
     }
 
     pub fn clear(&mut self) {
@@ -387,6 +393,7 @@ impl State {
         self.picturing = None;
         // The page under it is shown again as the reader next draws.
         self.versions = None;
+        self.more = false;
     }
 
     /// Clear a prior render error and drop any consumed served page so the
@@ -1417,7 +1424,8 @@ pub(super) fn watch_unread(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
 
 /// Close a menu of the reader's bar. Whether one was open.
 pub(super) fn close_menu(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
-    versions::close(pane, cx)
+    let versions = versions::close(pane, cx);
+    more::close(pane, cx) || versions
 }
 
 pub(super) fn selected(pane: &ViewPane) -> Option<&DocumentMetadata> {
@@ -1737,8 +1745,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     // A bar menu dropped with the revision it was over shows the page again.
     let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     let next = next_revision(metadata, pane.documents.newest);
-    let author_id = metadata.author_id.clone();
-    let author_name = metadata.author().to_owned();
+    let narrow = super::reader_bar::narrow(pane);
     // Only a newest revision that is known, straight to it: the arrows
     // step one at a time.
     let newest = pane
@@ -1779,47 +1786,16 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                         cx,
                     ),
                 )
+            } else if narrow {
+                // In More instead.
+                div()
             } else {
                 versions::control(pane, metadata, cx)
             },
         )
         .children(super::share_menu::origin_line(metadata.origin.as_ref()))
         .children(pane.share.clone())
-        .child(
-            ui::chip(
-                "document-author",
-                format!("More from {}", metadata.author()),
-                false,
-            )
-            .debug_selector(|| "document-author".into())
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.documents.clear();
-                pane.reports.open = None;
-                pane.reports.agent = None;
-                // The list then shows that author, chosen among its writers.
-                pane.reports
-                    .list
-                    .pick(super::listing::Pick::Shelf(super::listing::Shelf::All));
-                pane.reports.list.agent = Some(super::listing::Agent {
-                    name: author_name.clone(),
-                    id: author_id.clone(),
-                });
-                pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
-                pane.reports.previous.clear();
-                pane.refetch(true, cx);
-            })),
-        )
-        .child(
-            ui::icon_button("document-refresh", "refresh-cw")
-                .debug_selector(|| "document-refresh".into())
-                .on_click(cx.listener(|pane, _, _, cx| {
-                    // Read again from Git as well: commits may have arrived.
-                    pane.documents.clear();
-                    pane.documents.unversioned = None;
-                    pane.refetch(false, cx);
-                    watch_unread(pane, cx);
-                })),
-        )
+        .child(more::control(pane, metadata, narrow, cx))
         .children(chat);
     let fallback = |text: SharedString, color: gpui::Rgba| {
         div()
@@ -2992,14 +2968,10 @@ mod tests {
                 .visual
                 .debug_bounds("document-header-controls")
                 .expect("elevated document header controls");
-            let author = harness
+            let more = harness
                 .visual
-                .debug_bounds("document-author")
-                .expect("More from author chip");
-            let refresh = harness
-                .visual
-                .debug_bounds("document-refresh")
-                .expect("document refresh button");
+                .debug_bounds("document-more")
+                .expect("More button");
             let docs_tab = harness
                 .visual
                 .debug_bounds("reader-back")
@@ -3018,8 +2990,8 @@ mod tests {
                 "document controls should sit inside the top bar: controls={controls:?} bar={open_bar:?}"
             );
             assert!(
-                author.origin.y >= open_bar.origin.y && refresh.bottom() <= open_bar.bottom(),
-                "author and refresh controls should sit inside the top bar"
+                more.origin.y >= open_bar.origin.y && more.bottom() <= open_bar.bottom(),
+                "More should sit inside the top bar"
             );
 
             let since = harness.core.requests().len();

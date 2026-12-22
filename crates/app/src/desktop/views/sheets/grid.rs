@@ -467,14 +467,29 @@ impl Sheets {
         }
     }
     pub(super) fn copy(&mut self, cx: &mut Context<Self>) {
+        self.copy_cells(self.selection, cx);
+    }
+    /// Copy every cell shown of the tab being read, whatever is selected.
+    pub(super) fn copy_tab(&mut self, cx: &mut Context<Self>) {
+        self.copy_cells(None, cx);
+    }
+    /// Whether the cells shown are the whole tab, not a page of it.
+    pub(super) fn whole_tab(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            open.query.row_offset == 0
+                && open.grid.next_row_offset.is_none()
+                && open.query.column_offset == 0
+                && open.grid.columns.len() >= open.grid.total_columns
+        })
+    }
+    /// Copy the `selection`, or else every cell shown.
+    fn copy_cells(&mut self, selection: Option<Selection>, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_ref() else {
             return;
         };
-        let Some(selection) = copy_selection(
-            self.selection,
-            open.grid.rows.len(),
-            open.grid.columns.len(),
-        ) else {
+        let Some(selection) =
+            copy_selection(selection, open.grid.rows.len(), open.grid.columns.len())
+        else {
             self.notice = Some("There are no displayed cells to copy.".into());
             cx.notify();
             return;

@@ -17,6 +17,15 @@ pub(super) struct Menu {
     reading: Option<Task<()>>,
 }
 
+/// When the version shown was kept, as the bar says it.
+pub(super) fn stamp(metadata: &DocumentMetadata) -> String {
+    use super::super::listing;
+    let at = agent_interface_roster::views::epoch_seconds(&metadata.created_at)
+        .filter(|at| at.is_finite())
+        .unwrap_or(0.0);
+    listing::version_stamp(at, listing::today())
+}
+
 /// The bar's control: when the version shown was kept, opening the menu,
 /// with the menu under it while it is open.
 pub(super) fn control(
@@ -24,16 +33,23 @@ pub(super) fn control(
     metadata: &DocumentMetadata,
     cx: &mut Context<ViewPane>,
 ) -> gpui::Div {
+    let button = super::super::reader_bar::version_button("document-versions", stamp(metadata))
+        .on_click(cx.listener(|pane, _, _, cx| toggle(pane, cx)));
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(button)
+        .children(menu(pane, metadata, cx))
+}
+
+/// The menu while it is open, under the right edge of what holds it.
+pub(super) fn menu(
+    pane: &ViewPane,
+    metadata: &DocumentMetadata,
+    cx: &mut Context<ViewPane>,
+) -> Option<gpui::AnyElement> {
     use super::super::{listing, reader_bar};
-    let at = agent_interface_roster::views::epoch_seconds(&metadata.created_at)
-        .filter(|at| at.is_finite())
-        .unwrap_or(0.0);
-    let button = reader_bar::version_button(
-        "document-versions",
-        listing::version_stamp(at, listing::today()),
-    )
-    .on_click(cx.listener(|pane, _, _, cx| toggle(pane, cx)));
-    let menu = pane.documents.versions.as_ref().map(|menu| {
+    pane.documents.versions.as_ref().map(|menu| {
         let mut list = reader_bar::bar_menu(
             "document-versions-menu",
             tokens().size.versions_menu,
@@ -87,17 +103,12 @@ pub(super) fn control(
                     })),
             );
         }
-        gpui::deferred(list).with_priority(1)
-    });
-    div()
-        .relative()
-        .flex_shrink_0()
-        .child(button)
-        .children(menu)
+        gpui::deferred(list).with_priority(1).into_any_element()
+    })
 }
 
 /// Open the menu and read the newest page of the history, or close it.
-fn toggle(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+pub(super) fn toggle(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     // A press on the button of the menu it just closed only closes it.
     let dismissed = ui::just_dismissed(&mut pane.documents.versions_dismissed, ());
     if pane.documents.versions.is_some() || dismissed || pane.connection.is_none() {

@@ -25,6 +25,7 @@ use gpui::{
 use std::path::PathBuf;
 mod controls;
 mod grid;
+mod more;
 mod versions;
 
 /// The first rows of a pinned workbook's first tab, for its card.
@@ -150,6 +151,11 @@ pub(super) struct Sheets {
     /// The workbook whose history could not be read on this visit: its bar
     /// keeps the older and newer arrows until it is opened or read again.
     unversioned: Option<Id>,
+    /// Whether the More menu is open.
+    more: bool,
+    /// When a press outside closed the More menu, so that press does not
+    /// open it again on its button.
+    more_dismissed: Option<((), std::time::Instant)>,
     selection: Option<Selection>,
     /// A left-button press on a cell is extending the selection.
     dragging: bool,
@@ -299,6 +305,8 @@ impl Sheets {
             versions: None,
             versions_dismissed: None,
             unversioned: None,
+            more: false,
+            more_dismissed: None,
             selection: None,
             dragging: false,
             copied: (0, false),
@@ -394,12 +402,12 @@ impl Sheets {
             }
         } else if command && key.key == "c" && self.text_selection.borrow().has_selection() {
             self.text_selection.borrow().copy(cx);
-        } else if self.versions.is_some() {
-            // An open Versions menu holds the sheet's keys until it closes.
         } else if self.open.is_none() {
             if !self.list_key(key, window, cx) {
                 return;
             }
+        } else if self.versions.is_some() || self.more || self.asking.is_some() {
+            // An open menu or question holds the sheet's keys until it closes.
         } else if command && key.key == "c" {
             self.copy(cx);
         } else if let Some((open, selection)) = self.open.as_ref().zip(self.selection) {
@@ -483,7 +491,10 @@ impl Sheets {
         if !self.is_open() {
             return false;
         }
-        if self.share.update(cx, |share, cx| share.dismiss(cx)) || self.close_versions(cx) {
+        if self.share.update(cx, |share, cx| share.dismiss(cx))
+            || self.close_versions(cx)
+            || self.close_more(cx)
+        {
             return true;
         }
         if self.export_open {
@@ -579,6 +590,7 @@ impl Sheets {
                         s.catalog = records;
                         s.open = None;
                         s.versions = None;
+                        s.more = false;
                         // The next visit to a workbook reads its history again.
                         s.unversioned = None;
                         if let Some(sheet) = s.linked.take() {
@@ -897,6 +909,7 @@ impl Sheets {
                             s.rows_scroll = UniformListScrollHandle::new();
                             s.columns_scroll = ScrollHandle::new();
                             s.versions = None;
+                            s.more = false;
                             s.attach_conversation(window, cx);
                         }
                         Err(e) => {
@@ -1563,13 +1576,19 @@ impl Sheets {
                 })
                 .child(self.workbook(cx));
             let centered = div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
                 .px(px(t.space.s24))
                 .flex()
                 .justify_center()
-                .child(column);
+                .child(column)
+                .children(
+                    self.asking
+                        .clone()
+                        .map(|(id, title)| self.question(id, title, cx)),
+                );
             div()
                 .relative()
                 .flex_1()
@@ -2578,10 +2597,10 @@ mod tests {
                 .visual
                 .debug_bounds("sheet-header-controls")
                 .expect("elevated sheet header controls");
-            let copy = harness
+            let more = harness
                 .visual
-                .debug_bounds("sheet-copy")
-                .expect("Copy displayed values action");
+                .debug_bounds("sheet-more")
+                .expect("More button");
             let export = harness
                 .visual
                 .debug_bounds("sheet-export")
@@ -2608,8 +2627,8 @@ mod tests {
                 "sheet controls should sit inside the top bar: controls={controls:?} bar={open_bar:?}"
             );
             assert!(
-                copy.origin.y >= open_bar.origin.y && export.bottom() <= open_bar.bottom(),
-                "copy and export actions should sit inside the top bar"
+                more.origin.y >= open_bar.origin.y && export.bottom() <= open_bar.bottom(),
+                "More and export actions should sit inside the top bar"
             );
             // The bar spans the pane; the opened sheet's column stays centred
             // under it.
@@ -2624,16 +2643,24 @@ mod tests {
                 "opened sheet column width should match ui::column_inner(): column={column:?}"
             );
 
-            // Clicking an elevated header action (Copy) must keep Sheet keyboard
-            // focus so grid arrow navigation keeps working immediately.
+            // Copying the tab from More must keep Sheet keyboard focus so grid
+            // arrow navigation keeps working immediately.
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| s.select(0, 0, false, cx));
             });
             harness.draw();
-            // Blur before clicking Copy so the test proves the elevated action
-            // restores Sheet focus even after pane mouse-down capture.
+            // Blur before clicking so the test proves the menu restores Sheet
+            // focus even after pane mouse-down capture.
             harness.update(|_, window, cx| window.blur(cx));
+            harness
+                .visual
+                .simulate_click(more.center(), Modifiers::none());
+            harness.draw();
+            let copy = harness
+                .visual
+                .debug_bounds("sheet-more-copy")
+                .expect("Copy the whole tab in More");
             harness
                 .visual
                 .simulate_click(copy.center(), Modifiers::none());
@@ -2648,15 +2675,19 @@ mod tests {
                 "Right arrow should still move selection after clicking Copy"
             );
 
-            // Refresh reads the workbook's newest revision.
-            let refresh = harness
+            // Read it again reads the workbook's newest revision.
+            harness
                 .visual
-                .debug_bounds("sheet-refresh")
-                .expect("Refresh action");
+                .simulate_click(more.center(), Modifiers::none());
+            harness.draw();
+            let again = harness
+                .visual
+                .debug_bounds("sheet-more-again")
+                .expect("Read it again in More");
             let since = harness.core.requests().len();
             harness
                 .visual
-                .simulate_click(refresh.center(), Modifiers::none());
+                .simulate_click(again.center(), Modifiers::none());
             harness.drive_until_request(since, "GET", &format!("/api/sheets/{sheet_id}"));
             harness.drive_until_request(since, "GET", &expected_range_path);
             harness.wait_until(|pane, cx| {

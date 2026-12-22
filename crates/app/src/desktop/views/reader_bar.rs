@@ -270,6 +270,44 @@ pub(super) fn version_button(id: &'static str, stamp: String) -> gpui::Stateful<
     .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
 }
 
+/// The bar's More button, opening what else can be done with what is open.
+pub(super) fn more_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(t.size.reader_control))
+        .rounded(px(t.radius.icon_button))
+        .cursor_pointer()
+        .hover(|el| el.bg(ui::wash(false)))
+        .debug_selector(move || id.into())
+        .role(gpui::accesskit::Role::Button)
+        .aria_label("More")
+        .tooltip(|_, cx| cx.new(|_| ui::Tip::new("More")).into())
+        .child(ui::icon("ellipsis", t.size.icon, c.muted))
+}
+
+/// A choice in a menu of the bar: its icon, its words, and what it says at
+/// its end, if anything.
+pub(super) fn menu_row(
+    id: impl Into<SharedString>,
+    icon: &str,
+    words: impl Into<SharedString>,
+    end: Option<String>,
+) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let id = id.into();
+    ui::menu_item(id.clone(), Some(ui::icon(icon, t.size.icon, c.muted)), words, None)
+        .debug_selector(move || id.to_string())
+        .children(end.map(|end| {
+            ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status)
+                .child(end)
+        }))
+}
+
 /// The frame of a menu opened from the bar, under its button and at its
 /// right edge, at most `height` tall and scrolling beyond it.
 pub(super) fn bar_menu(id: &'static str, width: f32, height: f32) -> gpui::Stateful<gpui::Div> {

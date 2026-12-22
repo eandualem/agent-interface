@@ -2147,8 +2147,8 @@ upload a local `.html` or `.htm` file (UTF-8, up to 32 MiB) from this computer;
 the title is the first 240 characters of the filename without its extension.
 The list holds the newest 500 documents; **Older documents** and **Newer
 documents** step through pages of up to 500. Open a document and choose **More
-from** its author to follow that stable author even after an agent is renamed
-or removed; the list then shows that author chosen. Adding a document clears
+from** its author in its **More** menu to follow that stable author even after
+an agent is renamed or removed; the list then shows that author chosen. Adding a document clears
 the search and shows every author's documents again, the new one among them. A document an agent
 publishes appears within a few seconds, without leaving the list.
 
@@ -2285,9 +2285,14 @@ instead, until the document is opened again or read again. While it is open
 and in view, the
 app checks every three seconds whether a newer revision is published, reading
 only revision metadata; over an earlier revision the bar shows **Show the
-newest**, which opens the newest revision known in one step. Its refresh
-button rereads the revision, its correction information and any local Git
-figures.
+newest**, which opens the newest revision known in one step. The bar's
+**More** menu (**⋯**) pins or unpins the document, shows **More from** its
+author, archives it (back to the list, with **Undo**) or restores it once
+archived, and **Read it again** rereads the revision, its correction
+information and any local Git figures. In a pane narrower than 900 points the
+bar has no room for when the revision was kept: **Versions** is then the first
+choice in **More**, with that time beside it. While a menu of the bar is open,
+Escape closes it and other keys wait.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary record retention. A pane keeps the
 open document, its scroll and its inline controls while you switch to another
@@ -2338,7 +2343,8 @@ rows, and 32 MiB rendered view HTML:
 ```
 
 Diffs require Git 2.41 or later and code excerpts Git 2.31 or later. After new
-commits arrive, the reader's refresh button reads them from Git again.
+commits arrive, **Read it again** in the reader's **More** menu reads them from
+Git again.
 Unresolved or partial-clone figures stay as authored with no note added.
 Figures that hit a per-figure resource or time limit keep their original
 fallback with a short inline note explaining why. Documents kept from a peer's
@@ -2602,8 +2608,8 @@ refers to the tab and whole workbook revision. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
 its answer, and until a message whose delivery is unknown has been retried.
-In a workbook, Escape closes an open **Share**, **Versions** or **Export** menu
-first, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
+In a workbook, Escape closes an open **Share**, **Versions**, **More** or
+**Export** menu, or the archive question, first, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
 original operation without creating another feedback message. A message that
 was not sent offers **Edit**, so you can resend it with the current selection.
 Each workbook keeps its own conversation. Delivery status
@@ -2616,9 +2622,16 @@ made and who made it, the one shown checked, and **Older versions** for more.
 Choose one to read it at the same tab. When the workbook's history cannot be
 read, the bar shows older and newer arrows instead, stepping one revision at a
 time, until the workbook is opened again or read again. **Show the newest** on
-an earlier revision, or the refresh button, loads the latest revision. **Copy selected
-values** copies the selected cells as tab-separated text, or **Copy displayed
-values** the shown cells without a selection. Text values that could
+an earlier revision, or **Read it again**, loads the latest revision.
+
+The bar's **More** menu (**⋯**) pins or unpins the workbook, copies the tab,
+shows **More from** its writer, reads it again, and archives it (it asks
+first, then goes back to the list) or restores it once archived; in a pane
+narrower than 900 points **Versions** is its first choice. **Copy the whole
+tab** copies every cell of the tab as tab-separated text; when the tab is
+larger than one page it says **Copy the shown cells** and copies those.
+⌘C (Ctrl-C on Linux) copies the selected cells, and a double-click one
+cell. Text values that could
 be interpreted as formulas receive a leading apostrophe for pasting into a spreadsheet;
 numeric values are preserved. **Export** saves the displayed revision. JSON/XLSX preserve supported workbook features, while CSV/TSV
 export one tab as values only. Read any export warnings. This is not a claim of full

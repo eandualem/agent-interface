@@ -15,7 +15,7 @@ pub(super) struct Menu {
 }
 
 /// When a revision was made, as the bar and the menu say it.
-fn stamp(at: &str) -> String {
+pub(super) fn stamp(at: &str) -> String {
     let at = agent_interface_roster::views::epoch_seconds(at)
         .filter(|at| at.is_finite())
         .unwrap_or(0.0);
@@ -36,7 +36,21 @@ impl Sheets {
                 window.focus(&s.focus, cx);
                 s.toggle_versions(cx);
             }));
-        let menu = self.versions.as_ref().map(|menu| {
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(button)
+            .children(self.versions_menu(shown, height, cx))
+    }
+
+    /// The menu while it is open, under the right edge of what holds it.
+    pub(super) fn versions_menu(
+        &self,
+        shown: &Record,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        self.versions.as_ref().map(|menu| {
             let mut list =
                 reader_bar::bar_menu("sheet-versions-menu", tokens().size.versions_menu, height)
                     .on_mouse_down_out(cx.listener(|s, _, _, cx| {
@@ -84,17 +98,12 @@ impl Sheets {
                         })),
                 );
             }
-            gpui::deferred(list).with_priority(1)
-        });
-        div()
-            .relative()
-            .flex_shrink_0()
-            .child(button)
-            .children(menu)
+            gpui::deferred(list).with_priority(1).into_any_element()
+        })
     }
 
     /// Open the menu and read the newest page of the history, or close it.
-    fn toggle_versions(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_versions(&mut self, cx: &mut Context<Self>) {
         // A press on the button of the menu it just closed only closes it.
         let dismissed = ui::just_dismissed(&mut self.versions_dismissed, ());
         if self.versions.is_some() || dismissed {

@@ -3,13 +3,14 @@ use gpui::ClipboardItem;
 
 impl Sheets {
     /// An open workbook's controls elevated into the shared top bar:
-    /// Versions, its menu at most `menu_height` tall, origin, Copy values,
-    /// Share, Export, and Chat. On the shelf, the list's sort, with the Share
-    /// menu cleared.
+    /// Versions, origin, Share, Export, More and Chat, their menus at most
+    /// `menu_height` tall; when `narrow`, Versions is in More. On the shelf,
+    /// the list's sort, with the Share menu cleared.
     pub fn header_controls(
         &self,
         window: &Window,
         menu_height: f32,
+        narrow: bool,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         use super::super::listing;
@@ -135,38 +136,18 @@ impl Sheets {
                             }),
                         ),
                     )
+                } else if narrow {
+                    // In More instead.
+                    div()
                 } else {
                     self.versions_control(&open.record, menu_height, cx)
                 })
-                .child(
-                    ui::icon_button("sheet-refresh", "refresh-cw")
-                        .debug_selector(|| "sheet-refresh".into())
-                        .on_click(cx.listener(|s, _, window, cx| {
-                            window.focus(&s.focus, cx);
-                            s.refresh(cx);
-                        })),
-                )
                 .children(super::super::share_menu::origin_line(
                     open.record.origin.as_ref(),
                 ))
-                .child(
-                    ui::action(
-                        "sheet-copy",
-                        "copy",
-                        if self.selection.is_some() {
-                            "Copy selected values"
-                        } else {
-                            "Copy displayed values"
-                        },
-                    )
-                    .debug_selector(|| "sheet-copy".into())
-                    .on_click(cx.listener(|s, _, window, cx| {
-                        window.focus(&s.focus, cx);
-                        s.copy(cx);
-                    })),
-                )
                 .child(self.share.clone())
                 .child(export)
+                .child(self.more_control(&open.record, menu_height, narrow, cx))
                 .child(
                     self.conversation
                         .update(cx, |conversation, cx| conversation.toggle_button(cx)),
@@ -853,8 +834,9 @@ impl Sheets {
         .detach();
     }
 
-    /// The question before a workbook is archived.
-    fn question(
+    /// The question before a workbook is archived; the workbook, if it is
+    /// open, goes back to the list once archived.
+    pub(super) fn question(
         &self,
         id: String,
         title: String,
@@ -884,6 +866,10 @@ impl Sheets {
                     true,
                     cx,
                 );
+                let shown = s.open.as_ref().map(|open| &open.record.sheet_id);
+                if shown.is_some_and(|sheet| sheet.to_string() == id) {
+                    s.back(cx);
+                }
                 cx.notify();
             })),
         )
@@ -1168,7 +1154,7 @@ fn list(sheets: &mut Sheets) -> &mut super::super::listing::Filter {
 }
 
 /// Who keeps a workbook: its owner's current name, or the one it had.
-fn who(record: &Record) -> &str {
+pub(super) fn who(record: &Record) -> &str {
     record.agent_name.as_deref().unwrap_or(&record.author_name)
 }
 
