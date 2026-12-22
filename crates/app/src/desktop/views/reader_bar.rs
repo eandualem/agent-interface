@@ -65,7 +65,8 @@ impl Room {
 
     /// A point at the top right of the menu `id`, `shift` right of its
     /// button's end: records where that button ends, and draws again when
-    /// it moved. It has no size, so it never makes the menu scroll.
+    /// it moved. It has no size, so among the menu's rows it never makes
+    /// the menu scroll.
     pub(super) fn watch(&self, id: &'static str, shift: f32) -> impl IntoElement + use<> {
         let measured = self.0.clone();
         canvas(
@@ -439,6 +440,7 @@ pub(super) fn bar_menu(
 ) -> crate::desktop::components::Scrolls {
     let t = tokens();
     let (width, shift) = room.fit(id, width);
+    let inset = t.size.menu_padding;
     // The width fitted, not the popovers' least.
     ui::menu()
         .min_w_0()
@@ -447,8 +449,15 @@ pub(super) fn bar_menu(
         .right(px(-shift))
         .w(px(width))
         .max_h(px(room.menu_height()))
-        // Inside the menu's border, the hairline short of its right edge.
-        .child(room.watch(id, shift - t.size.hairline))
+        // At the corner of its rows: what lies in its padding would count as
+        // something to scroll to.
+        .child(
+            div()
+                .absolute()
+                .top(px(inset))
+                .right(px(inset))
+                .child(room.watch(id, shift - t.size.hairline - inset)),
+        )
         .id(id)
         .scrolls_y()
         .occlude()
@@ -512,4 +521,60 @@ pub(super) fn menu_note(id: &'static str, words: &'static str) -> gpui::Stateful
         .rounded(px(t.radius.menu_item))
         .text_color(c.muted)
         .child(words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{ScrollHandle, Window, point, size};
+
+    /// A bar menu of `rows` rows, hanging from a button in the pane.
+    struct Bar {
+        rows: usize,
+        room: Room,
+        scroll: ScrollHandle,
+    }
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let rows =
+                (0..self.rows).map(|row| menu_row(format!("row-{row}"), "file", "Row", None));
+            div().size_full().child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(300.0))
+                    .size(px(20.0))
+                    .child(
+                        bar_menu("menu", 200.0, &self.room)
+                            .track_scroll(&self.scroll)
+                            .children(rows),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_bar_menu_scrolls_only_when_its_rows_do_not_fit(cx: &mut gpui::TestAppContext) {
+        let (bar, vcx) = cx.add_window_view(|_, _| Bar {
+            rows: 3,
+            room: Room::default(),
+            scroll: ScrollHandle::new(),
+        });
+        vcx.simulate_resize(size(px(800.0), px(600.0)));
+        vcx.run_until_parked();
+        let scroll = bar.read_with(vcx, |bar, _| bar.scroll.clone());
+        assert_eq!(scroll.max_offset(), point(px(0.0), px(0.0)));
+        // The marker still finds where the button ends.
+        let button = bar.read_with(vcx, |bar, _| bar.room.0.button.get());
+        assert_eq!(button, Some(("menu", 320.0)));
+
+        bar.update(vcx, |bar, cx| {
+            bar.rows = 100;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert_eq!(scroll.max_offset().x, px(0.0));
+        assert!(scroll.max_offset().y > px(0.0));
+    }
 }
