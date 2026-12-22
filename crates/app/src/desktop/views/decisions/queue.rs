@@ -468,7 +468,9 @@ fn card(
             .children(note.map(|field| {
                 let focused = field.read(cx).focus.is_focused(window);
                 ui::field_frame(focused)
+                    .h_auto()
                     .min_h(px(t.size.decision_note))
+                    .py(px(t.space.s4))
                     .child(super::super::connections::hinted(
                         &field,
                         "Add a note, or say what to do instead",

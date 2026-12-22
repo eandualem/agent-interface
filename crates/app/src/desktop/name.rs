@@ -253,9 +253,6 @@ pub(super) struct NameField {
     blank_caret_hidden: bool,
     /// A paste of images goes to the owner as [`PastedImages`].
     takes_images: bool,
-    /// The height a multiline field is drawn at instead of growing with its
-    /// lines; they scroll to the caret within it.
-    height: Option<f32>,
     /// A multiline field that takes the height its parent gives it.
     fills: bool,
     /// The width a growing field last measured its lines at, and whether
@@ -297,7 +294,6 @@ impl NameField {
             bare: false,
             blank_caret_hidden: false,
             takes_images: false,
-            height: None,
             fills: false,
             measured: None,
             wraps: false,
@@ -383,13 +379,6 @@ impl NameField {
     pub fn set_multiline(&mut self, multiline: bool, cx: &mut Context<Self>) {
         self.text.feedback = multiline;
         cx.notify();
-    }
-
-    /// The same multiline field drawn `height` tall, such as one line inside
-    /// a caller's one-line frame.
-    pub fn with_height(mut self, height: f32) -> Self {
-        self.height = Some(height);
-        self
     }
 
     /// The same multiline field taking all the height its parent gives it.
@@ -516,9 +505,9 @@ impl NameField {
         });
     }
 
-    /// A multiline field that is neither drawn at a set height nor fills its parent.
+    /// A multiline field that does not fill its parent.
     fn grows(&self) -> bool {
-        self.text.feedback && self.height.is_none() && !self.fills
+        self.text.feedback && !self.fills
     }
 
     /// The height a growing field asks for: its lines at the width it was
@@ -1048,9 +1037,7 @@ impl Render for NameField {
                 // Given less room than its lines, down to one, it scrolls
                 // them to the caret there.
                 Some((height, line)) => field.h(height).min_h(line),
-                None => field.h(px(if let Some(height) = self.height.filter(|_| feedback) {
-                    height
-                } else if search || self.bare {
+                None => field.h(px(if search || self.bare {
                     super::design::tokens().size.jump_field
                 } else {
                     super::design::tokens().size.row - super::design::tokens().space.s8
@@ -1174,8 +1161,7 @@ mod tests {
 
     #[gpui::test]
     fn the_wheel_scrolls_a_long_note_and_it_stays_scrolled(cx: &mut gpui::TestAppContext) {
-        let (field, vcx) =
-            cx.add_window_view(|window, cx| NameField::feedback(window, cx).with_height(100.));
+        let (field, vcx) = cx.add_window_view(|window, cx| NameField::feedback(window, cx));
         field.update(vcx, |field, cx| field.set_value(&"line\n".repeat(40), cx));
         vcx.run_until_parked();
         vcx.refresh().unwrap();
