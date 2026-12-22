@@ -1211,9 +1211,11 @@ mod tests {
             room: None,
         });
         let field = holder.read_with(vcx, |holder, _| holder.field.clone());
+        // A frame drawn as the window is: the test context's own refresh
+        // only queues one, and the test window runs no next-frame callbacks.
         let shown = |vcx: &mut gpui::VisualTestContext| {
             vcx.run_until_parked();
-            vcx.refresh().unwrap();
+            vcx.update(|window, _| window.refresh());
             field.read_with(vcx, |field, _| {
                 let height = field.bounds.unwrap().size.height;
                 (
@@ -1241,8 +1243,11 @@ mod tests {
         );
         assert_eq!(scroll, px(0.), "lines that fit scrolled");
         // One long line with no break wraps to the width it is drawn at.
+        let window = vcx.update(|window, _| f32::from(window.viewport_size().height));
+        let most = window * super::super::design::tokens().size.writing_most;
         let (wide, line, _) = drawn(&"word ".repeat(60), vcx);
         assert!(wide > line * 1.5, "a long line did not wrap: {wide}");
+        assert!(wide + line < most, "the long line already fills {most}");
         assert!(field.read_with(vcx, |field, _| field.wraps()));
         // Narrower with nothing typed, it settles on the frame after.
         holder.update(vcx, |holder, cx| {
@@ -1255,8 +1260,6 @@ mod tests {
             narrow > wide + line / 2.0,
             "narrower, the line still takes {narrow}, as at {wide}"
         );
-        let window = vcx.update(|window, _| f32::from(window.viewport_size().height));
-        let most = window * super::super::design::tokens().size.writing_most;
         let (height, _, scroll) = drawn(&"line\n".repeat(200), vcx);
         assert!(
             close(height, most),
