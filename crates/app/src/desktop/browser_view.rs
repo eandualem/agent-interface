@@ -26,8 +26,8 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{
     Bounds, Context, Corners, DispatchPhase, ElementInputHandler, EntityInputHandler, FocusHandle,
     HitboxBehavior, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString, Task,
-    UTF16Selection, Window, canvas, div, prelude::*, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString, Size,
+    Task, UTF16Selection, Window, canvas, div, prelude::*, px,
 };
 
 use super::{
@@ -787,25 +787,26 @@ impl Render for BrowserView {
             // The whole page, as large as `room` lets it be.
             (_, Some(frame), _) => {
                 let (image, page, browser) = (frame.image.clone(), frame.page(), frame.scale);
+                let pixels = image.size(0).map(|side| i32::from(side) as f32);
                 let (drawn, entity) = (self.area.clone(), cx.entity());
                 let (view, focus) = (entity.downgrade(), self.focus.clone());
                 let ring = focused.then_some(c.focus);
                 canvas(
                     move |area, window, _| {
-                        let shown = fit(page, browser, area, window.scale_factor());
                         let band = window.insert_hitbox(area, HitboxBehavior::Normal);
+                        let (area, scale) = (window.pixel_snap_bounds(area), window.scale_factor());
+                        let most = room(points(area.size), scale, page, browser);
+                        let shown = Bounds::new(area.origin, fit(pixels, most, scale));
                         (
+                            area,
                             shown,
                             band,
                             window.insert_hitbox(shown, HitboxBehavior::Normal),
                         )
                     },
-                    move |area, (shown, band, hitbox), window, cx| {
-                        let size = (
-                            f32::from(area.size.width),
-                            f32::from(area.size.height),
-                            window.scale_factor(),
-                        );
+                    move |_, (area, shown, band, hitbox), window, cx| {
+                        let (across, down) = points(area.size);
+                        let size = (across, down, window.scale_factor());
                         if drawn.replace(Some(size)) != Some(size) {
                             let view = view.clone();
                             cx.defer(move |cx| {
@@ -1606,15 +1607,25 @@ fn room(area: (f32, f32), scale: f32, page: (f32, f32), browser: f32) -> (u32, u
     (side(area.0, page.0), side(area.1, page.1))
 }
 
-/// Where a frame of `page` is drawn in `area`: whole, in its own proportions
-/// and as large as [`room`] lets it be, from the area's top left corner, so
-/// any band left over falls to the right or below it.
-fn fit(page: (f32, f32), browser: f32, area: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
-    let points = (f32::from(area.size.width), f32::from(area.size.height));
-    let (across, down) = room(points, scale, page, browser);
-    let (width, height) = page;
-    let by = (across as f32 / width).min(down as f32 / height) / scale;
-    Bounds::new(area.origin, gpui::size(px(width * by), px(height * by)))
+/// The size in points a frame of `pixels` is drawn at in `room`, both in the
+/// pixels of a screen of `scale`: whole, in its own proportions and as large
+/// as fits. A frame that fills the room but for a pixel, as when Chrome or the
+/// page's size in points rounded a side, is drawn at its own size: scaled by
+/// that pixel, all of it would blur. One a pixel too large loses that pixel's
+/// edge to the pane's.
+fn fit(pixels: Size<f32>, room: (u32, u32), scale: f32) -> Size<Pixels> {
+    let (across, down) = (room.0 as f32, room.1 as f32);
+    let (width, height) = (across - pixels.width, down - pixels.height);
+    let by = if width.min(height).abs() <= 1. {
+        1.
+    } else {
+        (across / pixels.width).min(down / pixels.height)
+    };
+    pixels.map(|side| px((side * by).round() / scale))
+}
+
+fn points(size: Size<Pixels>) -> (f32, f32) {
+    (f32::from(size.width), f32::from(size.height))
 }
 
 /// What the header names the page by: its title, else its address's host.
@@ -2872,14 +2883,13 @@ mod tests {
     #[test]
     fn frames_are_asked_at_the_size_they_are_drawn() {
         let page = (1440., 900.);
-        let drawn = |browser, across, down, scale| {
-            let area = Bounds::new(
-                gpui::point(px(10.), px(20.)),
-                gpui::size(px(across), px(down)),
-            );
-            let shown = fit(page, browser, area, scale).size;
-            let side = |points: Pixels| (f32::from(points) * scale).round() as u32;
-            (side(shown.width), side(shown.height))
+        // Its frames once Chrome has fitted the page in the room.
+        let drawn = |browser: f32, across, down, scale| {
+            let most = room((across, down), scale, page, browser);
+            let by = browser.min((most.0 as f32 / page.0).min(most.1 as f32 / page.1));
+            let frame = gpui::size((page.0 * by).round(), (page.1 * by).round());
+            let shown = fit(frame, most, scale).map(|side| (f32::from(side) * scale).round());
+            (shown.width as u32, shown.height as u32)
         };
         // Halves of a 2x screen: every pixel drawn is asked for, whichever
         // side binds, and a pane a little wider asks again.
@@ -2897,6 +2907,30 @@ mod tests {
         assert_eq!(drawn(1., 1800., 1200., 2.), (3600, 2250));
         // A folded pane has no room.
         assert_eq!(room((1013., 0.), 2., page, 2.).1, 0);
+    }
+
+    #[test]
+    fn a_frame_that_fills_the_room_covers_its_own_pixels() {
+        // The screen's pixels it covers, from the pane's corner, as the
+        // renderer rounds each edge.
+        let covered = |width, height, room, scale: f32| {
+            let size = fit(gpui::size(width, height), room, scale);
+            let side = |start: f32, side: Pixels| {
+                let (start, end) = (start / scale, start / scale + f32::from(side));
+                (end * scale).round() - (start * scale).round()
+            };
+            (side(333., size.width), side(101., size.height))
+        };
+        for scale in [1., 1.25, 1.5, 2., 3.] {
+            // Chrome rounded the height, 1266.25, or a pixel the other way.
+            for height in [1266., 1267.] {
+                assert_eq!(covered(2026., height, (2026, 1400), scale), (2026., height));
+            }
+            // A page of 401 points in a pane 400.5 wide: not blurred to fit.
+            assert_eq!(covered(802., 2400., (801, 2400), scale), (802., 2400.));
+            // A frame of another size, as while the pane moves, is fitted.
+            assert_eq!(covered(2026., 1266., (1013, 900), scale), (1013., 633.));
+        }
     }
 
     #[test]

@@ -3450,7 +3450,10 @@ page still fills a larger pane. The stream takes the browser's scale from its
 first live frame, the pixels it holds for each CSS pixel, and limits only the
 frames after it (below); a screenshot, which does not say the page's
 size, is sized by it too, so a page keeps its size on screen when it goes
-hidden. Until a live frame came, a screenshot counts as 1x. agent-browser's own stream is not
+hidden. Until a live frame came, a screenshot counts as 1x. `fit` gives a
+frame that fills the room but for a pixel exactly its own pixels on the
+screen, from a corner on a whole pixel: the renderer filters any other size,
+which softens text even when it is one pixel out. agent-browser's own stream is not
 used: it caps frames at its recorded viewport and reports that, rather than
 the page's real size. Every two seconds the client reads the tab's address
 and title from Chrome's target list (`GET /json/list`). The header names the
