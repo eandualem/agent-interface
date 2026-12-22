@@ -1197,9 +1197,16 @@ impl Browser {
         if space.is_some() {
             fixed += t.size.hairline + t.size.row;
         }
-        let want = |part: &Option<Part>| {
+        let want = |part: &Option<Part>, gap: f32| {
             part.as_ref()
-                .map_or((0.0, 0.0), |(_, full, least)| (*full, *least))
+                .map_or((0.0, 0.0), |(_, full, least)| (full + gap, least + gap))
+        };
+        // The agents stand 8 above the connections; the panel's foot keeps
+        // the gap above the switcher.
+        let agents_gap = if connections.is_some() {
+            t.space.s8
+        } else {
+            0.0
         };
         let parts = [
             if loose > 0 {
@@ -1210,8 +1217,8 @@ impl Browser {
             } else {
                 (0.0, 0.0)
             },
-            want(&agents),
-            want(&connections),
+            want(&agents, agents_gap),
+            want(&connections, 0.0),
             if pinned > 0 {
                 (
                     rows_height(pinned, scale) + well_padding + well_edges,
@@ -1245,11 +1252,12 @@ impl Browser {
             .track_scroll(&self.tabs_column_scroll)
             .child(room.measure);
         // A section at the foot, at its share.
-        let foot = |part: Option<Part>, height: f32| {
+        let foot = |part: Option<Part>, height: f32, gap: f32| {
             part.map(|(element, _, _)| {
                 div()
                     .flex_shrink_0()
                     .h(px(height))
+                    .pb(px(gap))
                     .flex()
                     .flex_col()
                     .child(element)
@@ -1258,8 +1266,8 @@ impl Browser {
         let Some(space) = space else {
             return column
                 .child(div().flex_1())
-                .children(foot(agents, agents_height))
-                .children(foot(connections, connections_height))
+                .children(foot(agents, agents_height, agents_gap))
+                .children(foot(connections, connections_height, 0.0))
                 .into_any_element();
         };
         // A new tab's draft is chosen in the row that makes one, in place of
@@ -1331,7 +1339,8 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .gap(px(t.size.hairline))
-                    .pl(px(t.space.s4))
+                    // The right edge leaves the board's 4px scrollbar gutter.
+                    .px(px(t.space.s4))
                     .overflow_y_scroll()
                     .track_scroll(&self.tabs_scroll)
                     .children(
@@ -1362,8 +1371,8 @@ impl Browser {
         column
             .child(self.new_tab_row(drafting, hidden, cx))
             .child(div().flex_1())
-            .children(foot(agents, agents_height))
-            .children(foot(connections, connections_height))
+            .children(foot(agents, agents_height, agents_gap))
+            .children(foot(connections, connections_height, 0.0))
             .into_any_element()
     }
 

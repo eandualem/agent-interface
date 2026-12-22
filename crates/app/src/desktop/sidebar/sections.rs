@@ -76,7 +76,7 @@ impl Browser {
                 b.connections_collapsed = !b.connections_collapsed;
                 cx.notify();
             }));
-        let edges = t.space.s28 + t.space.s8;
+        let head = t.space.s28;
         let error = self.peer_name_error_height();
         let section = |rows: Vec<AnyElement>| {
             let count = rows.len() as f32;
@@ -86,7 +86,6 @@ impl Browser {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .pb(px(t.space.s8))
                     .child(heading)
                     .child(
                         div()
@@ -100,8 +99,8 @@ impl Browser {
                             .children(rows),
                     )
                     .into_any_element(),
-                edges + count * t.space.s28 + error,
-                edges + count.min(1.0) * t.space.s28,
+                head + count * t.space.s28 + error,
+                head + count.min(1.0) * t.space.s28,
             )
         };
         if self.connections_collapsed {

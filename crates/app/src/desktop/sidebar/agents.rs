@@ -153,8 +153,8 @@ impl Browser {
             .flex_1()
             .min_h_0()
             .gap(px(t.size.hairline))
-            .pl(px(t.space.s8))
-            .pr(px(t.space.s4))
+            // The right edge takes in the board's 4px scrollbar gutter.
+            .px(px(t.space.s8))
             .overflow_y_scroll()
             .track_scroll(&self.agents_scroll)
             .on_scroll_wheel(cx.listener(|browser, _, _, cx| browser.close_peek(cx)));
@@ -313,8 +313,7 @@ impl Browser {
                                 .id("agents")
                                 .flex_1()
                                 .min_h_0()
-                                .pl(px(t.space.s8))
-                                .pr(px(t.space.s4))
+                                .px(px(t.space.s8))
                                 .on_drag_move(cx.listener(
                                     move |browser, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
                                         if event.drag(cx).browser != cx.entity_id() {
@@ -352,19 +351,18 @@ impl Browser {
         }
         let body = virtual_rows.unwrap_or_else(|| rows.into_any_element());
         let scale = window.scale_factor();
-        let edges = t.space.s28 + t.space.s8;
+        let head = t.space.s28;
         Some((
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .pb(px(t.space.s8))
                 .child(heading)
                 .child(body)
                 .into_any_element(),
-            edges + super::rows_height(count.min(TEAM_MOST), scale),
-            edges + super::rows_height(1, scale),
+            head + super::rows_height(count.min(TEAM_MOST), scale),
+            head + super::rows_height(1, scale),
         ))
     }
 
