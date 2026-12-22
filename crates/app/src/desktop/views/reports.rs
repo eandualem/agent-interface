@@ -701,12 +701,29 @@ pub(super) fn controls_saying(
                 )
             })
             .when(by_agent, |toolbar| {
+                let chosen = pane.reports.agent.clone();
+                let icon = |name: &str| ui::icon(name, t.size.icon - 2.0, c.muted).flex_shrink_0();
+                // At the narrowest pane a long agent's name gives way to
+                // Close: it is cut short, and said whole on hover.
+                let name = div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(agent.to_owned());
                 toolbar.child(
-                    ui::chip("reports-agent", "", pane.reports.agent.is_some())
+                    ui::chip("reports-agent", "", chosen.is_some())
+                        .flex_shrink()
+                        .min_w_0()
                         .gap(px(t.space.s6))
-                        .child(ui::icon("user", t.size.icon - 2.0, c.muted))
-                        .child(agent.to_owned())
-                        .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+                        .child(icon("user"))
+                        .child(name)
+                        .child(icon("chevron-down"))
+                        .when_some(chosen, |chip, chosen| {
+                            chip.tooltip(move |_, cx| {
+                                cx.new(|_| ui::Tip::new(chosen.clone())).into()
+                            })
+                        })
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.reports.choosing_agent = !pane.reports.choosing_agent;
                             cx.notify();
