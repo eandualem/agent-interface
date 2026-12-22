@@ -2254,7 +2254,7 @@ fn receive_reports_changes_and_text_invalidation_without_cloning() {
 fn per_message_markdown_cache_reuses_ast_and_invalidates_on_update(cx: &mut gpui::TestAppContext) {
     let visible = Rc::new(Cell::new(true));
     let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
-        Conversation::unbound("about this document", visible.clone(), window, cx)
+        Conversation::unbound(visible.clone(), window, cx)
     });
     let long_msg =
         "line one\nline two\nline three\nline four\nline five\nline six\nline seven\n**bold**";
@@ -2294,7 +2294,7 @@ fn per_message_markdown_cache_reuses_ast_and_invalidates_on_update(cx: &mut gpui
 fn more_cells_than_a_message_points_at_hold_send_and_say_so(cx: &mut gpui::TestAppContext) {
     let visible = Rc::new(Cell::new(true));
     let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
-        Conversation::unbound("about this sheet", visible.clone(), window, cx)
+        Conversation::unbound(visible.clone(), window, cx)
     });
     let place = |rows: usize| stored::Anchor {
         revision_id: Some("rev".into()),
@@ -2328,13 +2328,13 @@ fn retained_conversations_lru_evicts_oldest_disposable_and_protects_drafts(
 ) {
     let visible = Rc::new(Cell::new(true));
     let (window, mut visual) = crate::desktop::views::test_core::open_window(cx, |window, cx| {
-        Conversation::unbound("about this sheet", visible.clone(), window, cx)
+        Conversation::unbound(visible.clone(), window, cx)
     });
     window
         .update(cx, |_root, window, cx| {
             let mut cache = RetainedConversations::new(2);
             let make = |window: &mut Window, cx: &mut App| {
-                cx.new(|cx| Conversation::unbound("about this sheet", visible.clone(), window, cx))
+                cx.new(|cx| Conversation::unbound(visible.clone(), window, cx))
             };
             let c1 = make(window, cx);
             let c2 = make(window, cx);

@@ -299,7 +299,6 @@ pub(super) struct Conversation {
     /// owning view delivers them itself.
     record: Option<(ReportItem, feedback::Client)>,
     agent: String,
-    about: &'static str,
     anchor: Option<String>,
     /// The anchor every message carries in a conversation not about a
     /// record, such as a snapshot's or a message's.
@@ -848,7 +847,7 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut conversation = Self::create(subject(&item), window, cx);
+        let mut conversation = Self::create(window, cx);
         conversation.agents = agents;
         conversation.visible = visible;
         conversation.agent = item.author.clone();
@@ -916,15 +915,7 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let about = match target.kind {
-            Kind::Document => "about this document",
-            Kind::Sheet => "about this sheet",
-            Kind::Response => "about this answer",
-            Kind::Skill => "about this skill",
-            Kind::Policy => "about this policy",
-            Kind::Interaction => "about this message",
-        };
-        let mut conversation = Self::create(about, window, cx);
+        let mut conversation = Self::create(window, cx);
         conversation.visible = visible;
         conversation.open = true;
         conversation.anchor = Some(format!("{} {}", target.kind.name(), target.id));
@@ -964,7 +955,7 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut conversation = Self::create("about this message", window, cx);
+        let mut conversation = Self::create(window, cx);
         conversation.visible = visible;
         conversation.open = true;
         conversation.anchor = Some(format!("{} → {}", item.sender.name, item.recipient.name));
@@ -1142,13 +1133,8 @@ impl Conversation {
 
     /// A conversation bound to no record yet, in a pane that can be seen
     /// while `visible`.
-    pub fn unbound(
-        about: &'static str,
-        visible: Rc<Cell<bool>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut conversation = Self::create(about, window, cx);
+    pub fn unbound(visible: Rc<Cell<bool>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut conversation = Self::create(window, cx);
         conversation.visible = visible;
         conversation
     }
@@ -1162,7 +1148,7 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut conversation = Self::unbound("about this sheet", visible, window, cx);
+        let mut conversation = Self::unbound(visible, window, cx);
         let origin = connection.identity().clone();
         if let Ok(bound) = stored::Client::new(connection, &origin, Kind::Sheet, sheet) {
             conversation.stored = Some(Stored::new(bound, Kind::Sheet));
@@ -1170,7 +1156,7 @@ impl Conversation {
         conversation
     }
 
-    fn create(about: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn create(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| NameField::chat(window, cx));
         let input = cx.subscribe_in(
             &field,
@@ -1226,7 +1212,6 @@ impl Conversation {
             agents: crate::desktop::agent_status::LiveAgents::default(),
             record: None,
             agent: String::new(),
-            about,
             anchor: None,
             fixed_anchor: None,
             place: None,
@@ -1364,19 +1349,6 @@ impl Conversation {
             })
             .collect();
         (stored.supported, texts)
-    }
-
-    #[cfg(test)]
-    pub(super) fn not_sent_message(&self, index: usize) -> Option<&str> {
-        match &self.messages.get(index)?.delivery {
-            Delivery::NotSent(message) => Some(message.as_str()),
-            _ => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn prior_may_have_arrived(&self) -> bool {
-        self.prior_may_have_arrived
     }
 
     /// Bind an owner-delivered conversation (such as Sheets) to its stable
@@ -3591,14 +3563,6 @@ fn feedback_worker() -> Option<&'static std::sync::mpsc::Sender<FeedbackSend>> {
                 .map(|_| queue)
         })
         .as_ref()
-}
-
-/// What the conversation is about, as its header and composer name it.
-fn subject(item: &ReportItem) -> &'static str {
-    match item.content {
-        ReportContent::Response { .. } => "about this answer",
-        ReportContent::Document(_) => "about this document",
-    }
 }
 
 /// The start of a long message of the person's own: its first

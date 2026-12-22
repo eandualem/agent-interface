@@ -228,8 +228,7 @@ impl Sheets {
     ) -> Self {
         let focus = cx.focus_handle();
         let conversation = cx.new(|cx| {
-            Conversation::unbound("about this sheet", visible.clone(), window, cx)
-                .with_return_focus(focus.clone())
+            Conversation::unbound(visible.clone(), window, cx).with_return_focus(focus.clone())
         });
         let input = Self::watch(&conversation, cx);
         // Its shelf marks which workbooks were opened; an open one does not,
