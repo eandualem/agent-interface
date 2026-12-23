@@ -71,6 +71,12 @@ pub(super) struct Work {
     answers: u64,
 }
 
+impl Touched {
+    fn is_empty(&self) -> bool {
+        !self.all && !self.git && self.paths.is_empty()
+    }
+}
+
 impl Work {
     fn all() -> Self {
         Self {

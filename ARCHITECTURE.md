@@ -3212,7 +3212,8 @@ follows 40 ms after the change, and changes without a pause do not hold them
 back. A paused `Watch` calls nobody and tells what it missed when it goes on.
 Where `complete()` is false (the first look has not ended, the system watches
 no more folders, or the worktree is gone) the caller has to look by itself;
-going on after a pause tries again.
+going on after a pause tries again. On any system but Linux nothing is watched
+yet, and `complete()` is always false.
 
 On Linux (`watch/linux.rs`) the kernel reports through `inotify(7)`. All
 watches of the process share one instance and one thread that reads it, since a
@@ -3222,7 +3223,9 @@ never more than 32,768, are watched. Each `Watch` has a thread of its own that
 asks Git (`watch/linux/cover.rs`), so a slow answer holds up no other: folders
 that hold a file Git lists are watched, `check-ignore` is asked about the
 others and about each changed file not seen before, and its answers are kept
-until the rules or the index change. So an ignored folder has no watch and an
+until the rules or the index change. What is tracked counts whatever the rules
+say, so the names of all tracked files are kept as long; they take as many
+bytes as their paths have together. So an ignored folder has no watch and an
 ignored file wakes nobody. A folder is watched before it is listed, and the
 call that ends a pass names each new folder, because a file may have been
 written there before. Of a repository inside the worktree only its folder is
@@ -3234,6 +3237,12 @@ network folder, a changed `core.excludesFile`, and a commit in a submodule whose
 `.git` is a folder of its own or that stands in another submodule. `cargo run
 --release -p agent-interface-code --example watch_bench` measures it on 50,000
 files.
+
+`turn::Turn` says when something is to be read again, for one kind of read. It
+starts nothing and asks no clock. A read has seen every change up to the time
+it began, wherever it ran, so changes that come while one runs ask for exactly
+one more. After a read through Git there is a pause of twice its length, and of
+200 ms at least; the first change after a quiet time is read at once.
 
 `matcher::Matcher` says which lines of a text hold what a person looks for:
 plain text or a regular expression, with or without regard to capital letters,
@@ -3266,6 +3275,7 @@ the workspace pane bar using the shared `desktop::views::listing` chrome. One
 joins a scan that is already running when it brings no new folders (otherwise a
 new scan replaces it); once a scan finishes, unchanged repositories start no
 Git and a worktree is read again only when its last read is older than 30 s,
+counted from when its repository was looked at, as its changes are read against that,
 while a repository whose stamp changed has its worktrees read again at once.
 Reopening the section draws immediately from cached state. Background worker threads (up to four concurrent workers per scan,
 repositories first and then worktrees newest commit first) discover checkouts
@@ -3293,7 +3303,7 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `workers`, `files`, `file`, `next_file`, `reading`, and
+`list`, `open`, `workers`, `watch`, `files`, `file`, `next_file`, `reading`, and
 `surface`) is state of the pane, with a memory per repository (the worktree last
 open) and per worktree (mode, file, line, open folders). The pane shows what
 `Repositories` holds: only the store decides which answer is newer, by one number
@@ -3304,11 +3314,52 @@ Changed already built on the worker. The pane has two worktree jobs, both
 cancelled when it switches, goes back or closes. The read job renews a stale
 worktree and puts its answer into the store. The tree job
 (`tree::read_with_extra`, so that deleted paths stand too) belongs to one
-`WorktreeRead`, is started only by `sync_from_repos`, and its tree is dropped
-when the store has moved on. The first tree applied settles which file is
-chosen. Both file-column lists draw only the rows in sight, inside `scrolls_y`
+`WorktreeRead` and is started only by `sync_from_repos`. It goes to its end, and
+its tree is shown also when the store has moved on, or steady writes would keep
+every tree from the screen. It has the marks of its own changes: with newer ones a
+path that was put back as deleted could stand there as a file. What is decided
+beside it goes by the newest changes. The first tree applied settles which file is
+chosen. Whether the open file is still there is said by the disk
+(`desktop::views::code::reading`), never by a tree.
+Both file-column lists draw only the rows in sight, inside `scrolls_y`
 rather than `uniform_list`, so that `row_text` registers before
 `Selection::finish`; a selection goes when its rows scroll away.
+Before other rows come into the list on screen, `desktop::views::code::first_row`
+takes the first one in sight that is still among them and scrolls so that it
+stays where it is. If none that was in sight is left, the next one below comes to
+the top. A column at its very top stays there, so that new rows are seen, and All
+files begins at the top when it shows because nothing is changed any more.
+
+What is written in the open worktree is followed by `desktop::views::code::watch`.
+A thread finds the worktree and has it watched (`watch::Watch`). Each call comes
+through the channel of the pane with the time of the call and a token of this
+opening, and is dropped once another worktree is open. Whatever it names, the
+changes are to be read again. The open file is read at once if it is named and
+among the changes already; if not, it waits for them, since what it is compared
+with is only known then and its view would be replaced twice. `Code::changes_due`
+alone says whether the changes are read, and from when on. If something changed
+that no read has seen, `turn::Turn` says when: one read at a time, with a pause
+after each. A read of another pane or of a scan counts as well. If nothing
+changed, a good read stays for as long as the watch is complete, however old it
+is, and where it is not, for 30 s. That holds for the reads the pane itself
+begins: the scan that showing a pane starts goes by age as before, also for the
+worktree that is open. A read that fails while something is written
+changes nothing on screen, and the next one decides; a second failure in a row is
+shown. A pane that nobody can see reads nothing: the first call pauses its watch,
+and what was told is kept until it is shown again.
+
+`Opened::tree_due` alone says whether the tree under All files is read, and from
+when on, with a `Turn` of its own. It is, when the changes name other files than
+those it was read for (the base commit, or the path, old path or status of one of
+them), when Git's own records changed or track was lost, and when a call names a
+path that is not among the changes but in the tree, or any such path while a tree
+is read: a file can come and go between two reads of the changes, and its row would
+stay. If only the counts differ, `sync_from_repos` puts them on the tree that is
+there. A tree waits for a read of the changes that runs, but not for them to be up
+to date. Only the first one does not wait if the store has fresh changes from
+elsewhere. One that fails while something is asked for is treated as a failed read
+of the changes is; one that is shown is tried again with any new changes, and when
+the pane is shown.
 
 `desktop::views::code::reading` reads the open file and its base on a thread of
 its own, and writes nothing. The file comes from the disk alone, after a check
@@ -3330,7 +3381,12 @@ the next one can draw its first frame, so nothing flashes. After 150 ms the
 text is shown without marks if its base is still awaited, and "Reading…" if
 there is no text either. A read belongs to one `Job`. Opening another file
 drops it, which stops the thread, and no answer of it is taken after that. The
-old view can still be seen then, but its steps count for nothing. A newer text
+old view can still be seen then, but its steps count for nothing. The same file
+is read once at a time (`turn::Turn`, without a pause), so steady writes keep no
+text from the screen: a read goes to its end, and what changed meanwhile asks for
+exactly one more. Only another base gives up the read that runs. When a read
+fails and the file was written meanwhile, its text stays and the next read says
+what is there; a second failure in a row is shown. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
 makes a new view at the same line and as far sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place
