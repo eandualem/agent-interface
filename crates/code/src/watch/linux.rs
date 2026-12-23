@@ -66,7 +66,7 @@ const SELF_GONE: ReadFlags = ReadFlags::DELETE_SELF
 /// begun on that call sees the change. Calls are at least 40 ms apart, and
 /// changes that go on without a pause do not hold them back.
 pub struct Watch {
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
     home: &'static Home,
 }
 
