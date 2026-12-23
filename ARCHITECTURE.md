@@ -3102,6 +3102,9 @@ memory monitoring can overshoot between samples and is not a hard allocation san
 
 ### Videos
 
+A player does not exist yet. It is to play MP4 smoothly and nothing else:
+agents can produce MP4, so other formats are out of scope.
+
 `agent-interface-roster::videos` reads the videos agents made through the same
 authenticated private Unix socket. Agent Interface Core keeps the files and
 their metadata; the app stores neither. A page holds up to 200 records, each
