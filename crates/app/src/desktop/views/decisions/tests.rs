@@ -1051,7 +1051,6 @@ mod view_tests {
                     ],
                 },
             },
-            None,
         )
         .unwrap();
         crate::desktop::drafts::reload_profile_for_test(profile_id);

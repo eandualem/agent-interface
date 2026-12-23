@@ -1686,7 +1686,6 @@ mod view_tests {
                     dropped_images: Vec::new(),
                 },
             },
-            None,
         )
         .unwrap();
         drafts::reload_profile_for_test(&profile_id);
@@ -1764,10 +1763,13 @@ mod view_tests {
                 c.set_draft_for_test("Message B", cx);
             })
             .unwrap();
-        assert!(
-            drafts::get(&profile_id, &key)
-                .is_some_and(|r| r.draft.is_some() && r.outgoing.is_some())
-        );
+        assert!(drafts::get(&profile_id, &key).is_some_and(|r| {
+            matches!(
+                r.draft,
+                Some(DraftData::Discussion { ref text, .. }) if text == "Message B"
+            )
+        }));
+        assert_eq!(drafts::unsent_count(&profile_id), Some(2));
         harness
             .window
             .update(&mut harness.visual, |c, window, cx| {
@@ -4218,9 +4220,7 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn waiting_send_before_first_get_is_not_posted_after_other_pane_sends(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn waiting_send_empties_the_other_pane_and_posts_once(cx: &mut gpui::TestAppContext) {
         let conv_base = format!("/api/conversations/document/{DOC_ID}");
         let conv_path = format!("{conv_base}?limit=50");
         let msg_path = format!("{conv_base}/messages");
@@ -4281,34 +4281,23 @@ mod view_tests {
                 assert_eq!(c.messages[0].delivery, Delivery::Sending);
             })
             .unwrap();
-        // Draft stays on disk while A's row waits for Core's first answer.
+        // Draft moves out of the shared draft slot at Enter, emptying the other pane's field.
         assert!(
-            drafts::get(&profile_id, &draft_key).is_some_and(|r| r.draft.is_some()),
-            "waiting send must keep the draft on disk until posted"
+            drafts::get(&profile_id, &draft_key).is_none_or(|r| r.draft.is_none()),
+            "waiting send must move the text out of the shared draft at Enter"
         );
-
-        // Entering the same text again returns the same edit_gen and replaces
-        // nothing, so A's waiting row must keep its captured_draft_gen.
-        win_a
-            .update(&mut vis_a, |c, _, cx| {
-                c.set_draft_for_test("Verify total", cx);
+        vis_b.run_until_parked();
+        win_b
+            .read_with(&vis_b, |c, cx| {
+                assert_eq!(c.draft(cx), "", "other pane's field must empty at Enter");
             })
             .unwrap();
-        vis_a.run_until_parked();
 
-        // B sends the same draft while A's first GET is still running.
+        // B trying to send now posts nothing.
         win_b.update(&mut vis_b, |c, _, cx| c.send(cx)).unwrap();
-        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
-            let settled = c
-                .messages
-                .last()
-                .is_some_and(|m| m.delivery == Delivery::Stored);
-            let cleared = drafts::get(&profile_id, &draft_key)
-                .is_none_or(|r| r.draft.is_none() && r.outgoing.is_none());
-            settled && cleared
-        });
+        vis_b.run_until_parked();
 
-        // Release A's first GET: route_waiting must see the draft is gone and refuse to post.
+        // Release A's first GET: A promotes its waiting entry and posts once.
         win_a
             .update(&mut vis_a, |c, _, cx| {
                 c.stored.as_mut().expect("stored").reading = false;
@@ -4317,7 +4306,7 @@ mod view_tests {
             .unwrap();
         wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
             c.stored.as_ref().is_some_and(Stored::live)
-                && c.messages[0].delivery != Delivery::Sending
+                && c.messages[0].delivery == Delivery::Stored
         });
 
         let a_delivery = win_a
@@ -4333,11 +4322,9 @@ mod view_tests {
         close_doc_conv(win_b, &mut vis_b);
         drop(core);
 
-        assert!(
-            matches!(&a_delivery, Delivery::NotSent(why) if why.contains("another pane")),
-            "expected NotSent noting change/send in another pane, got {a_delivery:?}"
-        );
+        assert_eq!(a_delivery, Delivery::Stored);
         assert_eq!(posts.len(), 1, "waiting send posted a duplicate: {posts:?}");
+        assert_eq!(posts[0]["text"], json!("Verify total"));
     }
 
     #[gpui::test]
@@ -4434,9 +4421,230 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn waiting_send_other_pane_sent_and_retyped_still_refuses_on_retry(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn waiting_send_survives_close_after_newer_draft_is_typed(cx: &mut gpui::TestAppContext) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let core = FakeCore::start("conv-waiting-send-lost-on-close");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.open = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                c.set_draft_for_test("one", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "one")
+            })
+        });
+
+        // Send "one" while first GET is still held, confirm it is visible as a row,
+        // then type "two" in the same pane before closing.
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+            })
+            .unwrap();
+        draw_window(&mut vis_a);
+        win_a
+            .read_with(&vis_a, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].text, "one");
+                assert_eq!(c.messages[0].delivery, Delivery::Sending);
+                assert!(
+                    c.thread
+                        .rows
+                        .iter()
+                        .any(|row| row.key == thread::Key::Local(0)),
+                    "\"one\" must be visible as a row before closing"
+                );
+            })
+            .unwrap();
+
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("two", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "two")
+            })
+        });
+        draw_window(&mut vis_a);
+
+        // Close pane, reload profile from disk, and open a new pane on the same document.
+        close_doc_conv(win_a, &mut vis_a);
+        drafts::reload_profile_for_test(&profile_id);
+
+        let (win_b, mut vis_b) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), true, cx);
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live)
+        });
+        win_b
+            .update(&mut vis_b, |c, _, _| {
+                c.open = true;
+            })
+            .unwrap();
+        draw_window(&mut vis_b);
+
+        let (draft_after, messages_after) = win_b
+            .read_with(&vis_b, |c, cx| {
+                (
+                    c.draft(cx).to_owned(),
+                    c.messages
+                        .iter()
+                        .map(|m| (m.text.clone(), m.delivery.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap();
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+
+        assert_eq!(draft_after, "two");
+        assert!(
+            messages_after
+                .iter()
+                .any(|(text, delivery)| text == "one" && matches!(delivery, Delivery::NotSent(_))),
+            "expected \"one\" to survive close as NotSent alongside draft \"two\", got {messages_after:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn unposted_not_sent_survives_close_after_newer_draft_is_typed(cx: &mut gpui::TestAppContext) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let core = FakeCore::start("conv-unposted-not-sent-lost-on-close");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.enqueue("GET", &conv_path, FakeReply::raw(503, "{}"));
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.open = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                c.set_draft_for_test("one", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "one")
+            })
+        });
+
+        // Send "one" while first GET is held, then let the first GET fail so
+        // route_waiting marks "one" NotSent without ever posting.
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                c.stored.as_mut().expect("stored").reading = false;
+                c.refresh(cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .first()
+                .is_some_and(|m| matches!(m.delivery, Delivery::NotSent(_)))
+        });
+        draw_window(&mut vis_a);
+        win_a
+            .read_with(&vis_a, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].text, "one");
+                assert_eq!(c.messages[0].via, None);
+                assert!(matches!(c.messages[0].delivery, Delivery::NotSent(_)));
+                assert!(
+                    c.thread
+                        .rows
+                        .iter()
+                        .any(|row| row.key == thread::Key::Local(0)),
+                    "\"one\" must be visible as a NotSent row before closing"
+                );
+            })
+            .unwrap();
+        assert!(
+            core.requests().iter().all(|r| r.method != "POST"),
+            "unreachable first GET must never post"
+        );
+
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("two", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "two")
+            })
+        });
+        draw_window(&mut vis_a);
+
+        // Close pane, reload profile from disk, and open a new pane on the same document.
+        close_doc_conv(win_a, &mut vis_a);
+        drafts::reload_profile_for_test(&profile_id);
+
+        let (win_b, mut vis_b) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), true, cx);
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live)
+        });
+        win_b
+            .update(&mut vis_b, |c, _, _| {
+                c.open = true;
+            })
+            .unwrap();
+        draw_window(&mut vis_b);
+
+        let (draft_after, messages_after) = win_b
+            .read_with(&vis_b, |c, cx| {
+                (
+                    c.draft(cx).to_owned(),
+                    c.messages
+                        .iter()
+                        .map(|m| (m.text.clone(), m.delivery.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap();
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+
+        assert_eq!(draft_after, "two");
+        assert!(
+            messages_after
+                .iter()
+                .any(|(text, delivery)| text == "one" && matches!(delivery, Delivery::NotSent(_))),
+            "expected unposted NotSent \"one\" to survive close alongside draft \"two\", got {messages_after:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn waiting_send_posts_once_and_keeps_text_typed_after_it(cx: &mut gpui::TestAppContext) {
         let conv_base = format!("/api/conversations/document/{DOC_ID}");
         let conv_path = format!("{conv_base}?limit=50");
         let msg_path = format!("{conv_base}/messages");
@@ -4494,20 +4702,18 @@ mod view_tests {
             })
             .unwrap();
 
-        // B sends "one", clearing the shared draft.
-        win_b.update(&mut vis_b, |c, _, cx| c.send(cx)).unwrap();
-        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
-            let settled = c
-                .messages
-                .last()
-                .is_some_and(|m| m.delivery == Delivery::Stored);
-            let cleared = drafts::get(&profile_id, &draft_key)
-                .is_none_or(|r| r.draft.is_none() && r.outgoing.is_none());
-            settled && cleared
-        });
+        // B's field empties at Enter, so B pressing Send posts nothing.
+        vis_b.run_until_parked();
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                assert_eq!(c.draft(cx), "", "other pane's field must empty at Enter");
+                c.send(cx);
+            })
+            .unwrap();
+        vis_b.run_until_parked();
         vis_a.run_until_parked();
 
-        // A types "two" on top of the now-empty store: must NOT detach A's waiting row.
+        // A types "two" while "one" is still waiting.
         win_a
             .update(&mut vis_a, |c, _, cx| {
                 c.set_draft_for_test("two", cx);
@@ -4519,7 +4725,7 @@ mod view_tests {
             })
         });
 
-        // Release A's GET: A's waiting row becomes NotSent, "one" posted once, "two" stays.
+        // Release A's GET: "one" posts once, and "two" stays intact in composer and store.
         win_a
             .update(&mut vis_a, |c, _, cx| {
                 c.stored.as_mut().expect("stored").reading = false;
@@ -4528,25 +4734,12 @@ mod view_tests {
             .unwrap();
         wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
             c.stored.as_ref().is_some_and(Stored::live)
-                && c.messages[0].delivery != Delivery::Sending
+                && c.messages[0].delivery == Delivery::Stored
         });
-        let first_delivery = win_a
-            .read_with(&vis_a, |c, _| c.messages[0].delivery.clone())
-            .unwrap();
-        assert!(
-            matches!(&first_delivery, Delivery::NotSent(why) if why.contains("another pane")),
-            "expected NotSent after release, got {first_delivery:?}"
-        );
-
-        // Press Retry on A's NotSent row: captured_draft_gen is still held and checked,
-        // so still no second POST and "two" stays intact.
-        win_a.update(&mut vis_a, |c, _, cx| c.retry(0, cx)).unwrap();
         vis_a.run_until_parked();
 
-        let (retry_delivery, draft_after) = win_a
-            .read_with(&vis_a, |c, cx| {
-                (c.messages[0].delivery.clone(), c.draft(cx).to_owned())
-            })
+        let draft_after = win_a
+            .read_with(&vis_a, |c, cx| c.draft(cx).to_owned())
             .unwrap();
         let stored_after = match drafts::get(&profile_id, &draft_key).and_then(|r| r.draft) {
             Some(DraftData::Discussion { text, .. }) => Some(text),
@@ -4562,11 +4755,7 @@ mod view_tests {
         close_doc_conv(win_b, &mut vis_b);
         drop(core);
 
-        assert!(
-            matches!(&retry_delivery, Delivery::NotSent(why) if why.contains("another pane")),
-            "expected NotSent on retry, got {retry_delivery:?}"
-        );
-        assert_eq!(posts.len(), 1, "retry posted a duplicate: {posts:?}");
+        assert_eq!(posts.len(), 1, "expected exactly one POST: {posts:?}");
         assert_eq!(posts[0]["text"], json!("one"));
         assert_eq!(draft_after, "two");
         assert_eq!(stored_after.as_deref(), Some("two"));
@@ -4623,7 +4812,7 @@ mod view_tests {
                 .is_some_and(|m| matches!(m.delivery, Delivery::NotSent(_)))
         });
 
-        // Retry after the first mark consumed captured_draft_gen and cleared the draft.
+        // Retry after the first send cleared the draft and Core refused the POST.
         win.update(&mut vis, |c, _, cx| c.retry(0, cx)).unwrap();
         wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
             c.messages
@@ -4737,7 +4926,6 @@ mod view_tests {
                     dropped_images: Vec::new(),
                 },
             },
-            None,
         )
         .expect("mark blocker outgoing");
 
@@ -4777,6 +4965,1270 @@ mod view_tests {
             json!("alice"),
             "retry after failed mark_outgoing switched recipients: {posts:?}"
         );
+    }
+
+    #[gpui::test]
+    fn closing_pane_during_image_upload_hides_waiting_row_until_upload_fails(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::io::Write;
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let upload_path = format!("{conv_base}/attachments");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-close-during-upload");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &upload_path,
+            FakeReply::refused(400, "too_large", "Image refused."),
+        );
+
+        let (win_a, mut vis_a) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), true, cx);
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live)
+        });
+        let mut file = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile()
+            .expect("temp png");
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+        let weak_a = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("With picture", cx);
+                cx.entity().downgrade()
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "With picture"
+                )
+            })
+        });
+
+        // Send starts the upload worker without running it yet, then close pane A's window.
+        let first_id = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                assert_eq!(c.messages.len(), 1);
+                assert!(c.messages[0].waiting_worker_active());
+                c.messages[0].request_id.clone()
+            })
+            .unwrap();
+        win_a
+            .update(&mut vis_a, |_, window, _| window.remove_window())
+            .unwrap();
+        drop(vis_a);
+        assert!(
+            weak_a.upgrade().is_none(),
+            "pane A must be released before pane B opens"
+        );
+
+        // Open pane B while the upload worker is still pending: no waiting row is shown.
+        let (win_b, mut vis_b) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), true, cx);
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane B must not show waiting row while upload worker holds it (count={})",
+                    c.messages.len()
+                );
+            })
+            .unwrap();
+        assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
+
+        // Let the upload worker run and fail: worker releases ownership and raises Changed,
+        // so pane B shows the row once as NotSent without any message POST.
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.messages.len() == 1
+        });
+        win_b.update(&mut vis_b, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_b);
+        cx.update(drafts::notify_changed);
+        vis_b.run_until_parked();
+
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].request_id, first_id);
+                assert_eq!(c.messages[0].text, "With picture");
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::NotSent(drafts::WAITING_NOT_SENT_REASON.into())
+                );
+                assert!(c.messages[0].waiting_entry);
+            })
+            .unwrap();
+        let recorded = core.requests();
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|r| r.method == "POST" && r.path == upload_path)
+                .count(),
+            1
+        );
+        assert!(
+            recorded
+                .iter()
+                .all(|r| !(r.method == "POST" && r.path == msg_path)),
+            "failed upload must never post message"
+        );
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+    }
+
+    #[gpui::test]
+    fn two_waiting_messages_post_first_and_keep_second_not_sent_in_store(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-two-waiting-order");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(371, true, "First waiting", Some("delivered"))
+            })),
+        );
+
+        let (win, mut vis) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win.update(&mut vis, |c, _, cx| {
+            c.active = true;
+            c.open = true;
+            c.stored.as_mut().expect("stored").reading = true;
+            c.set_draft_for_test("First waiting", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "First waiting"
+                )
+            })
+        });
+        let first_id = win
+            .update(&mut vis, |c, _, cx| {
+                c.send(cx);
+                c.messages[0].request_id.clone()
+            })
+            .unwrap();
+
+        win.update(&mut vis, |c, _, cx| {
+            c.set_draft_for_test("Second waiting", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Second waiting"
+                )
+            })
+        });
+        let second_id = win
+            .update(&mut vis, |c, _, cx| {
+                c.send(cx);
+                assert_eq!(c.messages.len(), 2);
+                assert_eq!(c.messages[0].delivery, Delivery::Sending);
+                assert_eq!(c.messages[1].delivery, Delivery::Sending);
+                c.messages[1].request_id.clone()
+            })
+            .unwrap();
+
+        // Release first GET: route_waiting sends the first and marks the second NotSent.
+        win.update(&mut vis, |c, _, cx| {
+            c.stored.as_mut().expect("stored").reading = false;
+            c.refresh(cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+        vis.run_until_parked();
+
+        win.read_with(&vis, |c, _| {
+            assert_eq!(c.messages[0].delivery, Delivery::Stored);
+            assert!(
+                matches!(c.messages[1].delivery, Delivery::NotSent(_)),
+                "second waiting row should be NotSent, got {:?}",
+                c.messages[1].delivery
+            );
+            assert!(c.messages[1].waiting_entry);
+        })
+        .unwrap();
+
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win, &mut vis);
+        drafts::reload_profile_for_test(&profile_id);
+        let remaining = drafts::unowned_waiting(&profile_id, &draft_key);
+        drop(core);
+
+        assert_eq!(
+            posts.len(),
+            1,
+            "only the first waiting row must post: {posts:?}"
+        );
+        assert_eq!(posts[0].0.as_deref(), Some(first_id.as_str()));
+        assert_eq!(posts[0].1["text"], json!("First waiting"));
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0, second_id);
+    }
+
+    #[gpui::test]
+    fn reopened_waiting_send_does_not_auto_post_and_retries_once_with_original_id(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-reopen-retry");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(401, true, "Send on retry", Some("delivered"))
+            })),
+        );
+
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.open = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                c.set_draft_for_test("Send on retry", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Send on retry"
+                )
+            })
+        });
+        let first_id = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].delivery, Delivery::Sending);
+                assert!(c.messages[0].waiting_entry);
+                c.messages[0].request_id.clone()
+            })
+            .unwrap();
+        close_doc_conv(win_a, &mut vis_a);
+        drafts::reload_profile_for_test(&profile_id);
+
+        // Reopen with Core answering: no POST may happen without an explicit Retry.
+        let (win_b, mut vis_b) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), true, cx);
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live)
+        });
+        win_b.update(&mut vis_b, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_b);
+        assert!(
+            core.requests()
+                .iter()
+                .all(|r| !(r.method == "POST" && r.path == msg_path)),
+            "reopened waiting send must not auto-post when Core answers"
+        );
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].request_id, first_id);
+                assert_eq!(c.messages[0].text, "Send on retry");
+                assert!(c.messages[0].via.is_none());
+                assert!(c.messages[0].waiting_entry);
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::NotSent(drafts::WAITING_NOT_SENT_REASON.into())
+                );
+            })
+            .unwrap();
+
+        // Explicit Retry posts once under the first pane's request ID.
+        win_b.update(&mut vis_b, |c, _, cx| c.retry(0, cx)).unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win_b, &mut vis_b);
+        assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
+        drop(core);
+
+        assert_eq!(posts.len(), 1, "retry must post exactly once: {posts:?}");
+        assert_eq!(posts[0].0.as_deref(), Some(first_id.as_str()));
+        assert_eq!(posts[0].1["text"], json!("Send on retry"));
+    }
+
+    #[gpui::test]
+    fn waiting_send_stays_hidden_in_second_pane_until_first_window_closes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let core = FakeCore::start("conv-waiting-two-panes");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+
+        // Keep the second pane open the entire time.
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win_b.update(&mut vis_b, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_b);
+
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.open = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                c.set_draft_for_test("Waiting in A", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Waiting in A"
+                )
+            })
+        });
+        let first_id = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                c.messages[0].request_id.clone()
+            })
+            .unwrap();
+
+        // While the first pane lives (even if hidden), the second pane does not show the row.
+        vis_b.run_until_parked();
+        draw_window(&mut vis_b);
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert!(
+                    c.messages.is_empty(),
+                    "second pane showed waiting row while first pane lived"
+                );
+            })
+            .unwrap();
+        win_a
+            .update(&mut vis_a, |c, _, cx| c.set_active(false, cx))
+            .unwrap();
+        vis_b.run_until_parked();
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert!(
+                    c.messages.is_empty(),
+                    "hiding first pane must not release its waiting row"
+                );
+            })
+            .unwrap();
+
+        // Closing the first pane's window releases ownership and shows the row once in pane B.
+        close_window(&mut vis_a, win_a);
+        drop(vis_a);
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.messages.len() == 1
+        });
+        draw_window(&mut vis_b);
+        // A second Changed notification must not duplicate the restored row.
+        cx.update(drafts::notify_changed);
+        vis_b.run_until_parked();
+        draw_window(&mut vis_b);
+
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].request_id, first_id);
+                assert_eq!(c.messages[0].text, "Waiting in A");
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::NotSent(drafts::WAITING_NOT_SENT_REASON.into())
+                );
+                assert_eq!(
+                    c.thread
+                        .rows
+                        .iter()
+                        .filter(|row| row.key == thread::Key::Local(0))
+                        .count(),
+                    1
+                );
+            })
+            .unwrap();
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+    }
+
+    #[gpui::test]
+    fn discard_and_edit_remove_waiting_entry_from_file_and_edit_respects_newer_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let core = FakeCore::start("conv-waiting-discard-edit");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.open = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                c.set_draft_for_test("First waiting", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "First waiting"
+                )
+            })
+        });
+        let id1 = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                c.messages[0].request_id.clone()
+            })
+            .unwrap();
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("Second waiting", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Second waiting"
+                )
+            })
+        });
+        let id2 = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                c.messages[1].request_id.clone()
+            })
+            .unwrap();
+        close_doc_conv(win_a, &mut vis_a);
+        drafts::reload_profile_for_test(&profile_id);
+
+        let file_path =
+            drafts::profile_file_path_for_test(&profile_id).expect("profile drafts file path");
+        let (win_b, mut vis_b) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), true, cx);
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live) && c.messages.len() == 2
+        });
+        let (idx1, idx2) = win_b
+            .update(&mut vis_b, |c, _, _| {
+                c.open = true;
+                let idx1 = c
+                    .messages
+                    .iter()
+                    .position(|m| m.request_id == id1)
+                    .expect("first waiting row");
+                let idx2 = c
+                    .messages
+                    .iter()
+                    .position(|m| m.request_id == id2)
+                    .expect("second waiting row");
+                (idx1, idx2)
+            })
+            .unwrap();
+
+        // Edit with a newer draft present changes neither the draft nor the waiting entries.
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                c.set_draft_for_test("Newer draft", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Newer draft"
+                )
+            })
+        });
+        win_b
+            .update(&mut vis_b, |c, window, cx| {
+                c.edit(idx1, window, cx);
+                assert_eq!(c.draft(cx), "Newer draft");
+                assert!(c.messages[idx1].waiting_entry);
+                assert!(matches!(c.messages[idx1].delivery, Delivery::NotSent(_)));
+            })
+            .unwrap();
+        drafts::reload_profile_for_test(&profile_id);
+        assert!(drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+            matches!(
+                r.draft,
+                Some(DraftData::Discussion { ref text, .. }) if text == "Newer draft"
+            )
+        }));
+        let still_waiting: Vec<String> = drafts::unowned_waiting(&profile_id, &draft_key)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(still_waiting.len(), 2);
+        assert!(still_waiting.contains(&id1));
+        assert!(still_waiting.contains(&id2));
+
+        // Clear the newer draft, then Discard removes id1 from the drafts file on disk.
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                c.set_draft_for_test("", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_none_or(|r| r.draft.is_none())
+        });
+        win_b
+            .update(&mut vis_b, |c, _, cx| c.discard_not_sent(idx1, cx))
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            std::fs::read_to_string(&file_path)
+                .is_ok_and(|raw| !raw.contains(&id1) && raw.contains(&id2))
+        });
+        drafts::reload_profile_for_test(&profile_id);
+        let after_discard: Vec<String> = drafts::unowned_waiting(&profile_id, &draft_key)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(after_discard, vec![id2.clone()]);
+
+        // Edit removes id2 from the drafts file on disk and puts its text into the draft.
+        win_b
+            .update(&mut vis_b, |c, window, cx| c.edit(idx2, window, cx))
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            std::fs::read_to_string(&file_path)
+                .is_ok_and(|raw| !raw.contains(&id2) && raw.contains("Second waiting"))
+        });
+        win_b
+            .read_with(&vis_b, |c, cx| {
+                assert_eq!(c.draft(cx), "Second waiting");
+                assert_eq!(c.messages[idx2].delivery, Delivery::Moved);
+                assert!(!c.messages[idx2].waiting_entry);
+            })
+            .unwrap();
+        drafts::reload_profile_for_test(&profile_id);
+        assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
+        assert!(drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+            matches!(
+                r.draft,
+                Some(DraftData::Discussion { ref text, .. }) if text == "Second waiting"
+            )
+        }));
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+    }
+
+    #[gpui::test]
+    fn crash_between_promote_waiting_and_post_restores_unconfirmed_and_retry_deduplicates_stored_entry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-promote-crash-reopen");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        let identity = core.connection().identity().clone();
+        let stored_entry = entry_json(501, true, "Arrived before crash", Some("delivered"));
+        // The page read on reopening already holds entry 501, and Retry under the
+        // same request ID returns that same recorded entry.
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![stored_entry.clone()], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": stored_entry
+            })),
+        );
+
+        let req_id = uuid::Uuid::now_v7().simple().to_string();
+        let origin = Origin::from_identity(&identity);
+        let payload = OutgoingPayload::StoredConversation {
+            artifact_kind: Kind::Document,
+            artifact_id: DOC_ID.into(),
+            text: "Arrived before crash".into(),
+            recipient: None,
+            anchor: None,
+            anchor_label: None,
+            attachments: Vec::new(),
+            uploaded_image_labels: Vec::new(),
+            dropped_images: Vec::new(),
+        };
+        cx.update(|cx| {
+            let edit_gen = drafts::save_draft(
+                &profile_id,
+                &draft_key,
+                Some(DraftData::Discussion {
+                    text: "Arrived before crash".into(),
+                    revision_id: None,
+                    revision_label: None,
+                    recipient: None,
+                    dropped_images: Vec::new(),
+                }),
+                cx,
+            );
+            drafts::keep_waiting(
+                &profile_id,
+                &draft_key,
+                edit_gen,
+                true,
+                Outgoing {
+                    request_id: req_id.clone(),
+                    origin: origin.clone(),
+                    was_uncertain: false,
+                    replay_conflicted: false,
+                    refused_reason: Some(drafts::WAITING_NOT_SENT_REASON.into()),
+                    payload: payload.clone(),
+                },
+                cx,
+            )
+            .expect("keep_waiting");
+        });
+        drafts::promote_waiting(
+            &profile_id,
+            &draft_key,
+            &req_id,
+            Outgoing {
+                request_id: req_id.clone(),
+                origin,
+                was_uncertain: false,
+                replay_conflicted: false,
+                refused_reason: None,
+                payload,
+            },
+        )
+        .expect("promote_waiting");
+        drafts::reload_profile_for_test(&profile_id);
+
+        let (win, mut vis) = open_doc_conv(&core, DOC_ID, None, cx);
+        win.update(&mut vis, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis);
+        assert!(
+            core.requests()
+                .iter()
+                .all(|r| !(r.method == "POST" && r.path == msg_path)),
+            "reopened unconfirmed message must not auto-post"
+        );
+        win.read_with(&vis, |c, _| {
+            assert_eq!(c.messages.len(), 1);
+            assert_eq!(c.messages[0].request_id, req_id);
+            assert!(
+                matches!(
+                    &c.messages[0].delivery,
+                    Delivery::Unconfirmed(note) if note.contains("May have been sent")
+                ),
+                "expected Unconfirmed May have been sent, got {:?}",
+                c.messages[0].delivery
+            );
+        })
+        .unwrap();
+
+        // Retry posts once under the same request ID; the local row disappears and
+        // the thread keeps entry 501 once.
+        win.update(&mut vis, |c, _, cx| c.retry(0, cx)).unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+        draw_window(&mut vis);
+
+        win.read_with(&vis, |c, _| {
+            assert_eq!(c.messages[0].delivery, Delivery::Stored);
+            assert!(
+                c.thread
+                    .rows
+                    .iter()
+                    .all(|row| !matches!(row.key, thread::Key::Local(_))),
+                "local unconfirmed row must disappear after Retry"
+            );
+            assert_eq!(
+                c.thread
+                    .rows
+                    .iter()
+                    .filter(|row| matches!(row.key, thread::Key::Stored(501, _)))
+                    .count(),
+                1,
+                "stored entry 501 must appear once in the thread"
+            );
+            let stored_entries = &c
+                .stored
+                .as_ref()
+                .expect("stored")
+                .page
+                .as_ref()
+                .expect("page")
+                .entries;
+            assert_eq!(
+                stored_entries.iter().filter(|e| e.id == 501).count(),
+                1,
+                "stored page must contain entry 501 once"
+            );
+        })
+        .unwrap();
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win, &mut vis);
+        assert!(drafts::get(&profile_id, &draft_key).is_none_or(|r| r.outgoing.is_none()));
+        assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
+        drop(core);
+
+        assert_eq!(posts.len(), 1, "retry must post once: {posts:?}");
+        assert_eq!(posts[0].0.as_deref(), Some(req_id.as_str()));
+        assert_eq!(posts[0].1["text"], json!("Arrived before crash"));
+    }
+
+    #[gpui::test]
+    fn same_text_sent_then_entered_again_survives_reload(cx: &mut gpui::TestAppContext) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-same-text-twice");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(511, true, "Repeat me", Some("delivered"))
+            })),
+        );
+
+        let (win, mut vis) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win.update(&mut vis, |c, _, cx| {
+            c.active = true;
+            c.open = true;
+            c.stored.as_mut().expect("stored").reading = true;
+            c.set_draft_for_test("Repeat me", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Repeat me"
+                )
+            })
+        });
+
+        // Send "Repeat me" while waiting, immediately type "Repeat me" again, then let
+        // the first send complete and reload from disk.
+        win.update(&mut vis, |c, _, cx| {
+            c.send(cx);
+        })
+        .unwrap();
+        win.update(&mut vis, |c, _, cx| {
+            c.set_draft_for_test("Repeat me", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Repeat me"
+                )
+            })
+        });
+        win.update(&mut vis, |c, _, cx| {
+            c.stored.as_mut().expect("stored").reading = false;
+            c.refresh(cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+        vis.run_until_parked();
+
+        let posts: Vec<Value> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| r.json())
+            .collect();
+        close_doc_conv(win, &mut vis);
+        drafts::reload_profile_for_test(&profile_id);
+        let reloaded = drafts::get(&profile_id, &draft_key);
+        let waiting = drafts::unowned_waiting(&profile_id, &draft_key);
+        drop(core);
+
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["text"], json!("Repeat me"));
+        assert!(waiting.is_empty());
+        assert!(reloaded.is_some_and(|r| {
+            r.outgoing.is_none()
+                && matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Repeat me"
+                )
+        }));
+    }
+
+    #[gpui::test]
+    fn restored_waiting_row_belongs_to_one_pane_and_stays_hidden_while_retry_runs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-single-owner-retry");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        let identity = core.connection().identity().clone();
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(521, true, "Owned by one pane", Some("delivered"))
+            })),
+        );
+
+        // Seed one persisted waiting entry on disk with no living pane.
+        let req_id = uuid::Uuid::now_v7().simple().to_string();
+        let origin = Origin::from_identity(&identity);
+        cx.update(|cx| {
+            let edit_gen = drafts::save_draft(
+                &profile_id,
+                &draft_key,
+                Some(DraftData::Discussion {
+                    text: "Owned by one pane".into(),
+                    revision_id: Some("42".into()),
+                    revision_label: Some("rev #42".into()),
+                    recipient: None,
+                    dropped_images: Vec::new(),
+                }),
+                cx,
+            );
+            drafts::keep_waiting(
+                &profile_id,
+                &draft_key,
+                edit_gen,
+                true,
+                Outgoing {
+                    request_id: req_id.clone(),
+                    origin,
+                    was_uncertain: false,
+                    replay_conflicted: false,
+                    refused_reason: Some(drafts::WAITING_NOT_SENT_REASON.into()),
+                    payload: OutgoingPayload::StoredConversation {
+                        artifact_kind: Kind::Document,
+                        artifact_id: DOC_ID.into(),
+                        text: "Owned by one pane".into(),
+                        recipient: None,
+                        anchor: None,
+                        anchor_label: Some("rev #42".into()),
+                        attachments: Vec::new(),
+                        uploaded_image_labels: Vec::new(),
+                        dropped_images: Vec::new(),
+                    },
+                },
+                cx,
+            )
+            .expect("keep_waiting");
+        });
+        drafts::flush_all().expect("flush waiting entry");
+        drafts::reload_profile_for_test(&profile_id);
+        assert_eq!(drafts::unowned_waiting(&profile_id, &draft_key).len(), 1);
+
+        // Open B and C: B claims the restored waiting row; C does not show it.
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win_c, mut vis_c) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win_c.update(&mut vis_c, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_c);
+
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].request_id, req_id);
+                assert_eq!(c.messages[0].text, "Owned by one pane");
+                assert!(c.messages[0].waiting_entry);
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::NotSent(drafts::WAITING_NOT_SENT_REASON.into())
+                );
+            })
+            .unwrap();
+        win_c
+            .read_with(&vis_c, |c, cx| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must not show a waiting row already owned by pane B"
+                );
+                assert!(c.draft(cx).is_empty());
+            })
+            .unwrap();
+        assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
+
+        // Retry in B and close B's window in the same turn before the worker runs:
+        // ownership stays with the active worker so C still shows nothing.
+        let weak_b = win_b
+            .update(&mut vis_b, |c, window, cx| {
+                c.retry(0, cx);
+                assert_eq!(c.messages.len(), 1);
+                assert!(c.messages[0].waiting_worker_active());
+                window.remove_window();
+                cx.entity().downgrade()
+            })
+            .unwrap();
+        drop(vis_b);
+        assert!(
+            weak_b.upgrade().is_none(),
+            "pane B must be released before the worker runs"
+        );
+        assert!(
+            core.requests()
+                .iter()
+                .all(|r| !(r.method == "POST" && r.path == msg_path)),
+            "worker must not have posted before being driven"
+        );
+        cx.update(drafts::notify_changed);
+        win_c
+            .read_with(&vis_c, |c, cx| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must show nothing while B's retry worker holds the waiting entry"
+                );
+                assert!(c.draft(cx).is_empty());
+            })
+            .unwrap();
+
+        // Let the worker run and accept the POST: exactly one POST, C still has no row
+        // and an empty field, pressing Send in C posts nothing, and no entry remains.
+        let post = drive_until_request(&core, &mut vis_c, 0, "POST", &msg_path, TEST_TIMEOUT);
+        wait_until(&mut vis_c, win_c, TEST_TIMEOUT, |_, _| {
+            drafts::unsent_count(&profile_id) == Some(0)
+        });
+        vis_c.run_until_parked();
+        draw_window(&mut vis_c);
+
+        win_c
+            .update(&mut vis_c, |c, _, cx| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must still have no row after B's retry POST succeeds"
+                );
+                assert!(c.draft(cx).is_empty());
+                c.send(cx);
+                assert!(c.messages.is_empty());
+            })
+            .unwrap();
+        vis_c.run_until_parked();
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win_c, &mut vis_c);
+        drafts::flush_all().expect("flush settled store");
+        drafts::reload_profile_for_test(&profile_id);
+        let remaining_record = drafts::get(&profile_id, &draft_key);
+        let remaining_waiting = drafts::unowned_waiting(&profile_id, &draft_key);
+        let remaining_unsent = drafts::unsent_count(&profile_id);
+        drop(core);
+
+        assert_eq!(posts.len(), 1, "expected exactly one POST: {posts:?}");
+        assert_eq!(
+            post.header("x-agent-interface-request-id"),
+            Some(req_id.as_str())
+        );
+        assert_eq!(posts[0].0.as_deref(), Some(req_id.as_str()));
+        assert_eq!(posts[0].1["text"], json!("Owned by one pane"));
+        assert!(
+            remaining_record.is_none(),
+            "expected no record left in store, got {remaining_record:?}"
+        );
+        assert!(remaining_waiting.is_empty());
+        assert_eq!(remaining_unsent, Some(0));
+    }
+
+    #[gpui::test]
+    fn reopened_two_panes_retry_in_first_leaves_second_empty_with_one_post(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-two-panes-retry-stays-open");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        let identity = core.connection().identity().clone();
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(522, true, "Retry once across panes", Some("delivered"))
+            })),
+        );
+
+        let req_id = uuid::Uuid::now_v7().simple().to_string();
+        let origin = Origin::from_identity(&identity);
+        cx.update(|cx| {
+            let edit_gen = drafts::save_draft(
+                &profile_id,
+                &draft_key,
+                Some(DraftData::Discussion {
+                    text: "Retry once across panes".into(),
+                    revision_id: Some("42".into()),
+                    revision_label: Some("rev #42".into()),
+                    recipient: None,
+                    dropped_images: Vec::new(),
+                }),
+                cx,
+            );
+            drafts::keep_waiting(
+                &profile_id,
+                &draft_key,
+                edit_gen,
+                true,
+                Outgoing {
+                    request_id: req_id.clone(),
+                    origin,
+                    was_uncertain: false,
+                    replay_conflicted: false,
+                    refused_reason: Some(drafts::WAITING_NOT_SENT_REASON.into()),
+                    payload: OutgoingPayload::StoredConversation {
+                        artifact_kind: Kind::Document,
+                        artifact_id: DOC_ID.into(),
+                        text: "Retry once across panes".into(),
+                        recipient: None,
+                        anchor: None,
+                        anchor_label: Some("rev #42".into()),
+                        attachments: Vec::new(),
+                        uploaded_image_labels: Vec::new(),
+                        dropped_images: Vec::new(),
+                    },
+                },
+                cx,
+            )
+            .expect("keep_waiting");
+        });
+        drafts::flush_all().expect("flush waiting entry");
+        drafts::reload_profile_for_test(&profile_id);
+
+        // Open B and C after restart: B has the waiting row; C has no row and an empty field.
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win_c, mut vis_c) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win_c.update(&mut vis_c, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_c);
+
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].request_id, req_id);
+                assert!(c.messages[0].waiting_entry);
+            })
+            .unwrap();
+        win_c
+            .read_with(&vis_c, |c, cx| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must have no row before Retry in B"
+                );
+                assert!(c.draft(cx).is_empty());
+            })
+            .unwrap();
+
+        // Retry in B while B stays open until stored: C still has nothing to Edit and Send posts nothing.
+        win_b.update(&mut vis_b, |c, _, cx| c.retry(0, cx)).unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+        vis_c.run_until_parked();
+        draw_window(&mut vis_c);
+
+        win_c
+            .update(&mut vis_c, |c, _, cx| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must have no row after B's Retry is stored"
+                );
+                assert!(c.draft(cx).is_empty());
+                c.send(cx);
+                assert!(c.messages.is_empty());
+            })
+            .unwrap();
+        vis_c.run_until_parked();
+
+        // Close B: C still has no row and an empty field, and pressing Send in C posts nothing.
+        close_doc_conv(win_b, &mut vis_b);
+        drop(vis_b);
+        vis_c.run_until_parked();
+        draw_window(&mut vis_c);
+
+        win_c
+            .update(&mut vis_c, |c, _, cx| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must have no row after B closes"
+                );
+                assert!(c.draft(cx).is_empty());
+                c.send(cx);
+                assert!(c.messages.is_empty());
+            })
+            .unwrap();
+        vis_c.run_until_parked();
+
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win_c, &mut vis_c);
+        drafts::flush_all().expect("flush settled store");
+        drafts::reload_profile_for_test(&profile_id);
+        let remaining_record = drafts::get(&profile_id, &draft_key);
+        let remaining_waiting = drafts::unowned_waiting(&profile_id, &draft_key);
+        drop(core);
+
+        assert_eq!(posts.len(), 1, "expected exactly one POST: {posts:?}");
+        assert_eq!(posts[0].0.as_deref(), Some(req_id.as_str()));
+        assert_eq!(posts[0].1["text"], json!("Retry once across panes"));
+        assert!(remaining_record.is_none());
+        assert!(remaining_waiting.is_empty());
     }
 
     #[gpui::test]

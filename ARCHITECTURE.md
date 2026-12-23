@@ -755,10 +755,25 @@ since, per entry and under the folder lock: a submission either copy settled is
 never brought back, a second submission for the same item is refused before it
 is sent, and when both edited one draft the later save wins. A refused message
 keeps the entry's submission slot, apart from the draft, until it is retried,
-edited or discarded. An unreadable file
+edited or discarded. For discussions, pressing Send atomically moves the text
+out of the shared draft into a per-message waiting entry
+(`waiting:<discussion storage key>:<request id>`) in the same schema-v1 file
+(flushed in the background right after routing), emptying other open panes at
+Enter so newer typing never overwrites a waiting send. Living-pane ownership of
+waiting entries stays in memory only (`live_waiting`), claimed on Send and
+atomically when a pane restores unowned entries (`take_waiting`), so each
+waiting row stands in one living pane at a time until that pane closes (or its
+active send worker finishes without promoting); restored waiting entries appear
+as **Not sent** under their original request ID without auto-posting, and Edit
+or Discard removes the entry from the file. Directly
+before the HTTP POST, the discussion send worker atomically promotes its
+waiting entry into the single outgoing slot under the write and folder locks
+(`promote_waiting`), verifying against the merged file that the entry still
+exists and the slot is free (leaving it as a waiting entry on upload or
+promotion failure). An unreadable file
 is never overwritten, and quitting or closing the last window asks first when
 drafts could not be saved. Before
-dispatching any allow-listed send, the worker durably flushes the exact
+dispatching any other allow-listed send, the worker durably flushes the exact
 outgoing UUIDv7 `request_id`, lifecycle origin, and wire payload and aborts the
 HTTP POST if persistence fails. Send outcomes settle directly against the
 shared store on the worker independent of weak UI entity updates so closed
@@ -1750,8 +1765,9 @@ capability or, on a joined machine, which lists none, has announced a change
 since the stream opened. Each read takes the newest page; entries that page
 no longer holds stay with the older ones, which load on request, and older
 owner messages still pending or held are re-read by ID with each poll. Until
-Agent Interface Core first answers, a message waits rather than choosing a path, and a
-retry always takes the path the message first took. Each message carries a
+Agent Interface Core first answers, a message waits in its own local entry
+rather than choosing a path, and a retry always takes the path the message
+first took. Each message carries a
 client request ID in its `X-Agent-Interface-Request-ID` header, so a send whose
 outcome is unknown is retried with the same ID and stored at most once. A
 stored message whose delivery failed is redelivered without a new entry. Each
