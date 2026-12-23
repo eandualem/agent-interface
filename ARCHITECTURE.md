@@ -3509,9 +3509,11 @@ stays, but input is dropped until the first frame of the new connection.
 Frames and screenshots are JPEG 90. At one frame pixel per device pixel, 80
 leaves marks around letters and smooths fine grain in photos. On 2880x1800
 frames (23 Dec 2026, Chrome 159 on a Mac, one run each), 95 looks the same as
-90 on text and code but sends 27% more bytes there and 82% more for a photo,
-and took a moving page from 60 to 43 frames per second; PNG gave 10 on photos
-and video. An earlier comparison, on 14 Dec 2026, ran against headless
+90 on text and code but sends 27% more bytes there and 82% more for a photo.
+A page playing video came at 60 frames per second with 90 and at 43 with 95;
+scrolling text, code and a photo came at 41 to 51 with 80, 90 and 95 alike.
+PNG gave 10 on photos and video.
+An earlier comparison, on 14 Dec 2026, ran against headless
 Chrome on an Apple silicon Mac at Core's size (`--window-size=1440,987`,
 page 1440x900 CSS px, scale 1), on a page of four columns of 13 px text
 with a text field. For each setting: one still frame's size; the time from
