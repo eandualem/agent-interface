@@ -173,6 +173,10 @@ impl Rule {
                 }
             }
         };
+        // A tint is no word's colour, and `mix` would take its alpha away.
+        if self.on.is_empty() {
+            return Some(made);
+        }
         let grounds: Vec<Rgba> = self
             .on
             .iter()
