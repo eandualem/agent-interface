@@ -878,11 +878,88 @@ fn a_step_goes_on_from_the_change_that_is_waited_for(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(300, Mode::Changed), cx);
     let events = told(&surface, cx);
     surface.update(cx, |surface, cx| {
-        surface.wanted = Some(GoTo::Last);
+        surface.wanted = Some(Wanted::Change(GoTo::Last));
         surface.previous_change(cx);
     });
     cx.run_until_parked();
     assert_eq!(events.take(), [SurfaceEvent::Moved { change: 7, of: 9 }]);
+}
+
+#[gpui::test]
+fn going_to_the_first_line_in_the_view_moves_no_more_than_a_part_of_a_row(cx: &mut TestAppContext) {
+    for mode in [Mode::Changed, Mode::Whole] {
+        let (surface, cx) = shown(file(300, mode), cx);
+        let top = |surface: &Surface| {
+            let (rows, heights) = (surface.open.rows(), surface.heights());
+            surface.open.place().scrolled(rows, heights)
+        };
+        surface.update(cx, |surface, cx| {
+            let (_, most) = top(surface);
+            let mut to = 0.0;
+            while to <= most {
+                let heights = surface.heights();
+                surface.open.scroll_to(heights, to);
+                let rows = surface.open.rows();
+                let (row, _) = surface.open.place().at(rows, heights);
+                // Which of the lines taken out was first, no line can say.
+                let taken_out = matches!(rows.row(row), Some(Row::Removed { .. }));
+                let part = top_of(rows, heights, row + 1) - top_of(rows, heights, row);
+                let most = if row == 0 { part + heights.head } else { part };
+                let first = surface.first_line();
+                surface.go_to_line(first, cx);
+                assert_eq!(surface.first_line(), first, "{mode:?} at {to}");
+                let moved = (top(surface).0 - to).abs();
+                assert!(moved < most || taken_out, "{mode:?} at {to}: {moved}");
+                to += 7.5;
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn a_line_to_go_to_waits_and_the_last_call_counts(cx: &mut TestAppContext) {
+    let first = |surface: &Entity<Surface>, cx: &mut VisualTestContext| {
+        surface.read_with(cx, |surface, _| surface.first_line())
+    };
+    let (surface, cx) = shown(file(10, Mode::Changed), cx);
+    // Line 150 is in sight in both ways, line 165 in a fold from 155 on.
+    for (line, scrolls, there) in [(150, false, 150), (165, false, 155), (150, true, 0)] {
+        surface.update(cx, |surface, cx| {
+            surface.open = unread(300);
+            surface.work(cx);
+            surface.go_to_change(GoTo::Last, cx);
+            surface.go_to_line(line, cx);
+            assert_eq!(surface.first_line(), line, "it is still waited for");
+            if scrolls {
+                surface.scroll(10.0, cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(first(&surface, cx), there, "{line}");
+    }
+    surface.update(cx, |surface, cx| {
+        surface.go_to_line(165, cx);
+        surface.go_to_change(GoTo::Last, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        surface.read_with(cx, |surface, _| surface.told),
+        Some((8, 9))
+    );
+
+    // A file without changes, and more lines than it has.
+    let text = Text::new(&"use one;\n".repeat(100));
+    let (surface, cx) = shown(compared(text.clone(), text, Mode::Whole), cx);
+    let mut go_to = |line| {
+        surface.update(cx, |surface, cx| surface.go_to_line(line, cx));
+        cx.run_until_parked();
+        first(&surface, cx)
+    };
+    assert_eq!(go_to(40), 40);
+    let last = go_to(99);
+    assert!(last > 40);
+    assert_eq!(go_to(1000), last);
+    assert_eq!(go_to(0), 0);
 }
 
 /// Show the file the other way.

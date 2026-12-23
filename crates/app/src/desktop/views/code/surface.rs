@@ -60,6 +60,14 @@ pub(super) enum GoTo {
     Last,
 }
 
+/// What waits for the first comparison and the first frame.
+#[derive(Clone, Copy, Debug)]
+enum Wanted {
+    Change(GoTo),
+    /// A line of the current text.
+    Line(usize),
+}
+
 /// One open file as it is shown.
 pub(super) struct Surface {
     /// Only [`Surface::change`] and the wheel change it.
@@ -83,8 +91,8 @@ pub(super) struct Surface {
     past_edge: Option<Instant>,
     /// Drawn since the last step past an edge.
     drawn: bool,
-    /// The change to go to once that is possible.
-    wanted: Option<GoTo>,
+    /// Where to go once that is possible.
+    wanted: Option<Wanted>,
     /// The change last gone to, until the reader scrolls. They are at it even
     /// where another starts nearer to where they read: at the end of a file a
     /// change cannot be put there, and in the whole file several can share a

@@ -3108,6 +3108,11 @@ wholly in sight for 700 ms without a break. Scrolling it away or another last
 change starts that again, and a view that is not drawn never says it. Once other
 bytes come from the disk it has to be seen anew, and is told again.
 
+`Surface::go_to_line` puts a line of the current text at the top of the view, and
+`Surface::first_line` says which one is there, to come back to it in another view
+of the file. This and `Surface::go_to_change` can be asked for right after the
+file was opened: the last of them waits for the changes and the first frame.
+
 `Surface::set_mode` changes between the changes alone and the whole file. The
 change last gone to, or else the line four tenths down the view, stays at its
 height, and changing back at once leads to where the reader was.
