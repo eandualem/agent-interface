@@ -32,6 +32,10 @@ const COMMENT: (&[u8], &[u8]) = (b"<!--", b"-->");
 /// Markdown in another, all of them are among what the view sees of a line.
 const MARKS: usize = AHEAD / 4;
 
+/// The margin of a list item after a quote in it, until its next line with text
+/// tells it again.
+const UNKNOWN: usize = 0xff;
+
 /// The most quote marks that are counted.
 const QUOTES: usize = 15;
 
@@ -51,6 +55,8 @@ struct Block {
     /// The column where the text of the innermost list item starts, counted
     /// after the quote marks. 0 outside a list.
     margin: usize,
+    /// The quote around stands in a list item.
+    in_item: bool,
     /// The fence around. In a guest without one, that is the YAML.
     fence: Option<Fence>,
 }
@@ -72,6 +78,7 @@ impl Block {
             begun: kept >> 21 & 1 != 0,
             quotes: kept & 0xf,
             margin: kept >> 4 & 0xff,
+            in_item: kept >> 22 & 1 != 0,
             fence: (length > 0).then_some(Fence {
                 sign: if kept >> 18 & 1 == 0 { b'`' } else { b'~' },
                 length,
@@ -81,8 +88,8 @@ impl Block {
     }
 
     fn keep(self, lexer: &mut Lexer<'_>) {
-        let begun = usize::from(self.begun);
-        let mut kept = self.quotes | self.margin.min(0xff) << 4 | begun << 21;
+        let (begun, in_item) = (usize::from(self.begun), usize::from(self.in_item));
+        let mut kept = self.quotes | self.margin.min(0xff) << 4 | begun << 21 | in_item << 22;
         if let Some(fence) = self.fence {
             let tilde = usize::from(fence.sign == b'~');
             kept |= fence.length.min(0x3f) << 12 | tilde << 18 | fence.indent << 19;
@@ -108,10 +115,16 @@ fn line_starts(lexer: &mut Lexer<'_>) {
     let marks = &lexer.text[..lexer.text.len().min(MARKS)];
     let (count, end) = quotes(marks, QUOTES);
     read_quotes(lexer, end);
-    if count != block.quotes {
-        block.quotes = count;
+    if count > block.quotes {
+        let (_, around) = quotes(marks, block.quotes);
+        let (_, start) = indentation(&marks[around..], 0, usize::MAX);
+        block.in_item |= block.margin.min(start) > 1;
         block.margin = 0;
+    } else if count < block.quotes {
+        block.margin = if block.in_item { UNKNOWN } else { 0 };
+        block.in_item &= count > 0;
     }
+    block.quotes = count;
     let mut argument = 0;
     // Where the last list mark ends, 0 before the first.
     let mut column = 0;

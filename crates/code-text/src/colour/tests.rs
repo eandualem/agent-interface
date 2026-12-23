@@ -613,6 +613,30 @@ fn a_fence_in_a_list_or_quote_ends_with_it() {
             (10, "if", ' '),
         ],
     );
+    // A list item goes on after a quote in it, and its fence stands as far in.
+    assert_seen(
+        Language::Markdown,
+        "1. a\n\n    > b\n\n    ```sh\n    if # c\n    ```\n2. d\n",
+        &[
+            (3, ">", '.'),
+            (6, "if", 'k'),
+            (6, "# c", 'c'),
+            (7, "```", '.'),
+            (8, "2.", 'n'),
+            (8, "d", ' '),
+        ],
+    );
+    assert_seen(
+        Language::Markdown,
+        "- a\n  - b\n\n    > c\n    ~~~sh\n    if\n  - if\n",
+        &[(6, "if", 'k'), (7, "-", 'n'), (7, "if", ' ')],
+    );
+    // Outside a list, what stands as far in after a quote is code.
+    assert_seen(
+        Language::Markdown,
+        "- a\n\n> b\n\n    # c\n\n  D\n===\n",
+        &[(5, "# c", ' '), (7, "D", 'h')],
+    );
     // The margin of a list in a quote outlasts a fence in it.
     assert_seen(
         Language::Markdown,
