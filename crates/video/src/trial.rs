@@ -2,6 +2,8 @@
 //! whose pictures say which frame they are, and a file read at a set speed.
 
 mod file;
+#[cfg(target_os = "macos")]
+pub mod mac;
 mod picture;
 
 pub use file::{Read, SlowFile, Speed};

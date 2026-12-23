@@ -16,13 +16,13 @@ workspace = true
 block2.workspace = true
 dispatch2.workspace = true
 objc2.workspace = true
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-quartz-core", "NSResponder", "NSView"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-quartz-core", "NSGraphics", "NSResponder", "NSView"] }
 objc2-av-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-media", "objc2-core-video", "objc2-quartz-core", "AVAnimation", "AVAsset", "AVAssetResourceLoader", "AVAssetWriter", "AVAssetWriterInput", "AVAsynchronousKeyValueLoading", "AVAudioSettings", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVPlayerLayer", "AVVideoSettings"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-core-foundation.workspace = true
 objc2-core-media = { workspace = true, features = ["objc2-core-audio-types", "CMBase", "CMBlockBuffer", "CMFormatDescription"] }
 objc2-core-video = { workspace = true, features = ["CVPixelBufferPool"] }
-objc2-foundation = { workspace = true, features = ["NSData", "NSKeyValueObserving", "NSURL"] }
+objc2-foundation = { workspace = true, features = ["objc2-core-foundation", "NSData", "NSKeyValueObserving", "NSURL"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "CABase", "CALayer", "CATransaction"] }
 raw-window-handle.workspace = true
 
@@ -35,6 +35,7 @@ gstreamer-app = "=0.21.2"
 gstreamer-video = "=0.21.2"
 
 [dev-dependencies]
+futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 libc.workspace = true

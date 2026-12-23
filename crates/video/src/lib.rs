@@ -2,6 +2,9 @@
 
 use std::ops::Range;
 
+#[cfg(target_os = "macos")]
+pub mod mac;
+
 /// Where a video's bytes come from. Every read is on a thread of its own, so
 /// it may block.
 pub trait Bytes: Send + Sync {
