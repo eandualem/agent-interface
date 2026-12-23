@@ -317,7 +317,7 @@ fn a_very_long_line_shapes_only_what_is_in_sight(cx: &mut TestAppContext) {
     }
 }
 
-/// The middle of a row, right before a column. Nothing is scrolled yet.
+/// The middle of a row, right before a column.
 fn spot(
     surface: &Entity<Surface>,
     row: usize,
@@ -328,7 +328,8 @@ fn spot(
         let (rows, heights) = (surface.open.rows(), surface.heights());
         let middle = (top_of(rows, heights, row) + top_of(rows, heights, row + 1)) / 2.0;
         let advance = surface.lines.as_ref().unwrap().advance;
-        surface.last.text.origin + point(advance * column as f32, px(middle as f32 + 1.0))
+        let y = middle - surface.open.place().scrolled(rows, heights).0 + 1.0;
+        surface.last.text.origin + point(advance * column as f32, px(y as f32))
     })
 }
 
@@ -467,16 +468,7 @@ fn a_drag_goes_on_while_the_file_is_written(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(selected(&surface, cx), ["", "value"]);
-    // The line at the top stays there, and so does what is under the pointer.
-    let to = surface.read_with(cx, |surface, _| {
-        let row = surface.open.text().line_of(surface.open.selection().head);
-        let (rows, heights) = (surface.open.rows(), surface.heights());
-        let top = surface.open.place().scrolled(rows, heights).0;
-        px((top_of(rows, heights, row) - top) as f32 + 10.0)
-    });
-    let mut at = spot(&surface, 0, 11, cx);
-    at.y = to;
-    drag(at, cx);
+    drag(spot(&surface, 4, 11, cx), cx);
     assert_eq!(selected(&surface, cx), ["", "value_2"]);
 }
 
@@ -502,4 +494,76 @@ fn the_keys_scroll_and_leave_the_others_alone(cx: &mut TestAppContext) {
     for other in ["left", "x", "escape", "alt-down", "shift-down"] {
         assert_eq!(key(other), (false, 0.0, key("home").2), "{other}");
     }
+}
+
+#[gpui::test]
+fn copying_gives_the_bytes_of_the_file(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let copied = |surface: &mut Surface, cx: &mut Context<Surface>| {
+        surface.copy(cx);
+        cx.read_from_clipboard().and_then(|item| item.text())
+    };
+    surface.update(cx, |surface, cx| {
+        assert_eq!(copied(surface, cx), None, "nothing is selected");
+        surface.change(cx, |open, heights| {
+            open.edit(heights, &[(3..4, "\r\n\t界")], Selection::default());
+        });
+        surface.select_all(cx);
+        let all: String = surface.open.text().chunks().collect();
+        assert!(all.starts_with("let\r\n\t界value_0"));
+        assert_eq!(copied(surface, cx), Some(all), "also what is folded away");
+    });
+    let removed = surface.read_with(cx, |surface, _| surface.open.rows().row_of_removed(20));
+    press(spot(&surface, removed.unwrap(), 4, cx), 3, cx);
+    surface.update(cx, |surface, cx| {
+        let line = "let value_20 = 20; // of many\n".to_owned();
+        assert_eq!(copied(surface, cx), Some(line));
+    });
+}
+
+#[gpui::test]
+fn a_drag_held_past_an_edge_scrolls_to_the_end_and_no_further(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(1000, Mode::Whole), cx);
+    let frame = |cx: &mut VisualTestContext| {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        surface.read_with(cx, |surface, _| {
+            let (rows, heights) = (surface.open.rows(), surface.heights());
+            let (top, most) = surface.open.place().scrolled(rows, heights);
+            (most - top, surface.past_edge.is_some())
+        })
+    };
+    wheel(0.0, 1e6, cx);
+    wheel(0.0, -400.0, cx);
+    press(point(px(300.0), px(200.0)), 1, cx);
+    let below = point(px(300.0), px(600.0));
+    drag(below, cx);
+    let (mut left, mut waits) = frame(cx);
+    assert!(left < 400.0 && waits, "it goes on: {left}");
+    for _ in 0..1000 {
+        if !waits {
+            break;
+        }
+        (left, waits) = frame(cx);
+    }
+    assert!(left < 0.01 && !waits, "{left} from the end");
+    // Moving on out there asks for nothing either.
+    drag(below + point(px(5.0), px(5.0)), cx);
+    assert!(!frame(cx).1);
+    surface.read_with(cx, |surface, _| {
+        let last = surface.open.text().lines() - 1;
+        let end = surface.open.text().line(last).end;
+        assert_eq!(surface.open.selection().head, end);
+    });
+
+    // Released past the other edge while a frame is waited for.
+    let above = point(px(300.0), px(-100.0));
+    drag(above, cx);
+    let (left, waits) = frame(cx);
+    assert!(left > 0.0 && waits);
+    release(above, cx);
+    assert_eq!(frame(cx), (left, false));
+    assert_eq!(frame(cx), (left, false));
 }

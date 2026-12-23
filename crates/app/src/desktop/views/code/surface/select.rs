@@ -4,7 +4,7 @@
 //! soon as it has a line of the current text, folded away or not, it is of that
 //! text, and lines taken out in between are not part of it.
 
-use std::ops::Range;
+use std::{ops::Range, time::Instant};
 
 use agent_interface_code_text::{
     open::Open,
@@ -12,12 +12,12 @@ use agent_interface_code_text::{
     text::Selection,
 };
 use gpui::{
-    Context, DispatchPhase, Entity, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, px,
+    ClipboardItem, Context, DispatchPhase, Entity, KeyDownEvent, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, px,
 };
 
 use super::{
-    Surface,
+    Frame, Heights, Surface,
     element::{Placed, in_sight},
     lines::{Side, text, width},
 };
@@ -39,6 +39,8 @@ pub(super) struct Drag {
     /// Where it was begun: always selected as a whole.
     from: Part,
     by: By,
+    /// Where the pointer is.
+    at: Point<Pixels>,
 }
 
 /// What two parts and all between them select.
@@ -183,20 +185,93 @@ impl Surface {
         self.drag = None;
         if let Some(from) = self.part_at(event.position, by, window) {
             self.select(between(&self.open, &from, &from), cx);
-            self.drag = Some(Drag { from, by });
+            self.drag = Some(Drag {
+                from,
+                by,
+                at: event.position,
+            });
         }
     }
 
-    fn drag(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+    fn drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Released where nobody told us, such as over another program.
         if event.pressed_button != Some(MouseButton::Left) {
             self.drag = None;
         }
-        let Some(Drag { from, by }) = self.drag.clone() else {
+        if let Some(drag) = &mut self.drag {
+            drag.at = event.position;
+            self.reach(window, cx);
+            self.go_on_past_edge(window, cx);
+        }
+    }
+
+    /// Select as far as the pointer is, if a selection is being made.
+    pub(super) fn reach(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(Drag { from, by, at }) = self.drag.clone() else {
             return;
         };
-        if let Some(to) = self.part_at(event.position, by, window) {
+        if let Some(to) = self.part_at(at, by, window) {
             self.select(between(&self.open, &from, &to), cx);
+        }
+    }
+
+    /// How far the pointer is held past an edge, to the right and down, where
+    /// there is more to scroll to.
+    fn past_edge(&self) -> (f64, f64) {
+        let Some(Drag { by, at, .. }) = self.drag else {
+            return (0.0, 0.0);
+        };
+        let past = |at: f64, end: f64, scrolled: f64, most: f64| {
+            if at < 0.0 && scrolled > 0.0 {
+                at
+            } else if at > end && scrolled < most {
+                at - end
+            } else {
+                0.0
+            }
+        };
+        let Frame { text, across, .. } = self.last;
+        let (at, heights) = (at - text.origin, self.heights());
+        let (top, most) = self.open.place().scrolled(self.open.rows(), heights);
+        (
+            match by {
+                // Whole lines are selected beside the text.
+                By::Line => 0.0,
+                _ => past(width(at.x), width(text.size.width), self.across, across),
+            },
+            past(width(at.y), heights.view, top, most),
+        )
+    }
+
+    /// Scroll on with the next frame if the pointer is held past an edge.
+    fn go_on_past_edge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.past_edge.is_none() && self.past_edge() != (0.0, 0.0) {
+            self.past_edge = Some(Instant::now());
+            cx.on_next_frame(window, Self::scroll_past_edge);
+        }
+    }
+
+    fn scroll_past_edge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(since) = self.past_edge.take() else {
+            return;
+        };
+        // After a frame that took long, it does not jump.
+        let seconds = since.elapsed().as_secs_f64().min(0.05);
+        let Heights { row, view, .. } = self.heights();
+        // The further out, the faster: from four rows a second on.
+        let step = |past: f64| match past {
+            0.0 => 0.0,
+            _ => (past.clamp(-view, view) * 12.0 + past.signum() * 4.0 * row) * seconds,
+        };
+        let (across, down) = self.past_edge();
+        let before = (self.across, *self.open.place());
+        self.across = (self.across + step(across)).clamp(0.0, self.last.across);
+        self.scroll(step(down), cx);
+        // Where nothing moves any more, no other frame is asked for.
+        if before != (self.across, *self.open.place()) {
+            cx.notify();
+            self.reach(window, cx);
+            self.go_on_past_edge(window, cx);
         }
     }
 
@@ -233,6 +308,17 @@ impl Surface {
         );
     }
 
+    /// Put what is selected on the clipboard, byte for byte as the file has it.
+    pub(super) fn copy(&self, cx: &mut Context<Self>) {
+        for side in [Side::Current, Side::Base] {
+            let bytes = self.selected(side);
+            if !bytes.is_empty() {
+                let text = text(&self.open, side).slice(bytes).into_owned();
+                return cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        }
+    }
+
     /// Go on with a selection after the file has changed under it. `version`
     /// is that of the text before.
     pub(super) fn follow_drag(&mut self, version: u64) {
@@ -263,8 +349,12 @@ impl Surface {
         } else {
             mods.control && !mods.platform
         };
-        if command && !mods.alt && !mods.shift && key.key == "a" {
-            self.select_all(cx);
+        if command && !mods.alt && !mods.shift {
+            match key.key.as_str() {
+                "a" => self.select_all(cx),
+                "c" => self.copy(cx),
+                _ => return false,
+            }
             return true;
         }
         if mods.control || mods.alt || mods.platform || (mods.shift && key.key != "space") {

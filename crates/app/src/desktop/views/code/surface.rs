@@ -4,7 +4,7 @@
 //! `agent-interface-code-text`, which knows nothing of how it looks. Here they
 //! are drawn, as one element, and the wheel moves them.
 
-use std::ops::Range;
+use std::{ops::Range, time::Instant};
 
 use agent_interface_code_text::{open::Open, place::Heights, rows::Mode};
 use gpui::{
@@ -12,7 +12,7 @@ use gpui::{
     ScrollWheelEvent, Window, canvas, div, prelude::*, px,
 };
 
-use crate::desktop::{SelectAll, design::tokens};
+use crate::desktop::{Copy, SelectAll, design::tokens};
 
 #[cfg(test)]
 mod bench;
@@ -38,6 +38,9 @@ pub(super) struct Surface {
     /// the current text is kept by `open`.
     removed: Option<Range<usize>>,
     drag: Option<select::Drag>,
+    /// Since when the next frame is waited for, to scroll on under a pointer
+    /// held past an edge.
+    past_edge: Option<Instant>,
     focus: FocusHandle,
 }
 
@@ -62,6 +65,7 @@ impl Surface {
             last: Frame::default(),
             removed: None,
             drag: None,
+            past_edge: None,
             focus: cx.focus_handle(),
         }
     }
@@ -85,7 +89,7 @@ impl Surface {
     }
 
     /// Every step counts at once, and the next frame draws the sum of them.
-    fn wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
         let step = event.delta.pixel_delta(px(tokens().size.code_row));
         let (across, down) = (f64::from(f32::from(step.x)), f64::from(f32::from(step.y)));
         // A finger never goes quite straight, so a step is only of one way.
@@ -98,6 +102,8 @@ impl Surface {
         } else {
             self.scroll(-down, cx);
         }
+        // Other text is under the pointer now.
+        self.reach(window, cx);
     }
 
     /// Scroll by some pixels, down if positive.
@@ -145,6 +151,7 @@ impl Render for Surface {
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(|surface, _: &Copy, _, cx| surface.copy(cx)))
             .on_action(cx.listener(|surface, _: &SelectAll, _, cx| surface.select_all(cx)))
             .child(
                 canvas(

@@ -3073,6 +3073,13 @@ before it say so, for the first 32 of a line, and an estimate past those.
 Another theme throws all of it away. `surface/bench.rs` measures frames with the
 system's own fonts.
 
+A selection is in one of the two texts and only what is copied is tinted: with
+any line of the current text in it, folded ones too, it is of that text, and
+only among removed lines is it of the base. It shapes nothing. The pointer is
+followed on the window, so a release anywhere ends a drag. Held past an edge, it
+scrolls with the next frame, which is asked for only while something still
+moves.
+
 ### Agent Plans
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the
