@@ -344,10 +344,11 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                         ui.shot("01-pop-icon", rest=False)
                         if not ui.click("Show", max_x=W // 2):
                             close_popover()
-                # Jump, its third result chosen with the keys.
+                # Jump, its third result chosen with the keys, the pointer on the fifth.
                 ui.key("ctrl+shift+k")
                 ui.key("Down", "Down")
-                ui.shot("01-pop-jump")
+                ui.hover("perf", max_x=W // 2)
+                ui.shot("01-pop-jump", rest=False)
                 close_popover()
                 ui.click_at(*new_workspace_button())
                 time.sleep(2)
