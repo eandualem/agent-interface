@@ -43,9 +43,11 @@ pub(super) enum Side {
 }
 
 /// The pieces at the start of a line that are shaped to know where the next one
-/// stands, also when they are not in sight themselves: some twenty views of
-/// wide characters. Past them, a piece not shaped yet is as wide as estimated.
-const NEAR: usize = 32;
+/// stands, also when they are not in sight themselves: some 340 wide characters
+/// or 1,000 others. Past them, a piece not shaped yet is as wide as estimated.
+/// More of them would make each new line cost more for whoever has scrolled far
+/// to the right.
+pub(super) const NEAR: usize = 8;
 
 /// What stands before the text of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

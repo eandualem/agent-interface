@@ -336,7 +336,7 @@ fn scrolling_sideways_moves_every_piece_by_as_much(cx: &mut TestAppContext) {
         for across in (0..far).step_by(7) {
             look(across, lines);
         }
-        assert!(look(far, lines) > 32);
+        assert!(look(far, lines) > lines::NEAR);
         for across in (0..far).step_by(7).rev() {
             look(across, lines);
         }
@@ -352,7 +352,11 @@ fn a_very_long_line_shapes_only_what_is_in_sight(cx: &mut TestAppContext) {
             let (first, x) = lines.first(open, (Side::Current, 0), &line, across, window);
             let piece = lines.piece(open, (Side::Current, 0, first), &line, x, window);
             assert!(x <= across && across < x + piece.width, "{unit}");
-            assert!(lines.shapes <= 33, "{} for {unit}", lines.shapes);
+            assert!(
+                lines.shapes <= lines::NEAR + 1,
+                "{} for {unit}",
+                lines.shapes
+            );
         });
     }
 }
