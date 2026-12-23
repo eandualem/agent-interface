@@ -95,10 +95,13 @@ const STATES: &str = "
 ";
 
 /// Colours told from each other with no word beside them: what a word of code
-/// is, and what state a dot, a bar or a plan's step is in.
-const APART: [&str; 2] = [
+/// is, what state a dot, a bar or a plan's step is in, and which words of a
+/// changed line were put in or taken out.
+const APART: [&str; 4] = [
     "text_2, muted, violet, info, code, code_string, code_number",
     "accent, attention, ok, info",
+    "added line, added word",
+    "removed line, removed word",
 ];
 /// As `distance` counts. The nearest two in Dark and in Light have 7.
 const APART_LEAST: f32 = 5.0;
@@ -124,61 +127,44 @@ const KEPT: &str = "
 const NOT_YET: &str = "
     catppuccin-latte accent_text: tint on outgoing_surface 4.08
     catppuccin-latte muted: selected 3.49, tint in status row 3.04, added line 4.13
-    catppuccin-latte muted: removed line 4.10, removed word 2.94
-    catppuccin-latte text_2: selected 4.45, added word 3.92, removed word 3.75
-    catppuccin-mocha info: added word 2.95
-    catppuccin-mocha muted: added word 2.79
-    catppuccin-mocha text_2: added word 3.51, removed word 4.46
+    catppuccin-latte muted: removed line 4.10
+    catppuccin-latte text_2: selected 4.45, added word 4.27, removed word 4.23
     dracula attention: menu 2.94
     dracula attention_text: menu 3.42, menu row 2.66
-    dracula code_number: added word 2.38
-    dracula muted: menu 4.20, added word 2.47
-    dracula text_2: added word 3.85
-    dracula violet: added word 2.38
+    dracula muted: menu 4.20
     github-dark accent: menu 2.87
     github-dark accent_text: menu 4.10
     github-dark attention_text: menu 3.97
     github-dark hover: surface 1.01
-    github-dark muted: menu 3.67, menu row 2.84, added word 2.59, removed word 2.65
+    github-dark muted: menu 3.67, menu row 2.84
     github-light accent_text: tint on outgoing_surface 4.35
     github-light muted: tint in status row 3.27
     gruvbox-dark attention_text: tint in status row 3.15, menu 3.68, menu row 2.96
-    gruvbox-dark code_number: added word 2.70
-    gruvbox-dark info: added word 2.70
-    gruvbox-dark muted: tint in status row 3.46, menu 4.04, added word 2.70
-    gruvbox-dark text_2: added word 3.97
-    gruvbox-dark violet: added word 2.73
+    gruvbox-dark muted: tint in status row 3.46, menu 4.04
     nord accent_text: tint on outgoing_surface 4.22
     nord attention_text: tint in status row 3.47, menu 3.87
-    nord code_number: added word 2.82
-    nord code_string: added word 2.95
-    nord info: added word 2.80
-    nord muted: menu 4.05, added word 2.82
-    nord text_2: menu row 4.05, added word 3.47
-    nord violet: added word 2.80
+    nord muted: menu 4.05
+    nord text_2: menu row 4.05, added word 4.14
     one-dark attention_text: menu 4.04
-    one-dark code: added word 2.73
-    one-dark code_number: added word 2.70
     one-dark muted: tint in status row 3.16, menu 3.47, menu row 2.95, added line 3.53
-    one-dark muted: removed line 3.91, added word 2.12, removed word 2.70
+    one-dark muted: removed line 3.91, added word 2.63
     one-dark text: menu row 4.23
-    one-dark text_2: menu 4.43, menu row 3.77, added word 2.71, removed word 3.45
-    one-dark violet: added word 2.75
+    one-dark text_2: menu 4.43, menu row 3.77, added word 3.35, removed word 3.88
     one-light accent_text: tint on outgoing_surface 4.29
     one-light muted: status row 3.48, tint in status row 3.09
     solarized-dark accent_text: tint on outgoing_surface 4.16
     solarized-dark attention_text: menu 4.12
-    solarized-dark muted: menu 3.76, added line 4.01, added word 2.77
+    solarized-dark muted: menu 3.76, added line 4.01
     solarized-dark selected: hover 1.02
     solarized-dark text: menu row 4.04, window chosen 4.45, button hover 4.42
-    solarized-dark text_2: menu row 4.00, added word 3.41
+    solarized-dark text_2: menu row 4.00, added word 3.88
     solarized-light accent_text: tint on outgoing_surface 4.22
     solarized-light muted: surface 4.30, selected 3.40, status row 3.34, tint in status row 2.94
-    solarized-light muted: added line 3.73, removed line 3.78, added word 2.78, removed word 2.84
+    solarized-light muted: added line 3.73, removed line 3.78
     solarized-light text: selected 4.36, status row 4.28, tab well hover 4.30, window chosen 4.30
     solarized-light text: tab well chosen 4.09, segment chosen 4.34, status row hover 3.85
-    solarized-light text_2: selected 4.36, status row 4.28, tab well hover 4.30, added word 3.56
-    solarized-light text_2: removed word 3.64
+    solarized-light text_2: selected 4.36, status row 4.28, tab well hover 4.30, added word 3.88
+    solarized-light text_2: removed word 3.91
     tokyo-night accent: menu 2.84
     tokyo-night muted: menu 4.14
     tokyo-night text_2: menu row 4.30

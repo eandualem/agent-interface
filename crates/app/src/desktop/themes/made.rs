@@ -14,7 +14,7 @@ use toml::{Table, Value};
 use crate::desktop::{
     components::{mix, over},
     design,
-    reads::{contrast, luminance, step_that_reads},
+    reads::{contrast, distance, luminance, step_that_reads},
 };
 
 const SURFACE: &str = "color.surface";
@@ -80,6 +80,21 @@ const SHAPES: Grounds = &[
     ("color.removed_wash", 2.9),
 ];
 
+/// The code drawn on words put in or taken out, and the contrast it needs
+/// there: less than on the line around them, as they are short.
+const CHANGED_CODE: &[(&str, f32)] = &[
+    ("color.text_2", READS),
+    (MUTED, 3.0),
+    ("color.violet", 3.0),
+    ("color.info", 3.0),
+    ("color.code", 3.0),
+    ("color.code_string", 3.0),
+    ("color.code_number", 3.0),
+];
+/// How far from their line's ground, as `distance` counts, words put in or
+/// taken out keep theirs, also where code does not read on it yet.
+const CHANGE_SHOWS: f32 = 7.0;
+
 /// How one colour is made.
 pub(super) struct Rule {
     /// Its token, such as `color.menu`.
@@ -99,6 +114,9 @@ enum How {
     Step(Toward, Toward),
     /// This colour, at the alpha the built-in theme gives the token.
     Like(&'static str, &'static str),
+    /// This colour behind changed words, on a line with this wash: at the
+    /// alpha the built-in theme gives the token, or weaker (see `behind`).
+    Behind(&'static str, &'static str),
     /// Halfway between these.
     Between(&'static str, &'static str),
     /// The surface or the text, whichever reads better on this fill, or black
@@ -166,9 +184,7 @@ const RULES: &[Rule] = &[
     words(WARNED, like("color.attention_text", "color.attention")),
     rule("color.on_attention", How::On("color.attention")),
     like("color.added_wash", "color.ok"),
-    like("color.added_strong", "color.ok"),
     like("color.removed_wash", "color.attention"),
-    like("color.removed_strong", "color.attention"),
     words(SHAPES, step("color.faint", 0.44, 0.5)),
     words(CODE, like("color.code_string", "color.green")),
     words(
@@ -177,6 +193,14 @@ const RULES: &[Rule] = &[
             "color.code_number",
             How::Between("color.code", "color.attention"),
         ),
+    ),
+    rule(
+        "color.added_strong",
+        How::Behind("color.ok", "color.added_wash"),
+    ),
+    rule(
+        "color.removed_strong",
+        How::Behind("color.attention", "color.removed_wash"),
     ),
     rule("color.well", How::Like("color.ground", TEXT)),
     like(TERMINAL_GROUND, SURFACE),
@@ -189,6 +213,10 @@ impl Rule {
         let mut sources = match self.how {
             How::Step(..) => vec![SURFACE, TEXT],
             How::Like(dark, bright) => vec![if light { bright } else { dark }],
+            How::Behind(source, line) => {
+                let code = CHANGED_CODE.iter().map(|&(name, _)| name);
+                [source, line, SURFACE].into_iter().chain(code).collect()
+            }
             How::Between(one, other) => vec![one, other],
             How::On(fill) => vec![fill, SURFACE, TEXT],
             How::Window => vec!["color.ground", SURFACE, TEXT],
@@ -219,15 +247,20 @@ impl Rule {
     fn make(&self, table: &Table) -> Option<Rgba> {
         let (surface, text) = (colour(table, SURFACE)?, colour(table, TEXT)?);
         let light = is_light(table, SURFACE, TEXT);
+        let like = |source| {
+            let a = written(design::base(light), self.name)?.a;
+            Some(Rgba {
+                a,
+                ..colour(table, source)?
+            })
+        };
         let made = match self.how {
             How::Step(dark, bright) => match if light { bright } else { dark } {
                 Toward::Text(by) => mix(surface, text, by),
                 Toward::White(by) => mix(surface, gpui::rgb(0xffffff), by),
             },
-            How::Like(dark, bright) => Rgba {
-                a: written(design::base(light), self.name)?.a,
-                ..colour(table, if light { bright } else { dark })?
-            },
+            How::Like(dark, bright) => like(if light { bright } else { dark })?,
+            How::Behind(source, line) => behind(table, like(source)?, colour(table, line)?)?,
             How::Between(one, other) => mix(colour(table, one)?, colour(table, other)?, 0.5),
             How::On(fill) => {
                 let fill = colour(table, fill)?;
@@ -303,6 +336,34 @@ impl Rule {
         };
         Some(step_that_reads(words, end, &grounds))
     }
+}
+
+/// `tint` behind changed words on their `line`, a 255th weaker at a time until
+/// all code reads on it. It stops where the words would no longer show.
+fn behind(table: &Table, tint: Rgba, line: Rgba) -> Option<Rgba> {
+    let code: Vec<(Rgba, f32)> = CHANGED_CODE
+        .iter()
+        .map(|&(name, least)| Some((colour(table, name)?, least)))
+        .collect::<Option<_>>()?;
+    let mut made = tint;
+    for a in (0..=(tint.a * 255.0).round() as u8).rev() {
+        let weaker = Rgba {
+            a: f32::from(a) / 255.0,
+            ..tint
+        };
+        let ground = over(weaker, line);
+        if distance(ground, line) < CHANGE_SHOWS {
+            break;
+        }
+        made = weaker;
+        if code
+            .iter()
+            .all(|&(word, least)| contrast(word, ground) >= least)
+        {
+            break;
+        }
+    }
+    Some(made)
 }
 
 /// The rules a theme over `parent` leaves open. `set` holds the colours the
@@ -603,7 +664,13 @@ mod tests {
                     let off = (own - made.clamp(0.0, 1.0)).abs() * 255.0;
                     assert!(off <= near, "light {light}, {}: {off}", rule.name);
                 }
-                assert_eq!(own.a, made.a, "light {light}, {}", rule.name);
+                // Dark's comments stand just under their floor on words put in.
+                let near = match rule.how {
+                    How::Behind(..) => 2.5,
+                    _ => 0.0,
+                };
+                let off = (own.a - made.a).abs() * 255.0;
+                assert!(off <= near, "light {light}, {}: alpha {off}", rule.name);
             }
         }
     }

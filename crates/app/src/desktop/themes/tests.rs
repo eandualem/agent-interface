@@ -409,6 +409,38 @@ fn a_themes_own_attention_reads_as_words_on_its_tint_and_on_cards() {
 }
 
 #[test]
+fn code_reads_on_changed_words_and_they_still_show_on_their_line() {
+    use crate::desktop::{components::over, reads::distance};
+    let own = |text: &str| resolve_text("mine", text).unwrap().colors;
+    let word = |c: &design::Colors| {
+        let line = over(c.added_wash, c.surface);
+        (over(c.added_strong, line), line)
+    };
+    // At Dark's strength this green leaves comments 2.5:1.
+    let c = own(r##"{ "color": { "ok": "#a6e3a1" } }"##);
+    let (ground, line) = word(&c);
+    assert!(contrast(c.text_2, ground) >= 4.5);
+    for code in [
+        c.muted,
+        c.violet,
+        c.info,
+        c.code,
+        c.code_string,
+        c.code_number,
+    ] {
+        assert!(contrast(code, ground) >= 3.0);
+    }
+    assert!(distance(ground, line) >= 7.0);
+    // Code too dim for any ground there does not wipe the mark out.
+    let c = own(r##"{ "color": { "ok": "#a6e3a1", "text_2": "#777777" } }"##);
+    let (ground, line) = word(&c);
+    assert!(distance(ground, line) >= 7.0);
+    // One a file chose stays.
+    let c = own(r##"{ "color": { "ok": "#a6e3a1", "added_strong": "#a6e3a180" } }"##);
+    assert_eq!(design::to_hex(c.added_strong), "#a6e3a180");
+}
+
+#[test]
 fn see_through_colours_count_as_they_are_seen() {
     use crate::desktop::components::{mix, over};
     let own = |text: &str| resolve_text("mine", text).unwrap().colors;

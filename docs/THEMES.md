@@ -176,8 +176,8 @@ parent's own colours is made again. A theme counts as light here when its
 | `accent_text`, `attention_text` | `accent`, `attention` | The same colour, made to read |
 | `on_accent`, `on_attention` | `accent`, `attention`, `surface`, `text` | `surface` or `text`, whichever reads better on the fill; black or white where neither reaches 4.5:1 |
 | `accent_soft`, `focus`, `focus_halo`, `attention_soft` | `accent`, `attention` | The same colour at the built-in theme's opacity |
-| `added_wash`, `added_strong` | `ok` | The same colour at the built-in theme's opacity |
-| `removed_wash`, `removed_strong` | `attention` | The same colour at the built-in theme's opacity |
+| `added_wash`, `removed_wash` | `ok`, `attention` | The same colour at the built-in theme's opacity |
+| `added_strong`, `removed_strong` | `ok`, `attention`, and the code drawn on them | The same colour at the built-in theme's opacity, or weaker until `text_2` has 4.5:1 on it and the other colours of code 3:1, but never so weak that the words no longer stand out from their line |
 | `code_string` | `green` | The same colour, made to read |
 | `code_number` | `code`, `attention` | Halfway between them, made to read |
 | `well` | `ground` (`text`) | The same colour at the built-in theme's opacity |
