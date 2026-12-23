@@ -31,13 +31,13 @@ pub fn comment(text: &Text, syntax: Syntax<'_>, selection: Selection) -> Typed {
     let Some(mark) = mark.and_then(|mark| str::from_utf8(mark).ok()) else {
         return nothing(selection);
     };
-    let mut all: Vec<usize> = lines.clone().filter(|line| text.has_words(*line)).collect();
+    let mut all: Vec<_> = text.with_words(lines.clone()).collect();
     if all.is_empty() {
-        all.extend(lines);
+        all.extend(lines.map(|line| (line, text.blanks(line))));
     }
     let marks: Option<Vec<_>> = all
         .iter()
-        .map(|line| commented(text, *line, mark))
+        .map(|(line, blanks)| commented(text, *line, blanks.end, mark))
         .collect();
     let edits = if let Some(marks) = marks {
         marks
@@ -45,7 +45,7 @@ pub fn comment(text: &Text, syntax: Syntax<'_>, selection: Selection) -> Typed {
             .map(|mark| (mark, String::new()))
             .collect()
     } else {
-        let blanks = all.iter().map(|line| text.blanks(*line));
+        let blanks = all.iter().map(|(_, blanks)| blanks);
         let depth = blanks.clone().map(|blanks| blanks.len()).min().unwrap_or(0);
         let places = blanks.map(|blanks| blanks.start + depth);
         places.map(|at| (at..at, format!("{mark} "))).collect()
@@ -53,11 +53,10 @@ pub fn comment(text: &Text, syntax: Syntax<'_>, selection: Selection) -> Typed {
     Typed::around(edits, selection)
 }
 
-/// What makes a comment of a line, with the blank after it. `None` also for
-/// `///`, `//!` and `#!`: these say something else, and without their first
-/// signs nothing would be right.
-fn commented(text: &Text, line: usize, mark: &str) -> Option<Range<usize>> {
-    let start = text.blanks(line).end;
+/// What makes a comment of a line whose words begin at `start`, with the blank
+/// after it. `None` also for `///`, `//!` and `#!`: these say something else,
+/// and without their first signs nothing would be right.
+fn commented(text: &Text, line: usize, start: usize, mark: &str) -> Option<Range<usize>> {
     let words = text.slice(start..text.line(line).end);
     let rest = words.strip_prefix(mark)?;
     let blank = usize::from(rest.starts_with(' '));

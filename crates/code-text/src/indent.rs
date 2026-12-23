@@ -146,12 +146,9 @@ pub fn tab(text: &Text, syntax: Syntax<'_>, selection: Selection) -> Typed {
     let all = text.start_of(line).max(text.first())..text.line(line).end;
     let indent = Indent::of(text);
     if bytes.end > all.end || !bytes.is_empty() && bytes == all {
-        let lines = selection.lines(text).filter(|line| text.has_words(*line));
+        let lines = text.with_words(selection.lines(text));
         let with = indent.to_step(first_column(text, selection));
-        let edits = lines.map(|line| {
-            let start = text.blanks(line).start;
-            (start..start, with.clone())
-        });
+        let edits = lines.map(|(_, blanks)| (blanks.start..blanks.start, with.clone()));
         return Typed::around(edits.collect(), selection);
     }
     let blanks = text.blanks(line);

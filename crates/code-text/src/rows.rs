@@ -424,6 +424,7 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{diff, text::Text};
 
     fn hunk(base: Range<usize>, current: Range<usize>) -> Hunk {
         Hunk { base, current }
@@ -628,15 +629,60 @@ mod tests {
         assert_eq!(line, rows.lines);
     }
 
+    /// All is right, and as a new count of the same changes would have it.
+    fn as_new(rows: &Rows) {
+        check(rows);
+        let mut fresh = Rows::new(Mode::Changed, rows.changes.clone(), rows.lines);
+        fresh.opened.clone_from(&rows.opened);
+        fresh.count(0, usize::MAX);
+        assert_eq!(fresh.gaps, rows.gaps);
+    }
+
+    #[test]
+    fn many_edits_in_one_step_give_what_a_new_count_would() {
+        let mut dice = Dice(6);
+        for round in 0..60 {
+            // No line is there twice, so there is only one right answer.
+            let line = |n: usize| match n % 40 {
+                0 => format!("other {n}\n"),
+                _ => format!("{n}\n"),
+            };
+            let base = Text::new(&(0..400).map(|n| format!("{n}\n")).collect::<String>());
+            let before = Text::new(&(0..400).map(line).collect::<String>());
+            let changes = diff::compare(&base, &before);
+            let mut rows = Rows::new(Mode::Changed, changes.clone(), before.lines());
+            for _ in 0..dice.below(5) {
+                rows.open(dice.below(rows.lines));
+            }
+
+            // Every line of a stretch, or some here and there.
+            let far = 1 + round % 3 * 20;
+            let mut edits = Vec::new();
+            let mut line = dice.below(40);
+            while line < 400 {
+                let bytes = before.start_of(line)..before.start_of(line + 1);
+                edits.push(match dice.below(8) {
+                    0 => (bytes, String::new()),
+                    1 => (bytes.start..bytes.start, format!("new {line}\n")),
+                    _ => (bytes.start..bytes.start, "    ".to_owned()),
+                });
+                line += 1 + dice.below(far);
+            }
+            // Those that touch are no edits of one step.
+            edits.dedup_by(|below, above| above.0.end == below.0.start);
+            let mut text = before.clone();
+            let edited = text.edit(&edits);
+            assert!(diff::follow(&mut rows, &base, &edited));
+            assert_eq!(rows.changes(), diff::compare(&base, &text));
+            as_new(&rows);
+            assert!(diff::follow(&mut rows, &base, &edited.inverse()));
+            assert_eq!(rows.changes(), changes);
+            as_new(&rows);
+        }
+    }
+
     #[test]
     fn rows_and_lines_agree_and_an_edit_gives_what_a_new_count_would() {
-        let as_new = |rows: &Rows| {
-            check(rows);
-            let mut fresh = Rows::new(Mode::Changed, rows.changes.clone(), rows.lines);
-            fresh.opened.clone_from(&rows.opened);
-            fresh.count(0, usize::MAX);
-            assert_eq!(fresh.gaps, rows.gaps);
-        };
         let mut dice = Dice(5);
         for _ in 0..300 {
             let count = dice.below(9);

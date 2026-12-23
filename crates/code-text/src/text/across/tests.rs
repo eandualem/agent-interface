@@ -54,6 +54,22 @@ fn what_is_in_other_lines_goes_past() {
             "fn a() {\n}\n\nfn c() {\n}\n\nfn d() {\n}\n",
             "fn a() {\n    b();\n}\n\nfn c() {\n}\n\nfn d() {\n}\n",
         ),
+        // Between two with a line changed, one of them to a line it has too.
+        (
+            "fn a() {\n    x();\n}\n\nfn b() {\n    y();\n}\n\n// old\nfn c() {}\n",
+            21..41,
+            "",
+            "fn a() {\n    y();\n}\n\n\n// new\nfn c() {}\n",
+            "fn a() {\n    y();\n}\n\nfn b() {\n    y();\n}\n\n// new\nfn c() {}\n",
+        ),
+        // The same where no bracket says that a function ends.
+        (
+            "def a():\n    return 0\n\n\ndef b():\n    return None\n\n\n# old\ndef c():\n    pass\n",
+            24..49,
+            "",
+            "def a():\n    return None\n\n\n\n\n# new\ndef c():\n    pass\n",
+            "def a():\n    return None\n\n\ndef b():\n    return None\n\n\n# new\ndef c():\n    pass\n",
+        ),
         // Between two functions that have grown, up to the lines around it.
         (
             "fn a() {\n    p();\n}\n\nfn b() {\n    x();\n\n    y();\n}\n\nfn c() {\n}\n",
@@ -160,6 +176,55 @@ fn what_the_disk_has_put_back_is_not_put_back_again() {
             "\nfn old() {\n    x();\n\n    y();\n}\n// old\n",
             1..33,
             "fn new() {\n    x();\n\n    y();\n}\n// new\n",
+        ),
+        // With a bracket and the line that is another one around it.
+        (
+            "\nfn run(n: u32) {\n    if n > 0 {\n        run(n - 1);\n    }\n\n    old();\n}\n// old\n",
+            1..73,
+            "fn run(n: u32) {\n    if n > 0 {\n        run(n - 1);\n    }\n\n    new();\n}\n// new\n",
+        ),
+        // With two of three lines written anew.
+        (
+            "\nfn sail() {\n    a();\n    b();\n\n    c();\n    d();\n    e();\n}\n// old\n",
+            1..61,
+            "fn sail() {\n    a();\n    v();\n\n    w();\n    x();\n    y();\n}\n// new\n",
+        ),
+        // With a parameter renamed, which is in nearly all lines.
+        (
+            "\nfn run(n: u32) {\n    log(n);\n    if n > 0 {\n        run(n - 1);\n    }\n\n    tick();\n}\n// old\n",
+            1..86,
+            "fn run(count: u32) {\n    trace(count);\n    if count > 0 {\n        run(count - 1);\n    }\n\n    tick();\n}\n// new\n",
+        ),
+        // In the place of more lines than are put in below the blank one.
+        (
+            "\nfn run(n: u32) {\n    if n > 0 {\n        run(n - 1);\n    }\n\n    old();\n}\n// old 1\n// old 2\n// old 3\n",
+            1..73,
+            "fn run(n: u32) {\n    if n > 0 {\n        run(n - 1);\n    }\n\n    new();\n}\n// new\n",
+        ),
+        // Nor is one kept between, only the empty one that its last line feed
+        // leaves.
+        (
+            "fn run(n: u32) {\n    if n > 0 {\n        run(n - 1);\n    }\n\n    old();\n}\n// old 1\n// old 2\n// old 3\n",
+            0..71,
+            "fn run(n: u32) {\n    if n > 0 {\n        run(n - 1);\n    }\n\n    new();\n}\n// new\n",
+        ),
+        // In the place of two comments, with as many lines as each of them.
+        (
+            "// Temporary example\n// Remove before shipping\n\nfn run() {\n    setup();\n\n    old();\n}\n// TODO: replace old\n// with new\n",
+            48..86,
+            "fn run() {\n    setup();\n\n    new();\n}\n",
+        ),
+        // With two blank lines that stay, and both are taken for those in it.
+        (
+            "\n\nfn run() {\n    a1();\n    a2();\n    a3();\n    a4();\n    a5();\n    a6();\n\n    old1();\n\n    old2();\n}\n// old\n",
+            2..101,
+            "fn run() {\n    a1();\n    a2();\n    a3();\n    a4();\n    a5();\n    a6();\n\n    old1();\n\n    new2();\n}\n// new\n",
+        ),
+        // Then most of the lines are above the first one.
+        (
+            "\n\nfn run() {\n    a1();\n    a2();\n    a3();\n    a4();\n    a5();\n    a6();\n\n    old1();\n\n    old2();\n}\n// old\n",
+            2..101,
+            "fn run() {\n    a1();\n    a2();\n    a3();\n    a4();\n    a5();\n    a6();\n\n    new1();\n\n    new2();\n}\n// new\n",
         ),
         // Or there is one more below it.
         (
