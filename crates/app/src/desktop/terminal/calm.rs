@@ -26,7 +26,9 @@ impl LiveTerminal {
     pub(super) fn calm(&self, cx: &App) -> bool {
         // Once open, the session still has to send its own screen.
         let opens = |view: &Entity<TerminalView>| {
-            self.connecting || (self.error.is_none() && view.read(cx).shows_last_screen())
+            let view = view.read(cx);
+            (self.connecting && view.has_screen())
+                || (self.error.is_none() && view.shows_last_screen())
         };
         self.target.remote().is_some()
             && (self.maintenance().reconnect

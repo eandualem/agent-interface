@@ -684,6 +684,11 @@ impl TerminalView {
         self.grid.borrow().last_screen
     }
 
+    /// Whether it holds a screen: its session's own or the lost view's.
+    pub(crate) fn has_screen(&self) -> bool {
+        !self.grid.borrow().screens.is_empty()
+    }
+
     /// Whether its session has sent a screen.
     fn has_own_screen(&self) -> bool {
         let grid = self.grid.borrow();

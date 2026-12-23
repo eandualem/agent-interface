@@ -1750,7 +1750,9 @@ impl Render for LiveTerminal {
             Some(RestartShown::Pending | RestartShown::Restarting { .. })
         );
         let calm = card.is_none() && !renamed && !restarting && self.calm(cx);
-        let keeps_screen = calm && self.view.is_some();
+        // One whose session never sent a screen has nothing to keep.
+        let view = self.view.as_ref();
+        let keeps_screen = calm && view.is_some_and(|view| view.read(cx).has_screen());
         let reconnecting = self.marked(keeps_screen, cx);
         let mark = if drawn.pending {
             Some(("restart-pending", "Restart pending"))
