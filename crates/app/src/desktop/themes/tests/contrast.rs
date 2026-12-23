@@ -12,7 +12,8 @@ use gpui::Rgba;
 use crate::desktop::{
     components::{mix, over},
     design::{self, Colors},
-    themes::{BUNDLED, made::contrast, resolve},
+    reads::contrast,
+    themes::{BUNDLED, resolve},
 };
 
 // Each row: the colours, what they are drawn on (see `seen`), the contrast

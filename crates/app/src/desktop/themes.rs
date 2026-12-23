@@ -7,7 +7,7 @@
 //! bundled themes are read-only and can be copied there to change them.
 
 pub mod jsonc;
-pub(super) mod made;
+mod made;
 pub mod vscode;
 
 use std::{

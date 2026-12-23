@@ -14,6 +14,7 @@ use toml::{Table, Value};
 use crate::desktop::{
     components::{mix, over},
     design,
+    reads::{contrast, luminance, step_that_reads},
 };
 
 const SURFACE: &str = "color.surface";
@@ -300,15 +301,7 @@ impl Rule {
             _ if is_light(table, SURFACE, TEXT) => gpui::rgb(0x000000),
             _ => gpui::rgb(0xffffff),
         };
-        // Checked as the theme gets them: in whole bytes, as `to_hex` writes.
-        (0..=100u8)
-            .map(|percent| design::byte_exact(mix(words, end, f32::from(percent) / 100.0)))
-            .find(|step| {
-                grounds
-                    .iter()
-                    .all(|(ground, least)| contrast(*step, *ground) >= *least)
-            })
-            .or(Some(end))
+        Some(step_that_reads(words, end, &grounds))
     }
 }
 
@@ -484,23 +477,6 @@ fn colour(table: &Table, name: &str) -> Option<Rgba> {
 fn written(table: &Table, name: &str) -> Option<Rgba> {
     let (group, name) = name.split_once('.')?;
     table.get(group)?.get(name)?.as_str().and_then(design::hex)
-}
-
-pub(super) fn luminance(colour: Rgba) -> f32 {
-    let channel = |c: f32| {
-        if c <= 0.039_28 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(colour.r) + 0.7152 * channel(colour.g) + 0.0722 * channel(colour.b)
-}
-
-/// The WCAG contrast ratio of two opaque colours.
-pub(in crate::desktop) fn contrast(a: Rgba, b: Rgba) -> f32 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 #[cfg(test)]
