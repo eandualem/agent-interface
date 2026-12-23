@@ -1,0 +1,267 @@
+//! What each kind of key takes in a file of 200,000 lines, from the key until
+//! every row is right again: `cargo run --release --example keys`.
+
+use std::{sync::atomic::AtomicBool, time::Instant};
+
+use agent_interface_code_text::{
+    colour::Language,
+    diff, indent, lines,
+    motion::Motion,
+    open::{Arrived, Open},
+    place::Heights,
+    rows::Mode,
+    text::{Selection, Text},
+    typing::Reach,
+    undo::{Typed, Unmade},
+};
+
+const HEIGHTS: Heights = Heights {
+    row: 20.0,
+    fold: 28.0,
+    head: 4.0,
+    foot: 60.0,
+    view: 1000.0,
+};
+
+const RUST: Option<Language> = Some(Language::Rust);
+
+const LINES: usize = 200_000;
+
+/// Each function has as many lines, with the blank one after it.
+const FUNCTION: usize = 9;
+
+/// Some times in microseconds: the middle one, one in a hundred, the slowest.
+fn show(what: &str, mut times: Vec<f64>) {
+    times.sort_by(f64::total_cmp);
+    let at = |part: usize| times[(times.len() * part / 100).min(times.len() - 1)];
+    println!(
+        "  {what}: {:.1}, 99th {:.1}, slowest {:.1}",
+        at(50),
+        at(99),
+        at(100)
+    );
+}
+
+fn time(work: impl FnOnce()) -> f64 {
+    let start = Instant::now();
+    work();
+    start.elapsed().as_secs_f64() * 1e6
+}
+
+/// Functions, with every `every`th line another one.
+fn text(every: usize) -> String {
+    (0..LINES)
+        .map(|n| match n % FUNCTION {
+            0 => format!("fn quay_{n}() {{\n"),
+            7 => "}\n".to_owned(),
+            8 => "\n".to_owned(),
+            _ if every > 0 && n % every == 0 => format!("    let harbour_{n} = 1;\n"),
+            _ => format!("    let ferry_{n} = quay.crossing({}, \"n\");\n", n * 7),
+        })
+        .collect()
+}
+
+/// Open and compared, with its colours read.
+fn opened(base: &str, text: &str) -> Open {
+    let mut open = Open::new(RUST, Text::new(base), Text::new(text), Mode::Changed);
+    let changes = diff::compare(open.base(), open.text());
+    println!("{} changes, microseconds", changes.len());
+    open.compared(HEIGHTS, open.text().version(), changes);
+    let colours = open.colours().unwrap().read(&AtomicBool::new(false));
+    assert!(open.coloured(&colours.unwrap()));
+    open
+}
+
+/// The first line of some function, always another one.
+fn function(n: usize) -> usize {
+    n * 7919 % (LINES / 2) / FUNCTION * FUNCTION
+}
+
+fn at_end(open: &mut Open, line: usize) {
+    let end = open.text().line(line).end;
+    open.select(HEIGHTS, Selection::at(end));
+}
+
+/// Right before the first word in a function.
+fn at_words(open: &mut Open, n: usize) {
+    let start = open.text().start_of(function(n) + 1);
+    open.select(HEIGHTS, Selection::at(start + 4));
+}
+
+fn many(open: &mut Open, n: usize) {
+    let line = function(n);
+    let selection = Selection {
+        anchor: open.text().start_of(line),
+        head: open.text().start_of(line + 10_000),
+    };
+    open.select(HEIGHTS, selection);
+}
+
+fn letters(open: &Open, letters: &str) -> Typed {
+    let (text, selection) = (open.text(), open.selection());
+    open.pairs().insert(text, RUST, selection, letters)
+}
+
+fn press(open: &mut Open, key: impl Fn(&Open) -> Typed) {
+    let typed = key(open);
+    open.change(HEIGHTS, &typed);
+}
+
+/// Press a key at some places, and take it back.
+fn key(
+    open: &mut Open,
+    what: &str,
+    rounds: usize,
+    before: impl Fn(&mut Open, usize),
+    key: impl Fn(&Open) -> Typed,
+) {
+    let (mut pressed, mut undone) = (Vec::new(), Vec::new());
+    for n in 0..rounds {
+        before(open, n);
+        pressed.push(time(|| press(open, &key)));
+        undone.push(time(|| open.undo(HEIGHTS).unwrap()));
+        // What was done before the key.
+        while open.undo(HEIGHTS).is_ok() {}
+    }
+    show(what, pressed);
+    show(&format!("{what}, taken back"), undone);
+}
+
+/// Those that look for the indentation of the file.
+fn indentation(open: &mut Open) {
+    let enter = |open: &Open| indent::enter(open.text(), RUST, open.selection());
+    let first = |open: &mut Open, n| at_end(open, function(n));
+    key(open, "Enter after a bracket", 1000, first, enter);
+    let tab = |open: &Open| indent::tab(open.text(), RUST, open.selection());
+    key(open, "Tab", 1000, at_words, tab);
+    let back = |open: &Open| {
+        let (text, selection) = (open.text(), open.selection());
+        open.pairs().delete_back(text, selection, Reach::Character)
+    };
+    key(open, "Backspace before the words", 1000, at_words, back);
+    let deeper = |open: &mut Open, n| {
+        first(open, n);
+        press(open, enter);
+    };
+    let closing = |open: &Open| letters(open, "}");
+    key(open, "a closing bracket", 1000, deeper, closing);
+}
+
+fn keys(open: &mut Open) {
+    let end = |open: &mut Open, n| at_end(open, function(n) + 1);
+    let letter = |open: &Open| letters(open, "x");
+    key(open, "a letter that begins a step", 1000, end, letter);
+    let typing = |open: &mut Open, n| {
+        end(open, n);
+        press(open, letter);
+    };
+    key(open, "a letter after another", 1000, typing, letter);
+    indentation(open);
+    let word = |open: &Open| {
+        let (text, selection) = (open.text(), open.selection());
+        open.pairs().delete_back(text, selection, Reach::Word)
+    };
+    key(open, "a word deleted", 1000, end, word);
+
+    let comment = |open: &Open| lines::comment(open.text(), RUST, open.selection());
+    let down = |open: &Open| lines::move_down(open.text(), open.selection());
+    let copy = |open: &Open| lines::copy_down(open.text(), open.selection());
+    let tab = |open: &Open| indent::tab(open.text(), RUST, open.selection());
+    key(open, "a line made a comment", 1000, end, comment);
+    key(open, "a line moved", 1000, end, down);
+    key(open, "a line copied", 1000, end, copy);
+    key(open, "Tab on 10,000 lines", 20, many, tab);
+    key(open, "10,000 lines made comments", 20, many, comment);
+    key(open, "10,000 lines moved", 20, many, down);
+    key(open, "10,000 lines copied", 20, many, copy);
+
+    for (what, motion) in [
+        ("Down", Motion::Down(1)),
+        ("Up", Motion::Up(1)),
+        ("a page down", Motion::Down(50)),
+        ("a word on", Motion::WordRight),
+    ] {
+        let times = (0..1000).map(|n| {
+            end(open, n);
+            time(|| open.go(HEIGHTS, motion, false))
+        });
+        let times = times.collect();
+        show(what, times);
+    }
+}
+
+/// An agent writes the file. One of every `every` lines is another one then,
+/// and in each round again.
+fn write(open: &mut Open, every: usize, line: usize, round: usize) -> f64 {
+    let text: String = open.text().chunks().collect();
+    let new = |(n, old): (usize, &str)| {
+        if n % every == line {
+            format!("    let agent = {round};\n")
+        } else {
+            old.to_owned()
+        }
+    };
+    let text: String = text.split_inclusive('\n').enumerate().map(new).collect();
+    let arrived = Arrived::new(open.base(), open.left(), &Text::new(&text));
+    time(|| assert!(open.arrived(HEIGHTS, arrived)))
+}
+
+/// Undo when an agent has written the file since.
+fn past_an_agent(open: &mut Open, what: &str, every: usize) {
+    let (mut shown, mut undone, mut redone) = (Vec::new(), Vec::new(), Vec::new());
+    for n in 0..10 {
+        // Never a line the agent changes.
+        at_end(open, function(n) / 10 * 10);
+        press(open, |open| letters(open, "x"));
+        shown.push(write(open, every, 5, n));
+        undone.push(time(|| open.undo(HEIGHTS).unwrap()));
+        redone.push(time(|| open.redo(HEIGHTS).unwrap()));
+        open.undo(HEIGHTS).unwrap();
+    }
+    show(&format!("{what} shown"), shown);
+    show(&format!("Undo past {what}"), undone);
+    show(&format!("Redo past {what}"), redone);
+}
+
+/// Undo when an agent has changed the line of the last thousand steps.
+fn past_steps_that_stay(open: &mut Open) {
+    let (mut told, mut passed) = (Vec::new(), Vec::new());
+    for n in 0..5 {
+        at_end(open, 100);
+        press(open, |open| letters(open, "x"));
+        at_end(open, 1000 + n);
+        for _ in 0..1000 {
+            press(open, |open| letters(open, " "));
+            press(open, |open| letters(open, "x"));
+        }
+        write(open, LINES, 1000 + n, n);
+        told.push(time(|| {
+            assert_eq!(open.undo(HEIGHTS), Err(Unmade::Touched));
+        }));
+        passed.push(time(|| open.undo(HEIGHTS).unwrap()));
+    }
+    show("Undo refused", told);
+    show("Undo past 1,000 steps that stay", passed);
+}
+
+fn main() {
+    let (base, new) = (text(0), text(200));
+    print!("{LINES} lines, ");
+    let mut open = opened(&base, &new);
+    keys(&mut open);
+    past_steps_that_stay(&mut open);
+    past_an_agent(&mut open, "an agent's line", LINES);
+    past_an_agent(&mut open, "20,000 lines of an agent", 10);
+
+    // As many lines as a function has, so that all others stay where they are.
+    let long = |n| {
+        format!(
+            "    const LONG_{n}: &str = \"{}\";\n",
+            "ferry ".repeat(1500)
+        )
+    };
+    let long: String = (0..FUNCTION).map(long).collect();
+    print!("the same below {FUNCTION} lines of 9,000 bytes, ");
+    let mut open = opened(&(long.clone() + &base), &(long + &new));
+    indentation(&mut open);
+}
