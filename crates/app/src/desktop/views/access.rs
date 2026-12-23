@@ -1661,6 +1661,11 @@ impl Pane {
             _ => record_for.clone(),
         };
         let sent_to: Vec<_> = bound.iter().map(|name| registered(self, name)).collect();
+        // What the change would have an agent's swarms begin with.
+        let swarms_sent = match &change {
+            Change::SwarmAccess(_, to) => Some(to.clone()),
+            _ => None,
+        };
         // The browser whose policies the change sets.
         let policies_for = match &change {
             Change::Browser(BrowserChange::Policies(id, ..)) => Some(id.clone()),
@@ -2025,9 +2030,16 @@ impl Pane {
                             }
                         }
                         Err(failure) => {
-                            let message = match &pending {
-                                Some(pending) => add_refusal(pending.adding.slot(), failure),
-                                None => refusal(failure),
+                            let message = match (&failure, &pending, &swarms_sent) {
+                                (Failure::Refused(refused), Some(pending), Some(sent)) => {
+                                    let typed = (pending.adding.slot() == Slot::SwarmFolder)
+                                        .then_some(pending.sent_value.as_str());
+                                    swarms::refusal(refused, sent, typed)
+                                }
+                                (_, Some(pending), None) => {
+                                    add_refusal(pending.adding.slot(), failure)
+                                }
+                                _ => refusal(failure),
                             };
                             if let Some(AddPending {
                                 agent,
@@ -2317,16 +2329,20 @@ impl Pane {
                     }
                     other => Some(other),
                 };
+                let swarms_refused = match (&unsettled, &swarms_sent) {
+                    (Some(Err(Failure::Refused(refused))), Some(sent)) => {
+                        Some(swarms::refusal(refused, sent, None))
+                    }
+                    _ => None,
+                };
                 pane.notice = match (unsettled, pane.model.as_mut()) {
                     // Core distinguishes enabling (owner only) from turning it off.
-                    // Only Core's words name the grant it refuses a whole setting for.
                     (Some(Err(Failure::Refused(reason))), _)
-                        if (key.starts_with(swarms::KEY) && reason.code != OUTSIDE_ROOT)
-                            || key == development::SWITCH
-                                && matches!(
-                                    reason.code.as_str(),
-                                    "outside_authority" | "invalid_request"
-                                ) =>
+                        if key == development::SWITCH
+                            && matches!(
+                                reason.code.as_str(),
+                                "outside_authority" | "invalid_request"
+                            ) =>
                     {
                         Some(Notice {
                             text: crate::desktop::command_requests::core_text(&reason.message),
@@ -2340,11 +2356,11 @@ impl Pane {
                     text,
                     refused: true,
                 }));
-                if key.starts_with(swarms::KEY)
+                if swarms_sent.is_some()
                     && let Some(agent) = record_for.first()
                     && let Some(refused) = pane.notice.take_if(|notice| notice.refused)
                 {
-                    pane.swarm_refused(agent, refused.text);
+                    pane.swarm_refused(agent, swarms_refused.unwrap_or(refused.text));
                 }
                 if ssh_revoke && let Some(notice) = &mut pane.notice {
                     notice.text = crate::desktop::command_requests::core_text(&notice.text);
@@ -3067,23 +3083,17 @@ pub(in crate::desktop) fn refusal(failure: Failure) -> String {
 /// message names a field of the request, so the pane says it in words of its own.
 const OUTSIDE_ROOT: &str = "outside_workspace_root";
 
-/// Why the add form `slot` was refused. For swarms in Core's words, as only
-/// they name the grant it refuses the whole setting for.
+/// How such a folder is granted, said only by a form that offers it.
+const WITH_EXTERNAL: &str = " It can only be granted for reading, with External, read-only.";
+
+/// Why adding a grant to the agent itself in the form `slot` was refused.
 fn add_refusal(slot: Slot, failure: Failure) -> String {
-    match failure {
-        Failure::Refused(refused) if refused.code == OUTSIDE_ROOT => {
-            let mut words = refused_words(refused);
-            // Only these forms offer the way to grant it.
-            if matches!(slot, Slot::Folder | Slot::SwarmFolder) {
-                words.push_str(" It can only be granted for reading, with External, read-only.");
-            }
-            words
-        }
-        Failure::Refused(refused) if slot.for_swarms() => {
-            crate::desktop::command_requests::core_text(&refused.message)
-        }
-        failure => refusal(failure),
+    let outside = matches!(&failure, Failure::Refused(refused) if refused.code == OUTSIDE_ROOT);
+    let mut words = refusal(failure);
+    if outside && slot == Slot::Folder {
+        words.push_str(WITH_EXTERNAL);
     }
+    words
 }
 
 /// What the person reads of a revocation Core did not say is done:

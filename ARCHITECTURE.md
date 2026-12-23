@@ -923,7 +923,9 @@ repositories, as Core alone judges what a swarm may have. Core checks every
 grant anew on each change and refuses all for one, so a saved folder whose
 machine left the profile blocks every change that keeps it: **Remove all** sends
 an empty list. A refusal stands in the row (`Pane::swarm_error`) until the next
-change. An overview keeps the setting shown, and as it depends on no machine, so
+change, in Core's words, as only they say which grant it was. For
+`outside_workspace_root`, whose message names a field of the request, the pane's
+own words name the folder that Core quotes. An overview keeps the setting shown, and as it depends on no machine, so
 does a failed read.
 
 `cleanup_notices` reads what Core no longer uses and left on disk

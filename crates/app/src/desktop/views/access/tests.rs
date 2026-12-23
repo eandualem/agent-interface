@@ -97,7 +97,6 @@ fn outside_root_message(path: &str) -> String {
 }
 
 const OUTSIDE: &str = "That file or folder is not inside the profile's Dedicated Workspace Root.";
-const WITH_EXTERNAL: &str = "It can only be granted for reading, with External, read-only.";
 
 struct AccessHarness {
     agents_json: Value,
@@ -1767,7 +1766,7 @@ fn only_a_form_that_offers_external_names_it_for_a_folder_outside_the_root(
     h.settle();
     h.window
         .read_with(&h.visual, |pane, _| {
-            assert_eq!(pane.add_error, Some(format!("{OUTSIDE} {WITH_EXTERNAL}")));
+            assert_eq!(pane.add_error, Some(format!("{OUTSIDE}{WITH_EXTERNAL}")));
         })
         .unwrap();
 

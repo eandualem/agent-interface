@@ -3,23 +3,24 @@
 //! with their work. Core replaces all of it at once, so each control sends the
 //! whole setting it is drawn from, with its one part changed.
 use super::{
-    Change, Pane, Shown,
+    Change, OUTSIDE_ROOT, Pane, Shown, WITH_EXTERNAL,
     adding::Slot,
     agents::{Fold, Said, Summary, no_remove, offers_add, target, unknown_access},
-    fold_card, line, model,
+    fold_card, line, model, refused_words,
 };
 use crate::desktop::{
+    command_requests::core_text,
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
     views::selection,
 };
 use agent_interface_roster::profiles::access::{
-    Access, Agent, AgentAccess, Entry, Grant, RepositoryAccess, SwarmAccess, SwarmGrant,
+    Access, Agent, AgentAccess, Entry, Grant, Refusal, RepositoryAccess, SwarmAccess, SwarmGrant,
 };
 use gpui::{App, ClickEvent, Context, Div, SharedString, Window, div, prelude::*, px};
 
 /// What every control of the row begins its key with.
-pub(super) const KEY: &str = "access-swarm-";
+const KEY: &str = "access-swarm-";
 const SWITCH: &str = "access-swarm-development";
 const CLEAR: &str = "access-swarm-clear";
 
@@ -72,6 +73,37 @@ pub(super) fn summary(access: &AgentAccess) -> Said {
     } else {
         Said::new(parts.join(", "), Summary::Plain)
     }
+}
+
+/// Why Core refused to have an agent's swarms begin with `sent`, in its own
+/// words: only they name the grant it refuses the whole setting for. One of
+/// them names a field of the request, so a folder outside the Dedicated
+/// Workspace Root is said in the pane's words. `typed` is the folder just
+/// typed, in the form that can grant such a one.
+pub(super) fn refusal(refused: &Refusal, sent: &SwarmAccess, typed: Option<&str>) -> String {
+    if refused.code != OUTSIDE_ROOT {
+        return core_text(&refused.message);
+    }
+    // Core checks the saved folders again too, so it may mean one of them. It
+    // quotes the folder first, and then the root, which may be a saved folder.
+    let quoted = refused.message.split_once('\'').map_or("", |(_, rest)| rest);
+    let named = sent.grants.iter().find_map(|grant| match grant.grant() {
+        Grant::Folder { path, .. } => quoted
+            .strip_prefix(path.as_str())
+            .is_some_and(|rest| rest.starts_with('\''))
+            .then_some(path.as_str()),
+        _ => None,
+    });
+    let mut words = match named {
+        Some(path) => core_text(&format!(
+            "{path} is not inside the profile's Dedicated Workspace Root."
+        )),
+        None => refused_words(refused.clone()),
+    };
+    if typed.is_some_and(|typed| named.is_none_or(|path| path == typed)) {
+        words.push_str(WITH_EXTERNAL);
+    }
+    words
 }
 
 impl Pane {

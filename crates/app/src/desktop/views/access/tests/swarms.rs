@@ -160,15 +160,41 @@ fn a_folder_outside_the_root_stays_typed_and_the_form_says_how_to_grant_it(
     assert!(h.drawn(submit));
     h.window
         .read_with(&h.visual, |pane, cx| {
-            assert_eq!(pane.add_error, Some(format!("{OUTSIDE} {WITH_EXTERNAL}")));
+            let said = "/srv/handbook is not inside the profile's Dedicated Workspace Root.";
+            assert_eq!(pane.add_error, Some(format!("{said}{WITH_EXTERNAL}")));
             assert_eq!(pane.add_field.read(cx).value(), "/srv/handbook");
         })
         .unwrap();
     assert_eq!(h.lines("/srv/handbook"), 0);
+    h.finish();
+}
 
-    // The switch offers no such choice.
-    change(&mut h, SWITCH, outside_root("/home/user/work/handbook"));
-    assert_eq!(h.lines(OUTSIDE), 1);
+#[gpui::test]
+fn a_saved_folder_now_outside_the_root_is_named_instead_of_the_one_typed(
+    cx: &mut gpui::TestAppContext,
+) {
+    const SAID: &str = "/srv/old is not inside the profile's Dedicated Workspace Root.";
+    let mut now = record();
+    // The root itself is saved too, and Core's sentence quotes it as well.
+    let saved = ["/home/user/work", "/srv/old"].map(|path| {
+        json!({"kind": "folder", "entry": "folder", "path": path, "access": "read",
+               "external_read_only": false})
+    });
+    now["swarm_access"]["grants"] = json!(saved);
+    let mut h = open(cx, "swarms-root-moved", &now);
+    type_folder(&mut h, "/home/user/work/notes");
+    let submit = "access-add-swarm-folder-submit";
+    change(&mut h, submit, outside_root("/srv/old"));
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            assert_eq!(pane.add_error.as_deref(), Some(SAID));
+            assert_eq!(pane.add_field.read(cx).value(), "/home/user/work/notes");
+        })
+        .unwrap();
+
+    // So do the row's other controls, which offer no way to grant it.
+    change(&mut h, SWITCH, outside_root("/srv/old"));
+    assert_eq!(h.lines(SAID), 1);
     h.finish();
 }
 

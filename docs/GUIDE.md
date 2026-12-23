@@ -1740,8 +1740,9 @@ access changed elsewhere first, nothing is overwritten: the row shows the
 setting as it is now, and you can make your change again.
 
 Core checks every grant again on each change. One it no longer accepts, such as
-a folder on a machine that left the profile, holds up all other changes, even
-removing a second one like it. **Remove all** then clears the list at once and
+a folder on a machine that left the profile or outside a Dedicated Workspace
+Root that changed since, holds up all other changes, even removing a second one
+like it. **Remove all** then clears the list at once and
 leaves **Development tools** as it is. A grant that this version can't read is
 listed, and stays unless you choose **Remove all**.
 
