@@ -34,7 +34,8 @@ pub(super) struct Rule {
     on: &'static [&'static str],
 }
 
-/// Where two are named, the first is for a dark theme, the second for a light.
+/// Where two are named, the first is for a dark theme, the second for a light
+/// one, by its own surface and text (`is_light`).
 #[derive(Clone, Copy)]
 enum How {
     /// The surface, a step toward another colour.
@@ -142,8 +143,9 @@ impl Rule {
     }
 
     /// The colour as `table`'s others make it.
-    fn make(&self, table: &Table, light: bool) -> Option<Rgba> {
+    fn make(&self, table: &Table) -> Option<Rgba> {
         let (surface, text) = (colour(table, SURFACE)?, colour(table, TEXT)?);
+        let light = is_light(table);
         let made = match self.how {
             How::Step(dark, bright) => match if light { bright } else { dark } {
                 Toward::Text(by) => mix(surface, text, by),
@@ -198,12 +200,12 @@ impl Rule {
 /// The rules a theme over `parent` leaves open. `set` holds the colours the
 /// parent's files set: one of those was chosen and is kept, unless it is just
 /// what its rule makes of the parent's own colours.
-pub(super) fn open(parent: &Table, light: bool, set: &HashSet<String>) -> Vec<&'static Rule> {
+pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> {
     RULES
         .iter()
         .filter(|rule| {
             !set.contains(rule.name)
-                || rule.make(parent, light).map(design::to_hex)
+                || rule.make(parent).map(design::to_hex)
                     == colour(parent, rule.name).map(design::to_hex)
         })
         .collect()
@@ -211,20 +213,30 @@ pub(super) fn open(parent: &Table, light: bool, set: &HashSet<String>) -> Vec<&'
 
 /// Make the `open` colours a theme did not set (`own` holds those it did)
 /// wherever one they are made from changed.
-pub(super) fn fill(table: &mut Table, light: bool, open: &[&Rule], own: &HashSet<String>) {
+pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
+    let light = is_light(table);
     let mut changed: HashSet<&str> = own.iter().map(String::as_str).collect();
     for rule in open {
         if own.contains(rule.name) || !rule.sources(light).iter().any(|from| changed.contains(from))
         {
             continue;
         }
-        if let Some(made) = rule.make(table, light)
+        if let Some(made) = rule.make(table)
             && let Some((group, name)) = rule.name.split_once('.')
             && let Some(Value::Table(group)) = table.get_mut(group)
         {
             group.insert(name.into(), Value::String(design::to_hex(made)));
             changed.insert(rule.name);
         }
+    }
+}
+
+/// Whether the panes are lighter than their text. The theme's `type` does not
+/// decide it: a theme over Dark may set a white surface and leave it out.
+fn is_light(table: &Table) -> bool {
+    match (colour(table, SURFACE), colour(table, TEXT)) {
+        (Some(surface), Some(text)) => luminance(surface) > luminance(text),
+        _ => false,
     }
 }
 
@@ -261,7 +273,7 @@ mod tests {
             let base = design::base(light);
             for rule in RULES {
                 let own = colour(base, rule.name).expect(rule.name);
-                let made = rule.make(base, light).expect(rule.name);
+                let made = rule.make(base).expect(rule.name);
                 // The built-in themes' words and dots are picked by eye.
                 let near = match rule.how {
                     How::Step(..) | How::Window => 6.5,

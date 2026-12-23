@@ -165,6 +165,29 @@ fn a_theme_of_a_few_colours_gets_the_rest_from_them() {
 }
 
 #[test]
+fn a_theme_whose_type_does_not_fit_its_colours_still_reads() {
+    for text in [
+        r##"{ "color": { "surface": "#ffffff", "text": "#222222" } }"##,
+        r##"{ "extends": "light", "color": { "surface": "#1e1e2e", "text": "#dddddd" } }"##,
+    ] {
+        let c = resolve_text("mine", text).unwrap().colors;
+        for (name, words, ground) in [
+            ("accent_text", c.accent_text, c.surface),
+            ("attention_text", c.attention_text, c.surface),
+            ("code_string", c.code_string, c.surface),
+            ("code_number", c.code_number, c.surface),
+            ("muted", c.muted, c.surface),
+            ("text on field", c.text, c.field),
+            ("text on raised", c.text, c.raised),
+            ("text on menu", c.text, c.menu),
+        ] {
+            let ratio = made::contrast(words, ground);
+            assert!(ratio >= 4.5, "{text}: {name} {ratio:.2}");
+        }
+    }
+}
+
+#[test]
 fn a_child_theme_remakes_what_its_parent_did_not_choose() {
     // Nord's file writes its tints as the rules make them, its window not.
     let nord = resolve("nord").unwrap().colors;

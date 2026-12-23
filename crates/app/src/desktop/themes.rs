@@ -234,7 +234,8 @@ struct Read {
 /// Theme `id`, resolved through the themes it extends.
 pub fn resolve(id: &str) -> Result<Design, Error> {
     let theme = table(id, &mut Vec::new())?;
-    Design::from_table(&theme.table, &theme.name, theme.light).map_err(|error| Error::new(error.to_string()))
+    Design::from_table(&theme.table, &theme.name, theme.light)
+        .map_err(|error| Error::new(error.to_string()))
 }
 
 /// The theme `text` would be if it were saved as `id`; errors in `text`
@@ -321,7 +322,7 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<Read, Error>
             error
         }
     })?;
-    let open = made::open(&table, light, &set);
+    let open = made::open(&table, &set);
     let mut own = HashSet::new();
     let mut name = None;
     for (key, value) in object {
@@ -365,7 +366,7 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<Read, Error>
             }
         }
     }
-    made::fill(&mut table, light, &open, &own);
+    made::fill(&mut table, &open, &own);
     set.extend(own);
     let name = name.unwrap_or_else(|| {
         if id.is_empty() {
