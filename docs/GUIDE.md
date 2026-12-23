@@ -2346,6 +2346,14 @@ can name which images were dropped and need to be attached again. A plaintext
 password or secret pasted into a chat or note field is treated as ordinary text
 and stays saved in your local draft until you send or clear it.
 
+In a discussion, pressing Send moves your message out of the shared draft right
+away—emptying other open panes on the same item so you can start typing a
+follow-up immediately—and keeps the message locally until it is sent. If you
+close the pane or quit before it is posted (for example while waiting for Agent
+Interface Core to answer or while images upload), it reopens marked **Not sent**
+("Nothing was sent before this was closed.") and never posts on its own; use
+**Retry**, **Edit**, or **Discard**.
+
 If a send's outcome was not confirmed, it survives closing the pane or
 restarting the app under its original request ID marked **May have been sent**,
 replaying the exact same message and target when you retry (including

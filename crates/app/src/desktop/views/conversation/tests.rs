@@ -5038,6 +5038,666 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn reopened_waiting_send_does_not_auto_post_and_retries_once_with_original_id(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-reopen-retry");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(401, true, "Send on retry", Some("delivered"))
+            })),
+        );
+
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.open = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                c.set_draft_for_test("Send on retry", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Send on retry"
+                )
+            })
+        });
+        let first_id = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].delivery, Delivery::Sending);
+                assert!(c.messages[0].waiting_entry);
+                c.messages[0].request_id.clone()
+            })
+            .unwrap();
+        close_doc_conv(win_a, &mut vis_a);
+        drafts::reload_profile_for_test(&profile_id);
+
+        // Reopen with Core answering: no POST may happen without an explicit Retry.
+        let (win_b, mut vis_b) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), true, cx);
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live)
+        });
+        win_b.update(&mut vis_b, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_b);
+        assert!(
+            core.requests()
+                .iter()
+                .all(|r| !(r.method == "POST" && r.path == msg_path)),
+            "reopened waiting send must not auto-post when Core answers"
+        );
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].request_id, first_id);
+                assert_eq!(c.messages[0].text, "Send on retry");
+                assert!(c.messages[0].via.is_none());
+                assert!(c.messages[0].waiting_entry);
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::NotSent(drafts::WAITING_NOT_SENT_REASON.into())
+                );
+            })
+            .unwrap();
+
+        // Explicit Retry posts once under the first pane's request ID.
+        win_b.update(&mut vis_b, |c, _, cx| c.retry(0, cx)).unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win_b, &mut vis_b);
+        assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
+        drop(core);
+
+        assert_eq!(posts.len(), 1, "retry must post exactly once: {posts:?}");
+        assert_eq!(posts[0].0.as_deref(), Some(first_id.as_str()));
+        assert_eq!(posts[0].1["text"], json!("Send on retry"));
+    }
+
+    #[gpui::test]
+    fn waiting_send_stays_hidden_in_second_pane_until_first_window_closes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let core = FakeCore::start("conv-waiting-two-panes");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+
+        // Keep the second pane open the entire time.
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win_b.update(&mut vis_b, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_b);
+
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.open = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                c.set_draft_for_test("Waiting in A", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Waiting in A"
+                )
+            })
+        });
+        let first_id = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                c.messages[0].request_id.clone()
+            })
+            .unwrap();
+
+        // While the first pane lives (even if hidden), the second pane does not show the row.
+        vis_b.run_until_parked();
+        draw_window(&mut vis_b);
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert!(
+                    c.messages.is_empty(),
+                    "second pane showed waiting row while first pane lived"
+                );
+            })
+            .unwrap();
+        win_a
+            .update(&mut vis_a, |c, _, cx| c.set_active(false, cx))
+            .unwrap();
+        vis_b.run_until_parked();
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert!(
+                    c.messages.is_empty(),
+                    "hiding first pane must not release its waiting row"
+                );
+            })
+            .unwrap();
+
+        // Closing the first pane's window releases ownership and shows the row once in pane B.
+        close_window(&mut vis_a, win_a);
+        drop(vis_a);
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.messages.len() == 1
+        });
+        draw_window(&mut vis_b);
+        // A second Changed notification must not duplicate the restored row.
+        cx.update(drafts::notify_changed);
+        vis_b.run_until_parked();
+        draw_window(&mut vis_b);
+
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].request_id, first_id);
+                assert_eq!(c.messages[0].text, "Waiting in A");
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::NotSent(drafts::WAITING_NOT_SENT_REASON.into())
+                );
+                assert_eq!(
+                    c.thread
+                        .rows
+                        .iter()
+                        .filter(|row| row.key == thread::Key::Local(0))
+                        .count(),
+                    1
+                );
+            })
+            .unwrap();
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+    }
+
+    #[gpui::test]
+    fn discard_and_edit_remove_waiting_entry_from_file_and_edit_respects_newer_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let core = FakeCore::start("conv-waiting-discard-edit");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.open = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                c.set_draft_for_test("First waiting", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "First waiting"
+                )
+            })
+        });
+        let id1 = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                c.messages[0].request_id.clone()
+            })
+            .unwrap();
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("Second waiting", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Second waiting"
+                )
+            })
+        });
+        let id2 = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                c.messages[1].request_id.clone()
+            })
+            .unwrap();
+        close_doc_conv(win_a, &mut vis_a);
+        drafts::reload_profile_for_test(&profile_id);
+
+        let file_path =
+            drafts::profile_file_path_for_test(&profile_id).expect("profile drafts file path");
+        let (win_b, mut vis_b) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), true, cx);
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live) && c.messages.len() == 2
+        });
+        let (idx1, idx2) = win_b
+            .update(&mut vis_b, |c, _, _| {
+                c.open = true;
+                let idx1 = c
+                    .messages
+                    .iter()
+                    .position(|m| m.request_id == id1)
+                    .expect("first waiting row");
+                let idx2 = c
+                    .messages
+                    .iter()
+                    .position(|m| m.request_id == id2)
+                    .expect("second waiting row");
+                (idx1, idx2)
+            })
+            .unwrap();
+
+        // Edit with a newer draft present changes neither the draft nor the waiting entries.
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                c.set_draft_for_test("Newer draft", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Newer draft"
+                )
+            })
+        });
+        win_b
+            .update(&mut vis_b, |c, window, cx| {
+                c.edit(idx1, window, cx);
+                assert_eq!(c.draft(cx), "Newer draft");
+                assert!(c.messages[idx1].waiting_entry);
+                assert!(matches!(c.messages[idx1].delivery, Delivery::NotSent(_)));
+            })
+            .unwrap();
+        drafts::reload_profile_for_test(&profile_id);
+        assert!(drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+            matches!(
+                r.draft,
+                Some(DraftData::Discussion { ref text, .. }) if text == "Newer draft"
+            )
+        }));
+        let still_waiting: Vec<String> = drafts::unowned_waiting(&profile_id, &draft_key)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(still_waiting.len(), 2);
+        assert!(still_waiting.contains(&id1));
+        assert!(still_waiting.contains(&id2));
+
+        // Clear the newer draft, then Discard removes id1 from the drafts file on disk.
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                c.set_draft_for_test("", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_none_or(|r| r.draft.is_none())
+        });
+        win_b
+            .update(&mut vis_b, |c, _, cx| c.discard_not_sent(idx1, cx))
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            std::fs::read_to_string(&file_path)
+                .is_ok_and(|raw| !raw.contains(&id1) && raw.contains(&id2))
+        });
+        drafts::reload_profile_for_test(&profile_id);
+        let after_discard: Vec<String> = drafts::unowned_waiting(&profile_id, &draft_key)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(after_discard, vec![id2.clone()]);
+
+        // Edit removes id2 from the drafts file on disk and puts its text into the draft.
+        win_b
+            .update(&mut vis_b, |c, window, cx| c.edit(idx2, window, cx))
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            std::fs::read_to_string(&file_path)
+                .is_ok_and(|raw| !raw.contains(&id2) && raw.contains("Second waiting"))
+        });
+        win_b
+            .read_with(&vis_b, |c, cx| {
+                assert_eq!(c.draft(cx), "Second waiting");
+                assert_eq!(c.messages[idx2].delivery, Delivery::Moved);
+                assert!(!c.messages[idx2].waiting_entry);
+            })
+            .unwrap();
+        drafts::reload_profile_for_test(&profile_id);
+        assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
+        assert!(drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+            matches!(
+                r.draft,
+                Some(DraftData::Discussion { ref text, .. }) if text == "Second waiting"
+            )
+        }));
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+    }
+
+    #[gpui::test]
+    fn crash_between_promote_waiting_and_post_restores_unconfirmed_and_retry_deduplicates_stored_entry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-promote-crash-reopen");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        let identity = core.connection().identity().clone();
+        let stored_entry = entry_json(501, true, "Arrived before crash", Some("delivered"));
+        // The page read on reopening already holds entry 501, and Retry under the
+        // same request ID returns that same recorded entry.
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![stored_entry.clone()], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": stored_entry
+            })),
+        );
+
+        let req_id = uuid::Uuid::now_v7().simple().to_string();
+        let origin = Origin::from_identity(&identity);
+        let payload = OutgoingPayload::StoredConversation {
+            artifact_kind: Kind::Document,
+            artifact_id: DOC_ID.into(),
+            text: "Arrived before crash".into(),
+            recipient: None,
+            anchor: None,
+            anchor_label: None,
+            attachments: Vec::new(),
+            uploaded_image_labels: Vec::new(),
+            dropped_images: Vec::new(),
+        };
+        cx.update(|cx| {
+            let edit_gen = drafts::save_draft(
+                &profile_id,
+                &draft_key,
+                Some(DraftData::Discussion {
+                    text: "Arrived before crash".into(),
+                    revision_id: None,
+                    revision_label: None,
+                    recipient: None,
+                    dropped_images: Vec::new(),
+                }),
+                cx,
+            );
+            drafts::keep_waiting(
+                &profile_id,
+                &draft_key,
+                edit_gen,
+                true,
+                Outgoing {
+                    request_id: req_id.clone(),
+                    origin: origin.clone(),
+                    was_uncertain: false,
+                    replay_conflicted: false,
+                    refused_reason: Some(drafts::WAITING_NOT_SENT_REASON.into()),
+                    payload: payload.clone(),
+                },
+                cx,
+            )
+            .expect("keep_waiting");
+        });
+        drafts::promote_waiting(
+            &profile_id,
+            &draft_key,
+            &req_id,
+            Outgoing {
+                request_id: req_id.clone(),
+                origin,
+                was_uncertain: false,
+                replay_conflicted: false,
+                refused_reason: None,
+                payload,
+            },
+        )
+        .expect("promote_waiting");
+        drafts::reload_profile_for_test(&profile_id);
+
+        let (win, mut vis) = open_doc_conv(&core, DOC_ID, None, cx);
+        win.update(&mut vis, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis);
+        assert!(
+            core.requests()
+                .iter()
+                .all(|r| !(r.method == "POST" && r.path == msg_path)),
+            "reopened unconfirmed message must not auto-post"
+        );
+        win.read_with(&vis, |c, _| {
+            assert_eq!(c.messages.len(), 1);
+            assert_eq!(c.messages[0].request_id, req_id);
+            assert!(
+                matches!(
+                    &c.messages[0].delivery,
+                    Delivery::Unconfirmed(note) if note.contains("May have been sent")
+                ),
+                "expected Unconfirmed May have been sent, got {:?}",
+                c.messages[0].delivery
+            );
+        })
+        .unwrap();
+
+        // Retry posts once under the same request ID; the local row disappears and
+        // the thread keeps entry 501 once.
+        win.update(&mut vis, |c, _, cx| c.retry(0, cx)).unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+        draw_window(&mut vis);
+
+        win.read_with(&vis, |c, _| {
+            assert_eq!(c.messages[0].delivery, Delivery::Stored);
+            assert!(
+                c.thread
+                    .rows
+                    .iter()
+                    .all(|row| !matches!(row.key, thread::Key::Local(_))),
+                "local unconfirmed row must disappear after Retry"
+            );
+            assert_eq!(
+                c.thread
+                    .rows
+                    .iter()
+                    .filter(|row| matches!(row.key, thread::Key::Stored(501, _)))
+                    .count(),
+                1,
+                "stored entry 501 must appear once in the thread"
+            );
+            let stored_entries = &c
+                .stored
+                .as_ref()
+                .expect("stored")
+                .page
+                .as_ref()
+                .expect("page")
+                .entries;
+            assert_eq!(
+                stored_entries.iter().filter(|e| e.id == 501).count(),
+                1,
+                "stored page must contain entry 501 once"
+            );
+        })
+        .unwrap();
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win, &mut vis);
+        assert!(drafts::get(&profile_id, &draft_key).is_none_or(|r| r.outgoing.is_none()));
+        assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
+        drop(core);
+
+        assert_eq!(posts.len(), 1, "retry must post once: {posts:?}");
+        assert_eq!(posts[0].0.as_deref(), Some(req_id.as_str()));
+        assert_eq!(posts[0].1["text"], json!("Arrived before crash"));
+    }
+
+    #[gpui::test]
+    fn same_text_sent_then_entered_again_survives_reload(cx: &mut gpui::TestAppContext) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-same-text-twice");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(511, true, "Repeat me", Some("delivered"))
+            })),
+        );
+
+        let (win, mut vis) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win.update(&mut vis, |c, _, cx| {
+            c.active = true;
+            c.open = true;
+            c.stored.as_mut().expect("stored").reading = true;
+            c.set_draft_for_test("Repeat me", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Repeat me"
+                )
+            })
+        });
+
+        // Send "Repeat me" while waiting, immediately type "Repeat me" again, then let
+        // the first send complete and reload from disk.
+        win.update(&mut vis, |c, _, cx| {
+            c.send(cx);
+        })
+        .unwrap();
+        win.update(&mut vis, |c, _, cx| {
+            c.set_draft_for_test("Repeat me", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Repeat me"
+                )
+            })
+        });
+        win.update(&mut vis, |c, _, cx| {
+            c.stored.as_mut().expect("stored").reading = false;
+            c.refresh(cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+        vis.run_until_parked();
+
+        let posts: Vec<Value> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| r.json())
+            .collect();
+        close_doc_conv(win, &mut vis);
+        drafts::reload_profile_for_test(&profile_id);
+        let reloaded = drafts::get(&profile_id, &draft_key);
+        let waiting = drafts::unowned_waiting(&profile_id, &draft_key);
+        drop(core);
+
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["text"], json!("Repeat me"));
+        assert!(waiting.is_empty());
+        assert!(reloaded.is_some_and(|r| {
+            r.outgoing.is_none()
+                && matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Repeat me"
+                )
+        }));
+    }
+
+    #[gpui::test]
     fn waking_hidden_pane_when_follow_panel_opens_chat_clears_sent_draft(
         cx: &mut gpui::TestAppContext,
     ) {
