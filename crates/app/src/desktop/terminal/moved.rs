@@ -46,9 +46,9 @@ impl LiveTerminal {
 
     /// Whether the pane may go where the roster places its agent `name` now. A
     /// session it still shows is never taken away; the first roster read after
-    /// its end decides.
+    /// its end decides. An open under way holds none yet.
     pub fn may_move(&self, agents: &LiveAgents, name: &str, cx: &gpui::App) -> bool {
-        !self.connecting && !self.attached(cx) && self.is_own(agents, name)
+        !self.attached(cx) && self.is_own(agents, name)
     }
 
     /// Its remote session ended, or an open found none: only a later roster

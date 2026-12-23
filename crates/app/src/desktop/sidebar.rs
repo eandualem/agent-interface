@@ -9,7 +9,9 @@ use gpui::{AnyElement, Context, EntityId, SharedString, Window, div, prelude::*,
 use super::{
     Browser, agent_status, components as ui,
     design::{colors, tokens},
-    icons, settings,
+    icons,
+    pane_open::in_profile,
+    settings,
 };
 use ui::AgentState;
 
@@ -574,7 +576,7 @@ impl Browser {
         let space = self.layout.as_ref()?.model().workspace()?;
         match self.workspace_profiles.route(space) {
             super::workspace_profiles::Route::Bound(connection) => {
-                shows_agent_of(attachment, connection).then_some(state)
+                in_profile(attachment, connection).then_some(state)
             }
             _ => None,
         }
@@ -588,7 +590,7 @@ impl Browser {
         let states = self.workspace_agents(space)?.active()?;
         let matches = match self.workspace_profiles.route(space) {
             super::workspace_profiles::Route::Bound(connection) => {
-                shows_agent_of(attachment, connection)
+                in_profile(attachment, connection)
             }
             super::workspace_profiles::Route::Standalone
             | super::workspace_profiles::Route::Unavailable => false,
@@ -1821,22 +1823,6 @@ impl Browser {
 /// Whether any pane in `tab` attaches to an agent needing attention on
 /// `tmux_socket`, using a pre-resolved active state map without scanning
 /// workspaces or allocating leaf vectors.
-/// Whether `attachment` shows one of `connection`'s agents: a remote
-/// attachment names its profile, any other runs on the profile's tmux server
-/// (saved without a server, it is on that one).
-fn shows_agent_of(
-    attachment: &agent_interface_model::Attachment,
-    connection: &agent_interface_roster::profiles::Connection,
-) -> bool {
-    match attachment.remote_profile.as_deref() {
-        Some(profile) => profile == connection.identity().profile_id,
-        None => attachment
-            .source_socket
-            .as_deref()
-            .is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket()),
-    }
-}
-
 pub(super) fn tab_needs_you_in(
     tab: &agent_interface_model::Tab,
     states: &HashMap<String, AgentState>,
@@ -1844,7 +1830,7 @@ pub(super) fn tab_needs_you_in(
 ) -> bool {
     tab.tree.any_leaf(&mut |leaf| {
         leaf.attachment.as_ref().is_some_and(|attachment| {
-            shows_agent_of(attachment, connection)
+            in_profile(attachment, connection)
                 && states
                     .get(&attachment.session)
                     .is_some_and(|state| state.needs_you())
@@ -1879,7 +1865,7 @@ impl TabRows<'_> {
             .attachment
             .as_ref()
             .zip(self.attention.as_ref())
-            .filter(|(attachment, (_, connection))| shows_agent_of(attachment, connection));
+            .filter(|(attachment, (_, connection))| in_profile(attachment, connection));
         let state =
             agent.and_then(|(attachment, (states, _))| states.get(&attachment.session).copied());
         match state {

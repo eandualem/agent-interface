@@ -863,7 +863,8 @@ pub(super) fn attached_agent(
 }
 
 /// Whether `attachment` is a session of `connection`'s profile: one on its
-/// tmux server, or one reached through it on another machine.
+/// tmux server, as one saved without a server is, or one reached through it on
+/// another machine.
 pub(super) fn in_profile(
     attachment: &Attachment,
     connection: &agent_interface_roster::profiles::Connection,
