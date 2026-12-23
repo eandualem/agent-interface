@@ -201,6 +201,8 @@ pub(super) struct WorktreeTag {
 struct WorktreeAgent {
     name: String,
     working: bool,
+    /// Whether a swarm brought it.
+    swarm: bool,
 }
 
 /// What the Code list shows while waiting for `code.json` or the first scan.
@@ -1612,6 +1614,7 @@ impl Repositories {
                 let entry = WorktreeAgent {
                     name: agent.name.clone(),
                     working: agent.working,
+                    swarm: agent.swarm,
                 };
                 if let Some(list) = worktree_agents.get_mut(top) {
                     list.push(entry);
@@ -1651,7 +1654,11 @@ impl Repositories {
                     }
                 }
             }
-            agents.sort_by(|a, b| a.0.cmp(b.0));
+            // An agent whose swarms work here too is named once, at its newest
+            // work. A swarm it is not known who started adds no name.
+            agents.retain(|(name, _)| !name.is_empty());
+            agents.sort_by(|a, b| a.0.cmp(b.0).then_with(|| b.1.cmp(&a.1)));
+            agents.dedup_by(|a, b| a.0 == b.0);
 
             let who = agents
                 .iter()
@@ -1680,11 +1687,17 @@ impl Repositories {
                 .collect();
             about_parts.extend(agents.iter().map(|(name, _)| *name));
 
+            // A swarm's worktree, in which only its agents work, has no tag:
+            // it is gone with the swarm. Opened, the repository still lists it.
+            let of_swarm = |wt: &KnownWorktree| {
+                let agents = worktree_agents.get(&wt.top);
+                agents.is_some_and(|agents| agents.iter().all(|agent| agent.swarm))
+            };
             let mut changed_worktrees: Vec<&KnownWorktree> = state
                 .known
                 .worktrees
                 .iter()
-                .filter(|wt| wt.is_being_changed(now))
+                .filter(|wt| wt.is_being_changed(now) && !of_swarm(wt))
                 .collect();
             changed_worktrees.sort_by(|a, b| {
                 b.last_work
@@ -1776,11 +1789,13 @@ mod tests {
                 name: "alpha".into(),
                 folder: repo_dir.clone(),
                 working: true,
+                swarm: false,
             },
             LocalAgent {
                 name: "beta".into(),
                 folder: sub_dir,
                 working: false,
+                swarm: false,
             },
         ];
         repos.update(cx, |r, cx| {
@@ -1850,11 +1865,13 @@ mod tests {
                 name: "lead".into(),
                 folder: main_dir.clone(),
                 working: false,
+                swarm: false,
             },
             LocalAgent {
                 name: "helper".into(),
                 folder: linked_dir.clone(),
                 working: true,
+                swarm: false,
             },
         ];
         repos.update(cx, |r, cx| {
@@ -1866,6 +1883,113 @@ mod tests {
             assert_eq!(r.entries().len(), 1);
             let entry = &r.entries()[0];
             assert_eq!(entry.who, "helper, lead");
+        });
+    }
+
+    #[gpui::test]
+    fn a_swarms_worktree_alone_lists_its_repository_once_by_its_own_name(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let main_dir = root.path().join("atlas");
+        let swarm_dir = main_dir.join(".agent-interface/swarms/fix");
+        init_repo(&main_dir, "main commit");
+        let swarm = swarm_dir.to_str().unwrap();
+        fixtures::git(
+            &main_dir,
+            &["worktree", "add", "-q", "-b", "swarm/fix", swarm],
+        );
+
+        let (repos, _) = new_test_repos("p-swarm-alone", BTreeMap::new(), cx);
+        let agent = |working| LocalAgent {
+            name: "lead".into(),
+            folder: swarm_dir.clone(),
+            working,
+            swarm: true,
+        };
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, Vec::new(), Some(vec![agent(false), agent(true)]), cx)
+        });
+        wait_for(cx, &repos, |r| r.scanned_once && !r.scanning);
+
+        repos.read_with(cx, |r, _| {
+            assert_eq!(r.entries().len(), 1);
+            let entry = &r.entries()[0];
+            assert_eq!(entry.title, "atlas");
+            assert_eq!(entry.who, "lead");
+            assert_eq!(entry.others.len(), 1);
+            assert!(r.is_agent_working("lead"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_swarms_worktree_has_no_tag_and_leaves_its_place_to_the_next(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let now = now_unix_secs();
+        let common = PathBuf::from("/cached/atlas/.git");
+        // The swarm's is the newest, so it would have the first tag.
+        let worktrees: Vec<KnownWorktree> = [("swarm/fix", 0), ("feature", 10), ("main", 20)]
+            .into_iter()
+            .map(|(name, ago)| KnownWorktree {
+                top: Path::new("/cached").join(name),
+                name: name.into(),
+                branch: Some(name.into()),
+                head: Some("1".repeat(40)),
+                committer_time: now - ago,
+                subject: name.into(),
+                is_main: name == "main",
+                is_default: name == "main",
+                last_work: now - ago,
+                changed_files: 1,
+                total_added: 1,
+                total_removed: 0,
+                counts_known: true,
+            })
+            .collect();
+        let known = KnownRepository {
+            common: common.clone(),
+            name: "atlas".into(),
+            default_branch: Some("main".into()),
+            last_work: now,
+            subject: "swarm/fix".into(),
+            worktrees,
+        };
+        let initial = BTreeMap::from([("p-swarm-tag".to_owned(), vec![known])]);
+        let (repos, _) = new_test_repos("p-swarm-tag", initial, cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+
+        repos.update(cx, |r, _| {
+            let mut agents = Vec::new();
+            for (name, folder, swarm) in [
+                ("lead", "/cached/main", false),
+                ("lead", "/cached/swarm/fix", true),
+                ("", "/cached/swarm/fix", true),
+            ] {
+                let folder = PathBuf::from(folder);
+                r.canonical_folders
+                    .insert(folder.clone(), Some(folder.clone()));
+                agents.push(LocalAgent {
+                    name: name.into(),
+                    folder,
+                    working: false,
+                    swarm,
+                });
+            }
+            r.local_agents = agents;
+            r.rebuild_entries();
+
+            let tags: Vec<&str> = r.worktree_tags(0).iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(tags, ["feature", "main"]);
+            // The row keeps its time and names the starting agent once, and
+            // the opened repository still lists the swarm's worktree.
+            let entry = &r.entries()[0];
+            assert!(entry.active);
+            assert_eq!(entry.at, now as f64);
+            assert_eq!(entry.who, "lead");
+            assert_eq!(r.compute_worktree_order(&common).tops.len(), 3);
         });
     }
 
@@ -2313,6 +2437,7 @@ mod tests {
             name: "alpha".into(),
             folder: repo_a.clone(),
             working: false,
+            swarm: false,
         }];
         repos.update(cx, |r, cx| {
             r.pane_shown(1, vec![repo_a.clone()], Some(agent_idle), cx);
@@ -2334,6 +2459,7 @@ mod tests {
             name: "alpha".into(),
             folder: repo_a,
             working: true,
+            swarm: false,
         }];
         repos.update(cx, |r, cx| r.update_agents(Some(agent_working), cx));
         cx.run_until_parked();
@@ -2366,6 +2492,7 @@ mod tests {
                     name: "alpha".into(),
                     folder: repo_a.clone(),
                     working: true,
+                    swarm: false,
                 }]),
                 cx,
             );
@@ -2452,16 +2579,19 @@ mod tests {
                     name: "zeta".into(),
                     folder: inner_sub.clone(),
                     working: true,
+                    swarm: false,
                 },
                 LocalAgent {
                     name: "alpha".into(),
                     folder: inner_sub,
                     working: false,
+                    swarm: false,
                 },
                 LocalAgent {
                     name: "lead".into(),
                     folder: outer_sub,
                     working: false,
+                    swarm: false,
                 },
             ];
             r.rebuild_entries();
@@ -2471,6 +2601,7 @@ mod tests {
                 Some(&vec![WorktreeAgent {
                     name: "lead".into(),
                     working: false,
+                    swarm: false,
                 }])
             );
             assert_eq!(
@@ -2479,10 +2610,12 @@ mod tests {
                     WorktreeAgent {
                         name: "alpha".into(),
                         working: false,
+                        swarm: false,
                     },
                     WorktreeAgent {
                         name: "zeta".into(),
                         working: true,
+                        swarm: false,
                     },
                 ])
             );
@@ -2972,6 +3105,7 @@ mod tests {
                 name: "plover".into(),
                 folder: top.clone(),
                 working: false,
+                swarm: false,
             }];
             r.apply_answer(Answer::RepositoryError {
                 scan_id: Some(1),

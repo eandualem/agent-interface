@@ -690,16 +690,19 @@ mod tests {
                     name: "alpha".into(),
                     folder: wt1_top,
                     working: true,
+                    swarm: false,
                 },
                 LocalAgent {
                     name: "beta".into(),
                     folder: wt2_top,
                     working: false,
+                    swarm: false,
                 },
                 LocalAgent {
                     name: "gamma".into(),
                     folder: clean_top,
                     working: false,
+                    swarm: false,
                 },
             ];
             r.rebuild_entries();

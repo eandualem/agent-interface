@@ -2797,7 +2797,9 @@ two worktrees currently being changed (those with changes from their base
 worked on within the last 14 days) with their `+` and `−` line counts (only the
 newest one in a pane narrower than 1,100 points), the newest commit subject (or
 any read error in place), the local agents
-working there, and when it last changed. Use the left column (or the bar's
+working there, and when it last changed. A swarm's work counts for the agent that
+started the swarm, under that agent's name, and its worktree is not among the two:
+find it under **Worktrees** once the repository is open. Use the left column (or the bar's
 search and choices menu in a narrow pane) to search by repository, worktree,
 agent or commit subject, filter to **All repositories**, **Being changed** (marked
 with a dot whenever any worktree is being changed), or a single agent under

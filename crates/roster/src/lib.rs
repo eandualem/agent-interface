@@ -74,6 +74,8 @@ pub struct AgentDetails {
     pub registration_id: Option<String>,
     /// Whether a swarm brought it ([`is_swarm_agent`]).
     pub swarm_agent: bool,
+    /// The agent it answers to, when it has one.
+    pub superior: Option<String>,
     /// Machine serving this agent, when the profile reports it.
     pub machine: Option<Machine>,
     /// Whether the provider observes an online agent, including unknown states.
@@ -579,6 +581,7 @@ fn decode(response: &[u8]) -> Option<Decoded> {
                         .as_deref(),
                     &field("tags").map(decode_strings).unwrap_or_default(),
                 ),
+                superior: field("superior").and_then(|value| serde_json::from_str(value).ok()),
                 machine: field("machine")
                     .and_then(object::<Machine>)
                     .filter(Machine::valid),

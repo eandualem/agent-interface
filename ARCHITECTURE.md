@@ -3124,7 +3124,11 @@ canonicalization. Scans run only when a Code pane is shown or woken, or when an
 agent's folder changes (a terminal that moves to another folder is seen the
 next time Code is shown)—never on a polling timer. Answers stream back over a
 single channel coalesced at most every 50 ms, and `listing::Entry` rows and
-worktree tags are rebuilt only when repository or agent data changes.
+worktree tags are rebuilt only when repository or agent data changes. A swarm's
+agent goes there by the first standing agent above it (`LiveAgents::local_agents`,
+up `superior`), and by no name when the roster does not say who that is; its
+folder is scanned as any other. A worktree in which only a swarm's agents work
+has no tag on its repository's row.
 
 The last-known repository list is persisted per profile in `code.json` beside
 `settings.toml` (`seen::load_beside_settings` / `seen::save_beside_settings`),
