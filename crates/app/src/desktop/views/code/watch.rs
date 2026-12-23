@@ -23,7 +23,8 @@ pub(super) struct Watched {
     pub(super) turn: Turn,
     /// Asks at the end of a pause whether to read.
     pub(super) _next_read: Option<Task<()>>,
-    /// The last read failed, told or not.
+    /// A read failed, told or not, and no good one came since, from here or
+    /// from elsewhere.
     pub(super) read_failed: bool,
     /// Stands for the watch in a test.
     #[cfg(test)]
@@ -120,6 +121,9 @@ impl Code {
         let Some(open) = open.filter(|open| open.watched.token == token) else {
             return;
         };
+        // Also while nobody looks: a read can still be under way, and if it
+        // fails this says why.
+        open.watched.turn.changed(at);
         if is_seen {
             self.follow(&touched, at, cx);
         } else {
@@ -145,10 +149,9 @@ impl Code {
     /// yet waits for them: what it is compared with is only known then, and its
     /// view would be replaced twice.
     fn follow(&mut self, touched: &Touched, at: Instant, cx: &mut Context<Self>) {
-        let Some(open) = self.open.as_mut() else {
+        let Some(open) = self.open.as_ref() else {
             return;
         };
-        open.watched.turn.changed(at);
         let is_file = open.file.as_deref().is_some_and(|path| {
             let mut changes = open.read.iter().flat_map(|read| &read.changes.files);
             touched.has(Path::new(path)) && changes.any(|file| file.path == path)

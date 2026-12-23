@@ -3296,7 +3296,9 @@ alone says whether the changes are read, and from when on. If something changed
 that no read has seen, `turn::Turn` says when: one read at a time, with a pause
 after each. A read of another pane or of a scan counts as well. If nothing
 changed, a good read stays for as long as the watch is complete, however old it
-is, and where it is not, for 30 s. A read that fails while something is written
+is, and where it is not, for 30 s. That holds for the reads the pane itself
+begins: the scan that showing a pane starts goes by age as before, also for the
+worktree that is open. A read that fails while something is written
 changes nothing on screen, and the next one decides; a second failure in a row is
 shown. A pane that nobody can see reads nothing: the first call pauses its watch,
 and what was told is kept until it is shown again.

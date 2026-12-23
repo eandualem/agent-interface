@@ -379,6 +379,78 @@ fn a_read_that_fails_while_files_are_written_shows_it_only_the_second_time(
 }
 
 #[gpui::test]
+fn a_read_that_fails_in_a_hidden_pane_is_tried_again_and_not_told(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let view = pane.view();
+    let index = pane.common.join("index");
+    let good = fs::read(&index).unwrap();
+    let gate = pane.hold();
+    pane.tell(&["a.rs"]);
+    gate.wait_entered(cx);
+    fs::write(&index, "broken").unwrap();
+    pane.visible.set(false);
+    pane.tell(&["a.rs"]);
+    gate.release();
+    wait_code(cx, &pane.window, |code| {
+        code.open.as_ref().unwrap().is_idle()
+    });
+    // Another pane on this worktree would show it.
+    pane.repos.read_with(cx, |repos, _| {
+        assert_eq!(repos.worktree_error(&pane.common, &pane.top), None);
+    });
+
+    fs::write(&index, good).unwrap();
+    pane.show_again(cx);
+    assert_eq!((pane.words(), pane.view()), (None, view));
+    assert_eq!(pane.reads(), 2);
+}
+
+#[gpui::test]
+fn a_good_read_of_another_pane_parts_two_failures(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let view = pane.view();
+    let index = pane.common.join("index");
+    let good = fs::read(&index).unwrap();
+    let gates = [pane.hold(), pane.hold(), pane.hold()];
+    // Hidden, so that it does not try again by itself.
+    pane.tell(&["a.rs"]);
+    gates[0].wait_entered(cx);
+    fs::write(&index, "broken").unwrap();
+    pane.tell(&["a.rs"]);
+    pane.visible.set(false);
+    gates[0].release();
+    wait_code(cx, &pane.window, |code| {
+        code.open.as_ref().unwrap().is_idle()
+    });
+    fs::write(&index, &good).unwrap();
+    let (common, top) = (pane.common.clone(), pane.top.clone());
+    pane.repos.update(cx, |repos, _| {
+        let seq = repos.next_read_seq();
+        let state = &repos.repos[&common];
+        let repo = state.repo.clone().unwrap();
+        let changes = state.changes[&top].changes.clone();
+        let read = Arc::new(WorktreeRead::from_changes(changes));
+        let at = Instant::now();
+        let taken = repos.apply_worktree_changes(None, seq, &common, top, repo, read, at);
+        assert!(taken);
+    });
+    pane.show_again(cx);
+    assert_eq!(pane.reads(), 1, "the other one has seen it");
+
+    pane.tell(&["a.rs"]);
+    gates[1].wait_entered(cx);
+    fs::write(&index, "broken").unwrap();
+    pane.tell(&["a.rs"]);
+    gates[1].release();
+    gates[2].wait_entered(cx);
+    assert_eq!((pane.words(), pane.view()), (None, view));
+    fs::write(&index, good).unwrap();
+    gates[2].release();
+    pane.settle(cx);
+    assert_eq!((pane.words(), pane.reads()), (None, 3));
+}
+
+#[gpui::test]
 fn a_failure_on_screen_is_tried_once_more_when_the_pane_is_shown(cx: &mut TestAppContext) {
     let mut pane = Pane::new(cx);
     let index = pane.common.join("index");

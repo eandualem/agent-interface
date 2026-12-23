@@ -870,6 +870,9 @@ impl Code {
                 (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
             };
             open.read = store_read.clone();
+            if read_advanced {
+                open.watched.read_failed = false;
+            }
             open.store_error = store_error.clone();
             open.worktree_gone = !listed;
             let start =
