@@ -557,13 +557,12 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
         ("interaction-next", "chevron-down", 1, next_id),
     ] {
         header = header.child(
-            ui::interaction_icon_button(
-                id,
-                icon,
+            ui::interaction_button(
+                ui::icon_button_if(next.is_some(), id, icon),
                 if delta < 0 {
-                    "Previous message"
+                    "Previous message".into()
                 } else {
-                    "Next message"
+                    "Next message".into()
                 },
             )
             .flex_shrink_0()

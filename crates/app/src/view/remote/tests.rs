@@ -115,6 +115,11 @@ fn saved_remote_attachment_drives_ghostty_with_the_granted_access() {
                     .get_mut()
                     .write_all(b"{\"type\":\"resized\",\"cols\":90,\"rows\":28}\n")
                     .unwrap();
+                // Asked for again, after another client sized the session.
+                assert_eq!(
+                    command(&mut stream),
+                    json!({"type":"resize","cols":90,"rows":28})
+                );
             }
             assert_eq!(command(&mut stream), json!({"type":"pause"}));
             end_stream.recv_timeout(WAIT).unwrap();
@@ -200,6 +205,10 @@ fn saved_remote_attachment_drives_ghostty_with_the_granted_access() {
                 if remote.take_update().is_some_and(|u| u.layout[0].cols == 90) {
                     break;
                 }
+            }
+            remote.set_size(90, 28).unwrap();
+            while remote.state.lock().unwrap().size_again {
+                thread::yield_now();
             }
         }
         remote.set_visible(false);

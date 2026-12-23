@@ -900,7 +900,8 @@ fn removal(
                             .on_click(cx.listener(|pane, _, _, cx| pane.ask_removal(false, cx))),
                     )
                     .child(
-                        ui::button(
+                        ui::button_if(
+                            !removal.sending,
                             "policy-removal-confirm",
                             if removal.sending {
                                 "Sending…"

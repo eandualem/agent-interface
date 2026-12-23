@@ -311,7 +311,8 @@ impl Form {
                 };
                 let label =
                     crate::desktop::agent_groups::machine_display_name(&machine.name, &machine.id);
-                let segment = ui::segment(
+                let segment = ui::segment_if(
+                    open,
                     SharedString::from(format!("machine-{}", machine.id)),
                     label.clone(),
                     chosen,
@@ -327,7 +328,7 @@ impl Form {
                         }
                     }))
                 } else {
-                    segment.opacity(0.5).cursor_default()
+                    segment.opacity(0.5)
                 });
                 if !open {
                     offline.push(unavailable(

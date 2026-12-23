@@ -491,7 +491,8 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
     };
     let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
     let button = |key: &str, label: &'static str, kind: ui::Button, then: Answer| {
-        ui::button(
+        ui::button_if(
+            !sending,
             SharedString::from(format!("site-request-{key}-{}", request.id)),
             label,
             kind,

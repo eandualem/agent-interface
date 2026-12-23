@@ -56,7 +56,7 @@ fn unknown_storage_and_submission_never_enable_replacement_submission() {
     assert!(Command::Read.allowed(Some(&snapshot)));
 }
 
-fn fake_show_cli(root: &std::path::Path, show_json: &serde_json::Value) -> Client {
+pub(super) fn fake_show_cli(root: &std::path::Path, show_json: &serde_json::Value) -> Client {
     let show_file = root.join("show.json");
     std::fs::write(&show_file, show_json.to_string()).unwrap();
     let script = "#!/bin/sh\nif [ \"$1\" = \"profiles\" ] && [ \"$2\" = \"show\" ]; then\n    /bin/cat \"$SHOW_FILE\"\n    exit 0\nfi\nexit 1\n";
@@ -72,7 +72,7 @@ fn fake_show_cli(root: &std::path::Path, show_json: &serde_json::Value) -> Clien
     )
 }
 
-fn serving_profile_json(
+pub(super) fn serving_profile_json(
     server: &crate::desktop::tests::FakeCore,
     label: &str,
 ) -> serde_json::Value {
