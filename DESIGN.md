@@ -616,7 +616,11 @@ its list above the changes. **CLI extras** and **Development tools** appear inde
 when Core advertises them. Switches show saved choices. The text below each
 extra describes the running session, with a badge for limited or unverified
 support. Development tools lists read-only tool folders separately from
-any added writable folders. The restart summary names pending changes. The
+any added writable folders. The restart summary names pending changes. What
+the agent's swarms begin with is a card of its own, **ITS SWARMS**, as the agent
+itself reaches nothing by it; its row opens on a sentence that says whom it is
+for, and adds with the forms that Folders and GitHub have. A card with no row
+to show is not drawn. The
 Browsers tab draws as the detail does: `group_card`s under uppercase
 headings (**NEEDS YOU**, then **BROWSERS** with this machine's name), each
 open card's parts labelled in the `access_label` column, and a quiet **New

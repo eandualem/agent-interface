@@ -8,6 +8,10 @@ pub(super) enum Adding {
     Folder(Access),
     /// A folder outside the workspace root, which is read-only.
     ExternalFolder,
+    /// For the swarms the agent starts from now on, as the rest.
+    SwarmRepository(RepositoryAccess),
+    SwarmFolder,
+    SwarmExternalFolder,
 }
 
 /// One add form. Each agent keeps a draft for each.
@@ -15,6 +19,8 @@ pub(super) enum Adding {
 pub(super) enum Slot {
     Repository,
     Folder,
+    SwarmFolder,
+    SwarmRepository,
 }
 
 impl Adding {
@@ -23,20 +29,23 @@ impl Adding {
         match self {
             Self::Repository(_) => Slot::Repository,
             Self::Folder(_) | Self::ExternalFolder => Slot::Folder,
+            Self::SwarmRepository(_) => Slot::SwarmRepository,
+            Self::SwarmFolder | Self::SwarmExternalFolder => Slot::SwarmFolder,
         }
     }
 
     /// The grant that adds `value`, a repository or a path, with this access.
     pub(super) fn grant(self, value: String) -> Grant {
         let (access, external_read_only) = match self {
-            Self::Repository(access) => {
+            Self::Repository(access) | Self::SwarmRepository(access) => {
                 return Grant::Repository {
                     repo: value,
                     access,
                 };
             }
             Self::Folder(access) => (access, false),
-            Self::ExternalFolder => (Access::Read, true),
+            Self::SwarmFolder => (Access::Read, false),
+            Self::ExternalFolder | Self::SwarmExternalFolder => (Access::Read, true),
         };
         Grant::Folder {
             entry: Entry::Folder,
@@ -51,13 +60,26 @@ impl Adding {
 
 impl Slot {
     /// Every form, in the order a kept draft is looked for.
-    pub(super) const ALL: [Self; 2] = [Self::Repository, Self::Folder];
+    pub(super) const ALL: [Self; 4] = [
+        Self::Repository,
+        Self::Folder,
+        Self::SwarmFolder,
+        Self::SwarmRepository,
+    ];
+
+    /// Whether it adds to what the agent's swarms begin with, not to what the
+    /// agent itself has.
+    pub(super) fn for_swarms(self) -> bool {
+        matches!(self, Self::SwarmFolder | Self::SwarmRepository)
+    }
 
     /// The line that opens it, what its field asks for, and the line's ID.
     pub(super) fn words(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Repository => ("Add a repository", "owner/name", "access-add-repo"),
             Self::Folder => ("Add a folder", "/absolute/path", "access-add-folder"),
+            Self::SwarmFolder => ("Add a folder", "/absolute/path", "access-add-swarm-folder"),
+            Self::SwarmRepository => ("Add a repository", "owner/name", "access-add-swarm-repo"),
         }
     }
 
@@ -77,6 +99,18 @@ impl Slot {
                 (Adding::Folder(Access::Write), "Write"),
                 (Adding::ExternalFolder, "External, read-only"),
             ],
+            // Core lets no swarm start with writing.
+            Self::SwarmFolder => &[
+                (Adding::SwarmFolder, "Read"),
+                (Adding::SwarmExternalFolder, "External, read-only"),
+            ],
+            Self::SwarmRepository => &[
+                (Adding::SwarmRepository(RepositoryAccess::Read), "Read"),
+                (
+                    Adding::SwarmRepository(RepositoryAccess::ReadIssues),
+                    "Read + issues",
+                ),
+            ],
         }
     }
 
@@ -86,6 +120,8 @@ impl Slot {
             // What collaborating on a repository needs.
             Self::Repository => Adding::Repository(RepositoryAccess::ReadIssues),
             Self::Folder => Adding::Folder(Access::Read),
+            Self::SwarmFolder => Adding::SwarmFolder,
+            Self::SwarmRepository => Adding::SwarmRepository(RepositoryAccess::Read),
         }
     }
 }

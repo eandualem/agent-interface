@@ -4,6 +4,8 @@
 mod development;
 #[cfg(debug_assertions)]
 mod extras;
+#[cfg(debug_assertions)]
+mod swarms;
 
 use super::*;
 use crate::desktop::views::test_core::{

@@ -914,6 +914,14 @@ setting, and an old setting sent at the newer revision would overwrite a
 change made elsewhere with no `409 stale_revision`. Without the token the
 client refuses the write locally.
 
+`views/access/swarms.rs` draws it as **New swarms** in the detail of any agent
+that is not itself a swarm's. Each control sends the whole setting it was drawn
+from with one part changed. It adds with the forms that Folders and GitHub have:
+`views/access/adding.rs` names each form (`Slot`), what it offers and the grant
+it makes. A form for swarms asks nothing of the agent's own grants or
+repositories, as Core alone judges what a swarm may have. An overview keeps the
+setting shown, and as it depends on no machine, so does a failed read.
+
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),

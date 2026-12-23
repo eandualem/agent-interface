@@ -1,0 +1,223 @@
+//! What an agent's swarms begin with, through the drawn pane and a fake Core.
+use super::{
+    extras::{RECORD, changes_sent, list_as, own_record},
+    *,
+};
+
+const ROW: &str = "access-fold-New swarms";
+const SWITCH: &str = "access-swarms-development";
+const PUT: &str = "/api/agents/worker/swarm-access";
+
+fn record() -> Value {
+    own_record(include_str!(
+        "../../../../../../roster/src/profiles/access/fixtures/agent-access-swarm-access.json"
+    ))
+}
+
+/// The grants of `record`'s setting as a change sends them back.
+fn kept(record: &Value) -> Vec<Value> {
+    let mut grants = record["swarm_access"]["grants"].as_array().unwrap().clone();
+    for grant in &mut grants {
+        if grant["kind"] == "folder" {
+            grant.as_object_mut().unwrap().remove("machine_name");
+        }
+    }
+    grants
+}
+
+/// Serve `record` as the worker's own, with the list beside it.
+fn serve(h: &mut AccessHarness, record: &Value) {
+    let row = &mut h.agents_json["items"][0];
+    list_as(row, record);
+    row["execution_access"] = record["execution_access"].clone();
+    h.core.route("GET", RECORD, FakeReply::ok(record));
+    h.core
+        .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
+}
+
+/// The worker chosen with its row open, from a Core that keeps the setting.
+fn open(cx: &mut gpui::TestAppContext, label: &str, record: &Value) -> AccessHarness {
+    let core = FakeCore::start_listing(label, &["swarm_access_v1"]);
+    let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |_| {});
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+    serve(&mut h, record);
+    h.read_list();
+    h.read_worker();
+    h.click(ROW);
+    h.settle();
+    h
+}
+
+/// Click `selector`, which Core answers with `reply`, and return the one
+/// change it sent.
+fn change(h: &mut AccessHarness, selector: &'static str, reply: FakeReply) -> Value {
+    h.core.enqueue("PUT", PUT, reply);
+    let cursor = h.core.request_cursor();
+    h.click(selector);
+    h.settle();
+    let mut sent = changes_sent(h, cursor);
+    assert_eq!(sent.len(), 1);
+    let (method, path, body) = sent.remove(0);
+    assert_eq!((method.as_str(), path.as_str()), ("PUT", PUT));
+    body
+}
+
+fn type_folder(h: &mut AccessHarness, path: &str) {
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::SwarmFolder, window, cx);
+            pane.set_add_field(path, cx);
+        })
+        .unwrap();
+    h.settle();
+}
+
+#[gpui::test]
+fn only_an_agent_outside_a_swarm_shows_it_and_only_from_a_core_that_has_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let setting = record()["swarm_access"].clone();
+    for (label, capability, shown) in [
+        ("swarms-listed", "swarm_access_v1", true),
+        ("swarms-older", "development_access_v1", false),
+    ] {
+        let core = FakeCore::start_listing(label, &[capability]);
+        let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |agents| {
+            for agent in agents["items"].as_array_mut().unwrap() {
+                agent["swarm_access"] = setting.clone();
+            }
+            agents["items"][1]["role"] = json!("swarm_member");
+        });
+        h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+        h.settle();
+        assert_eq!(h.drawn(ROW), shown);
+        h.select("reviewer");
+        assert!(!h.drawn(ROW));
+        h.finish();
+    }
+}
+
+#[gpui::test]
+fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
+    cx: &mut gpui::TestAppContext,
+) {
+    const NOTES: &str = "/home/user/work/notes";
+    let mut now = record();
+    let grants = now["swarm_access"]["grants"].as_array_mut().unwrap();
+    grants.push(json!({"kind": "calendar", "machine_name": "laptop", "calendar": "team"}));
+    // What the agent itself holds doesn't limit what its swarms may have.
+    now["execution_access"] = json!({
+        "grants": [{"id": "g1", "status": "active_in_launch", "grant": {
+            "kind": "folder", "entry": "file", "path": NOTES, "access": "read"
+        }}],
+        "reach": {"kind": "constellation"},
+    });
+    let mut h = open(cx, "swarms-change", &now);
+    assert_eq!(h.lines("A grant this version can't read"), 1);
+    assert!(!h.drawn("access-swarms-2-remove"));
+
+    let mut sent = json!({
+        "expected_revision": 8, "development_access": false, "grants": kept(&now)
+    });
+    now["revision"] = json!(9);
+    now["swarm_access"]["development_access"] = json!(false);
+    serve(&mut h, &now);
+    assert_eq!(change(&mut h, SWITCH, FakeReply::ok(&now)), sent);
+
+    sent["expected_revision"] = json!(9);
+    sent["grants"][1]["access"] = json!("read");
+    now["revision"] = json!(10);
+    now["swarm_access"]["grants"][1]["access"] = json!("read");
+    serve(&mut h, &now);
+    let body = change(&mut h, "access-swarms-1-Read", FakeReply::ok(&now));
+    assert_eq!(body, sent);
+
+    sent["expected_revision"] = json!(10);
+    sent["grants"].as_array_mut().unwrap().remove(0);
+    now["revision"] = json!(11);
+    let grants = now["swarm_access"]["grants"].as_array_mut().unwrap();
+    grants.remove(0);
+    serve(&mut h, &now);
+    let body = change(&mut h, "access-swarms-0-remove", FakeReply::ok(&now));
+    assert_eq!(body, sent);
+
+    let folder = json!({
+        "kind": "folder", "entry": "folder", "path": NOTES, "access": "read",
+        "external_read_only": false
+    });
+    sent["expected_revision"] = json!(11);
+    sent["grants"].as_array_mut().unwrap().push(folder.clone());
+    now["revision"] = json!(12);
+    let grants = now["swarm_access"]["grants"].as_array_mut().unwrap();
+    grants.push(folder);
+    type_folder(&mut h, NOTES);
+    serve(&mut h, &now);
+    let submit = "access-add-swarm-folder-submit";
+    assert_eq!(change(&mut h, submit, FakeReply::ok(&now)), sent);
+    assert!(!h.drawn(submit));
+    assert_eq!(h.lines(NOTES), 1);
+    h.finish();
+}
+
+#[gpui::test]
+fn a_refused_folder_says_why_in_cores_words_and_stays_typed(cx: &mut gpui::TestAppContext) {
+    const WHY: &str = "/srv/handbook is outside this profile's workspace root. Grant it as an \
+                       external read-only folder.";
+    let now = record();
+    let mut h = open(cx, "swarms-refused", &now);
+    type_folder(&mut h, "/srv/handbook");
+    let refusal = json!({"detail": {"code": "outside_workspace_root", "message": WHY}});
+    let submit = "access-add-swarm-folder-submit";
+    change(&mut h, submit, FakeReply::json(403, refusal));
+    assert!(h.drawn(submit));
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            assert_eq!(pane.add_error.as_deref(), Some(WHY));
+            assert_eq!(pane.add_field.read(cx).value(), "/srv/handbook");
+        })
+        .unwrap();
+    assert_eq!(h.lines("/srv/handbook"), 0);
+    h.finish();
+}
+
+#[gpui::test]
+fn a_setting_changed_elsewhere_is_shown_and_not_overwritten(cx: &mut gpui::TestAppContext) {
+    let mut h = open(cx, "swarms-stale", &record());
+    // The list brings a newer revision without the setting, and the agent's
+    // own record can't be read: the setting drawn is still the older one.
+    let mut current = record();
+    current["revision"] = json!(9);
+    current["swarm_access"] = json!({"development_access": true, "grants": [{
+        "kind": "folder", "entry": "folder", "path": "/home/user/work/rules",
+        "access": "read", "external_read_only": false
+    }]});
+    serve(&mut h, &current);
+    h.core.route("GET", RECORD, FakeReply::raw(500, "{}"));
+    h.read_list();
+    let revision = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                pane.agent_access("worker").unwrap().revision
+            })
+            .unwrap()
+    };
+    assert_eq!(revision(&h), 9);
+    assert_eq!(h.lines("/home/user/work/handbook"), 1);
+
+    h.core.route("GET", RECORD, FakeReply::ok(&current));
+    let refusal = json!({"detail": {
+        "code": "stale_revision", "message": "stale",
+        "current_revision": 9, "current_access": current
+    }});
+    let body = change(&mut h, SWITCH, FakeReply::json(409, refusal));
+    assert_eq!(body["expected_revision"], 8);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let (said, refused) = pane.notice_text().unwrap();
+            assert!(refused && said.contains("(what its swarms start with)"), "{said}");
+        })
+        .unwrap();
+    assert_eq!(h.lines("/home/user/work/handbook"), 0);
+    assert_eq!(h.lines("/home/user/work/rules"), 1);
+    h.finish();
+}

@@ -534,6 +534,7 @@ impl Pane {
             for &fold in folds {
                 if (fold == Fold::Extras && !self.connection.runtime_extras_listed())
                     || (fold == Fold::Development && !self.connection.development_access_listed())
+                    || (fold == Fold::Swarms && !self.swarm_access_shown(agent))
                 {
                     continue;
                 }
@@ -545,6 +546,7 @@ impl Pane {
                     && match fold {
                         Fold::Extras => agent.access.extras.is_empty(),
                         Fold::Development => agent.access.development_access.is_none(),
+                        Fold::Swarms => agent.access.swarm_access.is_none(),
                         _ => false,
                     };
                 if reading {
@@ -560,6 +562,7 @@ impl Pane {
                     Fold::Commands => self.approved_commands(agent, cx),
                     Fold::Development => self.development_access(agent, reading, cx),
                     Fold::Extras => self.extras(agent, reading, cx),
+                    Fold::Swarms => self.swarm_access(agent, reading, cx),
                     Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
                     Fold::Manages => div()
                         .flex()
@@ -595,6 +598,10 @@ impl Pane {
                         })),
                 );
                 first = false;
+            }
+            // None of its rows is one this agent has.
+            if first {
+                continue;
             }
             cards = cards.child(
                 div()
@@ -722,7 +729,7 @@ impl Pane {
             if pane.fold == Some(Fold::Docker) {
                 pane.read_ssh_platforms(cx);
             }
-            if matches!(pane.fold, Some(Fold::Extras | Fold::Development))
+            if matches!(pane.fold, Some(Fold::Extras | Fold::Development | Fold::Swarms))
                 && let Some(name) = pane.selected.clone()
             {
                 pane.read_record(name, cx);
@@ -1503,7 +1510,7 @@ impl Pane {
 
     /// A card's last line: "Add a …", or while adding, the field, the access
     /// it will have, the Add button, and any inline refusal below it.
-    fn add_line(&self, first: bool, slot: Slot, cx: &mut Context<Self>) -> Div {
+    pub(super) fn add_line(&self, first: bool, slot: Slot, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let (label, hint, id) = slot.words();
         let adding = self.adding.filter(|adding| adding.slot() == slot);
@@ -2258,7 +2265,7 @@ pub(super) fn docker_note(entry: Option<&GrantEntry>) -> String {
 }
 
 /// An access this version doesn't know, which can't be changed here.
-fn unknown_access() -> Div {
+pub(super) fn unknown_access() -> Div {
     let (t, c) = (tokens(), colors());
     div()
         .flex()
@@ -2398,6 +2405,9 @@ pub(super) fn offers_add(agent: &Agent, slot: Slot) -> bool {
     match slot {
         Slot::Repository => offers_add_repo(agent),
         Slot::Folder => agent.access.writable(),
+        Slot::SwarmFolder | Slot::SwarmRepository => {
+            agent.access.writable() && agent.access.swarm_access.is_some()
+        }
     }
 }
 
@@ -2408,7 +2418,7 @@ pub(super) fn offers_add_repo(agent: &Agent) -> bool {
 
 /// What a grant's row is for, a path or a repository: its icon and its name,
 /// which wraps rather than being cut short.
-fn target(icon: &'static str, key: &str, name: impl IntoElement) -> Div {
+pub(super) fn target(icon: &'static str, key: &str, name: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     let selector = format!("{key}-target");
     div()
@@ -2429,7 +2439,7 @@ fn target(icon: &'static str, key: &str, name: impl IntoElement) -> Div {
 }
 
 /// The space a row without a remove mark keeps, so access controls line up.
-fn no_remove() -> Div {
+pub(super) fn no_remove() -> Div {
     div().w(px(tokens().size.icon_button)).flex_shrink_0()
 }
 
@@ -2449,12 +2459,15 @@ pub(super) enum Fold {
     Other,
     Manages,
     Role,
+    /// What the swarms it starts begin with.
+    Swarms,
 }
 
 impl Fold {
-    /// An agent's rows on their two cards: what it may do as itself and for
-    /// others, then what it can reach.
-    const CARDS: [(&'static str, &'static [Self]); 2] = [
+    /// An agent's rows on their cards: what it may do as itself and for
+    /// others, what it can reach, and what its swarms begin with, which gives
+    /// the agent itself nothing.
+    const CARDS: [(&'static str, &'static [Self]); 3] = [
         ("AUTHORITY", &[Self::Role, Self::Manages, Self::Runs]),
         (
             "CAN REACH",
@@ -2469,6 +2482,7 @@ impl Fold {
                 Self::Other,
             ],
         ),
+        ("ITS SWARMS", &[Self::Swarms]),
     ];
 
     fn label(self) -> &'static str {
@@ -2484,6 +2498,7 @@ impl Fold {
             Self::Other => "Other",
             Self::Manages => "Manages",
             Self::Role => "Role",
+            Self::Swarms => "New swarms",
         }
     }
 
@@ -2492,6 +2507,7 @@ impl Fold {
         match adding.slot() {
             Slot::Repository => Self::GitHub,
             Slot::Folder => Self::Folders,
+            Slot::SwarmFolder | Slot::SwarmRepository => Self::Swarms,
         }
     }
 }
@@ -2733,6 +2749,7 @@ pub(super) fn fold_summary(
         },
         Fold::Extras => super::extras::summary(access, refreshing),
         Fold::Development => super::development::summary(access, refreshing),
+        Fold::Swarms => super::swarms::summary(access),
         Fold::Other => {
             let entries = other_access_entries(agent, model);
             let n = entries.len();

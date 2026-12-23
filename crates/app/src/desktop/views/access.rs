@@ -11,7 +11,7 @@ use agent_interface_roster::{
         access::{
             AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
             CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed, Preflight,
-            Refusal, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind,
+            Refusal, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind, SwarmAccess,
         },
         browsers::{
             self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
@@ -41,6 +41,7 @@ mod model;
 mod restart;
 mod scope;
 mod ssh;
+mod swarms;
 #[cfg(test)]
 mod tests;
 
@@ -113,6 +114,8 @@ enum Change {
     /// Allow an agent one of its CLI's extras, or not.
     RuntimeExtra(String, Extra, bool),
     DevelopmentAccess(String, bool),
+    /// All of what the swarms an agent starts from now on begin with.
+    SwarmAccess(String, SwarmAccess),
     Mode(String, Mode),
     /// Whether an unsandboxed agent skips its CLI's permission prompts.
     SkipPrompts(String, bool),
@@ -1275,6 +1278,7 @@ impl Pane {
                 (self.connection.runtime_extras_listed() && agent.access.extras.is_empty())
                     || (self.connection.development_access_listed()
                         && agent.access.development_access.is_none())
+                    || (self.swarm_access_shown(agent) && agent.access.swarm_access.is_none())
             })
     }
 
@@ -1629,6 +1633,7 @@ impl Pane {
             | Change::Capability(name, ..)
             | Change::RuntimeExtra(name, ..)
             | Change::DevelopmentAccess(name, _)
+            | Change::SwarmAccess(name, _)
             | Change::Mode(name, _)
             | Change::SkipPrompts(name, _)
             | Change::Scope(name, _)
@@ -1687,6 +1692,9 @@ impl Pane {
                     .map(|access| Applied::Access(Box::new(access), None)),
                 Change::DevelopmentAccess(name, enabled) => connection
                     .set_development_access(&name, enabled)
+                    .map(|access| Applied::Access(Box::new(access), None)),
+                Change::SwarmAccess(name, to) => connection
+                    .set_swarm_access(&name, &to)
                     .map(|access| Applied::Access(Box::new(access), None)),
                 Change::Mode(name, mode) => connection.set_mode(&name, mode).map(|changed| {
                     Applied::Access(Box::new(changed.access), changed.session_reset_notice)
@@ -2452,36 +2460,53 @@ impl Pane {
         if value.is_empty() || self.sending.is_some() {
             return false;
         }
-        if let Some((model, agent)) = self
+        let slot = adding.slot();
+        let grant = adding.grant(value.clone());
+        let shown = self
             .model
             .as_ref()
-            .and_then(|model| model.agent(&name).map(|agent| (model, agent)))
-        {
-            let local_error: Option<&'static str> = if !agent.access.writable() {
-                Some("This version can't change this.")
-            } else {
-                model.add_held(agent, adding.slot() == Slot::Repository, &value)
-            };
-            if let Some(message) = local_error {
+            .and_then(|model| Some((model, model.agent(&name)?)));
+        let change = if slot.for_swarms() {
+            // Core alone judges it: what the agent itself holds says nothing
+            // of what its swarms may have.
+            shown
+                .filter(|(_, agent)| agents::offers_add(agent, slot))
+                .and_then(|(_, agent)| agent.access.swarm_access.as_deref())
+                .map(|setting| {
+                    Change::SwarmAccess(name.clone(), setting.clone().with_grant(&grant))
+                })
+                .ok_or("This version can't change this.")
+        } else {
+            let held = shown.and_then(|(model, agent)| {
+                if agent.access.writable() {
+                    model.add_held(agent, slot == Slot::Repository, &value)
+                } else {
+                    Some("This version can't change this.")
+                }
+            });
+            held.map_or_else(|| Ok(Change::Grant(name.clone(), grant)), Err)
+        };
+        let change = match change {
+            Ok(change) => change,
+            Err(message) => {
                 self.add_error = Some(message.into());
                 self.save_add_draft(cx);
                 cx.notify();
                 return false;
             }
-        }
-        let grant = adding.grant(value.clone());
+        };
         self.add_error = None;
         let submit_gen = self.next_add_generation();
         self.active_add_gen = submit_gen;
         self.save_add_draft(cx);
         self.add_pending = Some(AddPending {
-            agent: name.clone(),
+            agent: name,
             adding,
             sent_value: value,
             raw_value,
             submit_gen,
         });
-        self.send("access-add".into(), Change::Grant(name, grant), cx);
+        self.send("access-add".into(), change, cx);
         true
     }
 
