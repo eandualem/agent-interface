@@ -515,8 +515,10 @@ the preview can’t tell you, or the app doesn’t recognize the source.
 
 Other quick views in the status row show the rest of a profile's state:
 **Team** groups agents by lead (a card for each agent others answer to,
-with those agents beneath it), tag, swarm or (on multi-machine profiles)
-machine. A row shows an agent's state, name and CLI; hover over its name for
+with those agents beneath it), tag or (on multi-machine profiles) machine.
+A swarm's agents come and go with its work, so they are not listed here: find
+them in the navigation panel under the agent that started the swarm, and in
+**Activity**. A row shows an agent's state, name and CLI; hover over its name for
 its state in words, what it waits on, its tags, machine and folder. A stopped
 agent's row offers **Resume**, and the menu at a row's end holds **Open its
 card**, **Start a new session** for a stopped agent, and **Restart** and

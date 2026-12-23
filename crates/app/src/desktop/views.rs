@@ -208,7 +208,6 @@ pub(super) enum Grouping {
     /// By the agent each answers to.
     Lead,
     Tag,
-    Swarm,
     Machine,
 }
 

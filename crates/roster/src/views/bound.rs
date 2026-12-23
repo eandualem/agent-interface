@@ -8,9 +8,9 @@ use crate::profiles::{Connection, Identity};
 /// GET-only view families of the profile's own API.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// The configured agents and running swarms.
+    /// The configured agents, without those swarms brought.
     Team,
-    /// Agent chooser rows from the roster independently of swarm discovery.
+    /// Every configured agent, for the agent chooser.
     Members,
     /// The agents, their state history and what they ran over a span.
     Activity(super::Span),

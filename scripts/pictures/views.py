@@ -754,7 +754,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     ui.click_on(at["Accounts"])
 
             def team(v):
-                for seg in ("Tag", "Swarm", "Machine"):
+                for seg in ("Tag", "Machine"):
                     if click(seg, tries=3):
                         shot(v, f"by-{seg.lower()}")
                 click("Lead", tries=3)
