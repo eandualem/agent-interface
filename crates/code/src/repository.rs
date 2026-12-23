@@ -105,42 +105,51 @@ impl Repository {
 /// Read the filesystem stamp of `place.common` using metadata checks only
 /// (zero Git processes).
 pub fn stamp(place: &Place) -> RepoStamp {
-    let mut entries = BTreeMap::new();
-    let common = &place.common;
+    let entries = stamped_paths(&place.common)
+        .into_iter()
+        .map(|path| {
+            let meta = stamp_meta(&path);
+            (path, meta)
+        })
+        .collect();
+    RepoStamp { entries }
+}
+
+/// The files and folders below `common` that tell [`stamp`] whether [`read`]
+/// would answer differently. Some of them may not exist yet.
+pub(crate) fn stamped_paths(common: &Path) -> Vec<PathBuf> {
     let main_head = common.join("HEAD");
-    record_meta(&mut entries, main_head.clone());
+    let origin = common.join("refs/remotes/origin");
+    let mut paths = vec![main_head.clone()];
     if let Some(target) = symref_target(&main_head)
         && let Some(branch) = target.strip_prefix("refs/heads/")
     {
-        record_meta(
-            &mut entries,
-            common.join("refs/remotes/origin").join(branch),
-        );
+        paths.push(origin.join(branch));
     }
-    record_meta(&mut entries, common.join("packed-refs"));
-    record_meta(&mut entries, common.join("reftable/tables.list"));
-    record_meta(&mut entries, common.join("refs"));
-    record_dir_tree(&mut entries, &common.join("refs/heads"));
-    record_meta(&mut entries, common.join("refs/remotes/origin"));
-    let origin_head = common.join("refs/remotes/origin/HEAD");
-    record_meta(&mut entries, origin_head.clone());
+    paths.push(common.join("packed-refs"));
+    paths.push(common.join("reftable/tables.list"));
+    paths.push(common.join("refs"));
+    push_dir_tree(&mut paths, common.join("refs/heads"));
+    let origin_head = origin.join("HEAD");
     if let Some(target) = symref_target(&origin_head) {
-        record_meta(&mut entries, common.join(target));
+        paths.push(common.join(target));
     }
+    paths.push(origin_head);
     for name in ["main", "master", "trunk", "develop"] {
-        record_meta(&mut entries, common.join("refs/remotes/origin").join(name));
+        paths.push(origin.join(name));
     }
+    paths.push(origin);
     let worktrees_dir = common.join("worktrees");
-    record_meta(&mut entries, worktrees_dir.clone());
     if let Ok(read) = fs::read_dir(&worktrees_dir) {
         for entry in read.flatten() {
             let path = entry.path();
-            record_meta(&mut entries, path.join("HEAD"));
-            record_meta(&mut entries, path.join("gitdir"));
-            record_meta(&mut entries, path.join("reftable/tables.list"));
+            paths.push(path.join("HEAD"));
+            paths.push(path.join("gitdir"));
+            paths.push(path.join("reftable/tables.list"));
         }
     }
-    RepoStamp { entries }
+    paths.push(worktrees_dir);
+    paths
 }
 
 fn symref_target(path: &Path) -> Option<String> {
@@ -161,32 +170,28 @@ fn symref_target(path: &Path) -> Option<String> {
     Some(target.to_owned())
 }
 
-fn record_meta(entries: &mut BTreeMap<PathBuf, Option<(i64, u32, u64)>>, path: PathBuf) {
-    let val = fs::symlink_metadata(&path).ok().map(|meta| {
-        let (secs, nanos) = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or((0, 0), |d| (d.as_secs() as i64, d.subsec_nanos()));
-        (secs, nanos, meta.len())
-    });
-    entries.insert(path, val);
+fn stamp_meta(path: &Path) -> Option<(i64, u32, u64)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    let (secs, nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or((0, 0), |d| (d.as_secs() as i64, d.subsec_nanos()));
+    Some((secs, nanos, meta.len()))
 }
 
-fn record_dir_tree(entries: &mut BTreeMap<PathBuf, Option<(i64, u32, u64)>>, dir: &Path) {
-    record_meta(entries, dir.to_path_buf());
-    let Ok(read) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in read.flatten() {
-        let path = entry.path();
-        // `DirEntry::file_type` does not follow symlinks, so no cycle is possible.
-        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-            record_dir_tree(entries, &path);
-        } else {
-            record_meta(entries, path);
+fn push_dir_tree(paths: &mut Vec<PathBuf>, dir: PathBuf) {
+    if let Ok(read) = fs::read_dir(&dir) {
+        for entry in read.flatten() {
+            // `DirEntry::file_type` does not follow symlinks, so no cycle is possible.
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                push_dir_tree(paths, entry.path());
+            } else {
+                paths.push(entry.path());
+            }
         }
     }
+    paths.push(dir);
 }
 
 /// Read the repository at `place` using [`TIMEOUT`] per Git command.
