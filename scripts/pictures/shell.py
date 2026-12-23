@@ -7,7 +7,8 @@ Usage: xvfb-run -a -s "-screen 0 1800x1100x24" dbus-run-session \
 Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
 its last output stays under the card. Last, one agent moves to another machine
-and back, with keys typed at its pane in between.
+and back, with keys typed at its pane in between, and the panel lists agents on
+other machines, at three widths.
 """
 import json, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -54,6 +55,15 @@ SWARMS = [dict(name="delivery-055", status="developing", initiator="agent-interf
                members=[dict(name=m) for m in ("coordinator", "coder-2", "reviewer-1", "reviewer-2")])]
 MEMBERS = {"coder": ("codex", "idle"), "reviewer-astra": ("codex", "idle"), "reviewer-neon": ("antigravity", "busy"),
            "coordinator": ("claude", "busy"), "coder-2": ("claude", "busy"), "reviewer-1": ("codex", "idle"), "reviewer-2": ("codex", "idle")}
+# Agents on other machines, one online and one offline: a short and a long name
+# on each, without and with runs of its own. The last only waits on its runs.
+ONLINE, OFFLINE = dict(id="b" * 64, name="linux-build-2"), dict(id="c" * 64, name="linux-build-3")
+ELSEWHERE = {
+    "scout": (ONLINE, "busy", 0), "robin": (ONLINE, "busy", 3), "fern": (OFFLINE, "busy", 0), "moss": (OFFLINE, "busy", 3),
+    "release-notes-and-changelog": (ONLINE, "busy", 0), "translation-memory-cleanup": (ONLINE, "busy", 3),
+    "dependency-update-review": (OFFLINE, "busy", 0), "screenshot-regression-suite": (OFFLINE, "busy", 3),
+    "accessibility-audit": (ONLINE, "idle", 2),
+}
 # The accounts each CLI has on the machine: (id, label, week %, session %).
 # agent-interface-core runs on Personal and moves to Studio at its next start.
 ACCOUNTS = {"claude": [("personal", "Personal", 78, 41), ("studio", "Studio", 22, 9), ("team", "Team", 5, 2)],
@@ -117,6 +127,8 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
     requests, slow = [], {"resume": 8.0}
     # The state and machine of an agent that moves, in place of its own.
     moved = {}
+    # Whether the roster lists only the agents on other machines.
+    elsewhere = []
     presence = dict(state="dnd", set_at=iso(NOW - 1800))
 
     def tmux(*args, sock=profile_sock, check=True):
@@ -145,9 +157,15 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
             elif path == "/api/agents":
                 items = [agent_item(n, r, s, t) for n, (r, s, t, _) in AGENTS.items()]
                 items += [agent_item(n, r, s, 600) for n, (r, s) in MEMBERS.items()]
+                if elsewhere:
+                    items = [dict(agent_item(n, "claude", s, 600), machine=m, background=dict(running=r, queued=0))
+                             for n, (m, s, r) in ELSEWHERE.items()]
                 body = dict(items=items)
+            elif path == "/api/status/services":
+                body = dict(machines=[dict(served["machine"], name="linux-build-1", state="online"), dict(ONLINE, state="online"),
+                                      dict(OFFLINE, state="offline", last_seen=iso(NOW - 2 * 3600))])
             elif path == "/api/swarms":
-                body = dict(items=SWARMS)
+                body = dict(items=[] if elsewhere else SWARMS)
             elif path == "/api/runtime-accounts":
                 machine = self.path.partition("machine=")[2].partition("&")[0] or DEFAULT_MACHINE
                 body = accounts_body(machine)
@@ -330,8 +348,8 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
             time.sleep(1)
             ui.command("xdotool", "type", "hello")
             ui.shot("moved-1-ended")
-            here, there = dict(id=served["machine"]["id"], name="linux-build-1"), dict(id="b" * 64, name="linux-build-2")
-            for state, machine in (("offline", here), ("offline", there)):
+            here = dict(id=served["machine"]["id"], name="linux-build-1")
+            for state, machine in (("offline", here), ("offline", ONLINE)):
                 moved["harbor"] = (state, machine)
                 time.sleep(5)
             ui.command("xdotool", "type", "hello")
@@ -342,6 +360,22 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
             moved["harbor"] = ("idle", here)
             ui.poll(lambda: ui.find("Home", min_x=PANEL), 20)
             ui.shot("moved-3-home")
+            # The panel's rows for agents on other machines, its edge dragged.
+            elsewhere.append(True)
+            ui.poll(lambda: ui.find("scout", max_x=PANEL), 20)
+            ui.shot(f"machines-{PANEL}")
+            tag = ui.poll(lambda: ui.find("linux-build-2", max_x=PANEL), 10)
+            if tag:
+                ui.command("xdotool", "mousemove", "--window", ui.id, *map(str, ui.middle(tag)))
+                time.sleep(2)
+                ui.shot("machines-hover", rest=False)
+            for before, width in ((PANEL, 190), (190, 420)):
+                ui.command("xdotool", "mousemove", "--window", ui.id, str(before), str(H // 2), "mousedown", "1")
+                for x in (before + (width - before) // 2, width):
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(H // 2))
+                    time.sleep(0.5)
+                ui.command("xdotool", "mouseup", "1")
+                ui.shot(f"machines-{width}")
             print("done")
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
