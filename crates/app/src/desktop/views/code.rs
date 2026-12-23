@@ -8,8 +8,10 @@
 //! decoding, or path canonicalization.
 
 use std::{
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
+    rc::Rc,
     sync::{
         Arc, Condvar, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -27,10 +29,19 @@ use agent_interface_code::{
     repository::{self, RepoStamp, Repository, Worktree},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use gpui::{
+    App, Context, Entity, FocusHandle, Global, KeyDownEvent, Subscription, Task, Window, div,
+    prelude::*,
+};
 
 use super::listing;
-use crate::desktop::agent_status::LocalAgent;
+use crate::desktop::{
+    agent_status::LocalAgent,
+    design::colors,
+    name::{NameEvent, NameField},
+};
+
+mod list;
 
 const KNOWN_FILE: &str = "code.json";
 
@@ -184,9 +195,19 @@ pub(super) fn shared(origin: String, cx: &mut App) -> Entity<Repositories> {
 
 // ---------------------------------------------------------------- state types
 
+/// A worktree currently being changed, shown as a small neutral tag on its
+/// repository's row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorktreeTag {
+    name: String,
+    counts_known: bool,
+    total_added: u64,
+    total_removed: u64,
+}
+
 /// What the Code list shows while waiting for `code.json` or the first scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum LoadingState {
+enum LoadingState {
     /// Before `code.json` has been checked and no repositories have arrived.
     Empty,
     /// No known repositories exist and a scan is running.
@@ -695,6 +716,8 @@ pub(super) struct Repositories {
     repos: BTreeMap<PathBuf, RepoState>,
     /// Prebuilt list entries rebuilt only when repository or agent data changes.
     entries: Vec<listing::Entry>,
+    /// Up to two being-changed worktree tags per repository, parallel to `entries`.
+    row_tags: Vec<Vec<WorktreeTag>>,
     /// Sorted union of folders for the active or last completed scan.
     scanned_union: Vec<PathBuf>,
     active_gen: u64,
@@ -803,6 +826,7 @@ impl Repositories {
             canonical_folders: HashMap::new(),
             repos: BTreeMap::new(),
             entries: Vec::new(),
+            row_tags: Vec::new(),
             scanned_union: Vec::new(),
             active_gen: 0,
             active_cancel: None,
@@ -818,12 +842,24 @@ impl Repositories {
     }
 
     /// Prebuilt list entries (rebuilt only when repository or agent data changes).
-    pub(super) fn entries(&self) -> &[listing::Entry] {
+    fn entries(&self) -> &[listing::Entry] {
         &self.entries
     }
 
+    /// Up to two being-changed worktree tags for the entry at `index`.
+    fn worktree_tags(&self, index: usize) -> &[WorktreeTag] {
+        self.row_tags.get(index).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the named local agent is currently working.
+    fn is_agent_working(&self, agent_id: &str) -> bool {
+        self.local_agents
+            .iter()
+            .any(|agent| agent.working && agent.name == agent_id)
+    }
+
     /// Current loading / empty state for the Code section.
-    pub(super) fn loading_state(&self) -> LoadingState {
+    fn loading_state(&self) -> LoadingState {
         if !self.repos.is_empty() {
             LoadingState::Ready
         } else if !self.known_loaded {
@@ -1178,6 +1214,7 @@ impl Repositories {
         }
 
         let mut entries = Vec::with_capacity(self.repos.len());
+        let mut row_tags = Vec::with_capacity(self.repos.len());
         for (common, state) in &self.repos {
             let mut agents = by_repo.remove(common).unwrap_or_default();
             agents.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1209,6 +1246,29 @@ impl Repositories {
                 .collect();
             about_parts.extend(agents.iter().map(|(name, _)| name.as_str()));
 
+            let mut changed_worktrees: Vec<&KnownWorktree> = state
+                .known
+                .worktrees
+                .iter()
+                .filter(|wt| wt.is_being_changed(now))
+                .collect();
+            changed_worktrees.sort_by(|a, b| {
+                b.last_work
+                    .cmp(&a.last_work)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.top.cmp(&b.top))
+            });
+            let tags: Vec<WorktreeTag> = changed_worktrees
+                .into_iter()
+                .take(2)
+                .map(|wt| WorktreeTag {
+                    name: wt.name.clone(),
+                    counts_known: wt.counts_known,
+                    total_added: wt.total_added,
+                    total_removed: wt.total_removed,
+                })
+                .collect();
+
             let line = state
                 .display_error()
                 .map(str::to_owned)
@@ -1230,9 +1290,171 @@ impl Repositories {
                 line,
                 detail: String::new(),
             });
+            row_tags.push(tags);
         }
 
         self.entries = entries;
+        self.row_tags = row_tags;
+    }
+}
+
+// ---------------------------------------------------------------- Code pane
+
+impl gpui::EventEmitter<super::Leave> for Code {}
+
+/// Per-pane Code view over the shared per-profile [`Repositories`] store.
+pub(super) struct Code {
+    repos: Entity<Repositories>,
+    text_selection: RefCell<super::selection::Selection>,
+    focus: FocusHandle,
+    visible: Rc<Cell<bool>>,
+    shown: bool,
+    clock: super::Clock,
+    list: listing::Filter,
+    search: Entity<NameField>,
+    width: listing::Width,
+    reveal: listing::Reveal,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Code {
+    pub(super) fn new(
+        repos: Entity<Repositories>,
+        visible: Rc<Cell<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let search = cx.new(|cx| NameField::bare_filter(window, cx));
+        let searched = cx.subscribe_in(
+            &search,
+            window,
+            |code: &mut Self, _, event: &NameEvent, window, cx| match event {
+                NameEvent::Changed(query) => {
+                    code.list.query = query.clone();
+                    code.list.cursor = None;
+                    code.reveal.to_top();
+                    cx.notify();
+                }
+                NameEvent::Cancel => {
+                    window.focus(&code.focus, cx);
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        let observed = cx.observe(&repos, |code: &mut Self, _, cx| {
+            if code.shown && code.visible.get() {
+                cx.notify();
+            }
+        });
+        Self {
+            repos,
+            text_selection: RefCell::new(super::selection::Selection::default()),
+            focus,
+            visible,
+            shown: false,
+            clock: super::Clock::default(),
+            list: listing::Filter::default(),
+            search,
+            width: listing::Width::default(),
+            reveal: listing::Reveal::default(),
+            _subscriptions: vec![searched, observed],
+        }
+    }
+
+    /// Whether the Code section is selected in its pane; leaving clears
+    /// pane-local filters, search, menus, and midnight clock while keeping the
+    /// sort order.
+    pub(super) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let was_shown = std::mem::replace(&mut self.shown, shown);
+        if !shown {
+            if was_shown {
+                self.list.reset();
+                self.search.update(cx, |field, cx| field.clear(cx));
+                self.clock = super::Clock::default();
+                cx.notify();
+            }
+        } else if !was_shown {
+            cx.notify();
+        }
+    }
+
+    /// Handle Cmd/Ctrl+C when a drag selected text in the list while the outer
+    /// pane holds focus.
+    pub(super) fn notice_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let mut selection = self.text_selection.borrow_mut();
+        key.key == "c" && selection.has_selection() && selection.key(key, cx)
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let command = if cfg!(target_os = "macos") {
+            key.modifiers.platform
+        } else {
+            key.modifiers.control
+        };
+        if !self.focus.is_focused(window) {
+            return;
+        } else if key.key == "escape" && !key.modifiers.modified() {
+            if event.is_held {
+                return;
+            }
+            if self.list.menu.take().is_some() {
+                cx.notify();
+            } else {
+                cx.emit(super::Leave);
+            }
+        } else if command && key.key == "c" && self.text_selection.borrow().has_selection() {
+            self.text_selection.borrow().copy(cx);
+        } else if !self.list_key(key, window, cx) {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = colors();
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|code, _: &crate::desktop::Copy, window, cx| {
+                if code.focus.is_focused(window) && code.text_selection.borrow().has_selection() {
+                    code.text_selection.borrow().copy(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_key_down(cx.listener(|code, event: &KeyDownEvent, window, cx| {
+                code.key(event, window, cx);
+            }))
+            .flex()
+            .flex_col()
+            .bg(c.surface)
+            .child(self.catalog_body(window, cx))
+            .child(super::selection::events(cx))
+    }
+}
+
+impl super::selection::Selectable for Code {
+    fn selection(&self) -> &RefCell<super::selection::Selection> {
+        &self.text_selection
+    }
+}
+
+impl Render for Code {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        super::Clock::begin();
+        let drawn = loop {
+            self.text_selection.borrow_mut().begin();
+            let content = self.draw(window, cx).into_any_element();
+            if !self.text_selection.borrow_mut().finish() {
+                break content;
+            }
+        };
+        self.clock.end(self.visible.clone(), cx);
+        drawn
     }
 }
 

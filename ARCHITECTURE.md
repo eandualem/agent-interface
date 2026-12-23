@@ -2974,6 +2974,41 @@ Google account integration, macros, network formulas, charts, pivots or live key
 coediting. The provider isolates calculation in a bounded worker; macOS resident
 memory monitoring can overshoot between samples and is not a hard allocation sandbox.
 
+### Code
+
+`crates/code` (`agent-interface-code`) owns safe read-only Git execution,
+per-job deadlines and cancellation (`Until`), checkout discovery (`place`),
+repository and worktree reads (`repository`), bounded worktree change reads
+(`changes`), tree walking (`tree`), and the last-known snapshot schema
+(`known`), with no GPUI dependency. Git runs with `-c core.fsmonitor=false`,
+`-c diff.external=`, `-c core.hooksPath=/dev/null`, and no external filters or
+text conversions so reading a checkout never executes repository code or holds
+lock files.
+
+`desktop::views::code` builds the Code section beside Documents and Sheets in
+the workspace pane bar using the shared `desktop::views::listing` chrome. One
+`Repositories` GPUI entity per profile (held strongly in a global map keyed by
+`seen::origin_key`) is shared by every Code pane on that profile so opening a
+second pane starts no second scan and reopening the section is instant.
+Background worker threads (up to four concurrent workers per scan, repositories
+first and then worktrees newest commit first) discover checkouts across the
+union of local agents' folders (`runs_here`) and open workspace panes' folders,
+canonicalize paths, and run Git off the UI thread. The UI thread never runs
+Git, `stat`, file reads, JSON decoding, or path canonicalization. Scans run
+only when a Code pane is shown or woken or when that folder union changes—never
+on a polling timer—and unchanged repository stamps skip `repository::read`,
+while recently read worktrees skip `changes::read`. Answers stream back over a
+single channel coalesced at most every 50 ms, and `listing::Entry` rows and
+worktree tags are rebuilt only when repository or agent data changes.
+
+The last-known repository list is persisted per profile in `code.json` beside
+`settings.toml` (`seen::load_beside_settings` / `seen::save_beside_settings`),
+read on a worker thread so the list draws immediately before any Git process
+runs. Repositories whose read fails keep their row and last-known counts with
+the error shown in the muted line, and absent repositories are pruned and saved
+only once the profile's local agent roster has been observed. Worktree change
+counts not yet read stay blank rather than showing zeros.
+
 ### Agent Plans
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the

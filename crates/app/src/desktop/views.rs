@@ -410,6 +410,7 @@ pub(super) struct ViewPane {
     sheets: Option<Entity<sheets::Sheets>>,
     code_pane_id: u64,
     code_repos: Option<Entity<code::Repositories>>,
+    code: Option<Entity<code::Code>>,
     plans: Option<Entity<plans::Plans>>,
     interactions: Option<Entity<interactions::Interactions>>,
     reviews: Option<Entity<reviews::Reviews>>,
@@ -968,7 +969,12 @@ impl ViewPane {
                     sheets.update(cx, |sheets, cx| sheets.wake(cx));
                 }
             }
-            Shown::Code => self.code_shown(true, cx),
+            Shown::Code => {
+                if let Some(code) = &self.code {
+                    code.update(cx, |_, cx| cx.notify());
+                }
+                self.code_shown(true, cx);
+            }
             Shown::Records => {}
         }
         // The open record's conversation, which polls every few seconds.
@@ -1214,6 +1220,7 @@ impl ViewPane {
             sheets: None,
             code_pane_id,
             code_repos: None,
+            code: None,
             plans: None,
             interactions: None,
             reviews: None,
@@ -1851,11 +1858,15 @@ impl ViewPane {
         }
     }
 
-    /// Notify the shared Code repository store when this pane shows or wakes
-    /// its Code section; hiding leaves registered folders intact until close.
-    /// Deferred past the current update so reading workspace folders through
-    /// `self.folders` never re-enters `Browser` while it is being updated.
+    /// Notify the Code list view and shared repository store when this pane
+    /// shows or hides its Code section; hiding resets pane-local list state
+    /// while leaving registered folders intact until close. Deferred past the
+    /// current update so reading workspace folders through `self.folders` never
+    /// re-enters `Browser` while it is being updated.
     fn code_shown(&self, shown: bool, cx: &mut Context<Self>) {
+        if let Some(code) = &self.code {
+            code.update(cx, |code, cx| code.set_shown(shown, cx));
+        }
         if !shown || self.code_repos.is_none() {
             return;
         }
@@ -1953,25 +1964,33 @@ impl ViewPane {
         cx.notify();
     }
 
-    fn show_code(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn show_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.interactions_shown(false, cx);
         self.reviews_shown(false, cx);
         self.plans_shown(false, cx);
         self.sheets_shown(false, cx);
         self.switch_section(Shown::Code, cx);
-        if self.code_repos.is_none() {
+        if self.code.is_none() {
             let origin = self
                 .connection
                 .as_ref()
                 .map(|connection| seen::origin_key(connection.identity()))
                 .unwrap_or_default();
-            let repos = code::shared(origin, cx);
-            self._search.push(cx.observe(&repos, |pane, _, cx| {
+            let repos = self
+                .code_repos
+                .clone()
+                .unwrap_or_else(|| code::shared(origin, cx));
+            let visible = self.visible.clone();
+            let code = cx.new(|cx| code::Code::new(repos.clone(), visible, window, cx));
+            self._search.push(cx.observe(&code, |pane, _, cx| {
                 if pane.visible.get() && pane.shown == Shown::Code {
                     cx.notify();
                 }
             }));
+            self._search
+                .push(cx.subscribe(&code, |pane, _, _: &Leave, cx| pane.leave(cx)));
             self.code_repos = Some(repos);
+            self.code = Some(code);
         }
         self.code_shown(true, cx);
         cx.notify();
@@ -2781,6 +2800,11 @@ impl ViewPane {
         {
             return true;
         }
+        if let Some(code) = self.code.as_ref().filter(|_| self.shown == Shown::Code)
+            && code.update(cx, |code, cx| code.notice_key(key, cx))
+        {
+            return true;
+        }
         if self.selection.borrow_mut().key(key, cx) {
             return true;
         }
@@ -2827,6 +2851,13 @@ impl ViewPane {
         // as when Sheets has just been chosen from the bar.
         if let Some(sheets) = self.sheets.clone().filter(|_| self.shown == Shown::Sheets)
             && sheets.update(cx, |sheets, cx| sheets.list_key(key, window, cx))
+        {
+            return true;
+        }
+        // The Code list's keys also work before its body has the focus,
+        // as when Code has just been chosen from the bar.
+        if let Some(code) = self.code.clone().filter(|_| self.shown == Shown::Code)
+            && code.update(cx, |code, cx| code.list_key(key, window, cx))
         {
             return true;
         }
@@ -3110,23 +3141,10 @@ impl ViewPane {
         {
             conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
         }
-        if self.shown == Shown::Code {
+        if let Some(code) = self.code.clone().filter(|_| self.shown == Shown::Code) {
             self.selection.take();
-            let body = match self.code_repos.as_ref().map(|r| r.read(cx)) {
-                Some(repos) => match repos.loading_state() {
-                    code::LoadingState::Empty => div().into_any_element(),
-                    code::LoadingState::Reading => listing::nothing("Reading…").into_any_element(),
-                    code::LoadingState::Nothing => {
-                        listing::nothing("No repositories yet").into_any_element()
-                    }
-                    code::LoadingState::Ready => {
-                        let _ = repos.entries();
-                        div().into_any_element()
-                    }
-                },
-                None => listing::nothing("No repositories yet").into_any_element(),
-            };
-            let frame = reports::section_frame(self, body, cx);
+            let controls = code.update(cx, |c, cx| c.header_controls(window, cx));
+            let frame = reports::column_bar_frame(self, controls, code, cx);
             return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(sheets) = sheets {
