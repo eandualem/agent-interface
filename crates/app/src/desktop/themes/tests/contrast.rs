@@ -118,7 +118,6 @@ const NOT_YET: &str = "
     github-dark info: removed word 2.56
     github-dark muted: selected 3.46, lifted selected 3.47, menu 3.57, menu row 2.76
     github-dark muted: added line 4.42, added word 2.52, removed word 2.57
-    github-dark on_accent: accent 4.09
     github-light accent: apart from ok 2.78
     github-light accent_text: accent tint 4.44, tint on raised 4.44
     github-light code: added line 4.45, removed line 4.40, inline code 4.42
@@ -145,7 +144,6 @@ const NOT_YET: &str = "
     nord muted: lifted surface 4.05, quick surface 4.25, lifted selected 3.22, quick selected 3.36
     nord muted: menu 3.74, added line 4.20, added word 2.61
     nord ok: lifted surface 4.32
-    nord on_attention: attention 3.05
     nord text_2: lifted selected 4.04, quick selected 4.21, menu row 4.05, added word 3.47
     nord violet: surface 4.41, added line 3.42, removed line 3.91, added word 2.12
     nord violet: removed word 2.98
@@ -159,7 +157,6 @@ const NOT_YET: &str = "
     one-dark muted: lifted surface 3.96, quick surface 4.11, lifted selected 3.28
     one-dark muted: quick selected 3.40, menu 3.47, menu row 2.95, added line 3.53
     one-dark muted: removed line 3.91, added word 2.12, removed word 2.70
-    one-dark on_attention: attention 4.38
     one-dark text: menu row 4.23
     one-dark text_2: lifted hover 4.48, lifted selected 4.03, quick selected 4.18, menu 4.43
     one-dark text_2: menu row 3.77, added word 2.71, removed word 3.45
@@ -208,7 +205,6 @@ const NOT_YET: &str = "
     solarized-light muted: surface 4.30, selected 3.40, added line 3.73, removed line 3.78
     solarized-light muted: added word 2.78, removed word 2.84
     solarized-light on_accent: accent 2.98
-    solarized-light on_attention: attention 4.29
     solarized-light text: selected 4.36, window chosen 4.30, segment chosen 4.34
     solarized-light text_2: selected 4.36, added word 3.56, removed word 3.64
     solarized-light violet: surface 4.21, added line 3.66, removed line 3.71, added word 2.73
@@ -219,7 +215,6 @@ const NOT_YET: &str = "
     tokyo-night muted: quick selected 3.34, menu 3.37, menu row 2.83, added line 3.67
     tokyo-night muted: removed line 3.88
     tokyo-night ok: lifted surface 4.49, apart from info 2.84
-    tokyo-night on_accent: accent 3.17
     tokyo-night text_2: lifted hover 4.13, quick hover 4.29, lifted selected 3.70
     tokyo-night text_2: quick selected 3.84, menu 4.14, menu row 3.48, added word 3.70
     tokyo-night text_2: removed word 4.11
