@@ -78,8 +78,8 @@ takes the variables this client lacks out of the session's environment. A view w
 session another client has sized since, in another window or on another machine,
 declares its size again when it is used: a key, a paste, a click or the wheel
 (`TerminalView::take_size_back`), or its window coming to the front while the view has
-the keys (`declare_size_again`). Use asks once for each size the session is
-given, so a session tmux keeps at another size is left at that. tmux counts the
+the keys (`declare_size_again`). Use asks at most once a second while the session
+keeps a size, and not while text is selected, which a new size clears. tmux counts the
 switch only for the session's current window: a leaf showing another one of its
 windows keeps the size that window has while other clients are there. For a remote
 terminal the same size is sent to Agent Interface Core again, which sizes the

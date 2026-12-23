@@ -239,7 +239,7 @@ fn apply_screen_update(grid: &mut Grid, update: Update) -> Vec<Screen> {
         let size = grid.session_size();
         grid.layout = update.layout;
         if grid.session_size() != size {
-            grid.asked_back = false;
+            grid.asked_back = None;
         }
         if grid.layout.len() <= 8 {
             grid.screens
@@ -402,9 +402,9 @@ struct Grid {
     /// The size last declared to tmux for an embedded view, in cells.
     requested: Option<(u16, u16)>,
     contributes_size: bool,
-    /// Whether [`TerminalView::take_size_back`] has asked since the session
-    /// last changed size.
-    asked_back: bool,
+    /// When [`TerminalView::take_size_back`] last asked for the size the
+    /// session has now to change.
+    asked_back: Option<std::time::Instant>,
     /// While set, an embedded view keeps the size it last declared and scales
     /// to its bounds instead: its pane is moving, not resizing.
     hold_size: bool,
@@ -570,7 +570,7 @@ impl TerminalView {
                 selection: None,
                 requested: None,
                 contributes_size: false,
-                asked_back: false,
+                asked_back: None,
                 hold_size: false,
                 ended: false,
                 clear_foot: px(0.),
@@ -844,17 +844,21 @@ impl TerminalView {
     /// The person uses this view. Another client of its session, in another
     /// window or on another machine, may have sized it since: declare this
     /// view's size again, as a terminal's tmux client takes the size back with
-    /// the first key. Asked once for each size the session is given, so where
-    /// tmux decides otherwise, as with `window-size manual`, it stays at that.
+    /// the first key. Asked at most once a second for a size the session
+    /// keeps, as with `window-size manual`, and not while text is selected,
+    /// which a new size clears.
     fn take_size_back(&self, cx: &mut Context<Self>) {
         let mut grid = self.grid.borrow_mut();
         if grid.contributes_size
-            && !grid.asked_back
+            && grid
+                .asked_back
+                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1))
+            && grid.selection.as_ref().is_none_or(Selection::is_empty)
             && grid
                 .requested
                 .is_some_and(|size| size != grid.session_size())
         {
-            grid.asked_back = true;
+            grid.asked_back = Some(std::time::Instant::now());
             grid.requested = None;
             cx.notify();
         }
@@ -866,7 +870,7 @@ impl TerminalView {
     fn declare_size_again(&self, cx: &mut Context<Self>) {
         let mut grid = self.grid.borrow_mut();
         if grid.contributes_size && grid.requested.take().is_some() {
-            grid.asked_back = true;
+            grid.asked_back = Some(std::time::Instant::now());
             cx.notify();
         }
     }
@@ -1082,7 +1086,6 @@ impl TerminalView {
     }
 
     fn send_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
-        self.take_size_back(cx);
         // Scrolling keeps the selection: it follows its rows.
         let scroll = matches!(operation, Input::Scroll(_));
         // Both keyboard pastes and drops use the same ordered, bounded queue.
@@ -1094,6 +1097,7 @@ impl TerminalView {
             if !scroll {
                 self.clear_selection(cx);
             }
+            self.take_size_back(cx);
             true
         }
     }
@@ -1514,7 +1518,8 @@ impl Render for TerminalView {
                     })
             })
             .on_key_down(cx.listener(Self::key_down))
-            .capture_any_mouse_down(cx.listener(|view, _, _, cx| view.take_size_back(cx)))
+            // As the button is let go: pressed, it may begin to select text.
+            .capture_any_mouse_up(cx.listener(|view, _, _, cx| view.take_size_back(cx)))
             .on_action(cx.listener(|view, _: &crate::desktop::Copy, _, cx| view.copy(cx)))
             .on_drop(cx.listener(Self::drop_files))
             .on_mouse_move(cx.listener(Self::hover_mouse))
@@ -3310,10 +3315,41 @@ mod tests {
             given((20, 5), vcx);
             assert_eq!(used(vcx), [own]);
             assert_eq!(used(vcx), []);
+            // Later it asks again: the other client may have taken the size
+            // back before this view heard that it had it.
+            let earlier = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+            view.update(vcx, |view, _| view.grid.borrow_mut().asked_back = earlier);
+            assert_eq!(used(vcx), [own]);
             // Taken back, then made as small again.
             given(own, vcx);
             given((20, 5), vcx);
             assert_eq!(used(vcx), [own]);
+        }
+
+        #[gpui::test]
+        fn selecting_text_leaves_the_size_that_another_client_gave(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"hello world");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let own = *backend.sizes.lock().unwrap().last().unwrap();
+            let (start, end, elsewhere) = view.read_with(vcx, |view, _| {
+                let grid = view.grid.borrow();
+                assert_ne!(grid.session_size(), own, "the session has another size");
+                let origin = grid.bounds.unwrap().origin;
+                let y = origin.y + grid.cell.height * 0.5;
+                let at = |cells: f32| point(origin.x + grid.cell.width * cells, y);
+                (at(0.2), at(4.8), at(20.5))
+            });
+            backend.sizes.lock().unwrap().clear();
+            vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+            vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            vcx.refresh().unwrap();
+            assert_eq!(*backend.sizes.lock().unwrap(), []);
+            // The next click clears it, and takes the size back as it is let go.
+            vcx.simulate_click(elsewhere, Modifiers::none());
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+            assert_eq!(*backend.sizes.lock().unwrap(), [own]);
         }
 
         #[gpui::test]
