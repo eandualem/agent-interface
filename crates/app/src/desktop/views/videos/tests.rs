@@ -195,6 +195,7 @@ fn an_answer_to_an_old_search_never_lands_under_a_new_one(cx: &mut gpui::TestApp
     let source = Arc::new(Shelf {
         records: shelf(30).into(),
         slow: Some("title"),
+        ..Shelf::default()
     });
     let (view, cx) = open(cx, source);
     let search = |query: &str, cx: &mut gpui::VisualTestContext| {
