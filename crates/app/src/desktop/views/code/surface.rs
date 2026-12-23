@@ -201,16 +201,9 @@ impl Surface {
     }
 
     /// Stand as far sideways as the view of the same file that this one is to
-    /// replace. Until this text is measured, its longest line counts as the one
-    /// there, or the first frame would show the start of the lines.
+    /// replace. The first frame then waits for the longest line as well.
     pub(super) fn stand_beside(&mut self, before: &Self) {
-        let Some(lines) = &before.lines else {
-            return;
-        };
         self.across = before.across.min(before.last.across);
-        if self.widest == 0 {
-            self.widest = (lines.longest / lines::width(lines.advance)).ceil() as usize;
-        }
     }
 
     /// How far sideways the last frame was drawn.

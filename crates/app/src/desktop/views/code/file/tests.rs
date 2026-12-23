@@ -158,6 +158,18 @@ fn key(name: &str, file: &Entity<File>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// How far sideways a view was drawn, frame by frame.
+fn places(view: &Entity<Surface>, pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Vec<f64> {
+    // Each frame tells of the one before, so there is one more.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let all = pane.read_with(cx, |pane, _| pane.places.clone());
+    let of_view = all.iter().filter(|(id, _)| *id == view.entity_id());
+    let drawn: Vec<f64> = of_view.map(|(_, place)| *place).collect();
+    assert!(!drawn.is_empty(), "no frame of it was seen: {all:?}");
+    drawn
+}
+
 fn steps(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Vec<Step> {
     pane.update(cx, |pane, _| std::mem::take(&mut pane.steps))
 }
@@ -370,17 +382,36 @@ fn a_new_base_leaves_the_reader_far_along_a_long_line(cx: &mut TestAppContext) {
     assert_ne!(second, first);
     let now = second.read_with(cx, |surface, _| surface.drawn_across());
     assert_eq!(now, across);
-    // Nor did it stand at the start of the lines for a frame before that. Each
-    // frame tells of the one before, so there is one more.
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let places = pane.read_with(cx, |pane, _| pane.places.clone());
-    let of_second = places
-        .iter()
-        .filter(|(view, _)| *view == second.entity_id());
-    let drawn: Vec<Option<f64>> = of_second.map(|(_, place)| Some(*place)).collect();
-    assert!(!drawn.is_empty(), "no frame of it was seen: {places:?}");
-    assert!(drawn.iter().all(|place| *place == across), "{drawn:?}");
+    // Nor did it stand at the start of the lines for a frame before that.
+    let drawn = places(&second, &pane, cx);
+    assert!(
+        drawn.iter().all(|place| Some(*place) == across),
+        "{drawn:?}"
+    );
+}
+
+/// The only long line is one that was taken out, and that is committed.
+#[gpui::test]
+fn a_new_view_of_short_lines_never_stands_beside_them(cx: &mut TestAppContext) {
+    let (pane, file, cx) = pane(cx);
+    let text = lines("a", many);
+    let base = Text::new(&("x".repeat(500) + "\n" + &whole(&text)));
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &base), cx);
+    let first = surface(&file, cx);
+    for _ in 0..20 {
+        key("right", &file, cx);
+    }
+    let across = first.read_with(cx, |surface, _| surface.drawn_across());
+    assert!(across > Some(0.0));
+    pane.update(cx, |pane, _| pane.places.clear());
+
+    let reader = refresh(&file, commit("two"), cx);
+    tell(&reader, both(&text, &text), cx);
+    let second = surface(&file, cx);
+    assert_ne!(second, first);
+    let drawn = places(&second, &pane, cx);
+    assert!(drawn.iter().all(|place| *place == 0.0), "{drawn:?}");
 }
 
 #[gpui::test]
