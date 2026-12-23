@@ -173,6 +173,19 @@ fn answers_that_break_the_contract_and_refusals_are_told_apart() {
             page(|page| page["has_more"] = true.into()),
             Error::Unreadable,
         ),
+        // Nothing in it, or again from 50, where it was asked from: the list
+        // would ask without end.
+        (
+            page(|page| *page = json!({"items": [], "has_more": true, "next_before_id": 42})),
+            Error::Unreadable,
+        ),
+        (
+            page(|page| {
+                page["has_more"] = true.into();
+                page["next_before_id"] = 50.into();
+            }),
+            Error::Unreadable,
+        ),
         (status(404), Error::Missing),
         (status(500), Error::Refused(500)),
     ];
@@ -181,7 +194,7 @@ fn answers_that_break_the_contract_and_refusals_are_told_apart() {
     let client = Client::bound(connection);
     let cancel = StreamCancel::new();
     for error in errors {
-        let read = client.list(&Query::default(), None, 50, &cancel);
+        let read = client.list(&Query::default(), Some(50), 50, &cancel);
         assert_eq!(read, Err(error));
     }
     server.join().unwrap();

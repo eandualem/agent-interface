@@ -69,6 +69,18 @@ pub(super) struct Selection {
     /// A link pressed and not yet released; it opens on release unless the
     /// press became a selection.
     pressed_link: Option<String>,
+    /// The text of a long list, counted by [`Self::hold`].
+    long: Option<Long>,
+}
+
+/// The text of a long list among the parts.
+struct Long {
+    first: usize,
+    count: usize,
+    /// Which text it is: another number, other text.
+    made: u64,
+    /// Those drawn since it was last held.
+    drawn: Vec<usize>,
 }
 
 impl Selection {
@@ -159,6 +171,11 @@ impl Selection {
     fn add(&mut self, words: &Rc<Words>) -> usize {
         let index = self.next;
         self.next += 1;
+        if let Some(long) = &mut self.long
+            && (long.first..long.first + long.count).contains(&index)
+        {
+            long.drawn.push(index);
+        }
         let known = self
             .parts
             .get(index)
@@ -191,7 +208,36 @@ impl Selection {
         first
     }
 
-    /// Before drawing text counted by [`Self::reserve`].
+    /// [`Self::reserve`] for a list too long to go through at every draw: it
+    /// takes the time of what was drawn, while `words` only grew at their end
+    /// since the last draw. With other words `made` must be another number.
+    pub(super) fn hold(&mut self, words: &[Rc<Words>], made: u64) -> usize {
+        let first = self.next;
+        let kept = self.long.take().filter(|long| {
+            long.made == made
+                && long.first == first
+                && long.count <= words.len()
+                && first + long.count <= self.parts.len()
+        });
+        let (known, mut drawn) = match kept {
+            Some(long) => (long.count, long.drawn),
+            None => (0, Vec::new()),
+        };
+        for index in drawn.drain(..) {
+            self.parts[index].bounds = None;
+        }
+        self.next = first + known;
+        self.reserve(&words[known..]);
+        self.long = Some(Long {
+            first,
+            count: words.len(),
+            made,
+            drawn,
+        });
+        first
+    }
+
+    /// Before drawing text counted by [`Self::reserve`] or [`Self::hold`].
     pub(super) fn resume(&mut self, first: usize) {
         self.next = first;
     }

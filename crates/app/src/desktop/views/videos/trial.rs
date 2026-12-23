@@ -43,7 +43,9 @@ pub struct Look {
     pub paging: bool,
     /// Whether the last page is held.
     pub whole: bool,
-    /// How far down the list scrolls, in points.
+    /// How far down the list is scrolled, and how far it goes, in points.
+    pub at: f32,
+    /// See [`Self::at`].
     pub end: f32,
     /// Stills kept, and their bytes of pixels.
     pub stills: (usize, usize),
@@ -57,6 +59,11 @@ pub struct Look {
 pub enum Step {
     /// Scroll so far down, draw, and wait for so long.
     Draw(f32, Duration),
+    /// Turn the wheel so far down over the middle of the cards, draw, and
+    /// wait for so long.
+    Wheel(f32, Duration),
+    /// Say that videos were published or corrected.
+    Changed,
     /// Draw again after so long.
     Wait(Duration),
     /// Mark the videos held as [`Setup::new`] says.
@@ -128,6 +135,17 @@ pub fn run(source: Arc<dyn Source>, setup: Setup, mut step: impl FnMut(&Look) ->
                                 cx.notify();
                             });
                         }
+                        Step::Wheel(down, after) => {
+                            wait = after;
+                            let area = videos.read(cx).reveal.handle().bounds();
+                            let turned = gpui::ScrollWheelEvent {
+                                position: area.center(),
+                                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-down))),
+                                ..Default::default()
+                            };
+                            window.dispatch_event(gpui::PlatformInput::ScrollWheel(turned), cx);
+                        }
+                        Step::Changed => videos.update(cx, |videos, cx| videos.changed(cx)),
                         Step::Wait(after) => wait = after,
                         Step::Mark => videos.update(cx, |videos, cx| {
                             videos.new = videos
@@ -175,6 +193,7 @@ fn look(videos: &Videos, draw: Duration) -> Look {
         videos: videos.held.records.len(),
         paging: videos.reading.is_some(),
         whole: videos.next == Next::End,
+        at: -f32::from(videos.reveal.handle().offset().y),
         end: videos.reveal.handle().max_offset().y.into(),
         stills: (count.held, count.bytes),
         reading: count.reading,

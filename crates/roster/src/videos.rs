@@ -271,7 +271,7 @@ impl Client {
         if let Some(before) = before {
             path.push_str(&format!("&before_id={before}"));
         }
-        let page = checked(self.read(&path, cancel)?, PAGE_LIMIT)?;
+        let page = checked(self.read(&path, cancel)?, before, PAGE_LIMIT)?;
         if page.items.iter().any(|record| record.video_id != video_id) {
             return Err(Error::Unreadable);
         }
@@ -348,7 +348,11 @@ impl Source for Client {
         limit: usize,
         cancel: &StreamCancel,
     ) -> Result<Page, Error> {
-        checked(self.read(&query.path(before, limit)?, cancel)?, limit)
+        checked(
+            self.read(&query.path(before, limit)?, cancel)?,
+            before,
+            limit,
+        )
     }
 
     fn authors(&self, cancel: &StreamCancel) -> Result<Authors, Error> {
@@ -377,12 +381,17 @@ fn video_path(video_id: &str) -> Result<String, Error> {
     }
 }
 
-/// `page` when each record is sound, no more came than was asked for, and a
-/// page that says another follows says where.
-fn checked(page: Page, limit: usize) -> Result<Page, Error> {
+/// The `page` after `before` when each record is sound and no more came than
+/// was asked for. One that says another follows holds something and says
+/// where to go on, further than it was asked from: else a list would ask for
+/// the same without end.
+fn checked(page: Page, before: Option<u64>, limit: usize) -> Result<Page, Error> {
     let sound = page.items.len() <= limit
         && page.items.iter().all(Record::valid)
-        && (!page.has_more || page.next_before_id.is_some());
+        && (!page.has_more
+            || !page.items.is_empty()
+                && page.next_before_id.is_some()
+                && page.next_before_id != before);
     if sound {
         Ok(page)
     } else {

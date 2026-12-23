@@ -17,8 +17,9 @@ use super::Videos;
 /// is in or near sight always stays, however much it is.
 pub(super) const LIMIT: usize = 64 * 1024 * 1024;
 
-/// How many are read and decoded at once: enough to fill a screen quickly,
-/// and few enough to leave the other views their share of the workers.
+/// How many are read and decoded at once, each on a thread of its own:
+/// enough to fill a screen quickly, few enough to leave the processor to the
+/// rest of the app.
 const AT_ONCE: usize = 4;
 
 /// Stills are decoded in steps of so many pixels, so a pane being resized
@@ -57,7 +58,8 @@ pub(super) struct Stills {
     /// By the version they stand for.
     held: HashMap<u64, Held>,
     reading: HashMap<u64, Reading>,
-    /// What this frame's cards want, from the top, with the side they want.
+    /// What this frame's cards want, those in sight first, with the side they
+    /// want.
     wants: Vec<(Arc<Record>, u32)>,
     frame: u64,
     turn: u64,
@@ -186,14 +188,14 @@ pub(super) fn settle(
         let task = cx.spawn({
             let (source, cancel) = (source.clone(), cancel.clone());
             async move |view, cx| {
-                let image = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let bytes = source.still(&record, &cancel).ok()?;
-                        cancel.is_live().then_some(())?;
-                        super::super::image_still(&bytes, side)
-                    })
-                    .await;
+                let image = super::apart(move || {
+                    let bytes = source.still(&record, &cancel).ok()?;
+                    cancel.is_live().then_some(())?;
+                    super::super::image_still(&bytes, side)
+                })
+                .await
+                .ok()
+                .flatten();
                 let _ = view.update(cx, |view, cx| {
                     let stills = &mut view.stills;
                     if stills.reading.get(&id).is_none_or(|read| read.turn != turn) {

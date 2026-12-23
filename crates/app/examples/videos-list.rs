@@ -1,5 +1,5 @@
 //! The Videos list with invented videos: how long a frame takes on the
-//! processor at 10,000 and 50,000 of them, and pictures of it. Benchmark
+//! processor at 1,000 to 50,000 of them, and pictures of it. Benchmark
 //! scaffolding, not product UI (`BENCHMARKING.md`).
 //!
 //! Without arguments it runs each measurement in a process of its own, then
@@ -17,7 +17,10 @@ use std::{
 };
 
 use agent_interface_app::desktop::{Look, Setup, Step, videos_trial};
-use agent_interface_roster::videos::{Fake, Record, Still};
+use agent_interface_roster::{
+    StreamCancel,
+    videos::{Authors, Error, Fake, Page, Query, Record, Source, Still},
+};
 use chrono::{Duration as Days, Local, SecondsFormat, Utc};
 
 /// One frame at 60 a second.
@@ -28,12 +31,11 @@ fn main() {
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match words[..] {
         [] => every(),
-        ["scroll", videos] => scroll(videos.parse().expect("a number"), false),
-        ["all", videos] => scroll(videos.parse().expect("a number"), true),
+        ["scroll", how, videos] => scroll(videos.parse().expect("a number"), how),
         ["picture", theme, width, out] => {
             picture(theme, width.parse().expect("a width"), out.to_owned())
         }
-        _ => panic!("usage: videos-list [scroll N | all N | picture THEME WIDTH FILE]"),
+        _ => panic!("usage: videos-list [scroll fast|slow|all N | picture THEME WIDTH FILE]"),
     }
 }
 
@@ -45,9 +47,15 @@ fn every() {
             println!("failed: {arguments:?}");
         }
     };
-    run(&["scroll", "10000"]);
-    run(&["scroll", "50000"]);
-    run(&["all", "10000"]);
+    for (how, videos) in [
+        ("fast", "1000"),
+        ("fast", "10000"),
+        ("fast", "50000"),
+        ("slow", "10000"),
+        ("all", "10000"),
+    ] {
+        run(&["scroll", how, videos]);
+    }
     if let Ok(out) = std::env::var("BENCH_OUT") {
         for theme in ["dark", "light"] {
             for (name, width) in [("wide", "1430"), ("slim", "800"), ("narrow", "480")] {
@@ -134,13 +142,16 @@ fn memory() -> Option<f64> {
     Some(held * 4096.0 / 1e6)
 }
 
+fn ms(time: Duration) -> f64 {
+    time.as_secs_f64() * 1e3
+}
+
 fn report(name: &str, mut times: Vec<Duration>) {
     if times.is_empty() {
         return;
     }
     times.sort_unstable();
     let at = |part: f64| times[((times.len() - 1) as f64 * part).round() as usize];
-    let ms = |time: Duration| time.as_secs_f64() * 1e3;
     println!(
         "  {name}: {} frames, build and paint p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms",
         times.len(),
@@ -150,92 +161,145 @@ fn report(name: &str, mut times: Vec<Duration>) {
     );
 }
 
-/// Read every page by scrolling to the end, then scroll: slowly as when
-/// reading, in flings, and in jumps over the whole list.
-fn scroll(count: usize, build_all: bool) {
-    let how = if build_all {
-        "every card built"
-    } else {
-        "windowed"
-    };
-    println!("{count} videos, {how}");
-    let source = Arc::new(videos(count));
+/// A source that takes its time, as one over a network or on a busy machine.
+struct Slow {
+    source: Fake,
+    page: Duration,
+    still: Duration,
+}
+
+impl Source for Slow {
+    fn list(
+        &self,
+        query: &Query,
+        before: Option<u64>,
+        limit: usize,
+        cancel: &StreamCancel,
+    ) -> Result<Page, Error> {
+        std::thread::sleep(self.page);
+        self.source.list(query, before, limit, cancel)
+    }
+
+    fn authors(&self, cancel: &StreamCancel) -> Result<Authors, Error> {
+        self.source.authors(cancel)
+    }
+
+    fn still(&self, record: &Record, cancel: &StreamCancel) -> Result<Vec<u8>, Error> {
+        std::thread::sleep(self.still);
+        self.source.still(record, cancel)
+    }
+}
+
+/// What is done to the list, one after the other.
+#[derive(Clone, Copy)]
+enum Run {
+    /// To the end again and again until every page is held, as someone who
+    /// drags the thumb there does.
+    End,
+    /// So many turns of the wheel, so many points each, from the top.
+    Wheel(usize, f32),
+    /// Everywhere, at once.
+    Jumps(usize),
+}
+
+impl Run {
+    fn name(self) -> String {
+        match self {
+            Self::End => "to the end, page after page".into(),
+            Self::Wheel(_, by) => format!("wheel, {by} points a frame"),
+            Self::Jumps(_) => "jumps over the whole list".into(),
+        }
+    }
+}
+
+fn scroll(count: usize, how: &str) {
+    let build_all = how == "all";
+    let slow = how == "slow";
+    println!(
+        "{count} videos, {}, {}",
+        if build_all {
+            "every card built"
+        } else {
+            "windowed"
+        },
+        if slow {
+            "30 ms a page and 20 ms a still"
+        } else {
+            "answered at once"
+        },
+    );
+    let wait = |ms: u64| Duration::from_millis(if slow { ms } else { 0 });
+    let source = Arc::new(Slow {
+        source: videos(count),
+        page: wait(30),
+        still: wait(20),
+    });
     let (opened, before) = (Instant::now(), memory());
-    let mut first = None;
-    let mut paging = Vec::new();
-    // Name, frames, and points a frame.
-    let mut scrolls = if build_all {
-        vec![("120 points a frame", 15, 120.0)]
+    let mut runs = if build_all {
+        vec![Run::End, Run::Wheel(15, 120.0)]
     } else {
+        // The same place at any length: what a frame costs there must not
+        // grow with the list.
         vec![
-            ("120 points a frame", 400, 120.0),
-            ("2,500 points a frame", 300, 2_500.0),
-            ("jumps over the list", 100, -1.0),
+            Run::End,
+            Run::Wheel(300, 120.0),
+            Run::Wheel(200, 1_500.0),
+            Run::Jumps(100),
         ]
-    };
-    scrolls.reverse();
-    let mut now: Option<(&str, usize, f32)> = None;
-    let mut times = Vec::new();
-    let mut at = 0.0;
-    let mut settled = false;
+    }
+    .into_iter();
+    let mut run = runs.next();
+    let (mut turn, mut shown, mut times) = (0, false, Vec::new());
     let step = move |look: &Look| {
         if look.videos == 0 {
-            return Step::Draw(0.0, Duration::from_millis(1));
+            return Step::Wait(Duration::from_millis(1));
         }
-        if first.is_none() {
-            first = Some(opened.elapsed());
+        if !std::mem::replace(&mut shown, true) {
             println!(
                 "  first cards {:.0} ms after the start",
-                opened.elapsed().as_secs_f64() * 1e3
+                ms(opened.elapsed())
             );
         }
-        if !look.whole {
-            paging.push(look.draw);
-            return Step::Draw(look.end, Duration::from_millis(1));
+        let Some(now) = run else {
+            println!("  memory at the end {:.0} MB", memory().unwrap_or(f64::NAN));
+            return Step::End;
+        };
+        // The draw before the first turn belongs to the run before.
+        if turn > 0 {
+            times.push(look.draw);
         }
-        if !settled {
-            settled = true;
-            report("while the pages are read", std::mem::take(&mut paging));
-            let held = memory().zip(before).map(|(now, before)| now - before);
+        turn += 1;
+        let next = match now {
+            Run::End if !look.whole => Some(Step::Draw(look.end, FRAME)),
+            Run::Wheel(turns, by) if turn <= turns => Some(Step::Wheel(by, FRAME)),
+            Run::Jumps(jumps) if turn <= jumps => Some(Step::Draw(
+                look.end * ((turn * 61) % 100) as f32 / 100.0,
+                FRAME,
+            )),
+            _ => None,
+        };
+        next.unwrap_or_else(|| {
+            report(&now.name(), std::mem::take(&mut times));
             println!(
-                "  every page held {:.1} s after the start, memory grown by {:.0} MB",
-                opened.elapsed().as_secs_f64(),
-                held.unwrap_or(f64::NAN),
+                "    stopped at {:.0} of {:.0}; stills kept {} ({:.1} MB), read {}, cancelled {}",
+                look.at,
+                look.end,
+                look.stills.0,
+                look.stills.1 as f64 / 1e6,
+                look.read.0,
+                look.read.1,
             );
-            return Step::Draw(0.0, FRAME);
-        }
-        match &mut now {
-            Some((_, left, by)) if *left > 0 => {
-                // The first frame of a run is still the one before it.
-                times.push(look.draw);
-                *left -= 1;
-                at = if *by < 0.0 {
-                    look.end * ((*left * 61) % 100) as f32 / 100.0
-                } else {
-                    (at + *by) % look.end.max(1.0)
-                };
-                Step::Draw(at, FRAME)
+            if matches!(now, Run::End) {
+                let grown = memory().zip(before).map(|(now, before)| now - before);
+                println!(
+                    "    every page held after {:.1} s, memory grown by {:.0} MB",
+                    opened.elapsed().as_secs_f64(),
+                    grown.unwrap_or(f64::NAN),
+                );
             }
-            ended => {
-                if let Some((name, _, _)) = ended {
-                    report(name, std::mem::take(&mut times));
-                    println!(
-                        "    stills kept {} ({:.1} MB), read {}, cancelled {}",
-                        look.stills.0,
-                        look.stills.1 as f64 / 1e6,
-                        look.read.0,
-                        look.read.1,
-                    );
-                }
-                *ended = scrolls.pop();
-                if ended.is_none() {
-                    println!("  memory at the end {:.0} MB", memory().unwrap_or(f64::NAN));
-                    return Step::End;
-                }
-                at = 0.0;
-                Step::Draw(0.0, Duration::from_millis(300))
-            }
-        }
+            (run, turn) = (runs.next(), 0);
+            Step::Draw(0.0, Duration::from_millis(200))
+        })
     };
     let setup = Setup {
         theme: "dark".into(),

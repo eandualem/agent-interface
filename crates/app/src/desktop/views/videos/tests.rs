@@ -25,9 +25,12 @@ fn record(id: u64, video: &str, created_at: &str) -> Record {
 }
 
 #[test]
-fn pages_join_under_one_day_and_a_video_that_moved_is_held_once() {
+fn pages_join_under_one_day_and_a_video_held_stays_where_it_is() {
     let today = NaiveDate::from_ymd_opt(2026, 1, 20).unwrap();
-    let mut held = Held::default();
+    let mut held = Held {
+        by_day: true,
+        ..Held::default()
+    };
     held.add(
         vec![
             record(9, "x", "2026-01-10T12:00:00Z"),
@@ -35,15 +38,21 @@ fn pages_join_under_one_day_and_a_video_that_moved_is_held_once() {
         ],
         today,
     );
-    // The page after starts on the day the one before ended on.
-    held.add(vec![record(7, "z", "2026-01-08T11:00:00Z")], today);
-    assert_eq!(&*held.groups(), [1, 2]);
-    // Another version of the first video arrives further down.
-    held.add(vec![record(10, "x", "2026-01-06T12:00:00Z")], today);
+    // The page after starts on the day the one before ended on, and brings
+    // another version of a video held.
+    held.add(
+        vec![
+            record(7, "z", "2026-01-08T11:00:00Z"),
+            record(10, "x", "2026-01-06T12:00:00Z"),
+        ],
+        today,
+    );
     let ids: Vec<u64> = held.records.iter().map(|record| record.id).collect();
-    assert_eq!(ids, [8, 7, 10]);
-    assert_eq!(&*held.groups(), [2, 1]);
+    assert_eq!(ids, [9, 8, 7]);
+    let cards: Vec<usize> = held.days.iter().map(|(_, cards)| *cards).collect();
+    assert_eq!(cards, [1, 2]);
     assert_eq!(held.words.len(), 6);
+    assert_eq!(held.places["z"], 2);
 }
 
 #[test]
@@ -51,4 +60,174 @@ fn a_length_reads_as_a_clock() {
     assert_eq!(length(900), "0:00");
     assert_eq!(length(69_999), "1:09");
     assert_eq!(length(3_723_000), "1:02:03");
+}
+
+/// Videos that can change, with an answer that can be held back.
+#[derive(Default)]
+struct Shelf {
+    records: std::sync::Mutex<Vec<Record>>,
+    /// A search whose answer waits until it is cancelled.
+    slow: Option<&'static str>,
+}
+
+impl Source for Shelf {
+    fn list(
+        &self,
+        query: &Query,
+        before: Option<u64>,
+        limit: usize,
+        cancel: &StreamCancel,
+    ) -> Result<Page, api::Error> {
+        while self.slow == Some(query.search.as_str()) && cancel.is_live() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // It answers all the same, as one that was on its way.
+        let records = self.records.lock().unwrap().clone();
+        api::Fake::new(records, |_| None).list(query, before, limit, &StreamCancel::new())
+    }
+    fn authors(&self, _: &StreamCancel) -> Result<api::Authors, api::Error> {
+        Ok(Default::default())
+    }
+    fn still(&self, _: &Record, _: &StreamCancel) -> Result<Vec<u8>, api::Error> {
+        Err(api::Error::Missing)
+    }
+}
+
+/// `count` videos, one an hour, titled by their number.
+fn shelf(count: u64) -> Vec<Record> {
+    (1..=count)
+        .map(|id| {
+            let (day, hour) = (1 + id / 24, id % 24);
+            let at = format!(
+                "2026-{:02}-{:02}T{hour:02}:00:00Z",
+                1 + day / 28,
+                1 + day % 28
+            );
+            record(id, &format!("video-{id}"), &at)
+        })
+        .collect()
+}
+
+/// Draw until `done`, giving the reads' threads their time.
+fn until(
+    cx: &mut gpui::VisualTestContext,
+    view: &Entity<Videos>,
+    what: &str,
+    done: impl Fn(&Videos) -> bool,
+) {
+    for _ in 0..500 {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        if view.read_with(cx, |view, _| done(view)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("{what} never came");
+}
+
+fn open(
+    cx: &mut gpui::TestAppContext,
+    source: Arc<Shelf>,
+) -> (Entity<Videos>, &mut gpui::VisualTestContext) {
+    cx.executor().allow_parking();
+    let (view, cx) = cx.add_window_view(|window, cx| Videos::new(source, window, cx));
+    until(cx, &view, "the first page", |view| {
+        !view.held.records.is_empty()
+    });
+    (view, cx)
+}
+
+#[gpui::test]
+fn pages_are_read_as_the_list_nears_their_end(cx: &mut gpui::TestAppContext) {
+    let source = Arc::new(Shelf {
+        records: shelf(500).into(),
+        ..Shelf::default()
+    });
+    let (view, cx) = open(cx, source);
+    for _ in 0..5 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.held.records.len(), 200, "at the top, one page");
+        assert!(view.built < 60, "{} cards built", view.built);
+    });
+    until(cx, &view, "the last page", |view| {
+        let handle = view.reveal.handle();
+        handle.set_offset(gpui::point(px(0.), -handle.max_offset().y));
+        view.next == Next::End
+    });
+    view.read_with(cx, |view, _| assert_eq!(view.held.records.len(), 500));
+}
+
+#[gpui::test]
+fn an_answer_to_an_old_search_never_lands_under_a_new_one(cx: &mut gpui::TestAppContext) {
+    let source = Arc::new(Shelf {
+        records: shelf(30).into(),
+        slow: Some("title"),
+    });
+    let (view, cx) = open(cx, source);
+    let search = |query: &str, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.list.query = query.into();
+            view.ask(cx);
+        });
+    };
+    search("title", cx);
+    // Nothing comes: the old cards go.
+    until(cx, &view, "an empty list", |view| {
+        view.held.records.is_empty()
+    });
+    search("title 7", cx);
+    until(cx, &view, "the search", |view| view.next == Next::End);
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let ids: Vec<u64> = view.held.records.iter().map(|record| record.id).collect();
+        assert_eq!(ids, [7]);
+    });
+}
+
+#[gpui::test]
+fn a_change_moves_nothing_until_the_list_is_at_its_top(cx: &mut gpui::TestAppContext) {
+    let source = Arc::new(Shelf {
+        records: shelf(100).into(),
+        ..Shelf::default()
+    });
+    let (view, cx) = open(cx, source.clone());
+    let scroll = |to: f32, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |view, _| {
+            view.reveal
+                .handle()
+                .set_offset(gpui::point(px(0.), px(-to)))
+        });
+    };
+    scroll(600.0, cx);
+    until(cx, &view, "a draw", |_| true);
+    // The third video gets a new version, which is now the latest of all.
+    source.records.lock().unwrap()[2] = record(101, "video-3", "2026-12-01T00:00:00Z");
+    view.update(cx, |view, cx| view.changed(cx));
+    for _ in 0..10 {
+        until(cx, &view, "a draw", |_| true);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    view.read_with(cx, |view, _| assert_eq!(view.held.records[0].id, 100));
+    scroll(0.0, cx);
+    until(cx, &view, "the change", |view| {
+        view.held.records[0].id == 101
+    });
+    view.read_with(cx, |view, _| {
+        let once = view
+            .held
+            .records
+            .iter()
+            .filter(|record| record.video_id == "video-3");
+        assert_eq!(once.count(), 1);
+        assert_eq!(view.held.records.len(), 100);
+    });
 }

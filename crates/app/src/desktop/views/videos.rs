@@ -6,19 +6,26 @@
 //! next ahead of the scroll, one read at a time. Only cards in or near sight
 //! are built ([`listing::long`]) and read their stills ([`stills`]).
 
-use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use agent_interface_roster::{
     StreamCancel,
-    videos::{self as api, Author, Page, Query, Record, Source},
+    videos::{self as api, Author, Order, Page, Query, Record, Source},
 };
+use futures::channel::oneshot;
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, SharedString, Subscription, Task, Window, canvas,
     div, prelude::*, px,
 };
 
 use super::{
-    listing::{self, Agent, Entry, Filter, Pick, Piece, Shelf},
+    listing::{self, Agent, Entry, Filter, Pick, Piece, Shelf, Sort},
     selection::{self, Selectable, Selection, Words},
 };
 use crate::desktop::{
@@ -41,67 +48,87 @@ const AHEAD: usize = api::PAGE_LIMIT / 2;
 /// to take their place: most come sooner, and the list does not blink.
 const STAY: Duration = Duration::from_millis(150);
 
-/// The videos held, in the order Core gave them, and where they stand.
+/// Run `read` on a thread of its own, as Documents reads: it blocks until
+/// Core answers or it is cancelled, and a Core that hangs must not keep the
+/// workers every view shares.
+fn apart<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
+    let (tell, told) = oneshot::channel();
+    // Not started, it drops `tell`, and the caller takes the read as failed.
+    let started = std::thread::Builder::new()
+        .name("videos-read".into())
+        .spawn(move || {
+            let _ = tell.send(read());
+        });
+    if let Err(error) = started {
+        tracing::warn!(%error, "Could not start a read of videos");
+    }
+    told
+}
+
+/// The videos held, in the order Core gave them, and where they stand. What
+/// a draw takes from it is ready: nothing here is gone through to draw.
 #[derive(Default)]
 struct Held {
     records: Vec<Arc<Record>>,
-    /// The videos among them, each held once.
-    videos: HashSet<String>,
-    /// Each day's heading and how many cards stand under it.
+    /// Each video's place among them; each is held once.
+    places: HashMap<String, usize>,
+    /// Whether they stand under the days they were published on.
+    by_day: bool,
+    /// Each heading and how many cards stand under it.
     days: Vec<(SharedString, usize)>,
+    groups: Rc<listing::Groups>,
     /// Each card's selectable words, title then author.
     words: Vec<Rc<Words>>,
+    /// Another number whenever `words` change other than at their end.
+    made: u64,
     /// The day the headings were made on.
     today: Option<chrono::NaiveDate>,
 }
 
 impl Held {
-    /// Add `records` after those held. A video held already moved here: it
-    /// got a new version while the pages were read.
+    /// Add `records` after those held. A video held already stays where and
+    /// as it is: it got a new version while the pages were read, and taking
+    /// it out would move every card after it. [`Videos::changed`] sees to it.
     fn add(&mut self, records: Vec<Record>, today: chrono::NaiveDate) {
-        let moved: HashSet<&str> = records
-            .iter()
-            .map(|record| record.video_id.as_str())
-            .filter(|&video| self.videos.contains(video))
-            .collect();
-        if !moved.is_empty() {
-            self.records
-                .retain(|record| !moved.contains(record.video_id.as_str()));
-        }
-        let anew = !moved.is_empty() || self.today != Some(today);
+        let first = self.records.len();
         for record in records {
-            self.videos.insert(record.video_id.clone());
-            self.records.push(Arc::new(record));
+            if !self.places.contains_key(&record.video_id) {
+                self.places
+                    .insert(record.video_id.clone(), self.records.len());
+                self.records.push(Arc::new(record));
+            }
         }
-        if anew {
-            self.lay(today);
+        self.words.extend(
+            self.records[first..]
+                .iter()
+                .flat_map(|record| [record.title.as_str(), record.author()].map(Words::plain)),
+        );
+        if self.today == Some(today) {
+            self.lay(first, today);
         } else {
-            self.lay_from(self.words.len() / 2, today);
+            self.lay(0, today);
         }
     }
 
-    /// Group every card again, as on `today`.
-    fn lay(&mut self, today: chrono::NaiveDate) {
-        self.days.clear();
-        self.words.clear();
+    /// Put the cards from `first` on under their headings, as on `today`.
+    fn lay(&mut self, first: usize, today: chrono::NaiveDate) {
         self.today = Some(today);
-        self.lay_from(0, today);
-    }
-
-    fn lay_from(&mut self, first: usize, today: chrono::NaiveDate) {
+        if first == 0 {
+            self.days.clear();
+        }
         for record in &self.records[first..] {
-            let day = listing::day(published(record), today);
+            let day = if self.by_day {
+                listing::day(published(record), today)
+            } else {
+                String::new()
+            };
             match self.days.last_mut() {
                 Some((last, cards)) if *last == day => *cards += 1,
                 _ => self.days.push((day.into(), 1)),
             }
-            self.words
-                .extend([record.title.as_str(), record.author()].map(Words::plain));
         }
-    }
-
-    fn groups(&self) -> Rc<[usize]> {
-        self.days.iter().map(|(_, cards)| *cards).collect()
+        let cards = self.days.iter().map(|(_, cards)| *cards);
+        self.groups = Rc::new(listing::Groups::new(cards));
     }
 }
 
@@ -128,6 +155,8 @@ pub(in crate::desktop) struct Videos {
     /// The read of a page, one at a time. A new query stops it; no answer to
     /// an old one is ever taken.
     reading: Option<(StreamCancel, Task<()>)>,
+    /// Whether videos changed since the first page was read.
+    stale: bool,
     _authors: Task<()>,
     _stay: Task<()>,
     /// Videos not opened yet.
@@ -179,11 +208,12 @@ impl Videos {
             selection: Default::default(),
             focus: cx.focus_handle(),
             source,
-            held: Default::default(),
+            held: Held::default(),
             authors: Vec::new(),
             query: Default::default(),
             next: Next::First,
             reading: None,
+            stale: false,
             _authors: Task::ready(()),
             _stay: Task::ready(()),
             new: Default::default(),
@@ -205,12 +235,9 @@ impl Videos {
     fn read_authors(&mut self, cx: &mut Context<Self>) {
         let source = self.source.clone();
         self._authors = cx.spawn(async move |view, cx| {
-            let read = cx
-                .background_executor()
-                .spawn(async move { source.authors(&StreamCancel::new()) })
-                .await;
+            let read = apart(move || source.authors(&StreamCancel::new())).await;
             // Without them the list itself still works.
-            if let Ok(authors) = read {
+            if let Ok(Ok(authors)) = read {
                 let _ = view.update(cx, |view, cx| {
                     view.authors = authors.items;
                     cx.notify();
@@ -219,7 +246,7 @@ impl Videos {
         });
     }
 
-    /// The search or the author changed: read the first page of what is
+    /// The search, the author or the order changed: read the first page of what is
     /// asked for now. The cards held stay a moment for it to replace.
     fn ask(&mut self, cx: &mut Context<Self>) {
         let query = Query {
@@ -231,6 +258,11 @@ impl Videos {
                 .chars()
                 .take(api::SEARCH_LIMIT)
                 .collect(),
+            order: match self.list.sort {
+                (Sort::Title, _) => Order::Title,
+                (_, true) => Order::Oldest,
+                (_, false) => Order::Newest,
+            },
             ..Query::default()
         };
         cx.notify();
@@ -255,9 +287,40 @@ impl Videos {
     }
 
     fn clear(&mut self) {
-        self.held = Held::default();
+        self.held = Held {
+            by_day: self.query.order != Order::Title,
+            made: self.held.made + 1,
+            ..Held::default()
+        };
         self.list.cursor = None;
         self.reveal.to_top();
+    }
+
+    /// Videos were published or corrected. The list takes that in once it is
+    /// at its top: nothing moves under a person who is further down.
+    pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.stale = true;
+        self.read_authors(cx);
+        cx.notify();
+    }
+
+    fn at_top(&self) -> bool {
+        self.reveal.handle().offset().y >= px(0.)
+    }
+
+    /// Read what the list needs next, one page at a time: at its top the
+    /// first again after a change, else the next once the cards near the last
+    /// one held were built.
+    fn read_on(&mut self, cx: &mut Context<Self>) {
+        if self.reading.is_some() {
+            return;
+        }
+        if self.stale && self.at_top() && !matches!(self.next, Next::First | Next::Failed(_)) {
+            self.stale = false;
+            self.read(None, true, cx);
+        } else if self.built + AHEAD >= self.held.records.len() {
+            self.read_page(cx);
+        }
     }
 
     /// Read the next page, unless one is being read.
@@ -267,21 +330,28 @@ impl Videos {
             Next::After(before) => Some(before),
             Next::End | Next::Failed(_) => return,
         };
-        if self.reading.is_some() {
-            return;
+        if self.reading.is_none() {
+            self.read(before, false, cx);
         }
+    }
+
+    /// Read the page after `before`; `again` when it is the first once more.
+    fn read(&mut self, before: Option<u64>, again: bool, cx: &mut Context<Self>) {
         let cancel = StreamCancel::new();
         // Dropped with `reading`, so the answer to an old query goes nowhere.
         let task = cx.spawn({
             let (source, query, cancel) = (self.source.clone(), self.query.clone(), cancel.clone());
             async move |view, cx| {
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { source.list(&query, before, api::PAGE_LIMIT, &cancel) })
-                    .await;
+                let read = apart(move || source.list(&query, before, api::PAGE_LIMIT, &cancel))
+                    .await
+                    .unwrap_or(Err(api::Error::Unavailable));
                 let _ = view.update(cx, |view, cx| {
                     view.reading = None;
-                    view.take(before, read);
+                    if again {
+                        view.take_again(read);
+                    } else {
+                        view.take(before, read);
+                    }
                     cx.notify();
                 });
             }
@@ -304,31 +374,48 @@ impl Videos {
         };
     }
 
+    /// Take the first page read again after a change: the list starts anew
+    /// from it, in any order. Meanwhile scrolled down, it is for the next
+    /// time at the top; not read, what is held stays until the next change.
+    fn take_again(&mut self, read: Result<Page, api::Error>) {
+        if !self.at_top() {
+            self.stale = true;
+        } else if let Ok(page) = read {
+            let cursor = self.list.cursor.take();
+            self.next = Next::First;
+            self.take(None, Ok(page));
+            self.list.cursor = cursor.filter(|cursor| self.held.places.contains_key(cursor));
+        }
+    }
+
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let today = listing::today();
         if self.held.today.is_some_and(|made| made != today) {
-            self.held.lay(today);
+            self.held.lay(0, today);
         }
         let slim = self.width.slim();
         self.built = 0;
-        self.first_word = self.selection.borrow_mut().reserve(&self.held.words);
+        self.first_word = self
+            .selection
+            .borrow_mut()
+            .hold(&self.held.words, self.held.made);
         let mut page = listing::page("videos-cards", &self.reveal, slim);
         if !self.held.records.is_empty() {
-            page = page
-                .child(listing::long(
-                    self.held.groups(),
-                    self.width.columns(4),
-                    card_height,
-                    self.reach,
-                    self.cursor_place(),
-                    cx.processor(|view: &mut Self, (piece, width), window, cx| {
-                        view.piece(piece, width, window, cx)
-                    }),
-                ))
-                .child(self.settled(cx));
+            page = page.child(listing::long(
+                self.held.groups.clone(),
+                self.width.columns(4),
+                card_height,
+                self.reach,
+                self.cursor_place(),
+                cx.processor(|view: &mut Self, (piece, width), window, cx| {
+                    view.piece(piece, width, window, cx)
+                }),
+            ));
         } else if !matches!(self.next, Next::Failed(_)) {
             page = page.child(listing::nothing(match self.next {
-                Next::End if self.query == Query::default() => "No videos yet",
+                Next::End if self.query.author_id.is_none() && self.query.search.is_empty() => {
+                    "No videos yet"
+                }
                 Next::End => "Nothing matches",
                 _ => "Reading…",
             }));
@@ -352,6 +439,7 @@ impl Videos {
                     ),
             );
         }
+        page = page.child(self.settled(cx));
         let find = listing::find(
             &self.search,
             "Find a video",
@@ -379,6 +467,23 @@ impl Videos {
         } else {
             Some(listing::side(find, choices))
         };
+        let orders = vec![
+            (Sort::Newest, false),
+            (Sort::Newest, true),
+            (Sort::Title, false),
+        ];
+        controls = controls.child(listing::order_button(
+            "videos-sort",
+            &self.list,
+            orders,
+            list,
+            cx,
+            |view, order, cx| {
+                view.list.sort = order;
+                view.list.menu = None;
+                view.ask(cx);
+            },
+        ));
         div()
             .size_full()
             .flex()
@@ -392,7 +497,7 @@ impl Videos {
     }
 
     /// Laid after the cards, so it runs once they are built: reads the stills
-    /// they asked for, and the next page when they near the last one held.
+    /// they asked for, and the page the list needs next.
     fn settled(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity().downgrade();
         canvas(
@@ -400,9 +505,7 @@ impl Videos {
                 let _ = view.update(cx, |view, cx| {
                     let source = view.source.clone();
                     stills::settle(view, &source, window, cx);
-                    if view.built + AHEAD >= view.held.records.len() {
-                        view.read_page(cx);
-                    }
+                    view.read_on(cx);
                 });
             },
             |_, _, _, _| {},
@@ -576,10 +679,7 @@ impl Videos {
     /// Where the keyboard's card stands among those held.
     fn cursor_place(&self) -> Option<usize> {
         let cursor = self.list.cursor.as_deref()?;
-        self.held
-            .records
-            .iter()
-            .position(|record| record.video_id == cursor)
+        self.held.places.get(cursor).copied()
     }
 
     /// The list's keys: the arrows move over the cards, and / goes to the
@@ -601,7 +701,7 @@ impl Videos {
         let Some(last) = self.held.records.len().checked_sub(1) else {
             return false;
         };
-        let (groups, columns) = (self.held.groups(), self.width.columns(4));
+        let (groups, columns) = (self.held.groups.clone(), self.width.columns(4));
         let to = match (key.key.as_str(), self.cursor_place()) {
             ("down" | "right", None) => 0,
             ("up" | "left", None) => last,
