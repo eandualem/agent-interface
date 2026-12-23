@@ -346,14 +346,16 @@ fn an_agents_pane_opens_again_after_its_access_ended_until_core_refuses(cx: &mut
     close_browser(window, &mut vcx);
 }
 
-/// A stream that opens says nothing until the whole screen has been sent again.
-/// Until then the pane keeps the last one, and what is typed waits for it.
-#[gpui::test]
-fn a_reconnected_pane_keeps_its_last_screen_and_its_keys_until_the_new_one(
+/// What a pane shows, says and sends when its stream ends for `reason` and
+/// opens again with no screen yet: its text and what it says of a "z" typed
+/// then, and what has arrived once the new screen is there and "y" is typed.
+fn typed_before_the_new_screen(
+    label: &str,
+    reason: &str,
     cx: &mut TestAppContext,
-) {
+) -> (String, Option<String>, Vec<String>) {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let core = FakeCore::start("last-screen");
+    let core = FakeCore::start(label);
     route_default_core(&core);
     place_worker(&core, "other-machine", "busy");
     core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
@@ -362,11 +364,8 @@ fn a_reconnected_pane_keeps_its_last_screen_and_its_keys_until_the_new_one(
     wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
     focus_terminal_pane(window, &mut vcx, &pane);
 
-    // Open again, with no screen yet.
     let received = core.enable_remote_terminal("worker", "type", 80, 24, Vec::new());
-    end_session(window, &mut vcx, &pane, || {
-        core.end_remote_terminal("connection_lost");
-    });
+    end_session(window, &mut vcx, &pane, || core.end_remote_terminal(reason));
     vcx.executor()
         .advance_clock(std::time::Duration::from_secs(4));
     wait_until(&mut vcx, window, |browser, cx| {
@@ -383,23 +382,50 @@ fn a_reconnected_pane_keeps_its_last_screen_and_its_keys_until_the_new_one(
         .unwrap();
     core.repaint_remote_terminal(b"SECOND_SCREEN");
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert!(!terminal_screen_text(window, &vcx, &pane).contains("FIRST_SCREEN"));
+    focus_terminal_pane(window, &mut vcx, &pane);
+    type_terminal_text(&mut vcx, "y");
+    let typed = || {
+        let frames = received.lock().unwrap();
+        let inputs = frames.iter().filter_map(|frame| frame["data_b64"].as_str());
+        inputs
+            .map(|data| String::from_utf8(STANDARD.decode(data).unwrap()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    wait_until(&mut vcx, window, |_, _| {
+        typed().last().is_some_and(|last| last == "y")
+    });
+    close_browser(window, &mut vcx);
+    (shown, said, typed())
+}
+
+/// A stream that opens says nothing until the whole screen has been sent again.
+/// Until then the pane keeps the last one, and what is typed waits for it.
+#[gpui::test]
+fn a_reconnected_pane_keeps_its_last_screen_and_its_keys_until_the_new_one(
+    cx: &mut TestAppContext,
+) {
+    let (shown, said, typed) = typed_before_the_new_screen("last-screen", "connection_lost", cx);
     assert!(
         shown.contains("FIRST_SCREEN"),
         "once reconnected: {shown:?}"
     );
     assert_eq!(said, None, "typed before the new screen");
-    assert!(!terminal_screen_text(window, &vcx, &pane).contains("FIRST_SCREEN"));
+    assert_eq!(typed, ["z", "y"]);
+}
 
-    let typed = || {
-        let frames = received.lock().unwrap();
-        let inputs = frames.iter().filter(|frame| frame["type"] == "input");
-        inputs
-            .map(|frame| frame["data_b64"].clone())
-            .collect::<Vec<_>>()
-    };
-    wait_until(&mut vcx, window, |_, _| !typed().is_empty());
-    assert_eq!(typed(), [json!(STANDARD.encode("z"))]);
-    close_browser(window, &mut vcx);
+/// The next session is another program: an answer typed to the last one's
+/// question must not reach it.
+#[gpui::test]
+fn a_pane_whose_agent_exited_takes_no_keys_until_the_next_ones_screen(cx: &mut TestAppContext) {
+    let (shown, said, typed) = typed_before_the_new_screen("next-program", "process_exited", cx);
+    assert!(!shown.contains("FIRST_SCREEN"), "once opened: {shown:?}");
+    assert!(
+        said.as_ref()
+            .is_some_and(|said| said.contains("was not sent")),
+        "typed before the new screen: {said:?}"
+    );
+    assert_eq!(typed, ["y"]);
 }
 
 /// The message outlives the view it was said in: a pane whose connection is
