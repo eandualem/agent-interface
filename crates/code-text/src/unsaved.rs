@@ -7,6 +7,7 @@
 //! program is written over, without a word of theirs. What a [`Save`] finds on
 //! the disk goes the same way.
 
+mod late;
 mod save;
 #[cfg(test)]
 mod tests;
@@ -21,8 +22,9 @@ use crate::{
     place::Heights,
     reading::{Unread, Working},
     text::Text,
-    write::Unwritten,
+    write::{Late, Unwritten},
 };
+pub use late::{Found, Look};
 use save::Running;
 pub use save::Save;
 
@@ -156,6 +158,9 @@ struct State {
     save: Option<Running>,
     /// See [`Disk::take_failures`].
     failures: Vec<Unwritten>,
+    /// The files that gave way to a saved one, the last one at the end, each
+    /// with whether a look has found nothing in it.
+    lates: Vec<(Late, bool)>,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -200,6 +205,7 @@ impl Disk {
                 wants_read: false,
                 save: None,
                 failures: Vec::new(),
+                lates: Vec::new(),
             })),
         }
     }

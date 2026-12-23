@@ -10,7 +10,7 @@ use std::{
 use super::{Disk, News, OnDisk, Stand, State, lock};
 use crate::{
     text::Text,
-    write::{Saved, Stop, Unwritten, write_with},
+    write::{Late, Saved, Stop, Unwritten, write_with},
 };
 
 /// A save that has not ended.
@@ -80,7 +80,7 @@ impl Save {
         loop {
             let written = write_with(worktree, path, &self.shown, &self.text, stop);
             left.extend(written.left);
-            let Some(next) = self.end(written.result) else {
+            let Some(next) = self.end(written.result, written.late) else {
                 break;
             };
             self.shown = mem::replace(&mut self.text, next);
@@ -90,7 +90,7 @@ impl Save {
 
     /// Take in what came of writing the text. Returns the one to be written
     /// next: only after a good end, as the person has to see any other first.
-    fn end(&mut self, result: Result<Saved, Unwritten>) -> Option<Text> {
+    fn end(&mut self, result: Result<Saved, Unwritten>, late: Option<Late>) -> Option<Text> {
         // What it says of the disk: that it holds the text, or this instead, or
         // nothing. It is compared here, before anything is locked, with the text
         // of then. If the person has typed on, `weigh` does not go by that.
@@ -105,6 +105,7 @@ impl Save {
         let mut state = lock(&self.state);
         // A number of its own, so that no read counts that began before this.
         let reading = state.begin_reading();
+        state.lates.extend(late.map(|late| (late, false)));
         match said {
             Ok(None) => {
                 let shown = OnDisk {
@@ -138,7 +139,7 @@ impl Drop for Save {
     fn drop(&mut self) {
         if !self.has_ended {
             let why = io::Error::other("saving this file was broken off");
-            self.end(Err(why.into()));
+            self.end(Err(why.into()), None);
         }
     }
 }

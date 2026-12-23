@@ -2,7 +2,8 @@
 
 use std::{
     ffi::OsString,
-    io,
+    fs::OpenOptions,
+    io::{self, Write as _},
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
@@ -62,6 +63,10 @@ impl File {
     fn reads(&mut self, folder: &Folder) -> bool {
         let (number, news) = self.begin_read(folder);
         self.disk.news(number, news)
+    }
+
+    fn look(&self) -> Vec<Found> {
+        self.disk.look().map_or_else(Vec::new, Look::run)
     }
 
     /// The last letter goes.
@@ -442,4 +447,71 @@ fn a_name_that_could_not_be_removed_is_handed_back() {
     assert_eq!(left.len(), 1);
     let old = fs::read_to_string(folder.0.path().join(&left[0])).unwrap();
     assert_eq!((&*old, &*file.stand()), ("a\n", "even"));
+}
+
+/// The agent has the file open since before the save.
+#[test]
+fn what_is_written_into_a_file_that_gave_way_is_found_until_it_is_stored() {
+    let (folder, mut file) = opened("a\n");
+    let mut agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    for letter in ["b", "c"] {
+        file.type_in(letter);
+        let save = file.save().unwrap();
+        End::Saved.of(save, &folder, &mut || {});
+        if letter == "b" {
+            assert!(file.look().is_empty());
+            agent.write_all(b"by an agent\xff").unwrap();
+        }
+    }
+    for _ in 0..2 {
+        let found = file.look();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].bytes(), b"by an agent\xff");
+    }
+    file.look().into_iter().for_each(Found::stored);
+    assert!(file.look().is_empty());
+    assert_eq!((&*folder.text(), &*file.stand()), ("a\nbc", "even"));
+}
+
+#[test]
+fn what_is_written_after_a_look_is_found_though_the_part_before_it_was_stored() {
+    let (folder, mut file) = opened("a\n");
+    let mut agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    file.type_in("b");
+    let save = file.save().unwrap();
+    End::Saved.of(save, &folder, &mut || {});
+    agent.write_all(b"one, ").unwrap();
+    let found = file.look().remove(0);
+    assert_eq!(found.bytes(), b"one, ");
+    agent.write_all(b"two").unwrap();
+    found.stored();
+    let found = file.look().remove(0);
+    assert_eq!(found.bytes(), b"one, two");
+    found.stored();
+    assert!(file.look().is_empty());
+}
+
+/// Each one holds all of an old text on the disk.
+#[test]
+fn only_the_last_file_that_gave_way_is_kept() {
+    let (folder, mut file) = opened("a\n");
+    assert!(file.disk.look().is_none());
+    let save = |file: &mut File| {
+        file.type_in("b");
+        let save = file.save().unwrap();
+        End::Saved.of(save, &folder, &mut || {});
+    };
+    let kept_after_a_look = |file: &File| {
+        assert!(file.look().is_empty());
+        lock(&file.disk.state).lates.len()
+    };
+    for _ in 0..3 {
+        save(&mut file);
+        assert_eq!(kept_after_a_look(&file), 1);
+    }
+    // One that nobody has looked through yet stays for another look.
+    save(&mut file);
+    save(&mut file);
+    let kept = [(); 3].map(|()| kept_after_a_look(&file));
+    assert_eq!(kept, [2, 1, 1]);
 }
