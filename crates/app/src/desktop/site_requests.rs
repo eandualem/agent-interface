@@ -64,11 +64,21 @@ pub(crate) fn asked(
     request: &Request,
     now: &chrono::DateTime<chrono::FixedOffset>,
 ) -> Option<String> {
-    asked_at(request).map(|at| {
-        at.with_timezone(&now.timezone())
-            .format("%H:%M")
-            .to_string()
-    })
+    asked_at(request).map(|at| moment(&at.with_timezone(&now.timezone()), now))
+}
+
+/// A time that may lie days back: "10:12" today, "yesterday 10:12", or with
+/// its date, "16 Dec 10:12".
+pub(crate) fn moment(
+    at: &chrono::DateTime<chrono::FixedOffset>,
+    now: &chrono::DateTime<chrono::FixedOffset>,
+) -> String {
+    let time = at.format("%H:%M");
+    match (now.date_naive() - at.date_naive()).num_days() {
+        0 => time.to_string(),
+        1 => format!("yesterday {time}"),
+        _ => format!("{} {time}", at.format("%-d %b")),
+    }
 }
 
 /// What an answer is.

@@ -647,7 +647,7 @@ impl Pane {
         let mut lines = div().flex().flex_col();
         for (at, Waiter { agent, since }) in detail.waiters.iter().enumerate() {
             let since = model::time(since, now)
-                .map(|at| format!("waiting since {}", at.format("%H:%M")))
+                .map(|at| format!("waiting since {}", moment(&at, now)))
                 .unwrap_or_default();
             lines = lines.child(
                 item()
