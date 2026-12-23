@@ -593,14 +593,23 @@ fn a_pane_moved_here_leaves_another_agent_of_its_name_to_a_person(cx: &mut TestA
 fn a_hidden_pane_keeps_no_screen_of_the_machine_its_agent_left(cx: &mut TestAppContext) {
     let mut away = Away::open("moved-hidden", cx);
     let (core, window, vcx, pane) = (&away.core, away.window, &mut away.vcx, &away.pane);
-    window
+    let other = window
         .update(vcx, |browser, window, cx| {
             let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
             assert!(proposed.add_tab(Some("Other".into()), "/".into(), true));
+            let other = proposed.tab().unwrap().id.clone();
             browser.save_edit((base, proposed), window, cx);
+            other
         })
         .unwrap();
     wait_for_save(window, vcx);
+    window
+        .update(vcx, |browser, _, cx| {
+            let layout = browser.layout.as_mut().unwrap();
+            assert!(layout.navigate_mut(|model| model.choose_tab(&other)));
+            cx.notify();
+        })
+        .unwrap();
     place_worker(core, "second-machine", "busy");
     wait_until(vcx, window, |browser, cx| {
         let machine = browser.active_agents().unwrap().machine("worker");
