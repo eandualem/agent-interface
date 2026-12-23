@@ -1,18 +1,25 @@
 //! What a line starts inside of, packed so that a whole text's worth of them
 //! is small and cheap to compare.
 
+use super::guests::Guests;
+
 /// What a line starts inside of: nothing, a comment, or a string and the code
 /// around it. The default is the start of a file.
 ///
-/// From the lowest bit: the mode (4), flags (4), what the mode needs to know
-/// (24), the shell's here-document after this one (24), and up to six frames
-/// (12 each, the innermost lowest). A frame is what the code here stands in: a
-/// template around `${…}`, a tag or an element around `{…}`, or a TOML list.
-/// It holds its open brackets (5), how many elements are open (5) and what it
-/// is (2). A frame without brackets is a tag around a string or comment. A
-/// seventh frame inside the others is coloured as what is around it.
+/// Where a language stands inside another, `code` is about the innermost
+/// alone, and starts anew with it. From its lowest bit: the mode (4), flags
+/// (4), what the mode needs to know (24), the shell's here-document after this
+/// one (24), and up to six frames (12 each, the innermost lowest). A frame is
+/// what the code here stands in: a template around `${…}`, a tag or an element
+/// around `{…}`, or a TOML list. It holds its open brackets (5), how many
+/// elements are open (5) and what it is (2). A frame without brackets is a tag
+/// around a string or comment. A seventh frame inside the others is coloured
+/// as what is around it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct State(u128);
+pub struct State {
+    code: u128,
+    pub(super) guests: Guests,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -28,8 +35,9 @@ pub(super) enum Mode {
     /// A string that can hold code: a template, a shell's double quotes, or a
     /// Python f-string, which holds [`APOSTROPHE`] and [`TRIPLE`].
     Holes,
-    /// A shell's here-document: a hash of the word that ends it, and how it is
-    /// read.
+    /// Lines of text up to one that the language tells. For a shell's
+    /// here-document it holds a hash of the word that ends it, and how it is
+    /// read; for a block in YAML how far right its lines stand.
     Heredoc,
     /// A comment to the end of the line.
     Remark,
@@ -57,8 +65,18 @@ const FRAMES: u32 = 56;
 const FRAME: u32 = 12;
 
 impl State {
+    /// The start of a text in the languages that are in each other here.
+    pub(super) fn start(guests: Guests) -> Self {
+        Self { code: 0, guests }
+    }
+
+    /// Something else in the same language.
+    fn holding(self, code: u128) -> Self {
+        Self { code, ..self }
+    }
+
     pub(super) fn mode(self) -> Mode {
-        match self.0 & 0xf {
+        match self.code & 0xf {
             1 => Mode::Comment,
             2 => Mode::Quote,
             3 => Mode::Raw,
@@ -73,36 +91,37 @@ impl State {
     }
 
     pub(super) fn argument(self) -> u32 {
-        (self.0 >> 8) as u32 & 0xff_ffff
+        (self.code >> 8) as u32 & 0xff_ffff
     }
 
     pub(super) fn is(self, flag: u128) -> bool {
-        self.0 & flag != 0
+        self.code & flag != 0
     }
 
     /// Something else in the same frames.
     pub(super) fn with(self, mode: Mode, flags: u128, argument: u32) -> Self {
-        let around = self.0 >> WAITING << WAITING;
-        Self(around | u128::from(argument & 0xff_ffff) << 8 | flags | mode as u128)
+        let around = self.code >> WAITING << WAITING;
+        self.holding(around | u128::from(argument & 0xff_ffff) << 8 | flags | mode as u128)
     }
 
     /// The here-document that starts where this one ends, or 0.
     pub(super) fn waiting(self) -> u32 {
-        (self.0 >> WAITING) as u32 & 0xff_ffff
+        (self.code >> WAITING) as u32 & 0xff_ffff
     }
 
     pub(super) fn with_waiting(self, document: u32) -> Self {
-        Self(self.0 & !(0xff_ffff << WAITING) | u128::from(document) << WAITING)
+        let kept = self.code & !(0xff_ffff << WAITING);
+        self.holding(kept | u128::from(document) << WAITING)
     }
 
     /// The open brackets of the innermost frame, 0 without one.
     pub(super) fn brackets(self) -> u32 {
-        (self.0 >> FRAMES) as u32 & DEEPEST
+        (self.code >> FRAMES) as u32 & DEEPEST
     }
 
     pub(super) fn with_brackets(self, count: u32) -> Self {
-        let kept = self.0 & !(u128::from(DEEPEST) << FRAMES);
-        Self(kept | u128::from(count.min(DEEPEST)) << FRAMES)
+        let kept = self.code & !(u128::from(DEEPEST) << FRAMES);
+        self.holding(kept | u128::from(count.min(DEEPEST)) << FRAMES)
     }
 
     /// Into code framed by what is here, or `None` where six frames are open.
@@ -114,21 +133,22 @@ impl State {
             _ => 0,
         };
         let frame = kind << 10 | (self.argument() & DEEPEST) << 5 | brackets;
-        let frames = self.0 >> FRAMES;
+        let frames = self.code >> FRAMES;
         (frames >> (5 * FRAME) == 0)
-            .then_some(Self((frames << FRAME | u128::from(frame)) << FRAMES))
+            .then_some(self.holding((frames << FRAME | u128::from(frame)) << FRAMES))
     }
 
     /// Back into what the innermost frame is.
     pub(super) fn leave(self) -> Self {
-        let frame = (self.0 >> FRAMES) as u32;
+        let frame = (self.code >> FRAMES) as u32;
         let mode = match frame >> 10 & 3 {
             1 => Mode::Holes,
             2 => Mode::Text,
             3 => Mode::Tag,
             _ => Mode::Code,
         };
-        Self(self.0 >> FRAMES >> FRAME << FRAMES).with(mode, 0, frame >> 5 & DEEPEST)
+        let around = self.holding(self.code >> FRAMES >> FRAME << FRAMES);
+        around.with(mode, 0, frame >> 5 & DEEPEST)
     }
 
     /// What goes on after a string or comment: code, or the tag around it.
@@ -154,7 +174,7 @@ impl State {
             Mode::Quote if self.brackets() == 0 => false,
             _ => return false,
         };
-        let mut frames = self.0 >> FRAMES;
+        let mut frames = self.code >> FRAMES;
         while frames != 0 {
             if frames >> 10 & 3 < 2 {
                 return false;

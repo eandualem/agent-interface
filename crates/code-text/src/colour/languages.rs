@@ -2,11 +2,13 @@
 //! its [`Rules`], its [`Language`] and a line in each of the two lists below.
 
 mod json;
+mod markdown;
 mod python;
 mod rust;
 mod script;
 mod shell;
 mod toml;
+mod yaml;
 
 use std::path::Path;
 
@@ -25,6 +27,8 @@ pub(super) struct Rules {
     pub(super) files: &'static [&'static str],
     /// The programs that run it. A `*` stands for any rest of the name.
     pub(super) programs: &'static [&'static str],
+    /// What else people call it, in small letters.
+    pub(super) names: &'static [&'static str],
 
     /// What starts a comment that goes on to the end of the line.
     pub(super) line_comment: Option<&'static [u8]>,
@@ -63,6 +67,10 @@ pub(super) struct Rules {
     /// far left.
     pub(super) clauses: &'static [&'static [u8]],
 
+    /// At the start of a line in its guest: read what still belongs to the
+    /// language itself, and say whether the guest goes on after that. Where it
+    /// does not, what was not read is read as any other line.
+    pub(super) guest_goes_on: fn(&mut Lexer<'_>) -> bool,
     /// Before anything else in a line is read.
     pub(super) line_starts: fn(&mut Lexer<'_>),
     /// Once all of a line was read.
@@ -113,6 +121,7 @@ const PLAIN: Rules = Rules {
     endings: &[],
     files: &[],
     programs: &[],
+    names: &[],
     line_comment: None,
     block_comment: None,
     nested_comments: false,
@@ -129,10 +138,11 @@ const PLAIN: Rules = Rules {
     values_first: false,
     generic_call: None,
     clauses: &[],
+    guest_goes_on: |_| false,
     line_starts: |_| {},
     line_ends: |_| {},
     token: |_, _| false,
-    mode: |lexer, _| lexer.place.state = State::default(),
+    mode: |lexer, _| lexer.place.state = State::start(lexer.place.state.guests),
     word: |_, _| false,
     key: |_| false,
     variable: |_| None,
@@ -140,8 +150,21 @@ const PLAIN: Rules = Rules {
     defined: |_, defining, _, _| defining,
 };
 
-/// Every language, to find the one of a file.
-const ALL: [Language; 7] = [
+/// A language that is not known. A wrong colour would be worse than none.
+pub(super) static UNKNOWN: Rules = Rules {
+    token: prose,
+    ..PLAIN
+};
+
+/// Read all of a piece as text without a colour.
+fn prose(lexer: &mut Lexer<'_>, _: u8) -> bool {
+    lexer.stop();
+    true
+}
+
+/// Every language, to find the one of a file or of a name. A guest is known by
+/// its place here, which has room for 62.
+pub(super) const ALL: [Language; 9] = [
     Language::Rust,
     Language::Script,
     Language::TypeScript,
@@ -149,6 +172,8 @@ const ALL: [Language; 7] = [
     Language::Shell,
     Language::Json,
     Language::Toml,
+    Language::Markdown,
+    Language::Yaml,
 ];
 
 pub(super) fn rules(language: Language) -> &'static Rules {
@@ -160,6 +185,8 @@ pub(super) fn rules(language: Language) -> &'static Rules {
         Language::Shell => &shell::RULES,
         Language::Json => &json::RULES,
         Language::Toml => &toml::RULES,
+        Language::Markdown => &markdown::RULES,
+        Language::Yaml => &yaml::RULES,
     }
 }
 
@@ -176,6 +203,17 @@ pub(super) fn of(path: &Path, first_line: &[u8]) -> Option<Language> {
         let program = program(first_line)?;
         ALL.into_iter()
             .find(|language| runs(rules(*language), program))
+    })
+}
+
+/// The language someone means by a name, as after a fence in Markdown.
+fn named(name: &[u8]) -> Option<Language> {
+    let name = std::str::from_utf8(name).ok()?.to_ascii_lowercase();
+    ALL.into_iter().find(|language| {
+        let rules = rules(*language);
+        rules.names.contains(&name.as_str())
+            || rules.endings.contains(&name.as_str())
+            || runs(rules, &name)
     })
 }
 

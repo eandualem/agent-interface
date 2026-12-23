@@ -70,7 +70,7 @@ fn heading(lexer: &mut Lexer<'_>) -> bool {
     let from = lexer.at;
     let double = usize::from(lexer.peek(1) == b'[');
     lexer.place.fresh = false;
-    lexer.place.state = State::default();
+    lexer.place.state = State::start(lexer.place.state.guests);
     let name = from + name.start..from + name.end;
     lexer.at = name.end + 1 + double;
     lexer.define(name, Kind::Section);
