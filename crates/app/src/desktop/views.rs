@@ -3041,7 +3041,7 @@ impl ViewPane {
         }
         if self.shown == Shown::Code {
             self.selection.take();
-            let frame = reports::section_frame(self, div().size_full(), cx);
+            let frame = reports::section_frame(self, listing::nothing("No repositories yet"), cx);
             return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(sheets) = sheets {
