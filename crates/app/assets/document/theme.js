@@ -701,9 +701,10 @@
 
   // Keep mapped chromatic text readable against its backdrops by correcting
   // the colour in its declaration; reads all declarations and backdrops first.
-  const recontrast = (all) => {
+  const recontrast = (all, scoped) => {
     const kept = new Set(S.kept || []);
     const cache = new Map();
+    const results = new Map();
     const writes = [];
     const match = (rule, element) => {
       if (element) return [element];
@@ -711,12 +712,45 @@
       try { return document.querySelectorAll(rule.selectorText.replace(ONLY, '').replace(STATE, '')); }
       catch { return []; }
     };
+    const topOnly = (rule, element) => {
+      if (element) return element === document.documentElement || element === document.body;
+      const found = match(rule, null);
+      return (
+        found.length > 0 &&
+        Array.from(found).every((el) => el === document.documentElement || el === document.body)
+      );
+    };
+    const nonTop = new Set(scoped || []);
+    for (const [style, rule, element] of all) {
+      const defined = [...names(style)].filter((n) => n.startsWith('--') && !n.startsWith('--ai-'));
+      if (defined.length && !topOnly(rule, element)) {
+        for (const n of defined) nonTop.add(n);
+      }
+    }
+    if (!scoped) S.scoped = nonTop;
+    const topVar = (value) => {
+      const seen = new Set();
+      const queue = [...value.matchAll(REFERENCES)].map(([, name]) => name);
+      if (!queue.length) return false;
+      while (queue.length) {
+        const name = queue.pop();
+        if (seen.has(name)) continue;
+        seen.add(name);
+        if (name.startsWith('--ai-') || nonTop.has(name)) return false;
+        for (const target of aliases.get(name) || []) queue.push(target);
+      }
+      return true;
+    };
     for (const [style, rule, element] of all) {
       if ((rule && kept.has(rule)) || element?.closest('svg, .ai-git, .ai-json')) continue;
       const raw = style.getPropertyValue('color');
       if (!raw || KEEP.has(raw.trim().toLowerCase())) continue;
       let fg = parse(raw);
-      if (fg && (fg.a <= 0 || oklch(fg).c < 0.045)) continue;
+      if (fg) {
+        if (fg.a <= 0 || oklch(fg).c < 0.045) continue;
+      } else if (!topVar(raw)) {
+        continue;
+      }
       const bgImg = style.getPropertyValue('background-image');
       const ownBg = !bgImg || bgImg === 'none' ? parse(style.getPropertyValue('background-color')) : null;
       const fills = new Map();
@@ -747,7 +781,9 @@
         }
         if (image || !fills.size) continue;
       }
-      const next = readableOn(fg, [...fills.values()]);
+      const key = `${css(fg, fg.a)}|${[...fills.keys()].sort().join(';')}`;
+      if (!results.has(key)) results.set(key, readableOn(fg, [...fills.values()]));
+      const next = results.get(key);
       if (next) writes.push([style, raw, style.getPropertyPriority('color'), next]);
     }
     for (const [style, before, priority, next] of writes) {
@@ -874,7 +910,6 @@
     if (learn(element.style.cssText)) S.schedule();
     restore(element.style);
     remap(element.style);
-    recontrast([[element.style, null, element]]);
   };
 
   // Map the whole document again, once, shortly after a change to its rules.
@@ -1046,6 +1081,15 @@
     S.busy = true;
     try {
       elements.forEach(touch);
+      if (elements.size) {
+        const touched = [];
+        for (const element of elements) {
+          if (element instanceof Element && !element.closest('svg')) {
+            touched.push([element.style, null, element]);
+          }
+        }
+        if (touched.length) recontrast(touched, S.scoped);
+      }
     } finally {
       S.busy = false;
     }
