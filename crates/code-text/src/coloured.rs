@@ -344,9 +344,13 @@ fn nest(
         let blanks = bytes.iter().take_while(|byte| matches!(byte, b' ' | b'\t'));
         let indent = blanks.count();
         let code = &bytes[indent..];
-        if !code.trim_ascii_end().is_empty() {
+        let in_code = states[state].1.in_code();
+        // Lines are often commented out at the very left, so a comment is
+        // taken for a blank line.
+        let comment = in_code && code.starts_with(language.line_comment());
+        if !comment && !code.trim_ascii_end().is_empty() {
             let named = names.get(next).is_some_and(|name| name.lines.start == line);
-            if states[state].1.in_code() {
+            if in_code {
                 let closes = closes(language, code);
                 open.retain(|name| {
                     let name = &mut names[*name];
@@ -604,6 +608,11 @@ mod tests {
             arounds(Language::Python, text),
             ["", "A", "b", "b", "b", "b", "b", "A", "A", ""]
         );
+        // Lines commented out at the very left, and the comment of what is next.
+        let text = "fn a() {\n//  b();\n    c();\n}\n// D.\nfn d() {}\n";
+        assert_eq!(arounds(Language::Rust, text), ["", "a", "a", "a", "", ""]);
+        let text = "def a():\n#   b()\n    c()\n# D.\ndef d():\n    e()\n";
+        assert_eq!(arounds(Language::Python, text), ["", "a", "a", "", "", "d"]);
         let text = "a = 1\n[b]\nc = [\n  1,\n]\n[d]\ne = 2\n";
         assert_eq!(
             arounds(Language::Toml, text),

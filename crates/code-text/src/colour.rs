@@ -287,6 +287,14 @@ impl Language {
         matches!(self, Self::Script | Self::TypeScript)
     }
 
+    /// What starts a comment that goes on to the end of the line.
+    pub(crate) fn line_comment(self) -> &'static [u8] {
+        match self {
+            Self::Rust | Self::Script | Self::TypeScript | Self::Json => b"//",
+            Self::Python | Self::Shell | Self::Toml => b"#",
+        }
+    }
+
     /// Read one line, without its line feed, that starts in `state`. Returns
     /// the state the next line starts in, which never depends on `below`.
     ///
