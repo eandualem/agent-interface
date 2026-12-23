@@ -240,8 +240,7 @@ impl Surface {
                         }
                     }
                 });
-                let rest = words.columns.width() - words.columns.column(piece);
-                ends = ends.max(x + rest as f64 * width(lines.advance));
+                ends = ends.max(x + lines.rest(&words, piece));
             }
         });
 

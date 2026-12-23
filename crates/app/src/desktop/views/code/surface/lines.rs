@@ -210,6 +210,16 @@ impl Lines {
         (last, x)
     }
 
+    /// How wide a line is from a piece on, by the same widths that say where
+    /// its pieces start. Else its end would not be where it is said to be.
+    pub(super) fn rest(&self, line: &Line, piece: usize) -> f64 {
+        if line.columns.is_plain() {
+            let columns = line.columns.width() - line.columns.column(piece);
+            return columns as f64 * width(self.advance);
+        }
+        line.widths.borrow()[piece..].iter().sum()
+    }
+
     /// The byte of a line that a click at `x` in it puts the cursor at.
     pub(super) fn byte_at(
         &mut self,
