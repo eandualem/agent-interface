@@ -73,6 +73,16 @@ enum NodeKind {
     },
 }
 
+impl NodeKind {
+    /// Whether this is a file and is not marked deleted.
+    fn is_live_file(&self) -> bool {
+        let Self::File { change } = self else {
+            return false;
+        };
+        change.is_none_or(|change| change.status != ChangeStatus::Deleted)
+    }
+}
+
 /// Arena-backed file tree with incremental flat visible rows.
 pub struct FileTree {
     nodes: Vec<Node>,
@@ -206,8 +216,9 @@ impl FileTree {
         self.total_dirs
     }
 
-    /// The paths of all files, from the top down as the rows stand when every
-    /// folder is open. A changed file that is gone from disk is among them.
+    /// The paths of all files that are not marked deleted, from the top down
+    /// as the rows stand when every folder is open. One that is marked deleted
+    /// can still be on disk: ignored, and no longer Git's.
     pub fn files(&self) -> impl Iterator<Item = &str> {
         let mut below = vec![NodeId(0)];
         std::iter::from_fn(move || {
@@ -215,7 +226,8 @@ impl FileTree {
                 let node = &self.nodes[id.0];
                 match &node.kind {
                     NodeKind::Dir { children, .. } => below.extend(children.iter().rev()),
-                    NodeKind::File { .. } => return Some(node.path.as_str()),
+                    file if file.is_live_file() => return Some(node.path.as_str()),
+                    NodeKind::File { .. } => {}
                 }
             }
             None
@@ -343,18 +355,8 @@ impl FileTree {
 
     /// Whether `rel_path` exists in the tree as a file and is not marked deleted.
     pub fn has_live_file(&self, rel_path: &str) -> bool {
-        let Some(id) = self.find_file(rel_path) else {
-            return false;
-        };
-        !matches!(
-            self.nodes[id.0].kind,
-            NodeKind::File {
-                change: Some(FileChange {
-                    status: ChangeStatus::Deleted,
-                    ..
-                }),
-            }
-        )
+        self.find_file(rel_path)
+            .is_some_and(|id| self.nodes[id.0].kind.is_live_file())
     }
 
     /// Expand the directory at `rel_path` if it exists. When the directory is
@@ -1019,9 +1021,13 @@ mod tests {
         fs::write(dir.join("src/keep.rs"), "pub fn keep() {}\n").unwrap();
         fs::write(dir.join("src/sub/staged_gone.rs"), "pub fn a() {}\n").unwrap();
         fs::write(dir.join("src/unstaged_gone.rs"), "pub fn b() {}\n").unwrap();
+        fs::write(dir.join("local.env"), "KEY=1\n").unwrap();
         run_git(&dir, &["add", "-A"]);
         run_git(&dir, &["commit", "-qm", "init"]);
 
+        // No longer Git's, but still on disk.
+        fs::write(dir.join(".gitignore"), "local.env\n").unwrap();
+        run_git(&dir, &["rm", "-q", "--cached", "local.env"]);
         run_git(&dir, &["rm", "-q", "src/sub/staged_gone.rs"]);
         fs::remove_file(dir.join("src/unstaged_gone.rs")).unwrap();
 
@@ -1036,12 +1042,12 @@ mod tests {
             .filter(|f| f.status == ChangeStatus::Deleted)
             .map(|f| f.path.clone())
             .collect();
-        assert_eq!(deleted.len(), 2);
+        assert_eq!(deleted.len(), 3);
 
         let mut tree = read_with_extra(&dir, &deleted, TIMEOUT, &later()).unwrap();
         tree.apply_changes(&ch.files);
 
-        // Both deletions exist as file nodes with Deleted status, and neither
+        // All deletions exist as file nodes with Deleted status, and none
         // counts as a live file (nor does a directory of the same path).
         let staged_idx = tree.reveal("src/sub/staged_gone.rs").unwrap();
         assert_eq!(
@@ -1062,6 +1068,11 @@ mod tests {
         assert!(!tree.has_live_file("src/unstaged_gone.rs"));
         assert!(!tree.has_live_file("src"));
         assert!(!tree.has_live_file("src/sub"));
+        let ignored = tree.reveal("local.env").unwrap();
+        let change = tree.visible_row(ignored).unwrap().change.unwrap();
+        assert_eq!(change.status, ChangeStatus::Deleted);
+        assert!(dir.join("local.env").exists());
+        assert!(tree.files().eq(["src/keep.rs", ".gitignore"]));
     }
 
     #[test]

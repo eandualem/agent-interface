@@ -3183,7 +3183,8 @@ first line of a file that begins with one.
 
 `search::search` looks with it in many files of a worktree. The caller names
 them from the tree it already has (`FileTree::files`), so a search starts no
-Git process and looks in no ignored file. At most four threads, there only
+Git process and looks in no ignored file; what is marked deleted is not among
+them, as it can still be on disk and ignored. At most four threads, there only
 while it runs, read the files side by side; a file's lines are handed out in
 the order the files were named, so what is on screen only grows at its end. A
 file is opened by `changes::open_inside_worktree`, never through a link, and is

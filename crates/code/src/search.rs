@@ -84,6 +84,8 @@ pub enum End {
 /// those that hold something to `found`, in the order of `paths`. After `until`
 /// has passed nothing more is given. A file that is gone, cannot be read, is no
 /// text, is larger than [`git::BIG`] or is reached through a link is left out.
+/// Returns once no file is being looked at any more, also after
+/// [`End::TooMany`].
 pub fn search(
     top: &Path,
     paths: &[impl AsRef<str> + Sync],
