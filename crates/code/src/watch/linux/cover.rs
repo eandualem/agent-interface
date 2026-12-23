@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The life of the thread that asks Git for one `Watch`.
-pub(in crate::watch) fn run(home: &Home, shared: &Arc<Shared>) {
+pub(super) fn run(home: &Home, shared: &Arc<Shared>) {
     loop {
         if let Some((hub, id)) = home.join(shared) {
             let mut cover = Cover {

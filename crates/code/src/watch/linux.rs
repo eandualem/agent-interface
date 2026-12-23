@@ -27,10 +27,12 @@ use rustix::{
 };
 
 use super::{
+    Touched,
     desk::{PAUSE, Shared, lock},
     records,
 };
-pub(super) use cover::run;
+use crate::place::Place;
+use cover::run;
 
 /// The most folders watched for all worktrees together, however many the
 /// system allows. A person's other programs need some too.
@@ -56,6 +58,68 @@ const WRITTEN: ReadFlags = ReadFlags::MODIFY.union(ReadFlags::CLOSE_WRITE);
 const SELF_GONE: ReadFlags = ReadFlags::DELETE_SELF
     .union(ReadFlags::MOVE_SELF)
     .union(ReadFlags::IGNORED);
+
+/// Watches one worktree until it is dropped.
+///
+/// The first call comes once every folder is watched, and has `all` set. From
+/// then on each change is followed by a call that comes after it, so a read
+/// begun on that call sees the change. Calls are at least 40 ms apart, and
+/// changes that go on without a pause do not hold them back.
+pub struct Watch {
+    shared: Arc<Shared>,
+    home: &'static Home,
+}
+
+impl Watch {
+    /// Watch the worktree at `place`. This returns at once. `changed` runs on a
+    /// thread that serves every `Watch`, so it must not block; one call may
+    /// still be under way when the `Watch` is dropped.
+    pub fn start(place: &Place, changed: impl Fn(Touched) + Send + 'static) -> Self {
+        Self::start_in(&HOME, place, changed)
+    }
+
+    pub(super) fn start_in(
+        home: &'static Home,
+        place: &Place,
+        changed: impl Fn(Touched) + Send + 'static,
+    ) -> Self {
+        let watch = Self {
+            shared: Arc::new(Shared::new(place.clone(), Box::new(changed))),
+            home,
+        };
+        watch.set_active(true);
+        watch
+    }
+
+    /// Whether every change is told. If not, the caller has to look by itself:
+    /// the first look at the worktree has not ended, the system watches no more
+    /// folders, or the worktree is gone. Setting it active tries once more.
+    pub fn complete(&self) -> bool {
+        self.shared.complete()
+    }
+
+    /// Pause, or go on. A paused `Watch` calls nobody and costs nothing; what
+    /// changed meanwhile is told when it goes on.
+    pub fn set_active(&self, active: bool) {
+        if !self.shared.set_active(active) {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        let home = self.home;
+        let started = thread::Builder::new()
+            .name("code-watch git".into())
+            .spawn(move || run(home, &shared));
+        if started.is_err() {
+            self.shared.leave();
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.shared.end();
+    }
+}
 
 /// Wakes the thread that reads events.
 #[derive(Clone)]

@@ -12,7 +12,10 @@ use std::{
 
 use tempfile::TempDir;
 
-use super::*;
+use super::{
+    linux::{HOME, Home},
+    *,
+};
 use crate::{
     Until, changes,
     git::fixtures::git,

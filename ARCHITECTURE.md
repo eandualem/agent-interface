@@ -3177,7 +3177,8 @@ follows 40 ms after the change, and changes without a pause do not hold them
 back. A paused `Watch` calls nobody and tells what it missed when it goes on.
 Where `complete()` is false (the first look has not ended, the system watches
 no more folders, or the worktree is gone) the caller has to look by itself;
-going on after a pause tries again.
+going on after a pause tries again. On any system but Linux nothing is watched
+yet, and `complete()` is always false.
 
 On Linux (`watch/linux.rs`) the kernel reports through `inotify(7)`. All
 watches of the process share one instance and one thread that reads it, since a
