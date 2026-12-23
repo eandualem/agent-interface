@@ -583,8 +583,8 @@ impl State {
     fn note_record(&self, id: u64, folder: &Folder, name: &OsStr, flags: ReadFlags) {
         let moved = flags.intersects(MADE.union(GONE));
         // Git writes beside a file and then renames. Only the end of it counts.
-        let lock = name.as_bytes().ends_with(b".lock");
-        if lock || !(moved || flags.intersects(WRITTEN)) {
+        let unfinished = name.as_bytes().ends_with(b".lock");
+        if unfinished || !(moved || flags.intersects(WRITTEN)) {
             return;
         }
         let Some(Member { shared, .. }) = self.members.get(&id) else {

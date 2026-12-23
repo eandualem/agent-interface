@@ -3112,6 +3112,38 @@ each driver's `clean`, `smudge`, `process`, and `required` settings for that
 read—and refuses to run the diff if those names cannot be read—so reading a
 checkout never executes repository code or holds lock files.
 
+`watch::Watch` says what changed on disk in one worktree while it is open, and
+nothing else: it reads no file and no difference. Each call names files and
+folders (a folder stands for everything in it), says whether Git's own records
+changed (`git`: a commit, a branch, the index or the rules on what is ignored)
+or that track was lost (`all`). The first call comes when every folder is
+watched; from then on each change is followed by a call that comes after it, so
+a read begun on that call sees it. Calls are at least 40 ms apart, the first
+follows 40 ms after the change, and changes without a pause do not hold them
+back. A paused `Watch` calls nobody and tells what it missed when it goes on.
+Where `complete()` is false (the first look has not ended, the system watches
+no more folders, or the worktree is gone) the caller has to look by itself;
+going on after a pause tries again.
+
+On Linux (`watch/linux.rs`) the kernel reports through `inotify(7)`. All
+watches of the process share one instance and one thread that reads it, since a
+person has as few as 128 instances for all programs, and a folder in two
+watches counts once. At most a quarter of the folders the system allows, and
+never more than 32,768, are watched. Each `Watch` has a thread of its own that
+asks Git (`watch/linux/cover.rs`), so a slow answer holds up no other: folders
+that hold a file Git lists are watched, `check-ignore` is asked about the
+others and about each changed file not seen before, and its answers are kept
+until the rules or the index change. So an ignored folder has no watch and an
+ignored file wakes nobody. A folder is watched before it is listed, and the
+call that ends a pass names each new folder, because a file may have been
+written there before. Of a repository inside the worktree only its folder is
+watched, for whether it stays one. Of Git's own folders those are watched that
+hold what `repository::stamp` looks at, the index and `info/exclude`
+(`watch/records.rs`). Not noticed are writes through a memory map, changes made
+by another machine on a network folder, a changed `core.excludesFile`, and a
+commit inside a submodule. `cargo run --release -p agent-interface-code
+--example watch_bench` measures it on 50,000 files.
+
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
 `Repositories` GPUI entity per profile (held strongly in a global map keyed by
