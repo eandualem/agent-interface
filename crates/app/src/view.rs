@@ -3303,6 +3303,9 @@ mod tests {
                     view.grid_bounds_and_cell().unwrap().0.center()
                 });
                 vcx.simulate_click(at, Modifiers::default());
+                // Until then it could be the first half of a double click.
+                vcx.executor().advance_clock(Duration::from_secs(1));
+                vcx.run_until_parked();
                 vcx.refresh().unwrap();
                 vcx.run_until_parked();
                 std::mem::take(&mut *backend.sizes.lock().unwrap())
@@ -3340,16 +3343,65 @@ mod tests {
                 (at(0.2), at(4.8), at(20.5))
             });
             backend.sizes.lock().unwrap().clear();
+            let asked = |vcx: &mut gpui::VisualTestContext| {
+                vcx.executor().advance_clock(Duration::from_secs(1));
+                vcx.run_until_parked();
+                vcx.refresh().unwrap();
+                vcx.run_until_parked();
+                std::mem::take(&mut *backend.sizes.lock().unwrap())
+            };
             vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
             vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
             vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
-            vcx.refresh().unwrap();
-            assert_eq!(*backend.sizes.lock().unwrap(), []);
-            // The next click clears it, and takes the size back as it is let go.
+            assert_eq!(asked(vcx), []);
+            // Nor does coming back to the window, to copy it.
+            vcx.deactivate_window();
+            vcx.update(|window, _| window.activate_window());
+            assert_eq!(asked(vcx), []);
+            // The next click clears it, and takes the size back.
             vcx.simulate_click(elsewhere, Modifiers::none());
-            vcx.refresh().unwrap();
+            assert_eq!(asked(vcx), [own]);
+        }
+
+        #[gpui::test]
+        fn the_first_half_of_a_double_click_leaves_the_size(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"hello world");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let at = view.read_with(vcx, |view, _| {
+                let grid = view.grid.borrow();
+                let origin = grid.bounds.unwrap().origin;
+                point(
+                    origin.x + grid.cell.width * 2.5,
+                    origin.y + grid.cell.height * 0.5,
+                )
+            });
+            backend.sizes.lock().unwrap().clear();
+            for click_count in [1, 2] {
+                vcx.simulate_event(gpui::MouseDownEvent {
+                    position: at,
+                    button: MouseButton::Left,
+                    click_count,
+                    ..Default::default()
+                });
+                vcx.simulate_event(gpui::MouseUpEvent {
+                    position: at,
+                    button: MouseButton::Left,
+                    click_count,
+                    ..Default::default()
+                });
+                vcx.refresh().unwrap();
+                vcx.run_until_parked();
+            }
+            vcx.executor().advance_clock(Duration::from_secs(1));
             vcx.run_until_parked();
-            assert_eq!(*backend.sizes.lock().unwrap(), [own]);
+            vcx.refresh().unwrap();
+            // The word stays selected, as no new size clears it.
+            assert_eq!(*backend.sizes.lock().unwrap(), []);
+            let selected = view.read_with(vcx, |view, _| {
+                let grid = view.grid.borrow();
+                grid.selection.as_ref().is_some_and(|word| !word.is_empty())
+            });
+            assert!(selected);
         }
 
         #[gpui::test]
