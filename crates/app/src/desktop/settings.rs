@@ -1639,6 +1639,11 @@ mod tests {
         assert!(refused.contains("Next pane"), "{refused}");
         expected.interface_size = 125;
         assert_eq!(load_from(&path).unwrap(), expected);
+        // The other copy gives the key up: chosen again here, it is saved.
+        std::fs::write(&path, "interface_size = 125\n").unwrap();
+        assert_eq!(save(&ours, &path).unwrap(), None);
+        assert_eq!(load_from(&path).unwrap(), ours);
+        std::fs::write(&path, expected.to_toml()).unwrap();
         // Another key for it is saved beside the other copy's.
         ours.shortcuts = next_pane("ctrl-alt-p");
         assert_eq!(save(&ours, &path).unwrap(), None);
@@ -1685,8 +1690,7 @@ mod tests {
             assert_eq!(saved["setup"]["tour"].as_integer(), Some(3));
             assert_eq!(saved["setup"]["done"].as_bool(), Some(true));
             assert_eq!(saved["speech"]["voices"].as_array().unwrap().len(), 2);
-            // A key no command can have would only be in the way.
-            assert!(saved["shortcuts"].get("new-tab").is_none());
+            assert_eq!(saved["shortcuts"]["new-tab"].as_str(), Some("no key"));
         };
         settings.interface_size = 125;
         let first = saved(&settings);
@@ -1719,6 +1723,47 @@ mod tests {
         assert_eq!(taken("window_width"), Some(1400));
         assert_eq!(taken("window_height"), Some(900));
         assert_eq!(saved, table(newer));
+    }
+
+    #[test]
+    fn a_change_in_a_section_leaves_the_entries_it_is_not_about() {
+        use super::super::shortcuts::{Bindings, Command};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        // The key New tab has here anyway, written on another platform where
+        // it has another one, and a name in a list this version has not.
+        let usual = Bindings::default();
+        let usual = usual.chord(Command::NewTab).unwrap().to_text();
+        let text = format!(
+            "[status_row]\noff = [\"team\", \"later\"]\n\n[shortcuts]\nnew-tab = \"{usual}\"\n"
+        );
+        std::fs::write(&path, text).unwrap();
+        let mut settings = load_preferences(&path);
+        settings.status_row.set_folded(Group::Setup, true);
+        settings.shortcuts = Bindings::from_entries([("next-pane", "ctrl-alt-j")]);
+        save(&settings, &path).unwrap();
+        assert_eq!(load_from(&path).unwrap(), settings);
+        let saved: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(saved["shortcuts"]["new-tab"].as_str(), Some(&*usual));
+        let off = saved["status_row"]["off"].as_array().unwrap();
+        assert!(off.iter().any(|name| name.as_str() == Some("later")));
+    }
+
+    #[test]
+    fn a_command_left_without_a_key_stays_so_when_another_gives_its_key_up() {
+        use super::super::shortcuts::{Bindings, Command};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let usual = Bindings::default();
+        let close = usual.chord(Command::ClosePane).unwrap().to_text();
+        // From before Close pane had a key: New tab has it, so it has none.
+        std::fs::write(&path, format!("[shortcuts]\nnew-tab = \"{close}\"\n")).unwrap();
+        let mut settings = load_preferences(&path);
+        assert!(settings.shortcuts.chord(Command::ClosePane).is_none());
+        settings.shortcuts =
+            Bindings::from_entries([("close-pane", ""), ("new-tab", "ctrl-alt-j")]);
+        save(&settings, &path).unwrap();
+        assert_eq!(load_from(&path).unwrap(), settings);
     }
 
     #[test]
