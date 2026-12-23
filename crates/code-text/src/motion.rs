@@ -76,8 +76,8 @@ pub fn go(
         Motion::Left | Motion::Right if leaves => (byte, None),
         Motion::Left => (left(text, byte), None),
         Motion::Right => (right(text, byte), None),
-        Motion::WordLeft => (word_left(text, byte), None),
-        Motion::WordRight => (word_right(text, byte), None),
+        Motion::WordLeft => (word_left(text, byte, false), None),
+        Motion::WordRight => (word_right(text, byte, false), None),
         Motion::LineStart => (line_start(text, byte), None),
         Motion::LineEnd => (text.line(text.line_of(byte)).end, None),
         Motion::Up(count) => {
@@ -97,7 +97,7 @@ pub fn go(
     (Selection { anchor, head }, aimed.filter(|_| head != byte))
 }
 
-fn left(text: &Text, byte: usize) -> usize {
+pub(crate) fn left(text: &Text, byte: usize) -> usize {
     let line = text.line_of(byte);
     if byte > text.start_of(line) {
         return text.stop(byte - 1);
@@ -106,14 +106,15 @@ fn left(text: &Text, byte: usize) -> usize {
         .map_or(byte, |above| text.line(above).end)
 }
 
-fn right(text: &Text, byte: usize) -> usize {
+pub(crate) fn right(text: &Text, byte: usize) -> usize {
     match text.past(byte) {
         past if past > byte => past,
         _ => text.start_of(text.line_of(byte) + 1),
     }
 }
 
-fn word_left(text: &Text, byte: usize) -> usize {
+/// Where a word starts, or where a key that `deletes` one goes back to.
+pub(crate) fn word_left(text: &Text, byte: usize, deletes: bool) -> usize {
     let start = text.start_of(text.line_of(byte));
     let byte = if byte == start {
         left(text, byte)
@@ -123,10 +124,11 @@ fn word_left(text: &Text, byte: usize) -> usize {
     let start = text.start_of(text.line_of(byte));
     let before = text.slice(start..byte);
     let behind = text.slice(byte..text.past(byte));
-    byte - over_word(before.graphemes(true).rev(), &behind)
+    byte - over_word(before.graphemes(true).rev(), &behind, deletes)
 }
 
-fn word_right(text: &Text, byte: usize) -> usize {
+/// Where a word ends, or as far as a key that `deletes` one goes.
+pub(crate) fn word_right(text: &Text, byte: usize, deletes: bool) -> usize {
     let end = text.line(text.line_of(byte)).end;
     let byte = if byte == end { right(text, byte) } else { byte };
     let Range { start, end } = text.line(text.line_of(byte));
@@ -136,13 +138,14 @@ fn word_right(text: &Text, byte: usize) -> usize {
     } else {
         byte
     };
-    byte + over_word(after.graphemes(true), &text.slice(behind..byte))
+    byte + over_word(after.graphemes(true), &text.slice(behind..byte), deletes)
 }
 
 /// The bytes over the next word and the blanks before it, given the characters
 /// of the line as they come, and the one behind the cursor. Signs that stand
-/// together are a word as well, but one alone goes with the word after it.
-fn over_word<'a>(characters: impl Iterator<Item = &'a str>, behind: &str) -> usize {
+/// together are a word as well, but one alone goes with the word after it. A
+/// key that `deletes` takes less: several blanks, or one sign, alone.
+fn over_word<'a>(characters: impl Iterator<Item = &'a str>, behind: &str, deletes: bool) -> usize {
     // An accent is not the first of the characters it is part of.
     let sort = |character: &str| character.chars().next().and_then(sort);
     let mut characters = characters.peekable();
@@ -157,9 +160,12 @@ fn over_word<'a>(characters: impl Iterator<Item = &'a str>, behind: &str) -> usi
         count
     };
     let blanks = pass(Sort::Blank);
+    if deletes && blanks > 1 {
+        return bytes;
+    }
     let signs = pass(Sort::Other);
     let among_signs = blanks == 0 && sort(behind) == Some(Sort::Other);
-    if signs == 0 || signs == 1 && !among_signs {
+    if signs == 0 || signs == 1 && !among_signs && !deletes {
         pass(Sort::Word);
     }
     bytes
