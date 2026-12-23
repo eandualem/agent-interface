@@ -10,7 +10,8 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    App, Context, Entity, FocusHandle, KeyDownEvent, Subscription, Task, Window, div, prelude::*,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Subscription, Task, Window, div,
+    prelude::*,
 };
 
 #[cfg(test)]
@@ -21,24 +22,22 @@ use crate::desktop::{
     name::{NameEvent, NameField},
 };
 
+mod file;
 mod files;
 mod list;
+mod next_file;
 mod open;
+mod reading;
 mod repositories;
-mod stand_in;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no pane opens a file yet, only tests do")
-)]
 mod surface;
 #[cfg(test)]
 mod test_support;
 
+use file::{File, Step};
 use list::format_count;
 use open::*;
 use repositories::*;
 pub(super) use repositories::{Repositories, shared};
-use stand_in::StandIn;
 
 // ---------------------------------------------------------------- Code pane
 
@@ -57,7 +56,7 @@ pub(super) struct Code {
     width: listing::Width,
     reveal: listing::Reveal,
     open: Option<Opened>,
-    stand_in: Entity<StandIn>,
+    file: Entity<File>,
     /// Last opened worktree per repository (common -> top) while the pane lives.
     last_worktree: HashMap<PathBuf, PathBuf>,
     /// Remembered per-worktree state ((common, top) -> mode, file, line, open dirs).
@@ -104,12 +103,17 @@ impl Code {
                 cx.notify();
             }
         });
-        let stand_in = cx.new(StandIn::new);
-        let observed_file = cx.observe(&stand_in, |code: &mut Self, _, cx| {
+        let file = cx.new(File::new);
+        let observed_file = cx.observe(&file, |code: &mut Self, _, cx| {
             if code.shown && code.visible.get() && code.is_open() {
                 cx.notify();
             }
         });
+        let stepped = cx.subscribe_in(
+            &file,
+            window,
+            |code: &mut Self, _, step: &Step, window, cx| code.step(*step, window, cx),
+        );
         let (open_tx, mut open_rx) = mpsc::unbounded::<OpenEvent>();
         let open_pump = cx.spawn(async move |this, cx| {
             while let Some(event) = open_rx.next().await {
@@ -134,7 +138,7 @@ impl Code {
             width: listing::Width::default(),
             reveal: listing::Reveal::default(),
             open: None,
-            stand_in,
+            file,
             last_worktree: HashMap::new(),
             worktree_memory: HashMap::new(),
             next_job_token: 0,
@@ -144,7 +148,7 @@ impl Code {
             #[cfg(test)]
             tree_hook: None,
             _open_pump: open_pump,
-            _subscriptions: vec![searched, observed, observed_file],
+            _subscriptions: vec![searched, observed, observed_file, stepped],
         }
     }
 
@@ -185,7 +189,7 @@ impl Code {
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
         self.save_open_memory(cx);
         if self.open.take().is_some() {
-            self.stand_in.update(cx, StandIn::clear);
+            self.file.update(cx, File::clear);
             self.text_selection.borrow_mut().forget();
             cx.notify();
         }
@@ -240,6 +244,12 @@ impl Code {
         key.key == "c" && selection.has_selection() && selection.key(key, cx)
     }
 
+    /// Whether the open file has the focus, or the words in its place.
+    fn is_in_file(&self, window: &Window, cx: &App) -> bool {
+        self.file.focus_handle(cx).is_focused(window)
+    }
+
+    /// What the text of a file does not use itself comes here as well.
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let command = if cfg!(target_os = "macos") {
@@ -247,7 +257,8 @@ impl Code {
         } else {
             key.modifiers.control
         };
-        if !self.focus.is_focused(window) {
+        let in_file = self.is_in_file(window, cx);
+        if !in_file && !self.focus.is_focused(window) {
             return;
         } else if key.key == "escape" && !key.modifiers.modified() {
             if event.is_held {
@@ -256,9 +267,15 @@ impl Code {
             if !self.escape(cx) {
                 cx.emit(super::Leave);
             }
+            if in_file {
+                // The file is gone, and the list takes the keys.
+                self.focus(window, cx);
+            }
         } else if command && key.key == "c" && self.text_selection.borrow().has_selection() {
             self.text_selection.borrow().copy(cx);
-        } else if !self.list_key(key, window, cx) {
+        } else if !self.list_key(key, window, cx)
+            && !(self.is_open() && self.file.update(cx, |file, cx| file.key(key, cx)))
+        {
             return;
         }
         window.prevent_default();
@@ -276,7 +293,8 @@ impl Code {
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|code, _: &crate::desktop::Copy, window, cx| {
-                if code.focus.is_focused(window) && code.text_selection.borrow().has_selection() {
+                let has_focus = code.focus.is_focused(window) || code.is_in_file(window, cx);
+                if has_focus && code.text_selection.borrow().has_selection() {
                     code.text_selection.borrow().copy(cx);
                 } else {
                     cx.propagate();

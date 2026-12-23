@@ -11,6 +11,7 @@ const HEIGHTS: Heights = Heights {
     row: 20.0,
     fold: 20.0,
     head: 0.0,
+    below: 0.0,
     foot: 0.0,
     view: 200.0,
 };

@@ -13,6 +13,9 @@ fixtures = []
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["event"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 

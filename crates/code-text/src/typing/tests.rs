@@ -94,6 +94,7 @@ fn letters_and_single_characters_are_taken_back_together_and_words_are_not() {
         row: 20.0,
         fold: 20.0,
         head: 0.0,
+        below: 0.0,
         foot: 0.0,
         view: 200.0,
     };

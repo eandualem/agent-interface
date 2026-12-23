@@ -194,6 +194,7 @@ dependencies = [
 name = "agent-interface-code"
 version = "0.5.5"
 dependencies = [
+ "rustix",
  "serde",
  "tempfile",
 ]
