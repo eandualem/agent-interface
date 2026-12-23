@@ -393,6 +393,7 @@ impl Pane {
             self.active_add_gen = 0;
             self.add_error = None;
             self.notice = None;
+            self.swarm_error = None;
             self.restore_add_draft_for_agent(cx);
             self.fold = self.draft_fold();
             self.sync_commands(cx);

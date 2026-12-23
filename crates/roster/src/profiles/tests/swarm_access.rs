@@ -45,8 +45,7 @@ fn body(request: &str) -> Value {
 fn a_change_sends_the_whole_setting_at_the_revision_it_was_read_at() {
     let mut empty = record();
     empty["swarm_access"] = json!({"development_access": false, "grants": []});
-    let mut saved = record();
-    saved["revision"] = json!(9);
+    let saved = record();
     let (_dir, c, server) = connect(
         "swarm_access_v1",
         vec![(200, empty), (200, saved.clone()), (200, saved)],
@@ -75,18 +74,20 @@ fn a_change_sends_the_whole_setting_at_the_revision_it_was_read_at() {
     assert!(drawn_up.differs(&none));
     let now = c.set_swarm_access("lead", &drawn_up).unwrap();
 
-    // The reply's setting, less its folder.
+    // The reply's setting with its switch off: its grants go back as served.
     let now = *now.swarm_access.unwrap();
     assert!(matches!(now.grants[0].grant(), Grant::Folder { .. }));
-    c.set_swarm_access("lead", &now.without_grant(0)).unwrap();
+    c.set_swarm_access("lead", &now.with_development_access(false))
+        .unwrap();
 
     let requests = server.join().unwrap();
     assert!(requests[2].starts_with("put /api/agents/lead/swarm-access "));
     assert_eq!(body(&requests[2]), set());
-    let mut less = set();
-    less["expected_revision"] = json!(9);
-    less["grants"].as_array_mut().unwrap().remove(0);
-    assert_eq!(body(&requests[3]), less);
+    let grants = &record()["swarm_access"]["grants"];
+    assert_eq!(
+        body(&requests[3]),
+        json!({"expected_revision": 8, "development_access": false, "grants": grants})
+    );
 }
 
 #[test]
@@ -96,11 +97,11 @@ fn what_this_version_does_not_know_goes_back_as_it_came() {
         {"kind": "calendar", "machine_name": "laptop", "calendar": {"id": 7}},
         {"kind": "repository", "repo": "example/site", "access": "triage"},
         {"kind": "repository", "repo": "example/app", "access": "read", "until": "2027-01-01"},
-        {"kind": "folder", "entry": "folder", "machine": "5f2c9e0d1b7a4e38", "path": "/work",
-         "access": "read", "external_read_only": true, "depth": 2},
+        {"kind": "folder", "entry": "folder", "machine": "5f2c9e0d1b7a4e38",
+         "machine_name": "laptop", "path": "/work", "access": "read",
+         "external_read_only": true, "depth": 2},
     ]);
     newer["swarm_access"]["grants"] = grants.clone();
-    newer["swarm_access"]["grants"][3]["machine_name"] = json!("laptop");
     let (_dir, c, server) = connect("swarm_access_v1", vec![(200, newer.clone()), (200, newer)]);
     let shown = *c.agent_access("lead").unwrap().swarm_access.unwrap();
     assert!(!shown.grants[0].grant().readable());

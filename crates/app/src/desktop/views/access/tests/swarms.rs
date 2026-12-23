@@ -5,24 +5,13 @@ use super::{
 };
 
 const ROW: &str = "access-fold-New swarms";
-const SWITCH: &str = "access-swarms-development";
+const SWITCH: &str = "access-swarm-development";
 const PUT: &str = "/api/agents/worker/swarm-access";
 
 fn record() -> Value {
     own_record(include_str!(
         "../../../../../../roster/src/profiles/access/fixtures/agent-access-swarm-access.json"
     ))
-}
-
-/// The grants of `record`'s setting as a change sends them back.
-fn kept(record: &Value) -> Vec<Value> {
-    let mut grants = record["swarm_access"]["grants"].as_array().unwrap().clone();
-    for grant in &mut grants {
-        if grant["kind"] == "folder" {
-            grant.as_object_mut().unwrap().remove("machine_name");
-        }
-    }
-    grants
 }
 
 /// Serve `record` as the worker's own, with the list beside it.
@@ -114,10 +103,11 @@ fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
     });
     let mut h = open(cx, "swarms-change", &now);
     assert_eq!(h.lines("A grant this version can't read"), 1);
-    assert!(!h.drawn("access-swarms-2-remove"));
+    assert!(!h.drawn("access-swarm-2-remove"));
 
     let mut sent = json!({
-        "expected_revision": 8, "development_access": false, "grants": kept(&now)
+        "expected_revision": 8, "development_access": false,
+        "grants": now["swarm_access"]["grants"]
     });
     now["revision"] = json!(9);
     now["swarm_access"]["development_access"] = json!(false);
@@ -129,7 +119,7 @@ fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
     now["revision"] = json!(10);
     now["swarm_access"]["grants"][1]["access"] = json!("read");
     serve(&mut h, &now);
-    let body = change(&mut h, "access-swarms-1-Read", FakeReply::ok(&now));
+    let body = change(&mut h, "access-swarm-1-Read", FakeReply::ok(&now));
     assert_eq!(body, sent);
 
     sent["expected_revision"] = json!(10);
@@ -138,7 +128,7 @@ fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
     let grants = now["swarm_access"]["grants"].as_array_mut().unwrap();
     grants.remove(0);
     serve(&mut h, &now);
-    let body = change(&mut h, "access-swarms-0-remove", FakeReply::ok(&now));
+    let body = change(&mut h, "access-swarm-0-remove", FakeReply::ok(&now));
     assert_eq!(body, sent);
 
     let folder = json!({
@@ -161,8 +151,7 @@ fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
 
 #[gpui::test]
 fn a_refused_folder_says_why_in_cores_words_and_stays_typed(cx: &mut gpui::TestAppContext) {
-    const WHY: &str = "/srv/handbook is outside this profile's workspace root. Grant it as an \
-                       external read-only folder.";
+    const WHY: &str = "What Core says of /srv/handbook.";
     let now = record();
     let mut h = open(cx, "swarms-refused", &now);
     type_folder(&mut h, "/srv/handbook");
@@ -213,11 +202,47 @@ fn a_setting_changed_elsewhere_is_shown_and_not_overwritten(cx: &mut gpui::TestA
     assert_eq!(body["expected_revision"], 8);
     h.window
         .read_with(&h.visual, |pane, _| {
-            let (said, refused) = pane.notice_text().unwrap();
-            assert!(refused && said.contains("(what its swarms start with)"), "{said}");
+            let (_, said) = pane.swarm_error.as_ref().unwrap();
+            assert!(said.contains("(what its swarms start with)"), "{said}");
         })
         .unwrap();
     assert_eq!(h.lines("/home/user/work/handbook"), 0);
     assert_eq!(h.lines("/home/user/work/rules"), 1);
+    h.finish();
+}
+
+#[gpui::test]
+fn remove_all_clears_grants_that_core_refuses_every_other_change_for(
+    cx: &mut gpui::TestAppContext,
+) {
+    const WHY: &str = "What Core says of the machine that left.";
+    let mut now = record();
+    let gone = |path: &str| {
+        json!({"kind": "folder", "entry": "folder", "machine": "left", "machine_name": "old",
+               "path": path, "access": "read", "external_read_only": false})
+    };
+    now["swarm_access"]["grants"] = json!([gone("/work/one"), gone("/work/two")]);
+    let mut h = open(cx, "swarms-clear", &now);
+    let refusal = json!({"detail": {"code": "machine_not_found", "message": WHY}});
+    for control in ["access-swarm-0-remove", SWITCH] {
+        change(&mut h, control, FakeReply::json(404, refusal.clone()));
+        // Said in the row, which still shows what is saved.
+        assert_eq!(h.lines(WHY), 1);
+        assert_eq!(h.lines("/work/one") + h.lines("/work/two"), 2);
+        h.window
+            .read_with(&h.visual, |pane, _| assert!(pane.notice_text().is_none()))
+            .unwrap();
+    }
+
+    now["revision"] = json!(9);
+    now["swarm_access"]["grants"] = json!([]);
+    serve(&mut h, &now);
+    let clear = "access-swarm-clear";
+    assert_eq!(
+        change(&mut h, clear, FakeReply::ok(&now)),
+        json!({"expected_revision": 8, "development_access": true, "grants": []})
+    );
+    assert_eq!(h.lines(WHY) + h.lines("/work/one") + h.lines("/work/two"), 0);
+    assert!(!h.drawn(clear));
     h.finish();
 }

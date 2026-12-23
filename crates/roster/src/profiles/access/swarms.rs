@@ -2,8 +2,8 @@
 //! lists `swarm_access_v1`: a part of the agent's own record, replaced whole
 //! by `PUT /api/agents/{name}/swarm-access`.
 //!
-//! As a change replaces everything, each grant keeps the JSON it came as, so
-//! that one this version does not know goes back unchanged. The setting also
+//! As a change replaces everything, each grant keeps the JSON it came as and
+//! goes back so: one this version does not know is not lost. The setting also
 //! keeps the revision it was read at: the agents list raises an agent's
 //! revision without carrying the setting, and an old setting sent at a newer
 //! revision would undo somebody's change unseen.
@@ -44,17 +44,6 @@ impl SwarmGrant {
     pub fn grant(&self) -> &Grant {
         &self.grant
     }
-
-    fn body(&self) -> Value {
-        let mut body = self.raw.clone();
-        // A reply's label for the machine, not part of the grant.
-        if matches!(self.grant, Grant::Folder { .. })
-            && let Some(fields) = body.as_object_mut()
-        {
-            fields.remove("machine_name");
-        }
-        body
-    }
 }
 
 impl SwarmAccess {
@@ -76,6 +65,12 @@ impl SwarmAccess {
         self
     }
 
+    /// The setting with no grant.
+    pub fn without_grants(mut self) -> Self {
+        self.grants.clear();
+        self
+    }
+
     /// The setting with `access` to the repository of its grant at `index`.
     pub fn with_repository_access(mut self, index: usize, access: RepositoryAccess) -> Self {
         let mut raw = self.grants[index].raw.clone();
@@ -93,7 +88,7 @@ impl SwarmAccess {
         json!({
             "expected_revision": self.revision,
             "development_access": self.development_access,
-            "grants": self.grants.iter().map(SwarmGrant::body).collect::<Vec<_>>(),
+            "grants": self.grants.iter().map(|grant| &grant.raw).collect::<Vec<_>>(),
         })
     }
 }

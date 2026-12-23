@@ -1734,10 +1734,16 @@ open **New swarms**. A swarm and its members have no setting of their own here.
 
 A change reaches only the swarms the agent starts after it. The agent itself
 gets nothing by it, and swarms already running keep what they have. Only the
-profile owner can change it. What Agent Interface Core refuses, it says why, and
-what you typed stays. If the agent's access changed elsewhere first, nothing is
-overwritten: the row shows the setting as it is now, and you can make your
-change again. A grant that this version can't read is listed and stays as it is.
+profile owner can change it. When Agent Interface Core refuses a change, the row
+says why in Core's words, shows what is still saved and keeps what you typed. If
+the agent's access changed elsewhere first, nothing is overwritten: the row
+shows the setting as it is now, and you can make your change again.
+
+Core checks every grant again on each change. One it no longer accepts, such as
+a folder on a machine that left the profile, holds up all other changes, even
+removing a second one like it. **Remove all** then clears the list at once and
+leaves **Development tools** as it is. A grant that this version can't read is
+listed, and stays unless you choose **Remove all**.
 
 ### Allow or limit CLI extras
 

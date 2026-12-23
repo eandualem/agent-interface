@@ -905,8 +905,8 @@ members of the swarms it starts from now on begin with. `access/swarms.rs`
 reads and sends it. The setting says nothing of the agent itself and takes no
 part in the restart guard. `PUT /api/agents/{name}/swarm-access` replaces all of
 it, so each grant keeps the JSON it came as beside what was read of it, and
-goes back so, less the machine name a reply adds: a grant or field of a later
-Core survives a change of another part. A setting that is missing, or whose
+goes back so: a grant or field of a later Core survives a change of another
+part. A setting that is missing, or whose
 switch or list is unreadable, is not known and never sent. The setting keeps
 the revision of the record it came in, and a change names that one, not the
 record's: `GET /api/agents` raises the record's revision without carrying the
@@ -919,8 +919,12 @@ that is not itself a swarm's. Each control sends the whole setting it was drawn
 from with one part changed. It adds with the forms that Folders and GitHub have:
 `views/access/adding.rs` names each form (`Slot`), what it offers and the grant
 it makes. A form for swarms asks nothing of the agent's own grants or
-repositories, as Core alone judges what a swarm may have. An overview keeps the
-setting shown, and as it depends on no machine, so does a failed read.
+repositories, as Core alone judges what a swarm may have. Core checks every
+grant anew on each change and refuses all for one, so a saved folder whose
+machine left the profile blocks every change that keeps it: **Remove all** sends
+an empty list. A refusal stands in the row (`Pane::swarm_error`) until the next
+change. An overview keeps the setting shown, and as it depends on no machine, so
+does a failed read.
 
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane

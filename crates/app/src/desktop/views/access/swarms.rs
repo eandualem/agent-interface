@@ -3,13 +3,13 @@
 //! with their work. Core replaces all of it at once, so each control sends the
 //! whole setting it is drawn from, with its one part changed.
 use super::{
-    Change, Pane,
+    Change, Pane, Shown,
     adding::Slot,
-    agents::{Said, Summary, no_remove, offers_add, target, unknown_access},
+    agents::{Fold, Said, Summary, no_remove, offers_add, target, unknown_access},
     fold_card, line, model,
 };
 use crate::desktop::{
-    components::{self as ui, Tone},
+    components::{self as ui, Button, Tone},
     design::{colors, tokens},
     views::selection,
 };
@@ -18,7 +18,25 @@ use agent_interface_roster::profiles::access::{
 };
 use gpui::{App, ClickEvent, Context, Div, SharedString, Window, div, prelude::*, px};
 
-pub(super) const SWITCH: &str = "access-swarms-development";
+/// What every control of the row begins its key with.
+pub(super) const KEY: &str = "access-swarm-";
+const SWITCH: &str = "access-swarm-development";
+const CLEAR: &str = "access-swarm-clear";
+
+/// Whether this version can read all that `grant` gives a swarm.
+fn known(grant: &Grant) -> bool {
+    matches!(
+        grant,
+        Grant::Folder {
+            entry: Entry::Folder | Entry::File,
+            access: Access::Read,
+            ..
+        } | Grant::Repository {
+            access: RepositoryAccess::Read | RepositoryAccess::ReadIssues,
+            ..
+        }
+    )
+}
 
 /// What the closed row says they begin with.
 pub(super) fn summary(access: &AgentAccess) -> Said {
@@ -28,9 +46,9 @@ pub(super) fn summary(access: &AgentAccess) -> Said {
     let (mut folders, mut repositories, mut unknown) = (0, 0, 0);
     for grant in &setting.grants {
         *match grant.grant() {
+            grant if !known(grant) => &mut unknown,
             Grant::Folder { .. } => &mut folders,
-            Grant::Repository { .. } => &mut repositories,
-            _ => &mut unknown,
+            _ => &mut repositories,
         } += 1;
     }
     let counted = |count: usize, one: &str, more: &str| match count {
@@ -63,15 +81,33 @@ impl Pane {
         self.connection.swarm_access_listed() && !agent.is_swarm_agent()
     }
 
+    /// Say why Core did not make a change to what `agent`'s swarms begin with:
+    /// in its row, or as a notice when that is no longer drawn.
+    pub(super) fn swarm_refused(&mut self, agent: &str, message: String) {
+        let drawn = self.shown == Shown::Agents
+            && self.bulk.is_none()
+            && self.selected.as_deref() == Some(agent);
+        self.swarm_error = drawn.then(|| (agent.to_owned(), message.clone()));
+        self.refused_in(Fold::Swarms, drawn, message);
+    }
+
     pub(super) fn swarm_access(&self, agent: &Agent, reading: bool, cx: &mut Context<Self>) -> Div {
-        let Some(setting) = agent.access.swarm_access.as_deref() else {
-            return fold_card().child(super::fold_note(if reading {
-                "Reading…"
-            } else {
-                "What its swarms start with is unknown. Reopen this row to check again."
-            }));
-        };
         let (t, c) = (tokens(), colors());
+        let refused = self.swarm_error.as_ref().filter(|(of, _)| *of == agent.name);
+        let refused = refused.map(|(_, message)| {
+            super::inline_error(selection::text(self, message, cx))
+                .px(px(t.space.s12))
+                .py(px(t.space.s8))
+        });
+        let Some(setting) = agent.access.swarm_access.as_deref() else {
+            return fold_card()
+                .child(super::fold_note(if reading {
+                    "Reading…"
+                } else {
+                    "What its swarms start with is unknown. Reopen this row to check again."
+                }))
+                .children(refused);
+        };
         let name = &agent.name;
         let writable = agent.access.writable();
         let on = setting.development_access;
@@ -106,12 +142,57 @@ impl Pane {
         for (index, grant) in setting.grants.iter().enumerate() {
             card = card.child(self.swarm_grant(agent, setting, index, grant, cx));
         }
+        card = card
+            .children(writable.then(|| self.remove_all(name, setting, cx)).flatten())
+            .children(refused);
         for slot in [Slot::SwarmFolder, Slot::SwarmRepository] {
             if offers_add(agent, slot) {
                 card = card.child(self.add_line(false, slot, cx));
             }
         }
         card
+    }
+
+    /// The line that takes every grant away at once. Core checks them all on
+    /// each change and refuses the whole for one, so with two it refuses, or
+    /// with one that has no control here, removing one alone may not do.
+    fn remove_all(
+        &self,
+        agent: &str,
+        setting: &SwarmAccess,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (t, c) = (tokens(), colors());
+        let grants = &setting.grants;
+        let unknown = grants.iter().filter(|grant| !known(grant.grant())).count();
+        if grants.len() < 2 && unknown == 0 {
+            return None;
+        }
+        let too = match unknown {
+            0 => None,
+            1 => Some("Also removes the grant this version can't read.".to_owned()),
+            count => Some(format!(
+                "Also removes the {count} grants this version can't read."
+            )),
+        };
+        let to = setting.clone().without_grants();
+        Some(
+            line(false)
+                .child(div().flex_1())
+                .children(too.map(|too| {
+                    ui::text(div().text_color(c.muted), &t.text.meta)
+                        .whitespace_normal()
+                        .child(selection::text(self, &too, cx))
+                }))
+                .child(
+                    self.busy(
+                        ui::button(CLEAR, "Remove all", Button::Secondary)
+                            .h(px(t.size.icon_button))
+                            .debug_selector(|| CLEAR.to_owned())
+                            .on_click(set(CLEAR.to_owned(), agent, to, cx)),
+                    ),
+                ),
+        )
     }
 
     /// The grant at `index` of `setting`. One this version can't read has no
@@ -124,16 +205,17 @@ impl Pane {
         grant: &SwarmGrant,
         cx: &mut Context<Self>,
     ) -> Div {
-        let key = format!("access-swarms-{index}");
+        let key = format!("{KEY}{index}");
         let writable = agent.access.writable();
+        let known = known(grant.grant());
         let (row, level) = match grant.grant() {
             Grant::Folder {
                 entry,
                 machine,
                 machine_name,
                 path,
-                access,
                 external_read_only,
+                ..
             } => {
                 let icon = match entry {
                     Entry::Folder => "folder",
@@ -145,7 +227,6 @@ impl Pane {
                     machine_name.as_deref(),
                     agent.machine.as_ref(),
                 );
-                let known = *entry != Entry::Unknown && *access == Access::Read;
                 let level = known.then(|| {
                     let label = if *external_read_only {
                         "External, read-only"
@@ -160,7 +241,6 @@ impl Pane {
                 (row, level)
             }
             Grant::Repository { repo, access } => {
-                let known = matches!(access, RepositoryAccess::Read | RepositoryAccess::ReadIssues);
                 let segment = |choice: RepositoryAccess, label: &'static str| {
                     let id = format!("{key}-{label}");
                     let segment =

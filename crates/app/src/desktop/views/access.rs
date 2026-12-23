@@ -295,6 +295,9 @@ pub(super) struct Pane {
     bulk: Option<bulk::Bulk>,
     restart: restart::State,
     notice: Option<Notice>,
+    /// Why the last change to what an agent's swarms begin with was refused,
+    /// with that agent.
+    swarm_error: Option<(String, String)>,
     /// Agent whose DELETE grant produced the active `Revocation pending` notice,
     /// cleared automatically once a fresh detail read confirms revocation cleared.
     revocation_notice_agent: Option<String>,
@@ -1497,6 +1500,7 @@ impl Pane {
         let other = |agent: &String| agent != name;
         self.switching = self.switching.take().filter(|s| other(&s.agent));
         self.placing = self.placing.take().filter(|p| other(&p.agent));
+        self.swarm_error = self.swarm_error.take().filter(|(of, _)| other(of));
         self.restart.clear_for(name);
         if self
             .reg_mismatch_reread
@@ -1616,6 +1620,7 @@ impl Pane {
         // answer may be of what the change ends.
         self.browsing.watch_asked += 1;
         self.notice = None;
+        self.swarm_error = None;
         self.menu = None;
         self.revoking = None;
         // The agent a form or panel's change is for: its reply settles only
@@ -2020,7 +2025,16 @@ impl Pane {
                             }
                         }
                         Err(failure) => {
-                            let message = refusal(failure);
+                            let message = match failure {
+                                Failure::Refused(refused)
+                                    if pending.as_ref().is_some_and(|pending| {
+                                        pending.adding.slot().for_swarms()
+                                    }) =>
+                                {
+                                    crate::desktop::command_requests::core_text(&refused.message)
+                                }
+                                failure => refusal(failure),
+                            };
                             if let Some(AddPending {
                                 agent,
                                 adding: sent_adding,
@@ -2311,12 +2325,14 @@ impl Pane {
                 };
                 pane.notice = match (unsettled, pane.model.as_mut()) {
                     // Core distinguishes enabling (owner only) from turning it off.
+                    // Only Core's words name the grant it refuses a whole setting for.
                     (Some(Err(Failure::Refused(reason))), _)
-                        if key == development::SWITCH
-                            && matches!(
-                                reason.code.as_str(),
-                                "outside_authority" | "invalid_request"
-                            ) =>
+                        if key.starts_with(swarms::KEY)
+                            || key == development::SWITCH
+                                && matches!(
+                                    reason.code.as_str(),
+                                    "outside_authority" | "invalid_request"
+                                ) =>
                     {
                         Some(Notice {
                             text: crate::desktop::command_requests::core_text(&reason.message),
@@ -2330,6 +2346,12 @@ impl Pane {
                     text,
                     refused: true,
                 }));
+                if key.starts_with(swarms::KEY)
+                    && let Some(agent) = record_for.first()
+                    && let Some(refused) = pane.notice.take_if(|notice| notice.refused)
+                {
+                    pane.swarm_refused(agent, refused.text);
+                }
                 if ssh_revoke && let Some(notice) = &mut pane.notice {
                     notice.text = crate::desktop::command_requests::core_text(&notice.text);
                 }
