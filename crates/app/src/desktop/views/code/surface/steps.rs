@@ -14,9 +14,9 @@ const READ_AT: f64 = 0.4;
 impl Surface {
     /// Go to the change after the one the reader is at. After the last one it
     /// asks for the next file. Before the first comparison nobody knows which
-    /// of the two it is to be, and nothing happens.
+    /// of the two it is to be, and nothing happens, nor before the first frame.
     pub(super) fn next_change(&mut self, cx: &mut Context<Self>) {
-        if !self.open.is_compared() {
+        if !self.can_step() {
             return;
         }
         // Not the change the reader is said to be at: that can be the first
@@ -38,7 +38,7 @@ impl Surface {
     /// the view, else to the change before it. Before the first one it asks
     /// for the file before.
     pub(super) fn previous_change(&mut self, cx: &mut Context<Self>) {
-        if !self.open.is_compared() {
+        if !self.can_step() {
             return;
         }
         let (rows, heights) = (self.open.rows(), self.heights());
@@ -69,10 +69,14 @@ impl Surface {
         cx.notify();
     }
 
-    /// Go to the change that is wanted, as soon as the changes and the height
-    /// of the view are known.
+    /// Whether the changes and the height of the view are known.
+    fn can_step(&self) -> bool {
+        self.open.is_compared() && self.heights().view > 0.0
+    }
+
+    /// Go to the change that is wanted, as soon as that is possible.
     pub(super) fn go_to_wanted(&mut self) {
-        if !self.open.is_compared() || self.heights().view <= 0.0 {
+        if !self.can_step() {
             return;
         }
         let last = self.open.rows().changes().len().checked_sub(1);

@@ -72,8 +72,9 @@ pub(super) struct Lines {
     /// It gets less only when the whole text was measured again, or the text
     /// would move sideways on the way down.
     pub(super) longest: f64,
-    /// The same of the lines in the last frame.
-    pub(super) in_sight: f64,
+    /// The whole text was measured again, so after the next frame `longest`
+    /// counts only the lines in that one.
+    pub(super) measured: bool,
     lines: Kept<(Side, usize), Rc<Line>>,
     /// By text, line and piece of the line.
     pieces: Kept<(Side, usize, usize), Rc<Piece>>,
@@ -109,7 +110,7 @@ impl Lines {
             font,
             wide: wide.width,
             longest: 0.0,
-            in_sight: 0.0,
+            measured: false,
             lines: Kept::new(),
             pieces: Kept::new(),
             labels: Kept::new(),

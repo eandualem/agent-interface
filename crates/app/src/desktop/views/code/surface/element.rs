@@ -8,7 +8,8 @@ use agent_interface_code_text::{
     rows::{Hunk, Mode, Row, Rows},
 };
 use gpui::{
-    App, Bounds, ContentMask, Pixels, Point, ShapedLine, TextAlign, Window, fill, point, px, size,
+    App, Bounds, ContentMask, Context, Pixels, Point, ShapedLine, TextAlign, Window, fill, point,
+    px, size,
 };
 
 use super::{
@@ -68,7 +69,7 @@ impl Surface {
         bounds: Bounds<Pixels>,
         pointer: Option<Point<Pixels>>,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) {
         let (t, c) = (tokens(), colors());
         let kept = self.lines.take().filter(Lines::are_current);
@@ -90,8 +91,8 @@ impl Surface {
         let shown = width(text.size.width);
         let past = f64::from(t.size.code_past);
         let furthest = |longest: f64| (longest + past - shown).max(0.0);
-        lines.longest = lines.longest.max(self.widest as f64 * width(lines.advance));
-        lines.in_sight = 0.0;
+        let mut ends = self.widest as f64 * width(lines.advance);
+        lines.longest = lines.longest.max(ends);
         self.last = Frame {
             text,
             numbers: gutter,
@@ -240,13 +241,21 @@ impl Surface {
                     }
                 });
                 let rest = words.columns.width() - words.columns.column(piece);
-                let end = x + rest as f64 * width(lines.advance);
-                lines.in_sight = lines.in_sight.max(end);
-                lines.longest = lines.longest.max(end);
+                ends = ends.max(x + rest as f64 * width(lines.advance));
             }
         });
 
+        lines.longest = lines.longest.max(ends);
         self.last.across = furthest(lines.longest);
+        // Lines in sight count as they are drawn, which can be more than their
+        // columns say, or someone who reads the end of one would be moved.
+        if std::mem::take(&mut lines.measured) && ends < lines.longest {
+            lines.longest = ends;
+            // This frame can be past the new end, and it cannot ask for
+            // another one before it is done.
+            let surface = cx.entity_id();
+            cx.defer(move |cx| cx.notify(surface));
+        }
         // Only the text goes sideways, so its thumb has no way over the
         // numbers. Down, both have the same edge.
         let (top, most) = open.place().scrolled(rows, heights);

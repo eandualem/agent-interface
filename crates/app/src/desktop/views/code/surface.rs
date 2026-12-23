@@ -170,8 +170,12 @@ impl Surface {
         self.reach(window, cx);
     }
 
-    /// Scroll by some pixels, down if positive.
+    /// Scroll by some pixels, down if positive. Not before the first frame: a
+    /// trackpad can still glide from the file that was shown before.
     fn scroll(&mut self, down: f64, cx: &mut Context<Self>) {
+        if self.heights().view <= 0.0 {
+            return;
+        }
         let before = *self.open.place();
         self.open.scroll(self.heights(), down);
         // A trackpad glides on past an end, and a frame draws all around us.

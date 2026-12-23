@@ -196,10 +196,11 @@ fn the_end_of_a_line_that_an_edit_made_long_can_be_reached(cx: &mut TestAppConte
 }
 
 /// The stand-in for a font draws each part of a joined character by itself, so
-/// this line is longer than its columns say.
+/// this line is longer than its columns say. It is no longer than what is always
+/// shaped, or an edit would leave the rest of it to an estimate.
 #[gpui::test]
 fn measuring_the_text_again_does_not_move_someone_at_the_end_of_a_line(cx: &mut TestAppContext) {
-    let text = Text::new(&("👩‍💻".repeat(300) + "\nuse one;\n"));
+    let text = Text::new(&("👩‍💻".repeat(90) + "\nuse one;\n"));
     let open = compared(text.clone(), text, Mode::Whole);
     let (surface, cx) = shown(open, cx);
     for _ in 0..5 {
@@ -228,6 +229,26 @@ fn measuring_the_text_again_does_not_move_someone_at_the_end_of_a_line(cx: &mut 
     });
     cx.run_until_parked();
     assert_eq!(least.get(), before);
+}
+
+#[gpui::test]
+fn nobody_stays_past_the_end_of_a_line_that_was_made_shorter(cx: &mut TestAppContext) {
+    let short = Text::new("use one;\n");
+    let long = Text::new(&("call(); ".repeat(200) + "\nuse one;\n"));
+    let (surface, cx) = shown(compared(short.clone(), long, Mode::Whole), cx);
+    wheel(1e6, 0.0, cx);
+    assert!(surface.read_with(cx, |surface, _| surface.across) > 0.0);
+    // It is compared and measured before there is a frame of it.
+    surface.update(cx, |surface, cx| {
+        let text = Text::new("use one;\nuse two;\n");
+        let arrived = Arrived::new(&short, surface.open.left(), &text);
+        assert!(surface.change(cx, |open, heights| open.arrived(heights, arrived)));
+        let columns = (widest(&short), widest(&text));
+        surface.take_widest(surface.open.text().version(), columns, cx);
+    });
+    cx.run_until_parked();
+    // A frame can only be drawn that far to the right.
+    assert_eq!(surface.read_with(cx, |surface, _| surface.last.across), 0.0);
 }
 
 #[gpui::test]
@@ -897,6 +918,28 @@ fn the_first_frame_waits_for_the_changes_and_colours_but_not_long(cx: &mut TestA
         .advance_clock(std::time::Duration::from_millis(30));
     cx.run_until_parked();
     assert!(is_drawn(cx));
+}
+
+#[gpui::test]
+fn nothing_calls_off_a_step_before_the_first_frame(cx: &mut TestAppContext) {
+    let (surface, cx) = cx.add_window_view(|window, cx| {
+        let mut surface = Surface::new(file(300, Mode::Changed), cx);
+        surface.go_to_change(GoTo::Last, cx);
+        let glides = ScrollWheelEvent {
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-50.0))),
+            ..Default::default()
+        };
+        surface.wheel(&glides, window, cx);
+        assert!(surface.key(&Keystroke::parse("f7").unwrap(), cx));
+        assert_eq!(*surface.open.place(), Place::default());
+        assert_eq!(surface.stepped, None);
+        surface
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        surface.read_with(cx, |surface, _| surface.told),
+        Some((8, 9))
+    );
 }
 
 #[gpui::test(iterations = 20)]

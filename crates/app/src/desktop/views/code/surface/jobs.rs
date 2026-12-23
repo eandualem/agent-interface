@@ -186,17 +186,21 @@ impl Surface {
         self.change(cx, |open, heights| open.compared(heights, version, changes))
     }
 
-    fn take_widest(&mut self, version: u64, (base, text): (usize, usize), cx: &mut Context<Self>) {
+    pub(super) fn take_widest(
+        &mut self,
+        version: u64,
+        (base, text): (usize, usize),
+        cx: &mut Context<Self>,
+    ) {
         self.jobs.comparing = None;
         self.jobs.base = Some(base);
         if version == self.open.text().version() {
             self.jobs.measured = Some(version);
             self.widest = base.max(text);
-            // The line that was the longest can be gone. Those in sight count
-            // as they were drawn, which can be more than their columns say, or
-            // someone who reads the end of one would be moved.
+            // The line that was the longest can be gone. What the last frame
+            // drew does not tell, as that can have been another text.
             if let Some(lines) = &mut self.lines {
-                lines.longest = lines.in_sight;
+                lines.measured = true;
             }
             cx.notify();
         }
