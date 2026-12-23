@@ -65,6 +65,7 @@ impl Conversation {
         let entity = cx.entity().downgrade();
         let handle = div()
             .id("conversation-resize")
+            .debug_selector(|| "conversation-resize".into())
             .absolute()
             .top_0()
             .bottom_0()
@@ -1517,7 +1518,8 @@ impl Conversation {
         let card = ui::conversation_card()
             .child(self.reading(said, cx))
             .child(composer);
-        Self::takes_drops(ui::conversation_panel(self.pane.get()), cx)
+        let covering = !self.fills && self.covers();
+        Self::takes_drops(ui::conversation_panel(self.pane.get(), self.page_min()), cx)
             .when(self.fills, |panel| {
                 panel
                     .flex_1()
@@ -1525,11 +1527,31 @@ impl Conversation {
                     .max_w(gpui::relative(1.))
                     .pl(px(t.space.s8))
             })
+            .when(covering, |panel| {
+                panel
+                    .w_full()
+                    .min_w(px(0.))
+                    .max_w(gpui::relative(1.))
+                    .pl(px(t.space.s10))
+                    .bg(colors().surface)
+                    .occlude()
+            })
+            .children(
+                self.cover
+                    .as_ref()
+                    .filter(|_| covering)
+                    .cloned()
+                    .map(|slot| {
+                        gpui::canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, (), _, _| ())
+                            .absolute()
+                            .inset_0()
+                    }),
+            )
             .child(card)
             .children(viewer)
             // Last, so the edge is above the thread where they overlap.
             .children(
-                (!self.fills)
+                (!self.fills && !covering)
                     .then(|| self.resize_handle(cx))
                     .into_iter()
                     .flatten(),

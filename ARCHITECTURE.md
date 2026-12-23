@@ -1444,6 +1444,10 @@ the rest of the page stays live and the panel or menu shows and takes the
 pointer where it lies over the page. Opening a bar menu releases the page's
 focus (`Surface::release_focus`) so Escape and reader keys stay with the menu,
 and a press on the visible page (`ViewEvent::Focus`) closes any open bar menu.
+In a document pane narrower than `conversation_width + conversation_page_min`,
+an open conversation covers the pane on `surface` without a resize handle and
+uses the same per-frame cutout (`Room::chat` united with `Room::menu` in
+`artifact_web::canvas`) so the page keeps its bounds underneath.
 On an X server without XFixes 2 or input shapes (Shape 1.1), or one that
 refuses the shape, `set_hole` fails and the page is hidden while the panel or
 menu lies over it, as before pages were cut (`Surface::uncut`). The

@@ -38,6 +38,9 @@ struct Measured {
     /// The outer rectangle of the bar menu prepainted this frame, taken when
     /// the document page paints to cut it out of the page.
     menu: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    /// The outer rectangle of an open covering conversation prepainted this
+    /// frame, united with `menu` when the document page paints to cut it out.
+    chat: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
 }
 
 impl Room {
@@ -69,6 +72,12 @@ impl Room {
     /// Slot holding the open bar menu's outer rectangle for the current frame.
     pub(super) fn menu(&self) -> Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> {
         self.0.menu.clone()
+    }
+
+    /// Slot holding an open covering conversation's outer rectangle for the
+    /// current frame.
+    pub(super) fn chat(&self) -> Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> {
+        self.0.chat.clone()
     }
 
     /// Records the outer bounds of a non-scrolling, borderless bar popover

@@ -392,6 +392,7 @@ pub(super) fn content_policy(scripts: bool) -> &'static str {
 pub(super) fn canvas<V: 'static>(
     surface: std::rc::Rc<std::cell::RefCell<Surface>>,
     menu: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    chat: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     page: Page,
     policy: &'static str,
     figure_script: Option<std::sync::Arc<str>>,
@@ -409,7 +410,11 @@ pub(super) fn canvas<V: 'static>(
         move |bounds, (), window, cx| {
             let focus_entity = focus_entity.clone();
             let async_cx = async_cx.clone();
-            surface.borrow_mut().set_menu(menu.take());
+            let overlay = match (menu.take(), chat.take()) {
+                (Some(menu), Some(chat)) => Some(menu.union(&chat)),
+                (menu, chat) => menu.or(chat),
+            };
+            surface.borrow_mut().set_menu(overlay);
             let painted = surface.borrow_mut().paint(
                 bounds,
                 window,

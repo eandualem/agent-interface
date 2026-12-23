@@ -475,6 +475,7 @@ quick_prose = 640.0         # the widest a document's text runs beside a quick v
 conversation_avatar = 24.0  # an agent's mark this size or larger takes the meta type
 conversation_chip = 26.0    # a published revision in a thread, and a place a reply's revision changed
 conversation_width = 320.0  # the narrowest an open conversation beside a reader is dragged to
+conversation_page_min = 180.0 # least width a document page keeps beside an open chat before the chat covers it
 conversation_wide = 474.0   # an open conversation not dragged, beside a reader
 conversation_slim = 358.0   # the same, in a pane narrower than conversation_slim_pane
 conversation_slim_pane = 900.0
