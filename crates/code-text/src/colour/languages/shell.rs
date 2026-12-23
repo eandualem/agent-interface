@@ -102,7 +102,11 @@ fn token(lexer: &mut Lexer<'_>, byte: u8) -> bool {
         b'#' if !starts => lexer.punctuation(byte),
         b'\'' => lexer.open(Mode::Quote, MULTILINE | LITERAL, byte.into(), 1),
         b'"' => lexer.open(Mode::Holes, 0, 0, 1),
-        b'\\' => lexer.at = (from + 2).min(lexer.text.len()),
+        b'\\' => {
+            // All of the character behind it.
+            let next = (from + 2).min(lexer.text.len());
+            lexer.at = lexer.run(next, |byte| byte & 0xc0 == 0x80);
+        }
         b'$' if lexer.peek(1) == b'\'' => {
             lexer.open(Mode::Quote, MULTILINE, b'\''.into(), 2);
         }

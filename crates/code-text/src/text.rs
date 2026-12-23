@@ -31,7 +31,9 @@ pub struct Text {
 /// What some files start with, to say how they are written.
 const MARK: char = '\u{feff}';
 
-/// The bytes on each side of a place that tell where characters start.
+/// The bytes on each side of a place that tell where characters start. Around
+/// a character that is longer, with all its marks, twice as many are looked at,
+/// and so on.
 const AROUND: usize = 128;
 
 /// Edits with no more than so many bytes between two, about a line or two, are
@@ -242,21 +244,35 @@ impl Text {
         if byte >= line.end {
             return line.end;
         }
-        // No character is longer than what is looked at on both sides.
-        let start = self.whole(byte.saturating_sub(AROUND).max(line.start));
-        let text = self.slice(start..self.whole((byte + AROUND).min(line.end)));
-        let mut stops = text.grapheme_indices(true).map(|(at, _)| start + at);
-        let stop = stops.rfind(|stop| *stop <= byte).unwrap_or(byte);
-        stop.max(self.first())
+        let mut around = AROUND;
+        loop {
+            let start = self.whole(byte.saturating_sub(around).max(line.start));
+            let text = self.slice(start..self.whole((byte + around).min(line.end)));
+            let mut stops = text.grapheme_indices(true).map(|(at, _)| start + at);
+            let stop = stops.rfind(|stop| *stop <= byte).unwrap_or(byte);
+            // What the piece starts with can be the rest of a character.
+            if stop > start || start == line.start {
+                return stop.max(self.first());
+            }
+            around *= 2;
+        }
     }
 
     /// Where the character ends that starts at a byte. A line ending is none:
     /// this gives the same byte there.
     pub(crate) fn past(&self, byte: usize) -> usize {
-        // Not all of a long line.
         let end = self.line(self.line_of(byte)).end;
-        let text = self.slice(byte..self.whole((byte + AROUND).min(end)));
-        byte + text.graphemes(true).next().map_or(0, str::len)
+        // Not all of a long line.
+        let mut around = AROUND;
+        loop {
+            let seen = self.whole((byte + around).min(end));
+            let text = self.slice(byte..seen);
+            let past = byte + text.graphemes(true).next().map_or(0, str::len);
+            if past < seen || seen == end {
+                return past;
+            }
+            around *= 2;
+        }
     }
 
     /// The word at a place, or the one that ends there. Where there is none:

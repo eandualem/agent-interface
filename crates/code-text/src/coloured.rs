@@ -126,8 +126,7 @@ impl Coloured {
                 if done == bytes.len() {
                     break;
                 }
-                // An escape in a shell's code can end inside a character,
-                // where no text can be cut.
+                // No text can be cut inside a character.
                 if bytes[done] & 0xc0 != 0x80 {
                     pieces.push((at + done, place));
                 }
