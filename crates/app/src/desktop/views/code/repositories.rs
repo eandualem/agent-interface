@@ -772,9 +772,15 @@ fn spawn_scan(
         });
 }
 
+/// What a repository that could not be read is called: the folder of its main
+/// worktree, whichever worktree it was found by. Where the common directory
+/// is not in that folder, as a submodule's, the folder it was found in.
 pub(super) fn repo_name_fallback(place: &Place) -> String {
-    place
-        .top
+    let main = place
+        .common
+        .parent()
+        .filter(|_| place.common.ends_with(".git"));
+    main.unwrap_or(&place.top)
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty())
@@ -1735,6 +1741,23 @@ mod tests {
 
     use super::*;
     use crate::desktop::views::code::test_support::*;
+
+    #[test]
+    fn an_unread_repository_is_not_called_after_the_worktree_it_was_found_by() {
+        let name = |top: &str, common: &str| {
+            repo_name_fallback(&Place {
+                top: top.into(),
+                git_dir: common.into(),
+                common: common.into(),
+            })
+        };
+        let swarm = "/work/atlas/.agent-interface/swarms/fix";
+        assert_eq!(name(swarm, "/work/atlas/.git"), "atlas");
+        assert_eq!(name("/work/atlas", "/work/atlas/.git"), "atlas");
+        // A submodule keeps its own folder's name.
+        let module = "/work/atlas/.git/modules/x";
+        assert_eq!(name("/work/atlas/parts/x-tools", module), "x-tools");
+    }
 
     #[gpui::test]
     fn two_agents_in_one_repository_each_find_it_and_both_are_listed_once(
