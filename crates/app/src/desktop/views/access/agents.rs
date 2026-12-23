@@ -1088,15 +1088,20 @@ impl Pane {
                 let (name, role) = (placing.agent.clone(), placing.role);
                 confirm = Some(
                     self.busy(
-                        ui::button("access-role-confirm", label, Button::Primary)
-                            .h(px(t.size.icon_button))
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send(
-                                    "access-role".into(),
-                                    Change::Place(name.clone(), role, superior.clone()),
-                                    cx,
-                                );
-                            })),
+                        ui::button_if(
+                            self.sending.is_none(),
+                            "access-role-confirm",
+                            label,
+                            Button::Primary,
+                        )
+                        .h(px(t.size.icon_button))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.send(
+                                "access-role".into(),
+                                Change::Place(name.clone(), role, superior.clone()),
+                                cx,
+                            );
+                        })),
                     ),
                 );
             }
@@ -1281,7 +1286,8 @@ impl Pane {
                 let (name, mode) = (switching.agent.clone(), switching.mode);
                 confirm = Some(
                     self.busy(
-                        ui::button(
+                        ui::button_if(
+                            self.sending.is_none(),
                             "access-mode-confirm",
                             format!("Switch to {label}"),
                             Button::Primary,
@@ -1324,12 +1330,14 @@ impl Pane {
             return unknown_access();
         }
         let segment = |choice: Access, label: &'static str| {
-            let segment = ui::segment(
+            let grant = grant.clone().filter(|_| access != choice);
+            let segment = ui::segment_if(
+                self.sending.is_none() && grant.is_some(),
                 SharedString::from(format!("{id}-{label}")),
                 label,
                 access == choice,
             );
-            match grant.clone().filter(|_| access != choice) {
+            match grant {
                 Some((name, grant)) => {
                     let key = id.to_owned();
                     segment.on_click(cx.listener(move |pane, _, _, cx| {
@@ -1354,7 +1362,7 @@ impl Pane {
                     }))
                 }
                 // Not changeable here: its own repository or its role.
-                None => segment.cursor_default(),
+                None => segment,
             }
         };
         self.busy(
@@ -1378,12 +1386,14 @@ impl Pane {
             return unknown_access();
         }
         let segment = |choice: RepositoryAccess, label: &'static str| {
-            let segment = ui::segment(
+            let repo = repo.clone().filter(|_| access != choice);
+            let segment = ui::segment_if(
+                self.sending.is_none() && repo.is_some(),
                 SharedString::from(format!("{id}-{label}")),
                 label,
                 access == choice,
             );
-            match repo.clone().filter(|_| access != choice) {
+            match repo {
                 Some((name, repo)) => {
                     let key = id.to_owned();
                     segment.on_click(cx.listener(move |pane, _, _, cx| {
@@ -1395,7 +1405,7 @@ impl Pane {
                     }))
                 }
                 // Not changeable here: its own repository or its role.
-                None => segment.cursor_default(),
+                None => segment,
             }
         };
         self.busy(
@@ -1421,7 +1431,7 @@ impl Pane {
         let (name, grant) = (agent.name.clone(), entry.id.clone());
         let id = format!("{key}-remove");
         self.busy(
-            ui::icon_button(SharedString::from(id.clone()), "x")
+            ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
                 .debug_selector(move || id)
                 .on_click(cx.listener(move |pane, _, _, cx| {
                     pane.revoke(key.clone(), name.clone(), grant.clone(), cx);
@@ -1501,11 +1511,16 @@ impl Pane {
             )
             .child(
                 self.busy(
-                    ui::button("access-revoke-confirm", "Revoke", Button::Danger)
-                        .h(px(t.size.chip + t.space.s4))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
-                        })),
+                    ui::button_if(
+                        self.sending.is_none(),
+                        "access-revoke-confirm",
+                        "Revoke",
+                        Button::Danger,
+                    )
+                    .h(px(t.size.chip + t.space.s4))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
+                    })),
                 ),
             ),
         )
@@ -1576,7 +1591,8 @@ impl Pane {
                 })
                 .child(
                     self.busy(
-                        ui::button(
+                        ui::button_if(
+                            self.sending.is_none(),
                             SharedString::from(format!("{id}-submit")),
                             "Add",
                             Button::Secondary,
@@ -1746,7 +1762,8 @@ impl Pane {
                 Some(mode) => github.source == identity::Source::Override && github.mode == mode,
             };
             let name = name.to_owned();
-            ui::segment(
+            ui::segment_if(
+                self.sending.is_none(),
                 SharedString::from(format!("access-github-identity-{label}")),
                 label,
                 on,

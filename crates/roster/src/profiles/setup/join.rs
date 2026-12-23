@@ -9,6 +9,7 @@ use super::{
     DataWire, DecodedLine, Error, LineBuffer, REQUEST_LIMIT, SCHEMA_VERSION, decode_line_version,
     one_line, request_id_form, token, valid_id,
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -65,6 +66,21 @@ pub struct Announced {
     /// Where the home listens.
     #[serde(default)]
     pub addresses: Vec<String>,
+}
+
+/// The profile's name in a join code, to say it before joining and to suggest a
+/// folder; none for a code of another form, which is sent as it is all the
+/// same. The code is a secret: nothing else in it is read or kept.
+pub fn named_in(code: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Wire {
+        v: u32,
+        profile_name: String,
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(code.trim()).ok()?;
+    let wire: Wire = serde_json::from_slice(&bytes).ok()?;
+    let name = one_line(&wire.profile_name);
+    (wire.v == 2 && !name.is_empty()).then_some(name)
 }
 
 /// A request's exact bytes. Retries and the cancellation send the same
@@ -124,9 +140,9 @@ impl Request {
             {
                 json!({"by":"headless","profile_id":profile_id,"home":home,"addresses":addresses})
             }
-            Start::Code { code } if valid_id(code) && code.len() <= 256 => {
-                json!({"by":"code","code":code})
-            }
+            // A code grows with the home's addresses: only the whole
+            // request has a limit.
+            Start::Code { code } if valid_id(code) => json!({"by":"code","code":code}),
             _ => return Err(Error::Invalid),
         };
         if let Some(root) = root {
@@ -208,10 +224,10 @@ pub enum Outcome {
     /// An approver checks the fingerprint; send the request again for the
     /// answer.
     AwaitApproval(Pending),
-    /// This machine is a member; `served` when it serves the profile too.
+    /// This machine is a member of the profile.
     Joined {
-        /// Whether this machine now serves the profile.
-        served: bool,
+        /// The profile's ID and name, when this machine now serves it.
+        served: Option<(String, String)>,
     },
     /// The profile's owner, or an agent with the Machines capability,
     /// denied the request.
@@ -530,7 +546,10 @@ impl Decoder {
                     return Err(Error::Invalid);
                 }
                 Outcome::Joined {
-                    served: joined.profile.is_object(),
+                    served: named.map(|id| {
+                        let name = joined.profile["display_name"].as_str();
+                        (id.to_owned(), one_line(name.unwrap_or_default()))
+                    }),
                 }
             }
             "join_denied" | "join_expired" => {

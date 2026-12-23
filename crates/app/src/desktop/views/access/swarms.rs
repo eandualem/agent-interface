@@ -243,10 +243,15 @@ impl Pane {
                 }))
                 .child(
                     self.busy(
-                        ui::button(CLEAR, "Remove all", Button::Secondary)
-                            .h(px(t.size.icon_button))
-                            .debug_selector(|| CLEAR.to_owned())
-                            .on_click(set(CLEAR.to_owned(), agent, to, cx)),
+                        ui::button_if(
+                            self.sending.is_none(),
+                            CLEAR,
+                            "Remove all",
+                            Button::Secondary,
+                        )
+                        .h(px(t.size.icon_button))
+                        .debug_selector(|| CLEAR.to_owned())
+                        .on_click(set(CLEAR.to_owned(), agent, to, cx)),
                     ),
                 ),
         )
@@ -300,14 +305,19 @@ impl Pane {
             Grant::Repository { repo, access } => {
                 let segment = |choice: RepositoryAccess, label: &'static str| {
                     let id = format!("{key}-{label}");
-                    let segment =
-                        ui::segment(SharedString::from(id.clone()), label, *access == choice)
-                            .debug_selector(move || id);
-                    if writable && *access != choice {
+                    let sets = writable && *access != choice;
+                    let segment = ui::segment_if(
+                        sets && self.sending.is_none(),
+                        SharedString::from(id.clone()),
+                        label,
+                        *access == choice,
+                    )
+                    .debug_selector(move || id);
+                    if sets {
                         let to = setting.clone().with_repository_access(index, choice);
                         segment.on_click(set(key.clone(), &agent.name, to, cx))
                     } else {
-                        segment.cursor_default()
+                        segment
                     }
                 };
                 let level = known.then(|| {
@@ -340,7 +350,7 @@ impl Pane {
         let to = setting.clone().without_grant(index);
         row.child(
             self.busy(
-                ui::icon_button(SharedString::from(id.clone()), "x")
+                ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
                     .debug_selector(move || id)
                     .on_click(set(key, &agent.name, to, cx)),
             ),

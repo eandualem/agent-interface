@@ -37,11 +37,9 @@ impl Connection {
     pub fn issue_join_code(&self, key: &str) -> Result<Code, AddError> {
         let code: Code = self.share("/api/profile/join-codes", key)?;
         // A reply without a usable code or deadline is read as lost: a
-        // repeat under the same key reads the first answer again.
-        if !valid_id(&code.code)
-            || code.code.len() > 256
-            || crate::views::epoch_seconds(&code.expires_at).is_none()
-        {
+        // repeat under the same key reads the first answer again. A code
+        // grows with the home's addresses, so its length says nothing.
+        if !valid_id(&code.code) || crate::views::epoch_seconds(&code.expires_at).is_none() {
             return Err(Error::Unavailable.into());
         }
         Ok(code)

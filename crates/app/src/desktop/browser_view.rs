@@ -693,7 +693,8 @@ impl Render for BrowserView {
         let site = site_name(self.title().as_deref(), address.as_deref());
         let refused = self.open_refused(address.as_deref());
         let pid = self.session.as_ref().map(|session| session.pid);
-        let open = ui::button(
+        let open = ui::button_if(
+            refused.is_none(),
             SharedString::from(format!("browser-open-{}", self.agent)),
             "Open in Chrome",
             ui::Button::Secondary,
@@ -702,7 +703,6 @@ impl Render for BrowserView {
         .when_some(refused, |button, why| {
             button
                 .opacity(0.5)
-                .cursor_default()
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(why)).into())
         })
         .when_some(pid.filter(|_| refused.is_none()), |button, pid| {

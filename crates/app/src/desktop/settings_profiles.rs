@@ -68,7 +68,7 @@ pub(super) struct Profiles {
     client: Option<Client>,
     list: List,
     detail: Option<(Entity<Management>, Vec<Subscription>)>,
-    join: Option<(Entity<super::profile_join::Pane>, Subscription)>,
+    join: Option<(Entity<super::profile_join::Pane>, [Subscription; 2])>,
     /// The Renew Pro card's code field and its word that Pro is back, made
     /// the first time the card shows.
     renew: Option<(Entity<NameField>, Subscription)>,
@@ -250,14 +250,27 @@ impl Profiles {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let pane = cx.new(|cx| super::profile_join::Pane::new(client, cx));
+        let joining = client.clone();
+        let pane = cx.new(|cx| super::profile_join::Pane::new(joining, cx));
         window.focus(&pane.read(cx).focus.clone(), cx);
         let back = cx.subscribe_in(&pane, window, |page, _, _: &Back, window, cx| {
             page.join = None;
             window.focus(&page.settings, cx);
             page.refresh(cx);
         });
-        self.join = Some((pane, back));
+        let directory = self.origin.directory.clone();
+        let open = cx.subscribe(
+            &pane,
+            move |_, _, open: &super::profile_join::OpenWorkspace, cx| {
+                let (profile, name) = (open.0.clone(), open.1.clone());
+                let client = client.clone();
+                in_browser(directory.clone(), cx, move |b, window, cx| {
+                    b.use_profile_client(client);
+                    b.open_profile_workspace(&profile, &name, window, cx)
+                });
+            },
+        );
+        self.join = Some((pane, [back, open]));
         cx.notify();
     }
 

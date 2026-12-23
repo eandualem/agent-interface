@@ -170,6 +170,33 @@ fn the_wheel_goes_down_and_back_and_never_past_an_end(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_rows_end_above_the_thumb_that_goes_sideways(cx: &mut TestAppContext) {
+    let view = |surface: &Entity<Surface>, cx: &mut VisualTestContext| {
+        surface.read_with(cx, |surface, _| surface.heights().view)
+    };
+    let below = 400.0 - f64::from(tokens().size.scroll_thumb);
+    // Twice as wide in the stand-in for a font as their columns say, or more.
+    // So only the frame that draws them finds that they do not fit.
+    let advance = cx
+        .add_empty_window()
+        .update(|window, _| width(Lines::new(window).advance));
+    let family = "👨‍👩‍👧‍👦".repeat((150.0 / advance) as usize);
+    let text = Text::new(&family);
+    let (surface, cx) = shown(compared(text.clone(), text, Mode::Whole), cx);
+    surface.read_with(cx, |surface, _| {
+        let columns = surface.widest as f64 * advance;
+        assert!(columns > 0.0 && columns < 400.0, "{columns}");
+    });
+    assert!(view(&surface, cx) < below);
+
+    let (surface, cx) = shown(file(100, Mode::Whole), cx);
+    assert_eq!(view(&surface, cx), 400.0, "every line fits");
+    cx.simulate_resize(size(px(200.0), px(400.0)));
+    cx.run_until_parked();
+    assert!(view(&surface, cx) < below);
+}
+
+#[gpui::test]
 fn the_end_of_a_line_that_an_edit_made_long_can_be_reached(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(10, Mode::Whole), cx);
     surface.update(cx, |surface, cx| {
@@ -773,6 +800,27 @@ fn a_drag_held_past_an_edge_scrolls_to_the_end_and_no_further(cx: &mut TestAppCo
     release(above, cx);
     assert_eq!(frame(cx), (left, false));
     assert_eq!(frame(cx), (left, false));
+}
+
+#[gpui::test]
+fn a_press_on_the_strip_of_the_thumb_moves_and_selects_nothing(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(1000, Mode::Whole), cx);
+    cx.simulate_resize(size(px(200.0), px(400.0)));
+    cx.run_until_parked();
+    let before = next_frame(&surface, cx);
+    let strip = point(px(150.0), px(398.0));
+    press(strip, 1, cx);
+    drag(strip + point(px(20.0), px(0.0)), cx);
+    assert_eq!(next_frame(&surface, cx), before);
+    assert_eq!(selected(&surface, cx), ["", ""]);
+    cx.update(|window, cx| assert!(surface.read(cx).focus.is_focused(window)));
+    release(strip, cx);
+
+    // For a selection made in the text, it is past the edge.
+    press(point(px(150.0), px(200.0)), 1, cx);
+    drag(strip, cx);
+    let (left, goes_on) = next_frame(&surface, cx);
+    assert!(left < before.0 && goes_on, "{left} of {}", before.0);
 }
 
 struct Pane {

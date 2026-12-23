@@ -5,7 +5,7 @@
 use super::{Client, Error, setup::execute};
 use agent_interface_roster::{
     joining::Machine,
-    profiles::setup::join::{Action, Announced, Event, Outcome, Request},
+    profiles::setup::join::{Action, Event, Request},
 };
 use std::time::Duration;
 
@@ -73,19 +73,6 @@ impl Client {
                 .rfind(|(key, _)| key == name)
                 .map(|(_, value)| value.clone())
         })
-    }
-
-    /// The profiles open for joining on the local network, under the new
-    /// request `request_id`. Run off the UI thread.
-    pub fn discover(
-        &self,
-        request_id: &str,
-        live: &dyn Fn() -> bool,
-    ) -> Result<Vec<Announced>, Error> {
-        match self.discover_result(request_id, live)?.outcome {
-            Some(Outcome::Discovered(profiles)) => Ok(profiles),
-            _ => Err(Error::CommandFailed),
-        }
     }
 
     /// The full discovery result, including setup's reason if the login service

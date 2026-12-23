@@ -4,7 +4,7 @@
 Usage: xvfb-run -a -s "-screen 0 1710x1076x24" dbus-run-session \
          python3 views.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
 VIEW: activity, interactions, access, skills, policies, plans, usage, team,
-reviews, or all (each in turn in one app session). Shots go to
+reviews, connections, or all (each in turn in one app session). Shots go to
 OUT/<view>/NN-name.png; every request the app made goes to OUT/requests.json.
 Each view is shot in error, empty and full states, opened, and at 900x800.
 HOME, XDG and tmux are private to this run. The provider is fake and refuses
@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
-VIEWS = ["activity", "interactions", "access", "skills", "policies", "plans", "usage", "team", "reviews"]
+VIEWS = ["activity", "interactions", "access", "skills", "policies", "plans", "usage", "team", "reviews", "connections"]
 if len(sys.argv) < 4 or sys.argv[3] not in VIEWS + ["all"]:
     sys.exit(__doc__)
 ROOT, OUT, VIEW = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -401,6 +401,8 @@ def plan(name, directions, **more):
 
 STEP = "Add direct executor unit test for Broker::Start membership_generation admission"
 ASK = [dict(kind="decision", decision_id="d1", title="Which install line should the download page lead with?", state="open")]
+CUT = "Cut the release branch once the swarms merge"
+BRANCH = [dict(kind="plan_node", author_id=ID["harbor"], node_id="a2w1", agent_name="harbor", level="work", title=CUT, state="open")]
 
 
 def core_plan(whole):
@@ -409,6 +411,7 @@ def core_plan(whole):
     if whole:
         w1["steps"] = [node("s1", "done", "Verify #399 Git replacement protections and close it"), node("s2", "now", STEP, note="The test drives the executor directly.")]
     work = [node("c1w1", "done", "Read-only clean-session isolation and recovery trace across all CLIs"), w1,
+            node("c1w7", "waiting_on_agent", "Publish the upgrade notes with the release", waits_on=BRANCH),
             node("c1w5", "next", "Implement Local Web Previews with 10-port contiguous ranges (#1632)", progress=dict(done=1, of=3)),
             node("c1w6", "outline", "Profile measured SessionStart latency gap (#1368)")]
     dirs = [node("c1d", "now", "Deliver the accounts and delivery swarms", work=work), node("c2d", "next", "Make the CLI reliable through upgrades", work=[])]
@@ -418,7 +421,7 @@ def core_plan(whole):
 
 
 FLEET = [plan(SITE, [node("a1d", "now", "Ship the January site", work=[node("a1w1", "waiting_on_you", "Get the owner's call on the install line", waits_on=ASK)])]),
-         plan("harbor", [node("a2d", "now", "Release branch", work=[node("a2w1", "now", "Cut the release branch once the swarms merge")])]), core_plan(False),
+         plan("harbor", [node("a2d", "now", "Release branch", work=[node("a2w1", "now", CUT)])]), core_plan(False),
          plan(IFACE, [node("a5d", "now", "Refined interface", work=[node("a5w1", "now", "Build the four designed states")])]),
          plan("atlas", [node("a6d", "now", "Profiles", work=[node("a6w1", "next", "Fix profile terminal starting directories")])]),
          plan("Beacon", [node("a7d", "now", "Policies", work=[node("a7w1", "now", "Keep the plan help equal to the live templates")])])]
@@ -569,7 +572,18 @@ def answer(path, q, served):
         return 200, dict(revision=1, entries=[])
     if path.startswith("/api/conversations") or path in ("/api/stream", "/api/cleanup-notices"):
         return 404, {}
+    if path == "/api/ssh-identities":
+        keys = [dict(type="ssh-ed25519", fingerprint=f"SHA256:EXAMPLEKEY{n}", label=name) for n, name in ((1, "work-laptop"), (2, "release-key"))]
+        return 200, dict(machine=LOCAL, machine_name=MNAME, platform="linux", client_version="OpenSSH_10.6p1", client_supported=True, agent="ready", identities=keys)
     return 200, dict(items=[], has_more=False, next_cursor=None, next_before=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
+
+
+# The two requests that are answered, since forms only go on after them: what a server is, and a
+# sign-in that is done at once, to an account that is there already.
+SERVER = "me@linux-build-3"
+POSTED = {"/api/ssh-destinations/check": dict(machine=LOCAL, machine_name=MNAME, requested=SERVER, host="linux-build-3", port=22, user="me", known_host="new",
+                                              host_keys=[dict(type="ssh-ed25519", fingerprint="SHA256:EXAMPLEHOSTKEY3")], profile_machine=None),
+          "/api/runtime-accounts/sign-ins": dict(machine=LOCAL, id="sign-in-1", runtime="claude", account_id="cc3", state="signed_in", next_action="none", outcome="added")}
 
 
 with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
@@ -595,6 +609,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
 
         def do_POST(self):  # never change state: every write is refused and logged
             requests.append(f"{self.command} {self.path}")
+            known = POSTED.get(self.path.partition("?")[0])
+            if known:
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                return send_json(self, 200, known)
             if self.path.endswith("/swarm-access"):  # for the folder just typed, else for a saved one
                 sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 folder = "/srv/notes" if b"/srv/notes" in sent else "/home/me/ws/handbook"
@@ -634,6 +652,16 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
 
             def reopen(view, close=True):
                 """Close the view (Escape) and open it from the status row; wait for a fresh read of its main endpoint."""
+                if view == "connections":
+                    # Not in the status row: Jump opens it in the empty pane, once. Without an update stream here the app
+                    # reads no connection, so the page says that it is unavailable and offers its sample data.
+                    if close:
+                        return True
+                    ui.key("ctrl+shift+k")
+                    ui.command("xdotool", "type", "--delay", "40", "connections")
+                    ui.poll(lambda: ui.find("Connections", max_x=W // 2, max_y=H // 2), 20)  # Jump's result
+                    ui.key("Return")
+                    return ui.wait("Preview", tries=30, min_x=280, max_y=H - 40)
                 if close:
                     for _ in range(2):  # a second Escape only if the first gave a field's keys back
                         ui.key("Escape")
@@ -693,6 +721,15 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         shot(v, "folders-open")
                     if click("Docker", tries=3):
                         shot(v, "docker-ssh-open")
+                        # A server looked up, its key compared and one of mine chosen; the sign-in is never given.
+                        if click("server", tries=5) and ui.wait("Enter", min_x=280):
+                            ui.command("xdotool", "type", "--delay", "40", SERVER)
+                            ui.key("Return")
+                            # The keys stand last, maybe below what the pane shows.
+                            ui.poll(lambda: ui.find("release-key", min_x=280) or scroll(2), 40)
+                            if click("release-key", tries=5) and click("compared", tries=5):
+                                shot(v, "ssh-key-form")
+                            click("Cancel", tries=3)
                     scroll(20)  # the last row of all, below what the pane shows at once
                     shot(v, "swarms-closed")
                     if click("swarms", tries=5):  # the row's own label: its heading is in capitals
@@ -827,6 +864,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         if ui.hover("mac-mini", min_x=left - 30, max_x=left + 330, min_y=foot + 10, max_y=foot + 300):
                             shot(v, "machines-menu", rest=False)
                         ui.key("Escape")
+                    # Who uses an account just added, one agent ticked; nothing is applied.
+                    heading = click("Add", tries=5) and ui.wait("SIGN", last=True, min_x=280)
+                    if heading:
+                        left, foot = heading["left"], heading["top"] + heading["height"]
+                        if click("Claude", min_x=left - 10, max_x=left + 150, min_y=foot) and click("Continue") and click("Assign"):
+                            if click(SITE, tries=5):
+                                shot(v, "sign-in-users")
+                        ui.key("Escape")
 
             def team(v):
                 for seg in ("Tag", "Machine"):
@@ -841,10 +886,27 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     shot(v, "review-findings")
                     click("Reviews", tries=3)
 
+            def connections(v):
+                # "Connect a profile" took the keys over from "Preview", and OCR misses words on a filled button. With
+                # nothing typed the request cannot be sent, so the form's button is off.
+                ui.key("Return")
+                ui.wait("Their", tries=5, min_x=280)
+                shot(v, "connect-form")
+                ui.key("Escape")
+
             ACTIONS = dict(activity=activity, interactions=interactions, access=access_view, skills=skills, policies=policies,
-                         plans=plans, usage=usage, team=team, reviews=reviews)
-            # Before the default shot: a normal policy, not the base brief the empty view left open.
-            PREP = dict(policies=lambda v: click("process-safety", tries=5))
+                         plans=plans, usage=usage, team=team, reviews=reviews, connections=connections)
+            # Before the default shot: a normal policy, not the base brief the empty view left open; and the
+            # app's own sample data in place of the connections it cannot read.
+            PREP = dict(policies=lambda v: click("process-safety", tries=5), connections=lambda v: click("Preview"))
+
+            def waiting(v):  # the sample's connected profile opens on the message that waits for review
+                if click("Harbor", tries=5):
+                    ui.wait("Waiting", tries=5, min_x=280)
+                    shot(v, "waiting")
+
+            # After the narrow shot, so that the ones before keep their numbers.
+            LAST = dict(connections=waiting)
 
             ui.shot("00-main")
             for v in CHOSEN:
@@ -853,8 +915,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 if not reopen(v, close=False):
                     continue
                 shot(v, "error")
-                MODE.update(fail=False, empty=v != "interactions")
-                if v != "interactions":  # it would keep the empty window until new messages are accepted
+                # Interactions would keep the empty window until new messages are accepted, and
+                # Connections has only its error and its sample data here.
+                MODE.update(fail=False, empty=v not in ("interactions", "connections"))
+                if MODE["empty"]:
                     reopen(v)
                     shot(v, "empty")
                 MODE.update(empty=False)
@@ -865,6 +929,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 ui.resize(900, 800)
                 shot(v, "narrow-900")
                 ui.resize(W, H)
+                LAST.get(v, lambda _: None)(v)
                 ui.key("Escape")
             print("done")
     finally:

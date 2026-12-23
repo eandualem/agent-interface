@@ -339,16 +339,18 @@ fn run_row(entity: &Entity<History>, history: &History, run: &Run) -> Div {
     }
     if run.state == RunState::Running {
         let id = run.id.clone();
-        let button = ui::button(
+        let ready = history.stopping.is_none();
+        let button = ui::button_if(
+            ready,
             SharedString::from(format!("command-stop-{id}")),
             "Stop",
             ui::Button::Secondary,
         );
         let entity = entity.clone();
-        row = row.child(if history.stopping.is_none() {
+        row = row.child(if ready {
             button.on_click(move |_, _, cx| entity.update(cx, |h, cx| h.stop(&id, cx)))
         } else {
-            button.opacity(colors().pane_dim).cursor_default()
+            button.opacity(colors().pane_dim)
         });
     }
     row

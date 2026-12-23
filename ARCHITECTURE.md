@@ -70,7 +70,21 @@ its tab. An attached session retains its own lifetime policy, including tmux's
 A displayed terminal, profile agent or ordinary shell, declares the native viewport dimensions, so a narrow tile reflows at its own width. When a profile agent is hidden or detached, its control client withdraws using the session’s configured default dimensions, at least 80 columns, so a background prompt stays usable. tmux applies its window sizing policy if other clients are present. Hidden
 clients keep their connections with `ignore-size`; their next paint restores
 sizing participation at the current viewport dimensions. Resizing a viewport can
-change the geometry seen by other clients of the same window. Choosing a tmux
+change the geometry seen by other clients of the same window. With tmux's default
+`window-size latest` the client used last decides, and tmux counts neither a control
+client's size nor its keys as use, only a change of session: so a declaration first
+switches the client to the session it is already in, with `-E`, as without it tmux
+takes the variables this client lacks out of the session's environment. A view whose
+session another client has sized since, in another window or on another machine,
+declares its size again when it is used: a key, a paste, the wheel or a click that
+half a second later has not become a double click
+(`TerminalView::take_size_back`), or its window coming to the front while the view has
+the keys (`declare_size_again`). Use asks at most once a second while the session
+keeps a size, and not while text is selected, which a new size clears. tmux counts the
+switch only for the session's current window: a leaf showing another one of its
+windows keeps the size that window has while other clients are there. For a remote
+terminal the same size is sent to Agent Interface Core again, which sizes the
+session on the agent's machine. Choosing a tmux
 window within an attachment is local to that native leaf; it does not switch
 another client's selected window.
 
@@ -106,6 +120,21 @@ repaint, so that it never arrives long after it was typed.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.
+At the profile's home, a stream that ends with `access_ended` is opened again by
+itself, like a lost connection: Core sends that reason when the right was taken
+away, but also when a grant's renewal came too late. Core decides afresh at each
+open, so a right that is gone is refused there, and the pane shows that refusal
+and stops. A machine that is stopping also ends its terminals with that reason,
+and refuses an open with `machine_removed` until it is down. The home is never
+removed, so there it means that the agent's machine is out of reach, and the pane
+goes on trying. Any other machine that hears it from the home ends all its agents
+and leaves the profile. So on those a pane whose access ended waits for **Open
+again**, and `Connection::open_terminal`, the only place that asks for a terminal,
+first reads `GET /api/agents` anew. Only once the home has answered does it ask;
+until then the home counts as out of reach, and the pane tries again later. A home
+that is stopping ends its terminals first and refuses that read soon after, so
+this makes such an open unlikely, not impossible. Whether this machine is the home
+is what `GET /api/profile` says in `home` at the check before the open.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
 goes on trying while the agent has no session yet. A pane takes its agent's
@@ -119,8 +148,9 @@ profile's tmux socket. A remote view stores the profile ID and the exact
 restore and retry, the roster client rereads `GET /api/runs/{id}` and
 checks that the view still belongs to that run. Core resolves the host and
 checks placement. Desktop accepts only a matching `watch` grant and keeps
-the host's grid size. Connection loss uses the terminal retry timer. A lost
-grant needs an explicit reopen, and an expired view stays ended.
+the host's grid size. Connection loss and, at the home, an ended grant use the
+terminal retry timer. An open that Core refuses needs an explicit reopen, and an
+expired view stays ended.
 
 ## Crate boundaries
 
@@ -218,7 +248,7 @@ an attachment fails or disconnects in a retryable state (at most one UI visit
 per tick): at once, then half as often after each failure, up to every 30
 seconds while shown and every two minutes while hidden. Showing the pane, or a
 change in its agent or restart state, resets the backoff. Retries never create
-a session, and ended run views or non-transient remote refusals do not arm the
+a session, and ended run views or remote opens refused for good do not arm the
 reconnect task. A local run view or sign-in has ended only when tmux says that
 its session is gone: its server lists its sessions without it, or nothing
 listens at its socket. It is asked as soon as the client is lost, and any other
@@ -684,13 +714,26 @@ global settings.
 A save writes where a settings symlink leads, so the link stays, and creates
 the target when it is missing; a target whose folder is missing, a target
 that is not a file, or a chain of links the system refuses to follow fails
-the save. A save that replaces a settings file the settings in memory were
-not read from, as a returning symlink target, a mended file or a link, or
-a folder on its path, pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`.
-The file is compared by its device, inode, modification time and size as well
-as its path, so a file another tool replaced at the same path, or rewrote in
-place, is kept too. Where no file was, it publishes without replacing one that
-appears meanwhile, then keeps that one; on a filesystem that cannot rename
+the save. A save changes only what this copy of the app changed since it last
+read or saved the file, setting by setting, on top of the file as it is now
+(`Settings::bring_changes`; what only makes sense together, as a window's width
+and height, is brought together): the
+app can be open twice, and a save of everything in memory took back what the
+other copy had saved. A shortcut whose key the file gives to another command
+is not saved, and the person is told: with one key for two commands in it, the
+next read of the file would put these and others back to their defaults. Of two
+acceptances of the terms the one of the newer version counts, and of the same
+version the later one, as this copy's may be the older one from the earlier
+folders. What a save does not change stays as it is written in the file, whether
+this version of the app knows it or not, as a newer one or another tool may
+write it; comments do not, and a list it changes is written as this version
+knows it. The same holds for what a person or another tool wrote
+there, for a returning symlink target, a mended file and a link pointed
+elsewhere. Where the file is gone, all settings in memory are written. A running copy does not take up what
+another one saves; two saves in the same instant are not serialized, so the
+later one can miss the earlier one's change. Where no file was, a save
+publishes without replacing one that appears meanwhile, then saves on top of
+that one; on a filesystem that cannot rename
 without replacing, it links the new file into place, which never replaces
 either, and where it cannot link, the save fails. A save that replaces a settings file it cannot
 read, or that is not valid TOML, keeps it as
@@ -713,7 +756,12 @@ merged over the TOML table of the theme it extends, so one checked reader
 path, which the JSON lexer turns into a line and column. A colour the theme
 leaves out is then made from the theme's own (`themes/made.rs`, one table of
 rules) when one it follows from changed; one that a theme in the chain chose
-is kept. Dark and Light never pass through the rules. The theme in use is
+is kept. A colour written see-through counts there as it is seen on what it
+lies on, but for a terminal's text a theme chose: its ground is made for the
+text without its alpha. Dark and Light never pass through the rules. What
+Settings and quick views make of a theme for their own page is in
+`design/pages.rs`, made once a theme and kept; there too only a theme whose
+files set a colour has its words made to read. The theme in use is
 an interned `&'static` design behind a lock read once per lookup: views keep
 calling `tokens()` and `colors()` as before, and a theme switch repaints every
 window. The cost is that each distinct theme applied stays in memory until
@@ -3097,6 +3145,9 @@ memory monitoring can overshoot between samples and is not a hard allocation san
 
 ### Videos
 
+A player does not exist yet. It is to play MP4 smoothly and nothing else:
+agents can produce MP4, so other formats are out of scope.
+
 `agent-interface-roster::videos` reads the videos agents made through the same
 authenticated private Unix socket. Agent Interface Core keeps the files and
 their metadata; the app stores neither. A page holds up to 200 records, each
@@ -3177,7 +3228,8 @@ follows 40 ms after the change, and changes without a pause do not hold them
 back. A paused `Watch` calls nobody and tells what it missed when it goes on.
 Where `complete()` is false (the first look has not ended, the system watches
 no more folders, or the worktree is gone) the caller has to look by itself;
-going on after a pause tries again.
+going on after a pause tries again. On any system but Linux nothing is watched
+yet, and `complete()` is always false.
 
 On Linux (`watch/linux.rs`) the kernel reports through `inotify(7)`. All
 watches of the process share one instance and one thread that reads it, since a
@@ -3187,7 +3239,9 @@ never more than 32,768, are watched. Each `Watch` has a thread of its own that
 asks Git (`watch/linux/cover.rs`), so a slow answer holds up no other: folders
 that hold a file Git lists are watched, `check-ignore` is asked about the
 others and about each changed file not seen before, and its answers are kept
-until the rules or the index change. So an ignored folder has no watch and an
+until the rules or the index change. What is tracked counts whatever the rules
+say, so the names of all tracked files are kept as long; they take as many
+bytes as their paths have together. So an ignored folder has no watch and an
 ignored file wakes nobody. A folder is watched before it is listed, and the
 call that ends a pass names each new folder, because a file may have been
 written there before. Of a repository inside the worktree only its folder is
@@ -3199,6 +3253,12 @@ network folder, a changed `core.excludesFile`, and a commit in a submodule whose
 `.git` is a folder of its own or that stands in another submodule. `cargo run
 --release -p agent-interface-code --example watch_bench` measures it on 50,000
 files.
+
+`turn::Turn` says when something is to be read again, for one kind of read. It
+starts nothing and asks no clock. A read has seen every change up to the time
+it began, wherever it ran, so changes that come while one runs ask for exactly
+one more. After a read through Git there is a pause of twice its length, and of
+200 ms at least; the first change after a quiet time is read at once.
 
 `matcher::Matcher` says which lines of a text hold what a person looks for:
 plain text or a regular expression, with or without regard to capital letters,
@@ -3231,6 +3291,7 @@ the workspace pane bar using the shared `desktop::views::listing` chrome. One
 joins a scan that is already running when it brings no new folders (otherwise a
 new scan replaces it); once a scan finishes, unchanged repositories start no
 Git and a worktree is read again only when its last read is older than 30 s,
+counted from when its repository was looked at, as its changes are read against that,
 while a repository whose stamp changed has its worktrees read again at once.
 Reopening the section draws immediately from cached state. Background worker threads (up to four concurrent workers per scan,
 repositories first and then worktrees newest commit first) discover checkouts
@@ -3258,7 +3319,7 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `workers`, `files`, `file`, `next_file`, `reading`, and
+`list`, `open`, `workers`, `watch`, `files`, `file`, `next_file`, `reading`, and
 `surface`) is state of the pane, with a memory per repository (the worktree last
 open) and per worktree (mode, file, line, open folders). The pane shows what
 `Repositories` holds: only the store decides which answer is newer, by one number
@@ -3269,11 +3330,52 @@ Changed already built on the worker. The pane has two worktree jobs, both
 cancelled when it switches, goes back or closes. The read job renews a stale
 worktree and puts its answer into the store. The tree job
 (`tree::read_with_extra`, so that deleted paths stand too) belongs to one
-`WorktreeRead`, is started only by `sync_from_repos`, and its tree is dropped
-when the store has moved on. The first tree applied settles which file is
-chosen. Both file-column lists draw only the rows in sight, inside `scrolls_y`
+`WorktreeRead` and is started only by `sync_from_repos`. It goes to its end, and
+its tree is shown also when the store has moved on, or steady writes would keep
+every tree from the screen. It has the marks of its own changes: with newer ones a
+path that was put back as deleted could stand there as a file. What is decided
+beside it goes by the newest changes. The first tree applied settles which file is
+chosen. Whether the open file is still there is said by the disk
+(`desktop::views::code::reading`), never by a tree.
+Both file-column lists draw only the rows in sight, inside `scrolls_y`
 rather than `uniform_list`, so that `row_text` registers before
 `Selection::finish`; a selection goes when its rows scroll away.
+Before other rows come into the list on screen, `desktop::views::code::first_row`
+takes the first one in sight that is still among them and scrolls so that it
+stays where it is. If none that was in sight is left, the next one below comes to
+the top. A column at its very top stays there, so that new rows are seen, and All
+files begins at the top when it shows because nothing is changed any more.
+
+What is written in the open worktree is followed by `desktop::views::code::watch`.
+A thread finds the worktree and has it watched (`watch::Watch`). Each call comes
+through the channel of the pane with the time of the call and a token of this
+opening, and is dropped once another worktree is open. Whatever it names, the
+changes are to be read again. The open file is read at once if it is named and
+among the changes already; if not, it waits for them, since what it is compared
+with is only known then and its view would be replaced twice. `Code::changes_due`
+alone says whether the changes are read, and from when on. If something changed
+that no read has seen, `turn::Turn` says when: one read at a time, with a pause
+after each. A read of another pane or of a scan counts as well. If nothing
+changed, a good read stays for as long as the watch is complete, however old it
+is, and where it is not, for 30 s. That holds for the reads the pane itself
+begins: the scan that showing a pane starts goes by age as before, also for the
+worktree that is open. A read that fails while something is written
+changes nothing on screen, and the next one decides; a second failure in a row is
+shown. A pane that nobody can see reads nothing: the first call pauses its watch,
+and what was told is kept until it is shown again.
+
+`Opened::tree_due` alone says whether the tree under All files is read, and from
+when on, with a `Turn` of its own. It is, when the changes name other files than
+those it was read for (the base commit, or the path, old path or status of one of
+them), when Git's own records changed or track was lost, and when a call names a
+path that is not among the changes but in the tree, or any such path while a tree
+is read: a file can come and go between two reads of the changes, and its row would
+stay. If only the counts differ, `sync_from_repos` puts them on the tree that is
+there. A tree waits for a read of the changes that runs, but not for them to be up
+to date. Only the first one does not wait if the store has fresh changes from
+elsewhere. One that fails while something is asked for is treated as a failed read
+of the changes is; one that is shown is tried again with any new changes, and when
+the pane is shown.
 
 `desktop::views::code::reading` reads the open file and its base on a thread of
 its own, and writes nothing. The file comes from the disk alone, after a check
@@ -3295,7 +3397,12 @@ the next one can draw its first frame, so nothing flashes. After 150 ms the
 text is shown without marks if its base is still awaited, and "Reading…" if
 there is no text either. A read belongs to one `Job`. Opening another file
 drops it, which stops the thread, and no answer of it is taken after that. The
-old view can still be seen then, but its steps count for nothing. A newer text
+old view can still be seen then, but its steps count for nothing. The same file
+is read once at a time (`turn::Turn`, without a pause), so steady writes keep no
+text from the screen: a read goes to its end, and what changed meanwhile asks for
+exactly one more. Only another base gives up the read that runs. When a read
+fails and the file was written meanwhile, its text stays and the next read says
+what is there; a second failure in a row is shown. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
 makes a new view at the same line and as far sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place
@@ -3317,8 +3424,9 @@ reader's place `code-text` keeps. A frame is one element:
 it asks for the first row in sight and paints from there to the lower edge, so
 its cost follows the height of the view and not the length of the file. Row
 edges are rounded to whole device pixels, and only the text scrolls sideways,
-beside numbers and marks that stay. A step of the wheel moves the place at once
-and asks for a frame only when something moved.
+beside numbers and marks that stay. Where it can, the rows end above a strip for
+the thumb, where a press selects nothing. A step of the wheel moves the place at
+once and asks for a frame only when something moved.
 
 Shaped text is kept between frames, by line and piece of a line (at most a few
 frames' worth), and under it by what it shows: its text and colours. So an edit
@@ -4802,18 +4910,24 @@ and a Pro page that says so.
 Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
 adds this machine to a profile another machine is home to. The join itself runs
 as `agent-interface setup` requests, which the roster crate's `profiles::setup::join`
-module builds and reads: `discover_profiles` lists the profiles announced on the
-local network, `join_profile` names one by its profile, home and the addresses
-discovery listed (`"by": "headless"`), or by a join code, and
+module builds and reads: `join_profile` names the profile by a join code
+(`{"by":"code","code":…}`), and
 `cancel_join_profile` is the same request with only its action changed. The
 request's ID is the join's ID on this machine: retries repeat the join request
 under the same ID, while cancellation reuses that ID and fields with action
-`cancel_join_profile`. A join may carry `join.root`, the folder the profile's
-work lives in on this machine, which every send of the request repeats. Core
+`cancel_join_profile`. A join from this page always carries `join.root`, the
+folder the profile's work lives in on this machine, which every send of the
+request repeats: the page suggests `agent-interface/<name>` in the home folder,
+from the profile's name in the code (`named_in`, base64url of a JSON object with
+`v` 2; a code of another form is sent as it is), until the person types or
+chooses one, even the suggested one. A chosen folder whose path can't be sent
+exactly (not UTF-8, a space at its end, a control character) is refused with a
+note, as setup cuts the space around a root off. The app never makes that
+folder. Core
 refuses a join over a root with the result codes `dedicated_root_required`
 (`data.profile` is the profile that lacks one on `data.machine_name`, or null
 when it is the joined profile here), `workspace_root_invalid` and
-`core_internal_path`, each failed with `new_request`: the page asks for a
+`core_internal_path`, each failed with `new_request`: the page asks for another
 folder, or says where a root is missing, and starts the join anew under a new
 ID with what was typed. Each result is read by its code, and its
 `data` only as that code defines it; a fingerprint for another join, or a
@@ -4821,7 +4935,8 @@ cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
 joins alike and checks the process's exit against the result's status.
 
-A join from discovery stops once for people. Setup answers
+The code approves the join. A join that names its profile without one stops once
+for people, and the page handles that answer too: setup answers
 `approval_required` with this machine's fingerprint (`SHA256:…`), which the page
 shows while an approver on the profile checks it and decides; setup is asked
 again for the answer. The page follows the join on this machine's own service,
@@ -4855,20 +4970,25 @@ its own a few times. Quitting
 the app, or closing its last window, first waits up to three seconds for those
 cancellations' first attempt. After a broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
-across restarts: one left behind lapses at its deadline. A join code typed on
-the page starts the same request with `{"by":"code","code":…}` instead; the
-code approves the join, so it has no fingerprint to check.
+across restarts: one left behind lapses at its deadline. The page asks for
+nothing on the local network; first run alone sends `discover_profiles`, for its
+service step.
 
 ### Where profile terminals start
 
-A served profile's page in Settings › Profiles has a Terminals section
+A served profile's page in Settings › Profiles has a section **Folder for this
+profile's work**
 (`crates/app/src/desktop/profile_management/terminals.rs`), read through the
 roster crate's `profiles::workspace` module. It shows `GET
 /api/profile/workspace-roots` (`{revision, workspace_mode, roots}`, one entry
 per machine with its `root`, whether one is required and why, and a folder
 Core suggests): a Dedicated profile's new terminals start in the root of the
 machine they are on (the home folder while it has none or its folder is
-missing), and the section shows this machine's root. The module also checks a
+missing), and the section shows the root of every machine of the profile, this
+one first, and sets any of them, so a server with nobody at its screen needs no
+command line; the machine must be connected. The page ties it to **Machines**:
+a list read again there (`Listed`) reads the folders again, and a folder
+changed here (`Folders`) updates the warning beside a join code. The module also checks a
 root before it is set (`POST /api/profile/workspace-roots/preflight` with
 `{machine_id, root}`: whether the folder exists or can be made, the agents,
 grants and settings it would leave outside with the answers Core takes for
@@ -4876,8 +4996,8 @@ each, and other profiles' roots it overlaps) and sets it (`POST
 /api/profile/workspace-roots` with the checked `revision` and one answer per
 conflict; `preflight_stale` means check again, as does any failure, since
 Core applies the answers one by one). Choosing a different root is an answer
-made in the app, never sent. The section's **Set a root** or **Change** opens
-a field holding this machine's root, or the folder Core suggests; what Core
+made in the app, never sent. A machine's **Set the folder** or **Change** opens
+a field holding its root, or the folder Core suggests; what Core
 said of a folder stands until the field holds another, and a reply for a
 folder the field has left is dropped. No answer is picked for the person, and
 the root can be set once Core said `ok`, or the folder exists or can be made,

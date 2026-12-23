@@ -63,9 +63,14 @@ struct State {
     /// When a hidden view was last shown.
     shown: Option<Instant>,
     size: Option<(u16, u16)>,
+    /// Whether `size` was asked for again: another client has sized the
+    /// session since, so it is sent though it is what was sent last.
+    size_again: bool,
 }
 
-/// Why a stream ended. Only a lost connection may be opened again by itself.
+/// Why a stream ended. After a lost connection, and at the profile's home after
+/// an ended access, the pane opens it again by itself; an agent whose process
+/// exited has to run again first.
 pub(crate) const CONNECTION_LOST: &str = "Remote terminal connection lost";
 pub(crate) const PROCESS_EXITED: &str = "Remote agent process exited";
 pub(crate) const ACCESS_ENDED: &str = "Remote terminal access ended";
@@ -176,6 +181,7 @@ impl Remote {
                 }
             }
             if size.is_some() {
+                state.size_again |= state.size == size;
                 state.size = size;
             }
             turned
@@ -298,7 +304,10 @@ fn run_writer(
     let mut flush_viewport = |writer: &mut Writer| -> io::Result<bool> {
         loop {
             let (ended, hide, requested) = {
-                let shared = state.lock().unwrap();
+                let mut shared = state.lock().unwrap();
+                if !shared.paused && std::mem::take(&mut shared.size_again) {
+                    sent_size = None;
+                }
                 (shared.ended.is_some(), shared.paused, shared.size)
             };
             if ended {

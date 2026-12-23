@@ -789,8 +789,10 @@ impl Pane {
                     .any(|pool| pool.capabilities.quota && !pool.items.is_empty())
             });
         if reads {
-            let refreshing = self.shown().reading || self.shown().asking;
-            let button = ui::icon_button("account-refresh", "refresh-cw")
+            let asking = self.shown().asking;
+            let refreshing = self.shown().reading || asking;
+            // While it only reads, a press still asks the providers.
+            let button = ui::icon_button_if(!asking, "account-refresh", "refresh-cw")
                 .debug_selector(|| "account-refresh".into())
                 .when(refreshing, |el| el.opacity(c.pane_dim))
                 .on_click(cx.listener(|pane, _, _, cx| pane.refresh(cx)));
@@ -811,15 +813,21 @@ impl Pane {
             // included.
             let writable = self.chosen != self.local() || self.writable(&self.chosen);
             actions.push(
-                ui::icon_label_button("usage-add-account", "plus", "Add account", Button::Quiet)
-                    .debug_selector(|| "accounts-add".into())
-                    .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
-                    .when(writable, |el| {
-                        el.on_click(
-                            cx.listener(|pane, _, window, cx| pane.add_account(None, window, cx)),
-                        )
-                    })
-                    .into_any_element(),
+                ui::icon_label_button_if(
+                    writable,
+                    "usage-add-account",
+                    "plus",
+                    "Add account",
+                    Button::Quiet,
+                )
+                .debug_selector(|| "accounts-add".into())
+                .when(!writable, |el| el.opacity(c.pane_dim))
+                .when(writable, |el| {
+                    el.on_click(
+                        cx.listener(|pane, _, window, cx| pane.add_account(None, window, cx)),
+                    )
+                })
+                .into_any_element(),
             );
         }
         actions
@@ -1388,9 +1396,9 @@ impl Pane {
         let signed_out = account.quota.state == QuotaState::SignedOut;
         let renewable = snapshot.renewable(&account.runtime, snapshot.machine == self.local());
         let item = |id: &'static str, label: &'static str| {
-            ui::menu_item(id, None, label, None)
+            ui::menu_item_if(writable, id, None, label, None)
                 .debug_selector(move || id.into())
-                .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
+                .when(!writable, |el| el.opacity(c.pane_dim))
         };
         let mut menu = self.popup_menu(Popup::Account(account.id.clone()), cx);
         if pool.default_account_id.as_deref() != Some(account.id.as_str()) && !signed_out {

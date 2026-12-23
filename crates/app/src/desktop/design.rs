@@ -15,6 +15,9 @@ use gpui::{
 };
 use toml::{Table, Value};
 
+mod pages;
+pub(super) use pages::{lift, quick_colors};
+
 const SOURCE: &str = include_str!("../../assets/design/tokens.toml");
 
 /// A token that is missing or malformed, by its dotted path.
@@ -388,6 +391,9 @@ pub struct Design {
     pub name: String,
     /// Whether the theme is light, for web views and window captions.
     pub light: bool,
+    /// Whether a theme file set any of its colours. None set Dark's and
+    /// Light's own, which are the measure for the others.
+    pub own_colors: bool,
     pub colors: Colors,
     pub terminal: Terminal,
     pub font: Fonts,
@@ -418,6 +424,7 @@ impl Design {
         Ok(Self {
             name: name.to_owned(),
             light,
+            own_colors: false,
             colors: Colors::read(group("color")?, "color")?,
             terminal: Terminal::read(group("terminal")?, "terminal")?,
             font: Fonts::read(group("font")?, "font")?,
@@ -742,87 +749,6 @@ impl Element for Scoped {
     }
 }
 
-/// `top` laid over `under` by `amount`, from none at 0 to all of it at 1.
-fn over(under: Rgba, top: Rgba, amount: f32) -> Rgba {
-    Rgba {
-        r: under.r + (top.r - under.r) * amount,
-        g: under.g + (top.g - under.g) * amount,
-        b: under.b + (top.b - under.b) * amount,
-        a: 1.0,
-    }
-}
-
-const BLACK: Rgba = Rgba {
-    r: 0.0,
-    g: 0.0,
-    b: 0.0,
-    a: 1.0,
-};
-
-/// A dark theme's colours for a lifted view: its page a step lighter than
-/// the window, with darker wells, lighter rows and white rules laid over it.
-/// A light theme's lifted views keep its colours.
-fn lift(design: &Design) -> Colors {
-    let c = &design.colors;
-    if design.light {
-        return c.clone();
-    }
-    let white = Rgba {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a: 1.0,
-    };
-    let page = over(c.chrome, c.text, 0.03);
-    let well = over(page, BLACK, 0.2);
-    Colors {
-        surface: page,
-        panel: well,
-        field: well,
-        hover: over(page, c.text, 0.045),
-        selected: over(page, c.text, 0.1),
-        line: over(page, white, 0.08),
-        line_strong: over(page, white, 0.12),
-        // A step lighter, so muted text keeps 4.5:1 on the lifted ground.
-        muted: over(c.muted, c.text, 0.1),
-        ..c.clone()
-    }
-}
-
-/// A theme's colours for a quick view, as the boards draw one. A dark
-/// theme's page is a step lighter than the window, with darker wells, rules
-/// a step toward its muted text and rows lighter still; a light theme keeps
-/// its page, with wells a step toward the window and rules a step toward its
-/// strong lines.
-fn quick_colors(design: &Design) -> Colors {
-    let c = &design.colors;
-    if design.light {
-        let rule = over(c.surface, c.line_strong, 0.72);
-        return Colors {
-            panel: over(c.surface, c.chrome, 0.42),
-            line: rule,
-            line_strong: rule,
-            ..c.clone()
-        };
-    }
-    let page = over(c.chrome, c.text, 0.01);
-    let well = over(page, BLACK, 0.13);
-    // Wells are edged as rules are.
-    let rule = over(page, c.muted, 0.17);
-    Colors {
-        surface: page,
-        panel: well,
-        field: well,
-        hover: over(page, c.text, 0.045),
-        selected: over(page, c.text, 0.1),
-        line: rule,
-        line_strong: rule,
-        // A step lighter, so muted text keeps 4.5:1 on the quick page.
-        muted: over(c.muted, c.text, 0.1),
-        ..c.clone()
-    }
-}
-
 /// The current theme's terminal defaults.
 pub fn terminal() -> &'static Terminal {
     &tokens().terminal
@@ -943,45 +869,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_lifted_view_in_the_dark_theme_takes_the_designed_lifted_page() {
-        let dark = builtin(false);
-        let lifted = lift(dark);
-        // The design's #2f3035, to within a step of one channel.
-        let designed = Rgba {
-            r: 47.0 / 255.0,
-            g: 48.0 / 255.0,
-            b: 53.0 / 255.0,
-            a: 1.0,
-        };
-        let near = |one: f32, two: f32| (one - two).abs() <= 1.5 / 255.0;
-        let s = lifted.surface;
-        assert!(
-            near(s.r, designed.r) && near(s.g, designed.g) && near(s.b, designed.b),
-            "{}",
-            to_hex(s)
-        );
-        // Its wells sit below its page, as fields and cards in it.
-        assert!(lifted.field.r < lifted.surface.r);
-        assert_eq!(lift(builtin(true)), builtin(true).colors);
-    }
-
-    #[test]
     fn a_theme_whose_bar_menus_are_shorter_than_a_row_is_refused() {
         let mut design = builtin(false).clone();
         assert!(design.clone().check().is_ok());
         design.size.bar_menu_max = design.size.row - 6.0;
         let refused = design.check().unwrap_err();
         assert_eq!(refused.path, "size.bar_menu_max");
-    }
-
-    #[test]
-    fn a_quick_view_in_the_dark_theme_takes_the_boards_page() {
-        let quick = quick_colors(builtin(false));
-        assert_eq!(to_hex(quick.surface), "#2b2c30");
-        assert_eq!(to_hex(quick.panel), "#25262a");
-        // A light theme keeps its page, with its wells below it.
-        let light = quick_colors(builtin(true));
-        assert_eq!(light.surface, builtin(true).colors.surface);
-        assert!(light.panel.r < light.surface.r);
     }
 }

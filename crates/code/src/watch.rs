@@ -4,23 +4,28 @@
 //! reads no text and no difference, and knows nothing of what is on screen.
 //! What Git ignores is not watched and wakes nobody.
 
+#[cfg(target_os = "linux")]
 mod desk;
+#[cfg(not(target_os = "linux"))]
+mod elsewhere;
+#[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
 mod records;
+#[cfg(target_os = "linux")]
 mod rules;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::Arc,
-    thread,
 };
 
-use crate::place::Place;
-use desk::Shared;
-use linux::{HOME, Home};
+#[cfg(not(target_os = "linux"))]
+pub use elsewhere::Watch;
+#[cfg(target_os = "linux")]
+pub use linux::Watch;
 
 /// The most paths one call names. Past it, everything counts as changed.
 const MOST: usize = 4_096;
@@ -68,71 +73,5 @@ impl Touched {
     fn lose(&mut self) {
         self.all = true;
         self.paths.clear();
-    }
-
-    fn is_empty(&self) -> bool {
-        !self.all && !self.git && self.paths.is_empty()
-    }
-}
-
-/// Watches one worktree until it is dropped.
-///
-/// The first call comes once every folder is watched, and has `all` set. From
-/// then on each change is followed by a call that comes after it, so a read
-/// begun on that call sees the change. Calls are at least 40 ms apart, and
-/// changes that go on without a pause do not hold them back.
-pub struct Watch {
-    shared: Arc<Shared>,
-    home: &'static Home,
-}
-
-impl Watch {
-    /// Watch the worktree at `place`. This returns at once. `changed` runs on a
-    /// thread that serves every `Watch`, so it must not block; one call may
-    /// still be under way when the `Watch` is dropped.
-    pub fn start(place: &Place, changed: impl Fn(Touched) + Send + 'static) -> Self {
-        Self::start_in(&HOME, place, changed)
-    }
-
-    fn start_in(
-        home: &'static Home,
-        place: &Place,
-        changed: impl Fn(Touched) + Send + 'static,
-    ) -> Self {
-        let watch = Self {
-            shared: Arc::new(Shared::new(place.clone(), Box::new(changed))),
-            home,
-        };
-        watch.set_active(true);
-        watch
-    }
-
-    /// Whether every change is told. If not, the caller has to look by itself:
-    /// the first look at the worktree has not ended, the system watches no more
-    /// folders, or the worktree is gone. Setting it active tries once more.
-    pub fn complete(&self) -> bool {
-        self.shared.complete()
-    }
-
-    /// Pause, or go on. A paused `Watch` calls nobody and costs nothing; what
-    /// changed meanwhile is told when it goes on.
-    pub fn set_active(&self, active: bool) {
-        if !self.shared.set_active(active) {
-            return;
-        }
-        let shared = Arc::clone(&self.shared);
-        let home = self.home;
-        let started = thread::Builder::new()
-            .name("code-watch git".into())
-            .spawn(move || linux::run(home, &shared));
-        if started.is_err() {
-            self.shared.leave();
-        }
-    }
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.shared.end();
     }
 }

@@ -90,7 +90,11 @@ fn folder() -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn what_cannot_be_shown_is_said_in_words() {
     let (folder, top) = folder();
-    fs::create_dir(top.join("inner")).unwrap();
+    for name in ["inner", "module", "filled"] {
+        fs::create_dir(top.join(name)).unwrap();
+    }
+    fs::write(top.join("module/.git"), "gitdir: elsewhere\n").unwrap();
+    fs::write(top.join("filled/a"), "x").unwrap();
     fs::write(top.join("image"), b"\x89PNG\0\0").unwrap();
     fs::write(top.join("latin"), b"caf\xe9\n").unwrap();
     fs::write(top.join("empty"), "").unwrap();
@@ -102,6 +106,9 @@ fn what_cannot_be_shown_is_said_in_words() {
 
     for (path, words) in [
         ("inner", "Another repository's folder"),
+        ("module", "Another repository's folder"),
+        ("filled", "This file is no longer there"),
+        ("image/below", "This file is no longer there"),
         ("image", "Not a text file"),
         ("latin", "This file is not UTF-8 text"),
         ("empty", "This file is empty"),

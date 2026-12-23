@@ -409,10 +409,15 @@ impl FakeCore {
     /// End the open terminal as `agent`'s process exits. Later opens find no
     /// session until [`Self::enable_remote_terminal`].
     pub fn stop_remote_terminal(&self, agent: &str) {
+        self.withdraw_remote_terminal(agent);
+        self.end_remote_terminal("process_exited");
+    }
+
+    /// Answer later opens of `agent` as routed, or that it has no session. The
+    /// open terminal stays.
+    pub fn withdraw_remote_terminal(&self, agent: &str) {
         let mut state = self.shared.0.lock().expect("lock fake core state");
         state.remote_terminals.remove(agent);
-        drop(state);
-        self.end_remote_terminal("process_exited");
     }
 
     /// Tell the open terminal that output was lost, with no repaint after it.
