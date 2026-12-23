@@ -30,8 +30,8 @@ impl Pane {
             } else {
                 format!("asks to use {}", request.host)
             };
-            let at = model::time(&request.created_at, &now)
-                .map(|at| format!(" · {}", at.format("%H:%M")))
+            let at = crate::desktop::site_requests::asked(request, &now)
+                .map(|at| format!(" · {at}"))
                 .unwrap_or_default();
             let decline_key = format!("access-request-decline-{}", request.id);
             // Grows with a host that wraps.

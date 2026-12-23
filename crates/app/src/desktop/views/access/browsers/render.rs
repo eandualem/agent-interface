@@ -823,14 +823,7 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let browser = &detail.browser;
         let id = browser.id.clone();
-        let checked = browser
-            .checked_at
-            .as_deref()
-            .and_then(|at| model::time(at, now))
-            .map_or_else(
-                || "check the session now".to_owned(),
-                |at| format!("session checked {}", at.format("%H:%M")),
-            );
+        let checked = checked(browser, now);
         // A check closes a sign-in window first, so none is offered while
         // the browser is signing in.
         let check = |checked: String| {
@@ -1514,6 +1507,21 @@ pub(in crate::desktop::views::access) fn last_used(
         1 => "last used yesterday".into(),
         _ => format!("last used {}", ended.format("%-d %b")),
     }
+}
+
+/// The last check of a browser's sign-ins, and the button for a new one.
+pub(in crate::desktop::views::access) fn checked(
+    browser: &Browser,
+    now: &DateTime<FixedOffset>,
+) -> String {
+    browser
+        .checked_at
+        .as_deref()
+        .and_then(|at| model::time(at, now))
+        .map_or_else(
+            || "check the session now".to_owned(),
+            |at| format!("session checked {}", at.format("%H:%M")),
+        )
 }
 
 /// When a session began: "today 10:12", "yesterday", or its date.
