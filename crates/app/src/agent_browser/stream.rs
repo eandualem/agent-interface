@@ -8,18 +8,21 @@
 //! through it ([`endpoint`]): `Target.getTargets` lists the pages,
 //! `Target.attachToTarget` attaches to one, and `Target.getTargetInfo` reads
 //! its address and title. Chrome keeps a few frames in flight and sends more
-//! only after the client acknowledges them. The client acknowledges frames
-//! only when the view takes one to draw, then also those a newer frame
-//! replaced, so a view that is not painting pauses Chrome after a few frames
-//! instead of decoding a full-rate stream. A frame that cannot be decoded is
-//! acknowledged at once. Frames come at the page's own pixel
+//! only after the client acknowledges them. Frames put in the view's slot are
+//! acknowledged when the view takes one to draw, together with those a newer
+//! frame replaced, so a view that is not painting pauses Chrome after a few
+//! frames instead of decoding a full-rate stream. Dropped frames, and those
+//! that cannot be decoded, are acknowledged at once. The client asks Chrome to
+//! keep the newest frame it holds back and send it at the next
+//! acknowledgement (`sendLastFrame`). Frames come at the page's own pixel
 //! size, with its size in CSS pixels, and are decoded off the UI thread into
-//! one slot that the newest frame replaces, so nothing queues: a JPEG on the
-//! client's own thread, a PNG, which takes longer, on one of its own, so that
-//! input never waits for it.
+//! one slot that the newest frame replaces, so nothing queues: each on a
+//! thread of its own, so that input never waits for it.
 //!
 //! Frames are JPEG while the page moves or takes input, and PNG once it has
-//! rested for `REST`, since JPEG dulls coloured text at any quality. The same
+//! rested for `REST`, since JPEG dulls coloured text at any quality. After a
+//! key it rests only `TYPING` later, or slow typing would change the tone of
+//! the page twice with every key. The same
 //! screencast restarts in the other format ([`Cast`]): as PNG when the rest
 //! begins, and as JPEG right ahead of the input that ends it, or once frames
 //! come fast.
@@ -97,6 +100,10 @@ const IDLE: Duration = Duration::from_millis(100);
 const FOCUSED: Duration = Duration::from_millis(20);
 /// How long a page has neither input nor a new frame before it rests.
 const REST: Duration = Duration::from_millis(400);
+/// How long after the last key or text a page rests at the soonest. Counted
+/// from the key alone: a caret's blinks go on after it, and would put off a
+/// longer `REST` for good.
+const TYPING: Duration = Duration::from_secs(1);
 /// Two frames closer than this, in seconds of Chrome's clock, are motion. A
 /// caret blinks every half second, so it leaves the page at rest.
 const MOTION: f64 = 0.25;
@@ -489,10 +496,12 @@ impl Outgoing {
             Self::Input(input) => input.message(),
             Self::Start(limit, png) => {
                 let mut params = if *png {
-                    serde_json::json!({"format": "png", "everyNthFrame": 1})
+                    serde_json::json!({"format": "png"})
                 } else {
-                    serde_json::json!({"format": "jpeg", "quality": QUALITY, "everyNthFrame": 1})
+                    serde_json::json!({"format": "jpeg", "quality": QUALITY})
                 };
+                params["everyNthFrame"] = 1.into();
+                params["sendLastFrame"] = true.into();
                 if let Some((width, height)) = limit {
                     params["maxWidth"] = (*width).into();
                     params["maxHeight"] = (*height).into();
@@ -815,6 +824,15 @@ fn hide(latest: &mut Latest) {
     }
 }
 
+/// The page shows, as Chrome also says after each start. If it was hidden,
+/// a frame that came meanwhile and is still being decoded is not drawn: it
+/// was sent before Chrome hid the page.
+fn unhide(latest: &mut Latest) {
+    if std::mem::take(&mut latest.hidden) {
+        latest.shown = latest.arrived;
+    }
+}
+
 /// The screenshots asked for on one connection.
 #[derive(Default)]
 struct Shots {
@@ -890,6 +908,8 @@ struct Cast {
     rests: bool,
     /// When the last input was sent or the last frame came.
     moved: Instant,
+    /// When the last key or text was sent.
+    typed: Option<Instant>,
     /// Chrome's time of the last frame, but for the first after a start: that
     /// one is sent for the start, not because the page changed.
     drawn: Option<f64>,
@@ -912,6 +932,7 @@ impl Cast {
             png: false,
             rests: false,
             moved: now,
+            typed: None,
             drawn: None,
             waiting: true,
             restarted: false,
@@ -920,9 +941,15 @@ impl Cast {
         }
     }
 
-    /// Let the page rest once nothing has happened for `REST`.
+    /// When the page rests if nothing more happens.
+    fn rest_at(&self) -> Instant {
+        let rest = self.moved + REST;
+        self.typed.map_or(rest, |typed| rest.max(typed + TYPING))
+    }
+
+    /// Let the page rest once it is time.
     fn settle(&mut self, now: Instant) {
-        self.rests |= !self.waiting && now.duration_since(self.moved) >= REST;
+        self.rests |= !self.waiting && now >= self.rest_at();
     }
 
     /// `input` is about to be sent. A move with no button held is no reason
@@ -931,6 +958,9 @@ impl Cast {
         if !matches!(input, Input::Moved(pointer) if pointer.buttons == 0) {
             self.rests = false;
             self.moved = now;
+        }
+        if matches!(input, Input::Key(_) | Input::Text(_)) {
+            self.typed = Some(now);
         }
     }
 
@@ -990,6 +1020,7 @@ impl Cast {
             png: self.rests,
             rests: self.rests,
             restarted: true,
+            typed: self.typed,
             refused: self.refused,
             ..Self::new(id, limit, self.moved)
         };
@@ -1109,7 +1140,8 @@ fn watch(
             let mut latest = lock(shared);
             (
                 std::mem::take(&mut latest.acks),
-                latest.frame.is_some(),
+                // One still being decoded waits for the view too.
+                latest.frame.is_some() || latest.shown < latest.arrived,
                 std::mem::take(&mut latest.taken),
                 latest.input_at,
             )
@@ -1166,16 +1198,12 @@ fn watch(
         match socket.read() {
             Ok(Message::Text(text)) => match endpoint::route(&text, session, target, listing) {
                 endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shots) {
-                    Received::Frame(at) => {
-                        cast.came(at, Instant::now());
-                        wake();
-                    }
-                    Received::Png(frame) => {
+                    Received::Frame(frame) => {
                         cast.came(frame.at(), Instant::now());
                         let (id, shared, wake) = (frame.id, shared.clone(), wake.clone());
                         let undrawn = shared.clone();
                         let decoding = thread::Builder::new()
-                            .name("agent-browser-png".into())
+                            .name("agent-browser-frame".into())
                             .spawn(move || {
                                 if frame.show(&shared) {
                                     wake();
@@ -1188,7 +1216,7 @@ fn watch(
                     Received::Shot | Received::Stale => wake(),
                     Received::Shown(true) => {
                         hidden = None;
-                        lock(shared).hidden = false;
+                        unhide(&mut lock(shared));
                     }
                     Received::Shown(false) => {
                         hidden.get_or_insert_with(Instant::now);
@@ -1365,10 +1393,9 @@ impl Inputs {
 /// What one message from Chrome did.
 #[derive(Debug, PartialEq)]
 enum Received {
-    /// A screencast frame came, sent at this time of Chrome's clock.
-    Frame(f64),
-    /// One came as PNG, which is decoded on a thread of its own.
-    Png(Arrived),
+    /// A screencast frame came. It is decoded on a thread of its own, so input
+    /// never waits for that.
+    Frame(Arrived),
     /// The screenshot asked for came, to show while the page is hidden.
     Shot,
     /// Repeated failures mean the picture can no longer be trusted.
@@ -1472,14 +1499,7 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
         lock(shared).acks.push(id);
         return Received::Nothing;
     }
-    let at = frame.at();
-    if png {
-        Received::Png(frame)
-    } else if frame.show(shared) {
-        Received::Frame(at)
-    } else {
-        Received::Nothing
-    }
+    Received::Frame(frame)
 }
 
 /// A screencast frame as it came.
@@ -1734,6 +1754,19 @@ mod tests {
         }
     }
 
+    fn key(kind: KeyKind) -> Input {
+        Input::Key(Key {
+            kind,
+            key: "a".into(),
+            code: "KeyA",
+            virtual_key: 65,
+            text: (kind == KeyKind::Down).then(|| "a".into()),
+            modifiers: 0,
+            repeat: false,
+            commands: &[],
+        })
+    }
+
     #[test]
     fn only_the_named_chrome_is_watched_on_its_port() {
         let version: Value = serde_json::from_str(
@@ -1921,7 +1954,10 @@ mod tests {
         };
         let heard = |message: &str, awaited| {
             let mut shots = Shots { awaited };
-            receive(message, &stream.shared, &mut Inputs::default(), &mut shots);
+            let heard = receive(message, &stream.shared, &mut Inputs::default(), &mut shots);
+            if let Received::Frame(frame) = heard {
+                frame.show(&stream.shared);
+            }
             let taken = stream.take_frame().unwrap();
             (taken.page(), taken.scale)
         };
@@ -1933,7 +1969,7 @@ mod tests {
         assert_eq!(heard(&shot, awaited), ((4., 2.), 1.));
         stream.limit((2, 1));
         assert_eq!(lock(&stream.shared).asked(), None);
-        lock(&stream.shared).hidden = false;
+        unhide(&mut lock(&stream.shared));
         assert_eq!(heard(&frame(1, &jpeg()), None), ((2., 1.), 2.));
         assert_eq!(lock(&stream.shared).asked(), Some((2, 1)));
         // Limited to half, then hidden, it stays the same page.
@@ -1943,7 +1979,7 @@ mod tests {
     }
 
     #[test]
-    fn a_png_decoded_too_late_is_never_drawn() {
+    fn a_frame_decoded_too_late_is_never_drawn() {
         let stream = Stream {
             shared: Arc::new(Shared::default()),
         };
@@ -1955,10 +1991,11 @@ mod tests {
                 &mut Shots::default(),
             )
         };
-        let png = |id| match heard(id, &picture(4, 2, image::ImageFormat::Png)) {
-            Received::Png(png) => png,
+        let came = |id, data: &str| match heard(id, data) {
+            Received::Frame(frame) => frame,
             other => panic!("{other:?}"),
         };
+        let png = |id| came(id, &picture(4, 2, image::ImageFormat::Png));
         let drawn = || stream.take_frame().and_then(|frame| frame.id);
         let acks = || std::mem::take(&mut lock(&stream.shared).acks);
         lock(&stream.shared).png = true;
@@ -1967,14 +2004,14 @@ mod tests {
         // A newer frame came while it was decoded, after input.
         let late = png(2);
         lock(&stream.shared).png = false;
-        assert_eq!(heard(3, &jpeg()), Received::Frame(0.));
+        assert!(came(3, &jpeg()).show(&stream.shared));
         late.show(&stream.shared);
         assert_eq!((drawn(), acks()), (Some(3), vec![2, 3]));
         // The page was hidden, and shows again.
         lock(&stream.shared).png = true;
         let late = png(4);
         hide(&mut lock(&stream.shared));
-        lock(&stream.shared).hidden = false;
+        unhide(&mut lock(&stream.shared));
         late.show(&stream.shared);
         assert!(drawn().is_none() && stream.still());
         assert_eq!(acks(), [4]);
@@ -1991,6 +2028,35 @@ mod tests {
         let png = picture(4, 2, image::ImageFormat::Png);
         assert_eq!(heard(7, &png), Received::Nothing);
         assert_eq!((drawn(), acks()), (None, vec![7]));
+    }
+
+    #[test]
+    fn a_frame_that_came_while_the_page_was_hidden_is_not_drawn_once_it_shows() {
+        let stream = Stream {
+            shared: Arc::new(Shared::default()),
+        };
+        let came = |id| {
+            let message = frame(id, &jpeg());
+            let (mut inputs, mut shots) = (Inputs::default(), Shots::default());
+            match receive(&message, &stream.shared, &mut inputs, &mut shots) {
+                Received::Frame(frame) => frame,
+                other => panic!("{other:?}"),
+            }
+        };
+        let acks = || std::mem::take(&mut lock(&stream.shared).acks);
+        hide(&mut lock(&stream.shared));
+        let late = came(1);
+        unhide(&mut lock(&stream.shared));
+        late.show(&stream.shared);
+        assert!(stream.take_frame().is_none() && stream.still());
+        assert_eq!(acks(), [1]);
+        // Chrome says that the page shows after each start too, which drops
+        // no frame being decoded.
+        let live = came(2);
+        unhide(&mut lock(&stream.shared));
+        live.show(&stream.shared);
+        assert!(stream.take_frame().is_some() && !stream.still());
+        assert_eq!(acks(), [2]);
     }
 
     #[test]
@@ -2034,6 +2100,56 @@ mod tests {
             frame(&mut cast, ms);
         }
         assert!(cast.outdated());
+    }
+
+    #[test]
+    fn a_page_rests_a_second_after_the_last_key_though_its_caret_blinks() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let shared = Shared::default();
+        let mut cast = Cast::new(1, None, start);
+        let frame = |cast: &mut Cast, ms: u64| cast.came(ms as f64 / 1000., at(ms));
+        let restart = |cast: &mut Cast| assert!(cast.restart(None, &shared, |_| Some(1)));
+        frame(&mut cast, 0);
+        cast.settle(at(400));
+        restart(&mut cast);
+        frame(&mut cast, 450);
+        assert!(cast.png);
+        // The first key ends the rest, and none begins between slow keys.
+        for ms in [1000, 1500, 2000] {
+            cast.settle(at(ms));
+            assert_eq!(cast.rests, ms == 1000, "{ms}");
+            cast.touched(&key(KeyKind::Down), at(ms));
+            if cast.outdated() {
+                restart(&mut cast);
+            }
+            frame(&mut cast, ms + 20);
+        }
+        // Nor for a second after the last, whose caret goes on blinking.
+        frame(&mut cast, 2520);
+        cast.settle(at(2999));
+        assert!(!cast.png && !cast.outdated());
+        cast.settle(at(3000));
+        assert!(cast.outdated());
+        restart(&mut cast);
+        for ms in [3050, 3520, 4020] {
+            frame(&mut cast, ms);
+            cast.settle(at(ms));
+            assert!(cast.png && !cast.outdated(), "{ms}");
+        }
+        // A wheel turn puts the rest off by 400 ms only.
+        cast.touched(&wheel(5., 40.), at(5000));
+        cast.settle(at(5399));
+        assert!(!cast.rests);
+        cast.settle(at(5400));
+        assert!(cast.rests);
+        // A click does not shorten the second after a text.
+        cast.touched(&Input::Text("x".into()), at(6000));
+        cast.touched(&Input::Pressed(pointer(5.)), at(6200));
+        cast.settle(at(6999));
+        assert!(!cast.rests);
+        cast.settle(at(7000));
+        assert!(cast.rests);
     }
 
     #[test]
@@ -2115,6 +2231,81 @@ mod tests {
     }
 
     #[test]
+    fn a_view_that_paints_again_ends_on_the_last_picture_of_a_page_at_rest() {
+        const LAST: i64 = 6;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // It sends as Chrome 159 does: no more than three frames before one
+        // is acknowledged. It drops what the page draws meanwhile, or keeps
+        // the newest for the next acknowledgement if asked to. The page
+        // changes four times once it rests, all before an acknowledgement is
+        // heard, as while the view does not paint. Before the rest, the
+        // switch to PNG would bring the last picture anyway.
+        thread::spawn(move || {
+            let connection = listener.accept().unwrap().0;
+            drop(listener);
+            let mut socket = tungstenite::accept(connection).unwrap();
+            let (mut picture_id, mut flying, mut kept) = (0, Vec::<i64>::new(), None);
+            while let Ok(Message::Text(text)) = socket.read() {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                let params = &message["params"];
+                let mut format = image::ImageFormat::Png;
+                let drawn = match message["method"].as_str().unwrap() {
+                    "Page.startScreencast" => {
+                        (flying, kept) = (Vec::new(), None);
+                        if params["format"] == "jpeg" {
+                            format = image::ImageFormat::Jpeg;
+                            1
+                        } else {
+                            5
+                        }
+                    }
+                    "Page.screencastFrameAck" => {
+                        flying.retain(|id| params["sessionId"] != *id);
+                        0
+                    }
+                    _ => 0,
+                };
+                let mut due: Vec<i64> = kept.take_if(|_| flying.len() < 3).into_iter().collect();
+                for _ in 0..drawn {
+                    picture_id += 1;
+                    if flying.len() + due.len() < 3 {
+                        due.push(picture_id);
+                    } else if params["sendLastFrame"] == true {
+                        kept = Some(picture_id);
+                    }
+                }
+                for id in due {
+                    flying.push(id);
+                    let sent = frame(id, &picture(4, 2, format));
+                    let mut sent: Value = serde_json::from_str(&sent).unwrap();
+                    // A second apart by Chrome's clock: motion would end the
+                    // rest, and the switches bring the last picture too.
+                    sent["params"]["metadata"]["timestamp"] = id.into();
+                    let _ = socket.send(Message::text(sent.to_string()));
+                }
+            }
+        });
+        let (wake, woken) = mpsc::channel();
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            move || {
+                let _ = wake.send(());
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut shown = None;
+        while shown != Some(LAST) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(woken.recv_timeout(left).is_ok(), "stays on {shown:?}");
+            shown = stream.take_frame().and_then(|frame| frame.id).or(shown);
+        }
+    }
+
+    #[test]
     fn a_hidden_page_takes_no_input_until_a_live_frame_is_drawn() {
         let stream = Stream {
             shared: Arc::new(Shared::default()),
@@ -2141,8 +2332,14 @@ mod tests {
         lock(&stream.shared).frame = decode(Some(6), &jpeg(), &Value::Null);
         hide(&mut lock(&stream.shared));
         assert!(stream.take_frame().is_none());
-        let late = frame(8, &jpeg());
-        receive(&late, &stream.shared, &mut inputs, &mut Shots::default());
+        let show = |id, inputs: &mut Inputs| {
+            let message = frame(id, &jpeg());
+            match receive(&message, &stream.shared, inputs, &mut Shots::default()) {
+                Received::Frame(frame) => frame.show(&stream.shared),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(!show(8, &mut inputs));
         assert!(stream.take_frame().is_none());
         stream.send(Input::Text("x".into()));
         assert!(stream.still() && lock(&stream.shared).input.is_empty());
@@ -2159,7 +2356,7 @@ mod tests {
             ),
             Received::Shown(true)
         );
-        lock(&stream.shared).hidden = false;
+        unhide(&mut lock(&stream.shared));
         lock(&stream.shared).frame = decode(Some(7), &jpeg(), &Value::Null);
         assert!(stream.take_frame().is_some() && !stream.still());
         stream.send(Input::Text("x".into()));
@@ -2168,12 +2365,7 @@ mod tests {
         // was hidden when it ended.
         hide(&mut lock(&stream.shared));
         restart(&stream.shared);
-        receive(
-            &frame(9, &jpeg()),
-            &stream.shared,
-            &mut inputs,
-            &mut Shots::default(),
-        );
+        assert!(show(9, &mut inputs));
         assert!(stream.take_frame().is_some() && !stream.still());
     }
 
@@ -2281,23 +2473,13 @@ mod tests {
             .expect("the client acknowledged a frame");
         // The person's input, the first refused: the rest still arrives on
         // the same connection.
-        let key = |kind| Key {
-            kind,
-            key: "a".into(),
-            code: "KeyA",
-            virtual_key: 65,
-            text: (kind == KeyKind::Down).then(|| "a".into()),
-            modifiers: 0,
-            repeat: false,
-            commands: &[],
-        };
         for input in [
             Input::Moved(pointer(5.)),
             Input::Pressed(pointer(5.)),
             Input::Released(pointer(5.)),
             wheel(5., 40.),
-            Input::Key(key(KeyKind::Down)),
-            Input::Key(key(KeyKind::Up)),
+            key(KeyKind::Down),
+            key(KeyKind::Up),
             Input::Text("é".into()),
         ] {
             stream.send(input);
