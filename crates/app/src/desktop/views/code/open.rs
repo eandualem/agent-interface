@@ -1023,12 +1023,17 @@ impl Code {
                             tree.expand_dir(dir);
                         }
                     }
+                    // Under Changed nothing is left to be shown.
+                    if open.mode == FilesMode::Changed && newest.changes.files.is_empty() {
+                        open.mode = FilesMode::AllFiles;
+                        open.files_scroll.set_offset(point(px(0.0), px(0.0)));
+                    }
                     let mut resolved_intent = false;
                     if let Some(intent) = open.pending_intent.take() {
                         resolved_intent = true;
                         let (mode, file, first_line) =
                             resolve_open_selection(intent, &newest.changes, &tree);
-                        if !open.user_picked_mode || newest.changes.files.is_empty() {
+                        if !open.user_picked_mode {
                             open.mode = mode;
                         }
                         if !open.user_picked_file {
@@ -1052,9 +1057,6 @@ impl Code {
                                 }
                             }
                         }
-                    } else if open.mode == FilesMode::Changed && newest.changes.files.is_empty() {
-                        open.mode = FilesMode::AllFiles;
-                        open.files_scroll.set_offset(point(px(0.0), px(0.0)));
                     } else {
                         open.keep_row_of_tree(&tree);
                     }

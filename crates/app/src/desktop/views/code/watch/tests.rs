@@ -133,6 +133,12 @@ impl Pane {
     }
 
     fn open(&mut self, cx: &mut TestAppContext) {
+        self.begin_to_open();
+        self.settle(cx);
+        assert_eq!(self.text(), Some(lines(&[90])));
+    }
+
+    fn begin_to_open(&mut self) {
         let (common, top) = (self.common.clone(), self.top.clone());
         self.code(|code, cx| {
             code.open_worktree(common, top, cx);
@@ -143,8 +149,6 @@ impl Pane {
                 });
             }
         });
-        self.settle(cx);
-        assert_eq!(self.text(), Some(lines(&[90])));
     }
 
     fn code<R>(&mut self, act: impl FnOnce(&mut Code, &mut Context<Code>) -> R) -> R {
@@ -275,21 +279,29 @@ impl Pane {
         })
     }
 
-    /// Make forty files, and scroll this list down until a quarter of the row at
-    /// 10 is cut off.
-    fn scroll_down(&mut self, mode: FilesMode, cx: &mut TestAppContext) {
+    fn make_forty_files(&mut self) {
         for number in 10..50 {
             self.write(&format!("m{number}.rs"), "new\n");
         }
         self.tell(&["m10.rs"]);
+    }
+
+    /// Make forty files, and scroll this list down.
+    fn scroll_down(&mut self, mode: FilesMode, cx: &mut TestAppContext) {
+        self.make_forty_files();
         self.settle(cx);
-        self.code(|code, cx| {
-            code.set_files_mode(mode, cx);
-            let open = code.open.as_ref().unwrap();
+        self.code(|code, cx| code.set_files_mode(mode, cx));
+        self.scroll();
+        self.settle(cx);
+    }
+
+    /// Scroll the column down until a quarter of the row at 10 is cut off.
+    fn scroll(&mut self) {
+        self.code(|code, _| {
             let down = px(-10.25 * FILE_ROW_HEIGHT);
+            let open = code.open.as_ref().unwrap();
             open.files_scroll.set_offset(point(px(0.0), down));
         });
-        self.settle(cx);
     }
 
     /// The first row in sight, and which part of it is cut off.
@@ -861,13 +873,29 @@ fn the_rows_of_all_files_stay_when_a_file_is_made_above_them(cx: &mut TestAppCon
     assert_eq!(pane.first_row(), first);
 }
 
-/// In a hidden pane, where the rows of Changed are still the old ones by then.
 #[gpui::test]
 fn all_files_begin_at_the_top_once_nothing_is_changed_any_more(cx: &mut TestAppContext) {
     let mut pane = Pane::new(cx);
     pane.scroll_down(FilesMode::Changed, cx);
     let tree = pane.trees.hold();
     pane.tell_git();
+    commit_all_during(&tree, &mut pane, cx);
+}
+
+#[gpui::test]
+fn all_files_begin_at_the_top_if_the_first_tree_finds_nothing_changed(cx: &mut TestAppContext) {
+    let mut pane = Pane::closed(cx);
+    let tree = pane.trees.hold();
+    pane.begin_to_open();
+    pane.make_forty_files();
+    pane.wait_changed(41, cx);
+    pane.scroll();
+    commit_all_during(&tree, &mut pane, cx);
+}
+
+/// Commit everything while this tree is read and the pane is hidden, where the
+/// rows of Changed are still the old ones when the tree comes.
+fn commit_all_during(tree: &TestGate, pane: &mut Pane, cx: &mut TestAppContext) {
     tree.wait_entered(cx);
     let read = pane.hold();
     fixtures::git(&pane.top, &["add", "-A"]);
