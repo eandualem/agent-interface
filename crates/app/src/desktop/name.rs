@@ -501,6 +501,11 @@ impl NameField {
         self.wraps
     }
 
+    /// One line's height in a multiline field, as last laid out.
+    pub fn line_height(&self) -> Pixels {
+        self.line_height
+    }
+
     /// Draw the field, and what holds it, again on the next frame: a change
     /// asked for while drawing is dropped.
     fn again(window: &mut Window, cx: &mut Context<Self>) {

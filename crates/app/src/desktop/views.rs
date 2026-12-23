@@ -349,9 +349,6 @@ pub(super) struct ViewPane {
     connection: Option<Connection>,
     /// Shares the open Document with a connected profile.
     share: Option<Entity<share_menu::ShareMenu>>,
-    /// Whether the window last asked to hide native page content, which an
-    /// open Share menu also does while its list is drawn over the page.
-    web_occluded: Cell<bool>,
     _share: Option<Subscription>,
     data: Option<Data>,
     /// Monotonic counter bumped whenever `data` changes, used by cached view summaries.
@@ -1024,17 +1021,32 @@ impl ViewPane {
 
     /// Hide its page while something is over it; returns whether the page
     /// is shown again and so must be drawn.
-    pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) -> bool {
-        self.web_occluded.set(occluded);
-        let share_open = self
+    pub fn occlude_web(&self, occluded: bool) -> bool {
+        self.documents.surface.borrow_mut().occlude(occluded)
+    }
+
+    /// Close any open document bar menu (Versions, Headings, More, or Share).
+    pub(super) fn close_bar_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let share = self
             .share
-            .as_ref()
-            .is_some_and(|share| share.read(cx).is_open());
-        let menu_open = self.documents.menu_open();
-        self.documents
-            .surface
-            .borrow_mut()
-            .occlude(occluded || share_open || menu_open)
+            .clone()
+            .is_some_and(|share| share.update(cx, |share, cx| share.dismiss(cx)));
+        documents::close_menu(self, cx) || share
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_bar_menu_for_test(&mut self, cx: &mut Context<Self>) {
+        self.documents.open_more_for_test();
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_bar_menu_open_for_test(&self, cx: &gpui::App) -> bool {
+        self.documents.menu_open()
+            || self
+                .share
+                .as_ref()
+                .is_some_and(|share| share.read(cx).is_open())
     }
 
     /// Whether a menu of its own is open: drawn over everything, it can
@@ -1180,7 +1192,6 @@ impl ViewPane {
                 .filter(|_| view.kind == ViewKind::Reports)
                 .cloned()
                 .map(|connection| cx.new(|_| share_menu::ShareMenu::new(connection))),
-            web_occluded: Cell::new(false),
             _share: None,
             connection,
             data: None,
@@ -1234,21 +1245,15 @@ impl ViewPane {
             _search: Vec::new(),
             view,
         };
-        // The page is a native view above the Share menu's list: hide it
-        // while the list is open, and show it again once it closes. Share
-        // may open by itself, once a share is refused for want of Pro or Pro
-        // turns on: the reader's other bar menus close then, as a press on
+        // Share may open by itself, once a share is refused for want of Pro or
+        // Pro turns on: the reader's other bar menus close then, as a press on
         // Share closes them.
         pane._share = pane.share.clone().map(|share| {
             cx.observe(&share, |pane, share, cx| {
                 if share.read(cx).is_open() {
                     documents::close_menu(pane, cx);
                 }
-                let open = share.read(cx).is_open() || pane.documents.menu_open();
-                pane.documents
-                    .surface
-                    .borrow_mut()
-                    .occlude(pane.web_occluded.get() || open);
+                cx.notify();
             })
         });
         if let Some(share) = &pane.share {
