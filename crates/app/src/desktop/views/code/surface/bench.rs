@@ -1,0 +1,238 @@
+//! What a frame takes from the wheel or a typed letter until it is drawn, with
+//! the real fonts of the system but without a screen, so without the time of
+//! the graphics card:
+//!
+//! ```sh
+//! cargo test --release -p agent-interface-app -- --exact \
+//!     desktop::views::code::surface::bench::frames --ignored --nocapture
+//! ```
+//!
+//! A warm frame, after a small step or a letter, is to take less than 4 ms in
+//! 99 of 100 cases. A jump to lines that were never shown is cold.
+
+use std::{sync::Arc, time::Instant};
+
+use agent_interface_code_text::{
+    rows::Row,
+    text::{Selection, Text},
+};
+use gpui::{
+    AnyWindowHandle, HeadlessAppContext, PlatformInput, PlatformTextSystem, ScrollDelta,
+    WindowHandle, point, size,
+};
+
+use super::{
+    element::in_sight,
+    tests::{columns, compared},
+    *,
+};
+
+const SAMPLES: usize = 1000;
+
+/// Lines as code has them: short and long ones, no two of them the same. Every
+/// `every`th is another one.
+fn code(lines: usize, every: usize) -> String {
+    (0..lines)
+        .map(|n| match n % 9 {
+            _ if every > 0 && n % every == 0 => format!("    let quay_{n} = harbour.next();\n"),
+            0 => format!("}} // {n}\n"),
+            1 => "\n".to_owned(),
+            2 => format!("/// What the ferry {n} does when it has come to its quay.\n"),
+            3 => format!("pub fn cross_{n}(from: &Quay, to: &Quay) -> Result<Ferry, Error> {{\n"),
+            _ => format!(
+                "    let ferry_{n} = quay.crossing({}, \"n\")?.wait(Some(&{n}));\n",
+                n * 7
+            ),
+        })
+        .collect()
+}
+
+struct Bench {
+    cx: HeadlessAppContext,
+    window: WindowHandle<Surface>,
+}
+
+impl Bench {
+    /// The file in a window of its own, drawn once.
+    fn new(fonts: &Arc<dyn PlatformTextSystem>, (width, height): (f32, f32), open: Open) -> Self {
+        let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
+        let window = cx
+            .open_window(size(px(width), px(height)), |_, cx| {
+                let columns = columns(&open);
+                cx.new(|_| Surface::new(open, columns))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        Self { cx, window }
+    }
+
+    fn with<R>(&mut self, read: impl FnOnce(&mut Surface) -> R) -> R {
+        self.window
+            .update(&mut self.cx, |surface, _, _| read(surface))
+            .unwrap()
+    }
+
+    /// How often something was shaped, and how many frames there were.
+    fn counts(&mut self) -> (usize, usize) {
+        self.with(|surface| {
+            let lines = surface.lines.as_ref().unwrap();
+            (lines.shapes, lines.frames)
+        })
+    }
+
+    fn wheel(&mut self, across: f64, down: f64) {
+        let window: AnyWindowHandle = self.window.into();
+        let event = PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: point(px(300.0), px(200.0)),
+            delta: ScrollDelta::Pixels(point(px(-across as f32), px(-down as f32))),
+            ..Default::default()
+        });
+        self.cx
+            .update_window(window, |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+    }
+
+    /// Time what `work` does and the frame that follows from it.
+    fn sample(&mut self, work: impl FnOnce(&mut Self)) -> f64 {
+        let (_, before) = self.counts();
+        let start = Instant::now();
+        work(self);
+        let window: AnyWindowHandle = self.window.into();
+        self.cx
+            .update_window(window, |_, window, cx| {
+                window.simulate_next_frame(cx);
+            })
+            .unwrap();
+        let time = start.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(self.counts().1, before + 1, "one frame a sample");
+        self.cx.run_until_parked();
+        time
+    }
+
+    fn samples(&mut self, what: &str, mut work: impl FnMut(&mut Self, usize)) {
+        let (before, _) = self.counts();
+        let mut times: Vec<f64> = (0..SAMPLES)
+            .map(|n| self.sample(|bench| work(bench, n)))
+            .collect();
+        let shapes = (self.counts().0 - before) as f64 / SAMPLES as f64;
+        times.sort_by(f64::total_cmp);
+        let at = |part: usize| times[(SAMPLES * part / 100).min(SAMPLES - 1)];
+        println!(
+            "  {what}: {:.2}, 99th {:.2}, slowest {:.2}; {shapes:.1} shaped a frame",
+            at(50),
+            at(99),
+            at(100)
+        );
+    }
+
+    /// Steps down, and back up from the end, so that each one moves.
+    fn down(&mut self, what: &str, step: f64) {
+        self.steps(what, (0.0, step), |surface| {
+            let (rows, heights) = (surface.open.rows(), surface.heights());
+            surface.open.place().scrolled(rows, heights)
+        });
+    }
+
+    fn across(&mut self, what: &str, step: f64) {
+        self.steps(what, (step, 0.0), |surface| {
+            (surface.across, surface.last.across)
+        });
+    }
+
+    fn steps(&mut self, what: &str, step: (f64, f64), at: fn(&Surface) -> (f64, f64)) {
+        let long = step.0 + step.1;
+        let (mut now, most) = self.with(|surface| at(surface));
+        assert!(most > 2.0 * long, "{what}: only {most} to scroll");
+        let mut way = 1.0;
+        self.samples(what, |bench, _| {
+            if !(0.0..=most).contains(&(now + way * long)) {
+                way = -way;
+            }
+            now += way * long;
+            bench.wheel(way * step.0, way * step.1);
+        });
+    }
+
+    /// A letter at the end of one line in sight after another.
+    fn letters(&mut self) {
+        let mut lines: Vec<usize> = self.with(|surface| {
+            in_sight(
+                surface.open.rows(),
+                *surface.open.place(),
+                surface.heights(),
+            )
+            .filter_map(|placed| match placed.row {
+                Row::Same { current, .. } | Row::Added { current, .. } => Some(current),
+                Row::Removed { .. } | Row::Fold(_) => None,
+            })
+            .collect()
+        });
+        // Where changes are shown, each line typed in gets one more above it.
+        lines.truncate(lines.len() / 2);
+        self.samples("a letter typed", |bench, n| {
+            bench
+                .window
+                .update(&mut bench.cx, |surface, _, cx| {
+                    surface.change(cx, |open, heights| {
+                        let at = open.text().line(lines[n % lines.len()]).end;
+                        let cursor = Selection {
+                            anchor: at + 1,
+                            head: at + 1,
+                        };
+                        open.edit(heights, &[(at..at, "x")], cursor);
+                    });
+                })
+                .unwrap();
+        });
+    }
+}
+
+#[test]
+#[ignore = "a --release timing benchmark with the fonts of the system"]
+fn frames() {
+    #[cfg(target_os = "linux")]
+    let platform = gpui_linux::linux_platform(gpui::WindowingModes::HEADLESS);
+    #[cfg(target_os = "linux")]
+    let fonts = platform.text_system();
+    #[cfg(target_os = "macos")]
+    let fonts: Arc<dyn PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
+
+    println!("milliseconds a frame, {SAMPLES} each: the middle one, 99th of 100, the slowest");
+    let sizes = [(900.0, 1000.0), (1700.0, 1100.0)];
+    for lines in [20_000, 200_000] {
+        let (base, text) = (code(lines, 0), code(lines, 100));
+        for mode in [Mode::Changed, Mode::Whole] {
+            for size in sizes {
+                println!("{lines} lines, {mode:?}, {size:?}");
+                let open = compared(Text::new(&base), Text::new(&text), mode);
+                let mut bench = Bench::new(&fonts, size, open);
+                bench.letters();
+                bench.down("small steps", 12.5);
+                bench.down("jumps, cold", 1.1 * f64::from(size.1));
+            }
+        }
+    }
+
+    // One very long line, and a page of long lines in wide characters. Far
+    // to the right, each line in sight shapes the pieces near its start too.
+    let minified = code(100, 0) + &"let a=b(1);".repeat(100_000 / 11) + "\n" + &code(1000, 0);
+    let wide = |n: usize| format!("// {n} {}\n", "漢字かなの文字列".repeat(600));
+    let wide: String = (0..500).map(wide).collect();
+    for (what, text) in [("a line of 100000", minified), ("wide characters", wide)] {
+        let size = sizes[1];
+        println!("{what}, {size:?}");
+        let open = compared(Text::new(&text), Text::new(&text), Mode::Whole);
+        let mut bench = Bench::new(&fonts, size, open);
+        // The long line comes into sight.
+        bench.wheel(0.0, 1500.0);
+        bench.across("sideways, small steps", 12.5);
+        bench.across("sideways, jumps, cold", 1.1 * f64::from(size.0));
+        let far = bench.with(|surface| 0.6 * surface.last.across - surface.across);
+        bench.wheel(far, 0.0);
+        bench.down("far to the right, small steps", 12.5);
+        bench.down("far to the right, jumps, cold", 1.1 * f64::from(size.1));
+        bench.letters();
+    }
+}

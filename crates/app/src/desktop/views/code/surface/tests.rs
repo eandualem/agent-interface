@@ -36,7 +36,11 @@ fn file(lines: usize, mode: Mode) -> Open {
             _ => line(n),
         })
         .collect();
-    let (base, text) = (Text::new(&base), Text::new(&current));
+    compared(Text::new(&base), Text::new(&current), mode)
+}
+
+/// A file of Rust after all the background does for it.
+pub(super) fn compared(base: Text, text: Text, mode: Mode) -> Open {
     let mut open = Open::new(Some(Language::Rust), base, text, mode);
     let changes = diff::compare(open.base(), open.text());
     assert!(open.compared(HEIGHTS, open.text().version(), changes));
@@ -55,9 +59,13 @@ fn colour(open: &mut Open) {
     }
 }
 
+pub(super) fn columns(open: &Open) -> usize {
+    widest(open.base()).max(widest(open.text()))
+}
+
 /// The file in a window of its own, drawn once.
 fn shown(open: Open, cx: &mut TestAppContext) -> (Entity<Surface>, &mut VisualTestContext) {
-    let columns = widest(open.base()).max(widest(open.text()));
+    let columns = columns(&open);
     let (surface, cx) = cx.add_window_view(|_, _| Surface::new(open, columns));
     cx.simulate_resize(size(px(600.0), px(400.0)));
     cx.run_until_parked();

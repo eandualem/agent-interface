@@ -71,6 +71,8 @@ pub(super) struct Lines {
     /// How often something was shaped.
     #[cfg(test)]
     pub(super) shapes: usize,
+    #[cfg(test)]
+    pub(super) frames: usize,
 }
 
 impl Lines {
@@ -98,6 +100,8 @@ impl Lines {
             shaped: HashMap::new(),
             #[cfg(test)]
             shapes: 0,
+            #[cfg(test)]
+            frames: 0,
         }
     }
 
@@ -116,6 +120,10 @@ impl Lines {
     /// Let go of what has been out of sight for long. To be called after each
     /// frame.
     pub(super) fn end_frame(&mut self) {
+        #[cfg(test)]
+        {
+            self.frames += 1;
+        }
         self.lines.end_frame();
         self.pieces.end_frame();
         self.labels.end_frame();

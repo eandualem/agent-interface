@@ -9,6 +9,8 @@ use gpui::{Context, IntoElement, Render, ScrollWheelEvent, Window, canvas, div, 
 
 use crate::desktop::design::tokens;
 
+#[cfg(test)]
+mod bench;
 mod element;
 mod lines;
 #[cfg(test)]
