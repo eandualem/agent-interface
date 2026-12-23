@@ -106,6 +106,10 @@ repaint, so that it never arrives long after it was typed.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.
+A stream that ends with `access_ended` is opened again by itself, like a lost
+connection: Core sends that reason when the right was taken away, but also when
+a grant's renewal came too late. Core decides afresh at each open, so a right
+that is gone is refused there, and the pane shows that refusal and stops.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
 goes on trying while the agent has no session yet. A pane takes its agent's
@@ -119,8 +123,9 @@ profile's tmux socket. A remote view stores the profile ID and the exact
 restore and retry, the roster client rereads `GET /api/runs/{id}` and
 checks that the view still belongs to that run. Core resolves the host and
 checks placement. Desktop accepts only a matching `watch` grant and keeps
-the host's grid size. Connection loss uses the terminal retry timer. A lost
-grant needs an explicit reopen, and an expired view stays ended.
+the host's grid size. Connection loss and an ended grant use the terminal retry
+timer. An open that Core refuses needs an explicit reopen, and an expired view
+stays ended.
 
 ## Crate boundaries
 
@@ -218,7 +223,7 @@ an attachment fails or disconnects in a retryable state (at most one UI visit
 per tick): at once, then half as often after each failure, up to every 30
 seconds while shown and every two minutes while hidden. Showing the pane, or a
 change in its agent or restart state, resets the backoff. Retries never create
-a session, and ended run views or non-transient remote refusals do not arm the
+a session, and ended run views or remote opens refused for good do not arm the
 reconnect task. A local run view or sign-in has ended only when tmux says that
 its session is gone: its server lists its sessions without it, or nothing
 listens at its socket. It is asked as soon as the client is lost, and any other

@@ -5,10 +5,13 @@ use agent_interface_roster::Restart;
 use std::time::Instant;
 
 /// Whether a remote stream that ended with this reason may be opened again
-/// automatically: only when its connection was lost, not when its access
-/// ended, its agent exited or the stream broke the protocol.
+/// automatically: when its connection was lost or its access ended, not when
+/// its agent exited or the stream broke the protocol. Access also ends when a
+/// grant's renewal came too late, and the service decides afresh at each open:
+/// one it refuses waits for a person.
 pub(super) fn retries_after_end(reason: &str) -> bool {
-    reason == crate::view::remote::CONNECTION_LOST
+    use crate::view::remote::{ACCESS_ENDED, CONNECTION_LOST};
+    matches!(reason, CONNECTION_LOST | ACCESS_ENDED)
 }
 
 /// Whether a remote pane opens its stream again automatically: after a

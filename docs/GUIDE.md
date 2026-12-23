@@ -974,14 +974,16 @@ Attached sessions reconnect automatically when the saved session returns on its
 source server. A pane tries at once, then less often after each failure, until it
 waits 30 seconds between tries while shown or two minutes while hidden; a try
 never starts an agent or creates a session on its own. A pane showing an agent on
-another machine retries in the same way after a dropped connection, and while
-its agent restarts, and opens again once Agent Interface Core lists its agent
-running. When Agent Interface Core moves an agent to another machine, its open
-panes follow it there, and back, and show its last screen until then. What you
-type while a pane has no session is not sent, and the pane says so. If another agent
-has been registered under the name since, the pane says that instead of trying, and
-**Open again** opens that agent. When the pane shows a stopped
-Agent Interface Core agent, a card over its last output says how long ago it stopped.
+another machine retries in the same way after a dropped connection, after its
+access ended, and while its agent restarts, and opens again once Agent Interface
+Core lists its agent running. If Agent Interface Core refuses the access, the pane
+shows the reason and waits for **Open again**. When Agent Interface Core moves an
+agent to another machine, its open panes follow it there, and back, and show its
+last screen until then. What you type while a pane has no session is not sent, and
+the pane says so. If another agent has been registered under the name since, the
+pane says that instead of trying, and **Open again** opens that agent.
+When the pane shows a stopped Agent Interface Core agent, a card over its last
+output says how long ago it stopped.
 **Resume** asks Agent Interface Core to continue its saved conversation with the
 agent's saved runtime and model. **Start new** starts a new conversation in the
 agent's own CLI; when its machine can start it in others too, it opens a menu of
