@@ -298,9 +298,9 @@ pub fn read_with_timeout(
     let (diff_target, base_commit, no_common_ancestor) =
         resolve_base(repo, worktree, cache, timeout, until)?;
 
-    // 2. Read filter.* names right before diffing in THIS worktree (never cached).
-    //    If this fails, refuse to diff.
-    let filters = git::filter_overrides(&worktree.top, timeout, until).map_err(|err| {
+    // 2. Read filter.* names and repo core.excludesFile right before diffing in
+    //    THIS worktree (never cached). If this fails, refuse to diff.
+    let wt_cfg = git::worktree_config(&worktree.top, timeout, until).map_err(|err| {
         if until.is_cancelled() {
             ChangesError::Cancelled
         } else if err == ReadError::TimedOut {
@@ -316,7 +316,7 @@ pub fn read_with_timeout(
         limit: None,
         timeout,
         work_tree: Some(&worktree.top),
-        config: &filters,
+        config: &wt_cfg.filter_overrides,
     };
     let diff_out = git::run_status(&worktree.top, &diff_args, &diff_opts, until).map_err(|err| {
         map_git_err(err, until, ChangesError::GitFailed)
@@ -326,9 +326,11 @@ pub fn read_with_timeout(
     }
     let mut files = parse_raw_numstat(&diff_out.stdout)?;
 
-    // 4. Untracked files in one process, preserving personal core.excludesFile.
+    // 4. Untracked files in one process. Preserve personal core.excludesFile
+    //    only when the repository/worktree does not set its own (repo wins).
     let mut ls_config = Vec::new();
-    if let Some(excludes) = git::global_excludes_file(until)
+    if !wt_cfg.has_excludes_file
+        && let Some(excludes) = git::global_excludes_file(until)
         && let Some(s) = excludes.to_str()
     {
         ls_config.push(("core.excludesFile".into(), s.to_owned()));
@@ -349,26 +351,50 @@ pub fn read_with_timeout(
     let untracked = parse_untracked(&ls_out.stdout);
 
     // 5. Reconcile `git rm --cached` (Deleted in diff AND present in untracked)
-    //    and count lines of remaining untracked regular files off the UI thread.
+    //    using one batched `hash-object --no-filters --stdin-paths` across all
+    //    regular files (including files over `git::BIG`), refusing symlinks in
+    //    any path component.
     let mut untracked_set: HashSet<String> = untracked.iter().cloned().collect();
-    let mut resolved_files = Vec::with_capacity(files.len() + untracked.len());
-    for mut entry in files.drain(..) {
-        if entry.status == ChangeStatus::Deleted && untracked_set.remove(&entry.path) {
-            if let Some(base_oid) = base_commit.as_deref()
-                && disk_matches_base_blob(&worktree.top, base_oid, &entry.path, timeout, until)
+    let mut rm_cached_indices: Vec<(usize, String, String)> = Vec::new();
+    let mut reconciled = Vec::with_capacity(files.len() + untracked.len());
+    for mut parsed in files.drain(..) {
+        if parsed.file.status == ChangeStatus::Deleted && untracked_set.remove(&parsed.file.path) {
+            let slot = reconciled.len();
+            if let Some(old_oid) = parsed.old_oid.take()
+                && base_commit.is_some()
+                && lstat_inside_worktree(&worktree.top, &parsed.file.path)
+                    .is_ok_and(|meta| meta.is_file())
             {
-                // Identical to base: not changed.
-                continue;
+                rm_cached_indices.push((slot, parsed.file.path.clone(), old_oid));
             }
-            entry.status = ChangeStatus::Modified;
-            entry.added = None;
-            entry.removed = None;
-            entry.binary = false;
-            resolved_files.push(entry);
+            parsed.file.status = ChangeStatus::Modified;
+            parsed.file.added = None;
+            parsed.file.removed = None;
+            parsed.file.binary = false;
+            reconciled.push(Some(parsed.file));
         } else {
-            resolved_files.push(entry);
+            reconciled.push(Some(parsed.file));
         }
     }
+
+    if !rm_cached_indices.is_empty()
+        && let Some(hashed) = hash_worktree_files(
+            &worktree.top,
+            &rm_cached_indices,
+            &wt_cfg.filter_overrides,
+            timeout,
+            until,
+        )?
+    {
+        for ((slot, _path, old_oid), disk_oid) in rm_cached_indices.iter().zip(hashed.iter()) {
+            if disk_oid.eq_ignore_ascii_case(old_oid) {
+                // Identical to base blob: not changed.
+                reconciled[*slot] = None;
+            }
+        }
+    }
+
+    let mut resolved_files: Vec<ChangedFile> = reconciled.into_iter().flatten().collect();
 
     let mut untracked_mtimes: Vec<i64> = Vec::new();
     for path in untracked {
@@ -515,6 +541,13 @@ fn resolve_base(
         return Ok((head.to_owned(), Some(head.to_owned()), false));
     }
 
+    // Deepening a shallow repository can change the merge-base for the exact
+    // same commit IDs (found or none in common), so neither read nor populate
+    // the cache while `<common>/shallow` exists.
+    let cache = (!repo.common.join("shallow").exists())
+        .then_some(cache)
+        .flatten();
+
     if let Some(cached) = cache.and_then(|c| c.get(head, &targets)) {
         return Ok(match cached {
             CachedMergeBase::Found(oid) => (oid.clone(), Some(oid), false),
@@ -565,9 +598,15 @@ struct RawEntry {
     status: ChangeStatus,
     from: Option<String>,
     path: String,
+    old_oid: Option<String>,
 }
 
-fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ChangedFile>, ChangesError> {
+struct ParsedDiffEntry {
+    file: ChangedFile,
+    old_oid: Option<String>,
+}
+
+fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ParsedDiffEntry>, ChangesError> {
     let mut fields = bytes.split(|&b| b == 0).peekable();
     let mut raw_entries: Vec<RawEntry> = Vec::new();
 
@@ -582,11 +621,18 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ChangedFile>, ChangesError> {
         }
         let meta = std::str::from_utf8(fields.next().unwrap())
             .map_err(|_| ChangesError::GitFailed)?;
-        let status_code = meta
+        let parts: Vec<&str> = meta
             .strip_prefix(':')
-            .and_then(|rest| rest.rsplit(' ').next())
-            .and_then(|s| s.chars().next())
-            .ok_or(ChangesError::GitFailed)?;
+            .ok_or(ChangesError::GitFailed)?
+            .split(' ')
+            .collect();
+        if parts.len() < 5 {
+            return Err(ChangesError::GitFailed);
+        }
+        let old_oid_raw = parts[2];
+        let old_oid = (!old_oid_raw.is_empty() && !old_oid_raw.bytes().all(|b| b == b'0'))
+            .then(|| old_oid_raw.to_owned());
+        let status_code = parts[4].chars().next().ok_or(ChangesError::GitFailed)?;
         let status = match status_code {
             'A' => ChangeStatus::Added,
             'D' => ChangeStatus::Deleted,
@@ -606,7 +652,12 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ChangedFile>, ChangesError> {
                 .into_owned();
             (None, p)
         };
-        raw_entries.push(RawEntry { status, from, path });
+        raw_entries.push(RawEntry {
+            status,
+            from,
+            path,
+            old_oid,
+        });
     }
 
     // Second section: `--numstat -z` records.
@@ -650,13 +701,16 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ChangedFile>, ChangesError> {
             .or_else(|| counts.get(&(None, raw.path.clone())))
             .copied()
             .unwrap_or((None, None, false));
-        out.push(ChangedFile {
-            path: raw.path,
-            from: raw.from,
-            status: raw.status,
-            added,
-            removed,
-            binary,
+        out.push(ParsedDiffEntry {
+            file: ChangedFile {
+                path: raw.path,
+                from: raw.from,
+                status: raw.status,
+                added,
+                removed,
+                binary,
+            },
+            old_oid: raw.old_oid,
         });
     }
     Ok(out)
@@ -713,61 +767,71 @@ fn count_untracked_file(top: &Path, rel: &str) -> (Option<u64>, bool, Option<i64
     (Some(lines), false, mtime)
 }
 
-fn disk_matches_base_blob(
+fn hash_worktree_files(
     top: &Path,
-    base_oid: &str,
-    rel: &str,
+    candidates: &[(usize, String, String)],
+    filter_overrides: &[(String, String)],
     timeout: Duration,
     until: &Until,
-) -> bool {
-    let (mut file, meta) = match open_inside_worktree(top, rel) {
-        Ok(pair) => pair,
-        Err(_) => return false,
-    };
-    let disk_len = meta.len() as usize;
-    if disk_len > git::BIG {
-        return false;
+) -> Result<Option<Vec<String>>, ChangesError> {
+    let mut stdin = Vec::with_capacity(candidates.len() * 32);
+    for (_, path, _) in candidates {
+        write_stdin_path(&mut stdin, path);
     }
-    let spec = format!("{base_oid}:{rel}");
     let options = RunOptions {
-        limit: Some(64),
+        limit: None,
         timeout,
         work_tree: Some(top),
-        config: &[],
+        config: filter_overrides,
     };
-    let Ok(size_out) = git::run_status(top, &["cat-file", "-s", &spec], &options, until) else {
-        return false;
+    let output = match git::run_status_with_input(
+        top,
+        &["hash-object", "--no-filters", "--stdin-paths"],
+        stdin,
+        &options,
+        until,
+    ) {
+        Ok(output) => output,
+        Err(ReadError::TimedOut) => return Err(ChangesError::TimedOut),
+        Err(_) if until.is_cancelled() => return Err(ChangesError::Cancelled),
+        Err(_) => return Ok(None),
     };
-    if !size_out.success() {
-        return false;
+    if !output.success() {
+        return Ok(None);
     }
-    let Ok(blob_len) = std::str::from_utf8(&size_out.stdout)
-        .ok()
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .ok_or(())
-    else {
-        return false;
+    let Ok(text) = std::str::from_utf8(&output.stdout) else {
+        return Ok(None);
     };
-    if blob_len != disk_len {
-        return false;
+    let oids: Vec<String> = text.lines().map(|l| l.trim().to_owned()).collect();
+    Ok((oids.len() == candidates.len()).then_some(oids))
+}
+
+fn write_stdin_path(out: &mut Vec<u8>, path: &str) {
+    let needs_quoting = path.starts_with('"')
+        || path
+            .bytes()
+            .any(|b| b < 0x20 || b == 0x7f || b == b'\\' || b == b'"');
+    if !needs_quoting {
+        out.extend_from_slice(path.as_bytes());
+        out.push(b'\n');
+        return;
     }
-    let blob_opts = RunOptions {
-        limit: Some(git::BIG),
-        timeout,
-        work_tree: Some(top),
-        config: &[],
-    };
-    let Ok(blob_out) = git::run_status(top, &["cat-file", "blob", &spec], &blob_opts, until) else {
-        return false;
-    };
-    if !blob_out.success() || blob_out.stdout.len() != disk_len {
-        return false;
+    out.push(b'"');
+    for b in path.bytes() {
+        match b {
+            b'"' => out.extend_from_slice(br#"\""#),
+            b'\\' => out.extend_from_slice(br"\\"),
+            b'\n' => out.extend_from_slice(br"\n"),
+            b'\r' => out.extend_from_slice(br"\r"),
+            b'\t' => out.extend_from_slice(br"\t"),
+            0x00..=0x1f | 0x7f => {
+                use std::io::Write;
+                let _ = write!(out, "\\{b:03o}");
+            }
+            other => out.push(other),
+        }
     }
-    let mut disk_bytes = Vec::with_capacity(disk_len);
-    if file.take(git::BIG as u64 + 1).read_to_end(&mut disk_bytes).is_err() {
-        return false;
-    }
-    disk_bytes == blob_out.stdout
+    out.extend_from_slice(b"\"\n");
 }
 
 fn mtime_secs(meta: &Metadata) -> i64 {
@@ -1242,5 +1306,101 @@ mod tests {
         let ch2 = read(&repo, feat_wt, Some(&cache), &later()).unwrap();
         assert_eq!(git::spawned_count() - before2, 3);
         assert_eq!(ch1.files, ch2.files);
+
+        // While `<common>/shallow` exists, MergeBaseCache is neither read nor filled.
+        let shallow_file = repo.common.join("shallow");
+        let default_oid = repo.default_local_oid.as_deref().unwrap();
+        fs::write(&shallow_file, format!("{default_oid}\n")).unwrap();
+        let fresh_cache = MergeBaseCache::new();
+        let before_s1 = git::spawned_count();
+        let _ = read(&repo, feat_wt, Some(&cache), &later()).unwrap();
+        assert_eq!(
+            git::spawned_count() - before_s1,
+            4,
+            "shallow repository must not read MergeBaseCache"
+        );
+        let before_s2 = git::spawned_count();
+        let _ = read(&repo, feat_wt, Some(&fresh_cache), &later()).unwrap();
+        assert_eq!(git::spawned_count() - before_s2, 4);
+        fs::remove_file(&shallow_file).unwrap();
+        // fresh_cache was not filled while shallow existed, so first read after
+        // unshallowing still runs merge-base (4), and the next read hits cache (3).
+        let before_u1 = git::spawned_count();
+        let _ = read(&repo, feat_wt, Some(&fresh_cache), &later()).unwrap();
+        assert_eq!(
+            git::spawned_count() - before_u1,
+            4,
+            "MergeBaseCache must not be populated while shallow existed"
+        );
+        let before_u2 = git::spawned_count();
+        let _ = read(&repo, feat_wt, Some(&fresh_cache), &later()).unwrap();
+        assert_eq!(git::spawned_count() - before_u2, 3);
+    }
+
+    #[test]
+    fn rm_cached_batches_hash_object_including_files_over_big_and_repo_excludes_wins() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let dir = root.join("batch-and-excludes");
+        init_repo(&dir);
+
+        // Commit three files: one small identical, one > git::BIG identical, one modified.
+        fs::write(dir.join("small.txt"), "same\n").unwrap();
+        fs::write(dir.join("edited.txt"), "before\n").unwrap();
+        let big_bytes = vec![b'x'; git::BIG + 1024];
+        fs::write(dir.join("large.bin"), &big_bytes).unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "three files"]);
+
+        run_git(
+            &dir,
+            &["rm", "--cached", "-q", "small.txt", "edited.txt", "large.bin"],
+        );
+        fs::write(dir.join("edited.txt"), "after\n").unwrap();
+
+        // Configure a repository-local core.excludesFile ignoring `*.repoignore`.
+        let repo_excludes = root.join("repo.excludes");
+        fs::write(&repo_excludes, "*.repoignore\n").unwrap();
+        run_git(
+            &dir,
+            &["config", "core.excludesFile", repo_excludes.to_str().unwrap()],
+        );
+        fs::write(dir.join("skip.repoignore"), "ignored by repo\n").unwrap();
+
+        let p = place::find(&dir).unwrap();
+        let repo = repository::read(&p, &later()).unwrap();
+        let _ = git::global_excludes_file(&later());
+        let wt_cfg = git::worktree_config(&dir, TIMEOUT, &later()).unwrap();
+        assert!(wt_cfg.has_excludes_file);
+
+        // Process budget: config (1) + diff (1) + ls-files (1) + ONE batched
+        // hash-object for all 3 rm --cached files (1) = 4 total.
+        let before = git::spawned_count();
+        let ch = read(&repo, &repo.worktrees[0], None, &later()).unwrap();
+        assert_eq!(
+            git::spawned_count() - before,
+            4,
+            "all rm --cached files must share one hash-object process"
+        );
+        assert!(
+            !ch.files.iter().any(|f| f.path == "small.txt"),
+            "unchanged small rm --cached file must disappear"
+        );
+        assert!(
+            !ch.files.iter().any(|f| f.path == "large.bin"),
+            "unchanged file over git::BIG must be hashed and disappear"
+        );
+        assert!(
+            !ch.files.iter().any(|f| f.path == "skip.repoignore"),
+            "repository core.excludesFile must win over global excludes"
+        );
+        let edited = ch
+            .files
+            .iter()
+            .find(|f| f.path == "edited.txt")
+            .expect("modified rm --cached file remains as M");
+        assert_eq!(edited.status, ChangeStatus::Modified);
+        assert_eq!(edited.added, None);
+        assert_eq!(edited.removed, None);
     }
 }

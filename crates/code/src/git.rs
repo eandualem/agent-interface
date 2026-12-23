@@ -130,6 +130,18 @@ pub fn run_status(
     run_with_options(dir, args, None, options, until, "git output")
 }
 
+/// Run `git -C dir args…` with explicit options and piped standard input,
+/// returning exit status alongside stdout.
+pub fn run_status_with_input(
+    dir: &Path,
+    args: &[&str],
+    stdin_bytes: Vec<u8>,
+    options: &RunOptions<'_>,
+    until: &Until,
+) -> Result<CommandOutput, ReadError> {
+    run_with_options(dir, args, Some(stdin_bytes), options, until, "git output")
+}
+
 struct NotifyDone(Arc<(Mutex<u8>, Condvar)>);
 
 impl Drop for NotifyDone {
@@ -559,18 +571,28 @@ fn read_global_excludes_in(
     }
 }
 
-/// Read all configured `filter.*` driver names as Git sees them for the
-/// worktree at `top` (including included config and `config.worktree`), and
-/// build `GIT_CONFIG_COUNT` overrides that blank every `clean`, `smudge` and
-/// `process` program and set `required=false`.
+/// Safety configuration inspected right before a working-tree Git command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeConfig {
+    /// `GIT_CONFIG_COUNT` overrides blanking every configured `filter.*` driver
+    /// (`clean`, `smudge`, `process` empty and `required=false`).
+    pub filter_overrides: Vec<(String, String)>,
+    /// Whether this repository or worktree configures its own `core.excludesFile`
+    /// (in which case callers must not override it with the global excludes file).
+    pub has_excludes_file: bool,
+}
+
+/// Read all configured `filter.*` driver names and whether the repository or
+/// worktree defines its own `core.excludesFile` in one Git invocation
+/// (including included config and `config.worktree`).
 ///
 /// Must be called right before each working-tree diff and never cached across
 /// reads. If this read fails, the caller must not run the diff.
-pub fn filter_overrides(
+pub fn worktree_config(
     top: &Path,
     timeout: Duration,
     until: &Until,
-) -> Result<Vec<(String, String)>, ReadError> {
+) -> Result<WorktreeConfig, ReadError> {
     let options = RunOptions {
         limit: None,
         timeout,
@@ -585,18 +607,19 @@ pub fn filter_overrides(
             "--includes",
             "--name-only",
             "--get-regexp",
-            r"^filter\.",
+            r"^(filter\.|core\.excludesfile$)",
         ],
         &options,
         until,
     )?;
     match output.status {
         Some(0) => {}
-        // Exit 1 means no `filter.*` keys are configured in this worktree.
-        Some(1) => return Ok(Vec::new()),
+        // Exit 1 means neither `filter.*` nor `core.excludesFile` is configured.
+        Some(1) => return Ok(WorktreeConfig::default()),
         _ => return Err(ReadError::Unchanged),
     }
     let mut names = BTreeSet::new();
+    let mut has_excludes_file = false;
     for raw in output
         .stdout
         .split(|&b| b == 0)
@@ -605,6 +628,10 @@ pub fn filter_overrides(
         let Ok(key) = std::str::from_utf8(raw) else {
             return Err(ReadError::Unchanged);
         };
+        if key.eq_ignore_ascii_case("core.excludesfile") {
+            has_excludes_file = true;
+            continue;
+        }
         let rest = if key.len() >= 7 && key[..7].eq_ignore_ascii_case("filter.") {
             &key[7..]
         } else {
@@ -623,7 +650,10 @@ pub fn filter_overrides(
         overrides.push((format!("filter.{name}.process"), String::new()));
         overrides.push((format!("filter.{name}.required"), "false".into()));
     }
-    Ok(overrides)
+    Ok(WorktreeConfig {
+        filter_overrides: overrides,
+        has_excludes_file,
+    })
 }
 
 /// `git`, with no inherited Git environment to choose another repository,

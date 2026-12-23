@@ -13,7 +13,6 @@ use std::{
     ops::Range,
     path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
 };
 
 pub use agent_interface_code::Until;
@@ -1242,7 +1241,7 @@ fn answer_from_checkouts(pointer: &Pointer, checkouts: &[Checkout], until: &Unti
 mod tests {
     use super::*;
     use agent_interface_code::git::fixtures::{git, repository};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     /// Far enough off that a loaded machine running every test at once
     /// still finishes well before it.
