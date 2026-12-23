@@ -36,6 +36,9 @@ fn what_is_in_other_lines_goes_past() {
         ("ab\nc\n", 1..1, "\n", "new\na\nb\nC\n", "new\nab\nC\n"),
         // The same line further up is another one.
         ("x\ny\n", 4..4, "x\n", "y\nx\n", "y\n"),
+        // One that reads like the line taken out was always there.
+        ("x\nx\ny\n", 2..4, "", "x\nz\n", "x\nx\nz\n"),
+        ("a\n\nb\n", 2..3, "", "A\nb\n", "A\n\nb\n"),
     ] {
         let found = undone(before, bytes, with, disk);
         assert_eq!(found.as_deref(), Some(expected), "{before:?} to {disk:?}");
@@ -90,6 +93,56 @@ fn one_of_two_equal_lines_taken_out_can_be_either() {
         }
     }
     assert_eq!(undone("x", 0..0, "x\n", "x\n"), None);
+}
+
+/// An agent writes the file as it remembers it, from before the step.
+#[test]
+fn what_the_disk_has_put_back_is_not_put_back_again() {
+    let functions = "fn a() {\n}\n\nfn b() {\n}\n\nfn c() {\n}\n";
+    let found: Vec<_> = [
+        // The one in the middle, with the blank line above it or below it.
+        (functions, 10..22, functions),
+        (functions, 12..24, functions),
+        // From the end of a line to that of another one.
+        ("a\nb\nc\nd\n", 1..5, "a\nb\nc\nd\n"),
+        // All but its line ending, with a line in it like the one that stays.
+        ("a\n\nb\n\nc\n\nd\n", 3..7, "a\n\nb\n\nc\n\nd\n"),
+        // The line beside them was changed as well, or taken out.
+        ("a\nb\nc\n", 2..4, "A\nb\nc\n"),
+        ("\na\n", 1..3, "a\n"),
+    ]
+    .into_iter()
+    .filter_map(|(before, bytes, disk)| undone(before, bytes, "", disk))
+    .collect();
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Looking at all of them from every place would take minutes.
+#[test]
+fn many_equal_lines_are_put_back_only_once() {
+    let blank = "\n".repeat(100_000);
+    let before = format!("a\n{blank}b\n");
+    let disk = format!("A\n{blank}b\n");
+    assert_eq!(undone(&before, 2..50_002, "", &disk), None);
+}
+
+#[test]
+fn nothing_the_disk_has_put_back_stands_there_twice() {
+    let mut dice = Dice(5);
+    let mut found = Vec::new();
+    for _ in 0..3000 {
+        let count = 2 + dice.below(7);
+        let lines = (0..count).map(|_| ["\n", "}\n", "a\n", "ab\n"][dice.below(4)]);
+        let before: String = lines.collect();
+        let start = dice.below(before.len());
+        let end = start + 1 + dice.below(before.len() - start);
+        for disk in [before.clone(), format!("new\n{before}")] {
+            let text = undone(&before, start..end, "", &disk);
+            found.extend(text.map(|text| (before.clone(), start..end, disk, text)));
+        }
+    }
+    let some = &found[..found.len().min(5)];
+    assert!(found.is_empty(), "{} times: {some:?}", found.len());
 }
 
 #[test]

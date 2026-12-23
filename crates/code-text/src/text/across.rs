@@ -12,20 +12,23 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     iter,
-    ops::Range,
+    ops::{Range, RangeInclusive},
 };
 
 use ropey::RopeSlice;
 
-use super::{Change, Edited, Text};
+use super::{Change, Edited, Keeps, Text};
 
 impl Edited {
     /// This edit made after `other`, and `other` made after this one. `None`
     /// if both change a line, or put something in at one place, where nobody
-    /// can say what comes first.
+    /// can say what comes first. `None` too if the lines this one puts in are
+    /// there already: an agent that writes a file as it remembers it puts back
+    /// what a step took out.
     ///
     /// `other` can come from a comparison. That cannot tell which one of some
-    /// equal lines was taken out, so each of them counts.
+    /// equal lines was taken out, nor where lines were put in that read like
+    /// those around them, so each of the lines and places counts.
     pub(crate) fn across(&self, other: &Self) -> Option<(Self, Self)> {
         debug_assert_eq!(self.before.version, other.before.version);
         if other.is_nothing() {
@@ -71,21 +74,15 @@ impl Edited {
         &self,
         change: &Change,
         other: &Self,
-        known: &mut HashMap<usize, Range<usize>>,
+        known: &mut HashMap<usize, Touched>,
     ) -> Option<usize> {
-        let own = Touched {
-            bytes: change.before.clone(),
-            lines: self.touched(change),
-        };
+        let (own, added) = self.touched(change);
         let others = &other.changes;
         let mut touched = |at: usize| {
             let change = others.get(at)?;
-            let lines = known.entry(at);
-            let lines = lines.or_insert_with(|| other.touched_or_equal(change));
-            Some(Touched {
-                bytes: change.before.clone(),
-                lines: lines.clone(),
-            })
+            let touched = known.entry(at);
+            let touched = touched.or_insert_with(|| other.touched_or_equal(change));
+            Some(touched.clone())
         };
         let text = &self.before;
         let mut at = others.partition_point(|other| other.before.start < own.bytes.start);
@@ -96,53 +93,190 @@ impl Edited {
         let last = at.checked_sub(1).and_then(&mut touched);
         let is_apart = last.is_none_or(|other| other.is_above(&own, text))
             && touched(at).is_none_or(|other| own.is_above(&other, text));
-        is_apart.then_some(at)
+        let is_there = || added.is_some_and(|added| self.is_there(&added, other));
+        (is_apart && !is_there()).then_some(at)
     }
 
-    /// The lines of the text before that a change is in. There are none if it
-    /// only puts whole lines in between two others.
-    fn touched(&self, change: &Change) -> Range<usize> {
-        let Range { start, end } = change.before;
-        let is_whole = begins_line(&self.before, end) && begins_line(&self.after, change.after.end);
-        self.before.line_of(start)..self.before.line_of(end) + usize::from(!is_whole)
+    /// The lines a change is in, of the text before and of the one after. There
+    /// are none if it only puts whole lines in between two others, or takes
+    /// them out there.
+    fn lines_of(&self, change: &Change) -> (Range<usize>, Range<usize>) {
+        let Change { before, after } = change;
+        let is_whole = begins_line(&self.before, before.end) && begins_line(&self.after, after.end);
+        let lines = |text: &Text, bytes: &Range<usize>| {
+            text.line_of(bytes.start)..text.line_of(bytes.end) + usize::from(!is_whole)
+        };
+        (lines(&self.before, before), lines(&self.after, after))
     }
 
-    /// The same, and if lines were taken out, those beside them that read like
-    /// one of these.
-    fn touched_or_equal(&self, change: &Change) -> Range<usize> {
-        let Range { mut start, mut end } = self.touched(change);
-        if count(&self.before, &change.before) <= count(&self.after, &change.after) {
-            return start..end;
+    /// Where a change is, and what lines it adds.
+    fn touched(&self, change: &Change) -> (Touched, Option<Added>) {
+        let (old, new) = self.lines_of(change);
+        let added = self.added(&old, new);
+        let touched = Touched {
+            bytes: change.before.clone(),
+            lines: old,
+            places: added.as_ref().and_then(|added| self.places(added)),
+        };
+        (touched, added)
+    }
+
+    /// The same for what comes from a comparison, with all lines that it could
+    /// have meant: those from the first place to the last, and if lines were
+    /// taken out, those beside them that read like one of these.
+    fn touched_or_equal(&self, change: &Change) -> Touched {
+        let (mut touched, _) = self.touched(change);
+        let Range { mut start, mut end } = touched.lines;
+        if let Some(places) = &touched.places {
+            start = start.min(*places.start());
+            end = end.max(*places.end());
         }
-        let rope = &self.before.rope;
-        let gone = rope.lines_at(start).take(end - start);
-        let gone: HashSet<_> = gone.map(words).collect();
-        let is_equal = |line: usize| gone.contains(&words(rope.line(line)));
-        while start > 0 && is_equal(start - 1) {
-            start -= 1;
+        if count(&self.before, &change.before) > count(&self.after, &change.after) {
+            let rope = &self.before.rope;
+            let gone = rope.lines_at(start).take(end - start);
+            let gone: HashSet<_> = gone.map(words).collect();
+            let is_equal = |line: usize| gone.contains(&words(rope.line(line)));
+            while start > 0 && is_equal(start - 1) {
+                start -= 1;
+            }
+            while end < self.before.lines() && is_equal(end) {
+                end += 1;
+            }
         }
-        while end < self.before.lines() && is_equal(end) {
-            end += 1;
+        touched.lines = start..end;
+        touched
+    }
+
+    /// The lines a change adds, if it does: `new` ones in the place of `old`
+    /// ones. An old line that stays as it was above or below them is none of
+    /// these.
+    fn added(&self, old: &Range<usize>, new: Range<usize>) -> Option<Added> {
+        if new.len() <= old.len() {
+            return None;
         }
-        start..end
+        let same = |pair: &(usize, usize)| self.is_same_line(*pair);
+        let above = old.clone().zip(new.clone()).take_while(same).count();
+        let rest = (old.start + above..old.end).rev();
+        let below = rest.zip(new.clone().rev()).take_while(same).count();
+        Some(if above + below == old.len() {
+            let at = old.start + above;
+            Added {
+                old: at..at,
+                new: new.start + above..new.end - below,
+            }
+        } else {
+            Added {
+                old: old.clone(),
+                new,
+            }
+        })
+    }
+
+    /// The first and the last line before which some lines can have been put in
+    /// between two others. These are not one where the lines around read like
+    /// them: `b a` below an `a` gives the same text as `a b` above it.
+    fn places(&self, added: &Added) -> Option<RangeInclusive<usize>> {
+        let Added { old, new } = added;
+        if !old.is_empty() {
+            return None;
+        }
+        let same = |pair: &(usize, usize)| self.is_same_line(*pair);
+        let up = (0..old.start).rev().zip(new.clone().rev().cycle());
+        let down = (old.start..self.before.lines()).zip(new.clone().cycle());
+        let (up, down) = (up.take_while(same).count(), down.take_while(same).count());
+        Some(old.start - up..=old.start + down)
+    }
+
+    /// Whether the lines this edit adds already stand in the text after
+    /// `other`, where they would come to or right beside, and one of them came
+    /// with `other`. Without that they can be others that were always there.
+    fn is_there(&self, added: &Added, other: &Self) -> bool {
+        let text = &other.after;
+        let new = self.after.rope.lines_at(added.new.start);
+        let new: Vec<_> = new.take(added.new.len()).map(words).collect();
+        let at = |line, keeps| text.line_of(other.follow(self.before.start_of(line), keeps));
+        let (first, last) = (
+            at(added.old.start, Keeps::Before),
+            at(added.old.end, Keeps::After),
+        );
+        let near = first.saturating_sub(new.len())..(last + new.len()).min(text.lines());
+
+        let start = text.start_of(near.start);
+        let above = other.changes.partition_point(|c| c.after.end < start);
+        let others = other.changes[above..].iter();
+        let mut came = others.map(|change| other.lines_of(change).1).peekable();
+        // The last line so far that came with it.
+        let mut last_came = None;
+        // How many of the lines stand right above, as after Knuth, Morris and
+        // Pratt: each line is read once, however many are alike.
+        let mut found = 0;
+        let shorter = borders(&new);
+        for (line, text) in near.clone().zip(text.rope.lines_at(near.start)) {
+            while came.next_if(|came| came.end <= line).is_some() {}
+            if came.peek().is_some_and(|came| came.contains(&line)) {
+                last_came = Some(line);
+            }
+            let text = words(text);
+            while found > 0 && new.get(found) != Some(&text) {
+                found = shorter[found - 1];
+            }
+            found += usize::from(new.get(found) == Some(&text));
+            if found == new.len() && last_came.is_some_and(|last| last + found > line) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether a line of the text before reads like one of the text after.
+    fn is_same_line(&self, (old, new): (usize, usize)) -> bool {
+        words(self.before.rope.line(old)) == words(self.after.rope.line(new))
     }
 }
 
+/// Lines that a change adds, `new` ones of the text after in the place of `old`
+/// ones of the text before.
+struct Added {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
 /// Where a change is in the text before.
+#[derive(Clone)]
 struct Touched {
     bytes: Range<usize>,
     lines: Range<usize>,
+    /// Before which lines it can have put in whole ones, if it does only that.
+    places: Option<RangeInclusive<usize>>,
 }
 
 impl Touched {
     /// Whether this is in lines above those of the other one. If both put
-    /// something in at one place, that is only known when the other one adds
-    /// to a line that is there.
+    /// lines in at one place, or something in where the text ends, nobody
+    /// knows.
     fn is_above(&self, other: &Self, text: &Text) -> bool {
-        let is_known =
-            self.bytes != other.bytes || !other.lines.is_empty() && other.bytes.start < text.end();
-        self.lines.end <= other.lines.start && is_known
+        let is_one_place = match (&self.places, &other.places) {
+            (Some(own), Some(other)) => own.start() <= other.end() && other.start() <= own.end(),
+            _ => false,
+        };
+        let is_one_end = self.bytes == other.bytes && other.bytes.start == text.end();
+        self.lines.end <= other.lines.start && !is_one_place && !is_one_end
     }
+}
+
+/// For the lines up to each one: how many of the first of them are also the
+/// last ones, but not all.
+fn borders(lines: &[Cow<'_, str>]) -> Vec<usize> {
+    let mut borders = vec![0; lines.len()];
+    let mut found = 0;
+    for at in 1..lines.len() {
+        while found > 0 && lines[found] != lines[at] {
+            found = borders[found - 1];
+        }
+        found += usize::from(lines[found] == lines[at]);
+        borders[at] = found;
+    }
+    borders
 }
 
 /// Add changes to others above them, in a text that got longer above both.

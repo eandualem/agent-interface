@@ -109,9 +109,10 @@ struct Step {
 pub enum Unmade {
     /// There is none.
     NoStep,
-    /// The lines of the step were changed on the disk since. Whoever asks
-    /// again gets the nearest one that can be made. This comes only once, until
-    /// the person or the disk changes the text.
+    /// The lines of the step were changed on the disk since, or others were
+    /// put in where it puts some in. Whoever asks again gets the nearest one
+    /// that can be made. This comes only once, until the person or the disk
+    /// changes the text.
     Touched,
 }
 
