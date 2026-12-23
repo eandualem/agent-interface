@@ -35,7 +35,7 @@ fn main() {
         ["picture", theme, width, out] => {
             picture(theme, width.parse().expect("a width"), out.to_owned())
         }
-        _ => panic!("usage: videos-list [scroll fast|slow|all N | picture THEME WIDTH FILE]"),
+        _ => panic!("usage: videos-list [scroll fast|slow|bare|all N | picture THEME WIDTH FILE]"),
     }
 }
 
@@ -47,11 +47,17 @@ fn every() {
             println!("failed: {arguments:?}");
         }
     };
+    println!("Times are to build and paint a frame's scene, not to present it.");
+    println!(
+        "Stills are counted by their pixels. Their payload on the graphics card is about \
+         the same again; what its atlas takes for it is more and is not measured."
+    );
     for (how, videos) in [
         ("fast", "1000"),
         ("fast", "10000"),
         ("fast", "50000"),
         ("slow", "10000"),
+        ("bare", "10000"),
         ("all", "10000"),
     ] {
         run(&["scroll", how, videos]);
@@ -66,7 +72,7 @@ fn every() {
 }
 
 /// Invented videos, the newest a few minutes old, about twelve a day.
-fn videos(count: usize) -> Fake {
+fn videos(count: usize, stills: bool) -> Fake {
     const MADE: [&str; 6] = [
         "Folding a paper boat",
         "How the tide clock counts",
@@ -97,7 +103,7 @@ fn videos(count: usize) -> Fake {
                 media_type: "video/mp4".into(),
                 bytes: 4_000_000,
                 sha256: digest(i),
-                still: (i % 9 != 4).then(|| Still {
+                still: (stills && i % 9 != 4).then(|| Still {
                     media_type: "image/jpeg".into(),
                     bytes: 60_000,
                     sha256: digest(i),
@@ -133,6 +139,16 @@ fn still(seed: u32) -> Vec<u8> {
         .write_to(&mut bytes, image::ImageFormat::Jpeg)
         .expect("a still is written");
     bytes.into_inner()
+}
+
+/// The most memory this process ever took in MB, on Linux.
+fn peak() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?;
+    let kilobytes: f64 = line.split_whitespace().next()?.parse().ok()?;
+    Some(kilobytes * 1024.0 / 1e6)
 }
 
 /// This process's memory in MB, on Linux.
@@ -213,15 +229,18 @@ impl Run {
 }
 
 fn scroll(count: usize, how: &str) {
-    let build_all = how == "all";
-    let slow = how == "slow";
+    let (build_all, slow) = (how == "all", how == "slow");
+    // Cards are compared without stills: every card built would ask for
+    // every still, and that would be measured instead.
+    let stills = !build_all && how != "bare";
     println!(
-        "{count} videos, {}, {}",
+        "{count} videos, {}, {}, {}",
         if build_all {
             "every card built"
         } else {
             "windowed"
         },
+        if stills { "stills" } else { "no stills" },
         if slow {
             "30 ms a page and 20 ms a still"
         } else {
@@ -230,7 +249,7 @@ fn scroll(count: usize, how: &str) {
     );
     let wait = |ms: u64| Duration::from_millis(if slow { ms } else { 0 });
     let source = Arc::new(Slow {
-        source: videos(count),
+        source: videos(count, stills),
         page: wait(30),
         still: wait(20),
     });
@@ -261,7 +280,7 @@ fn scroll(count: usize, how: &str) {
             );
         }
         let Some(now) = run else {
-            println!("  memory at the end {:.0} MB", memory().unwrap_or(f64::NAN));
+            println!("  peak memory {:.0} MB", peak().unwrap_or(f64::NAN));
             return Step::End;
         };
         // The draw before the first turn belongs to the run before.
@@ -281,11 +300,13 @@ fn scroll(count: usize, how: &str) {
         next.unwrap_or_else(|| {
             report(&now.name(), std::mem::take(&mut times));
             println!(
-                "    stopped at {:.0} of {:.0}; stills kept {} ({:.1} MB), read {}, cancelled {}",
+                "    stopped at {:.0} of {:.0}; stills near sight {:.1} MB, others kept {:.1} MB \
+                 ({} in all), read {}, cancelled {}",
                 look.at,
                 look.end,
+                look.stills.2 as f64 / 1e6,
+                (look.stills.1 - look.stills.2) as f64 / 1e6,
                 look.stills.0,
-                look.stills.1 as f64 / 1e6,
                 look.read.0,
                 look.read.1,
             );
@@ -366,5 +387,5 @@ fn picture(theme: &str, width: f32, out: String) {
         new: |place| place < 5,
     };
     println!("pictures at {}", Local::now().format("%H:%M"));
-    videos_trial(Arc::new(videos(3_000)), setup, step);
+    videos_trial(Arc::new(videos(3_000, true)), setup, step);
 }

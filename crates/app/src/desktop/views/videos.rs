@@ -149,7 +149,8 @@ pub(in crate::desktop) struct Videos {
     focus: FocusHandle,
     source: Arc<dyn Source>,
     held: Held,
-    authors: Vec<Author>,
+    /// None until they were read once.
+    authors: Option<Vec<Author>>,
     query: Query,
     next: Next,
     /// The read of a page, one at a time. A new query stops it; no answer to
@@ -157,7 +158,8 @@ pub(in crate::desktop) struct Videos {
     reading: Option<(StreamCancel, Task<()>)>,
     /// Whether videos changed since the first page was read.
     stale: bool,
-    _authors: Task<()>,
+    /// The read of the authors, stopped by a later one.
+    reading_authors: Option<(StreamCancel, Task<()>)>,
     _stay: Task<()>,
     /// Videos not opened yet.
     new: HashSet<String>,
@@ -198,7 +200,12 @@ impl Videos {
             },
         );
         cx.on_release(|view: &mut Self, cx| {
-            if let Some((cancel, _)) = view.reading.take() {
+            for (cancel, _) in view
+                .reading
+                .take()
+                .into_iter()
+                .chain(view.reading_authors.take())
+            {
                 cancel.stop();
             }
             stills::release(&mut view.stills, cx);
@@ -209,12 +216,12 @@ impl Videos {
             focus: cx.focus_handle(),
             source,
             held: Held::default(),
-            authors: Vec::new(),
+            authors: None,
             query: Default::default(),
             next: Next::First,
             reading: None,
             stale: false,
-            _authors: Task::ready(()),
+            reading_authors: None,
             _stay: Task::ready(()),
             new: Default::default(),
             first_word: 0,
@@ -233,17 +240,25 @@ impl Videos {
     }
 
     fn read_authors(&mut self, cx: &mut Context<Self>) {
-        let source = self.source.clone();
-        self._authors = cx.spawn(async move |view, cx| {
-            let read = apart(move || source.authors(&StreamCancel::new())).await;
-            // Without them the list itself still works.
-            if let Ok(Ok(authors)) = read {
+        if let Some((cancel, _)) = self.reading_authors.take() {
+            cancel.stop();
+        }
+        let cancel = StreamCancel::new();
+        let task = cx.spawn({
+            let (source, cancel) = (self.source.clone(), cancel.clone());
+            async move |view, cx| {
+                let read = apart(move || source.authors(&cancel)).await;
                 let _ = view.update(cx, |view, cx| {
-                    view.authors = authors.items;
-                    cx.notify();
+                    view.reading_authors = None;
+                    // Without them the list itself still works.
+                    if let Ok(Ok(authors)) = read {
+                        view.authors = Some(authors.items);
+                        cx.notify();
+                    }
                 });
             }
         });
+        self.reading_authors = Some((cancel, task));
     }
 
     /// The search, the author or the order changed: read the first page of what is
@@ -318,8 +333,17 @@ impl Videos {
         if self.stale && self.at_top() && !matches!(self.next, Next::First | Next::Failed(_)) {
             self.stale = false;
             self.read(None, true, cx);
-        } else if self.built + AHEAD >= self.held.records.len() {
+        } else if !self.held.records.is_empty() && self.built + AHEAD >= self.held.records.len() {
             self.read_page(cx);
+        }
+    }
+
+    /// Read the page that failed once more.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        if let Next::Failed(before) = self.next {
+            self.next = before.map_or(Next::First, Next::After);
+            self.read_page(cx);
+            cx.notify();
         }
     }
 
@@ -347,6 +371,11 @@ impl Videos {
                     .unwrap_or(Err(api::Error::Unavailable));
                 let _ = view.update(cx, |view, cx| {
                     view.reading = None;
+                    // Core is back: they failed with the list.
+                    let back = read.is_ok() && view.authors.is_none();
+                    if back && view.reading_authors.is_none() {
+                        view.read_authors(cx);
+                    }
                     if again {
                         view.take_again(read);
                     } else {
@@ -420,7 +449,7 @@ impl Videos {
                 _ => "Reading…",
             }));
         }
-        if let Next::Failed(before) = self.next {
+        if let Next::Failed(_) = self.next {
             page = page.child(
                 div()
                     .flex_shrink_0()
@@ -429,13 +458,8 @@ impl Videos {
                     .items_center()
                     .child(listing::nothing("The videos could not be read"))
                     .child(
-                        ui::text_action("videos-again", "Try again").on_click(cx.listener(
-                            move |view, _, _, cx| {
-                                view.next = before.map_or(Next::First, Next::After);
-                                view.read_page(cx);
-                                cx.notify();
-                            },
-                        )),
+                        ui::text_action("videos-again", "Try again")
+                            .on_click(cx.listener(|view, _, _, cx| view.try_again(cx))),
                     ),
             );
         }
@@ -652,10 +676,11 @@ impl Videos {
         )
         .on_click(cx.listener(|view, _, _, cx| view.pick(Pick::Shelf(Shelf::All), cx)));
         let mut choices = vec![all.into_any_element()];
-        if !self.authors.is_empty() {
+        let authors = self.authors.as_deref().unwrap_or_default();
+        if !authors.is_empty() {
             choices.push(listing::side_label("Made by").into_any_element());
         }
-        choices.extend(self.authors.iter().map(|author| {
+        choices.extend(authors.iter().map(|author| {
             let agent = Agent {
                 name: author
                     .agent_name

@@ -12,9 +12,10 @@ use gpui::{Context, RenderImage, Task, Window};
 
 use super::Videos;
 
-/// The most bytes of pixels kept: about three screens of cards on a large
-/// display. The graphics card holds the same again for those it drew. What
-/// is in or near sight always stays, however much it is.
+/// The bytes of pixels the stills are trimmed to: about three screens of
+/// cards on a large display. It is no ceiling: what is in or near sight
+/// always stays, however much it is. Those drawn have as large a payload on
+/// the graphics card again, in the pages of GPUI's atlas.
 pub(super) const LIMIT: usize = 64 * 1024 * 1024;
 
 /// How many are read and decoded at once, each on a thread of its own:

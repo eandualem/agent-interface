@@ -48,7 +48,7 @@ pub struct Look {
     /// See [`Self::at`].
     pub end: f32,
     /// Stills kept, their bytes of pixels, and those of them in or near
-    /// sight. The graphics card holds about the same again.
+    /// sight.
     pub stills: (usize, usize, usize),
     /// Stills being read now.
     pub reading: usize,

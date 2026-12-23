@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use chrono::NaiveDate;
 
 use super::*;
@@ -68,6 +70,19 @@ struct Shelf {
     records: std::sync::Mutex<Vec<Record>>,
     /// A search whose answer waits until it is cancelled.
     slow: Option<&'static str>,
+    /// Whether nothing answers.
+    away: std::sync::atomic::AtomicBool,
+    /// How many stills wait to be cancelled, when they are not refused.
+    waiting: Option<std::sync::atomic::AtomicUsize>,
+}
+
+impl Shelf {
+    fn answers(&self) -> Result<(), api::Error> {
+        if self.away.load(Ordering::SeqCst) {
+            return Err(api::Error::Unavailable);
+        }
+        Ok(())
+    }
 }
 
 impl Source for Shelf {
@@ -78,6 +93,7 @@ impl Source for Shelf {
         limit: usize,
         cancel: &StreamCancel,
     ) -> Result<Page, api::Error> {
+        self.answers()?;
         while self.slow == Some(query.search.as_str()) && cancel.is_live() {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -86,10 +102,19 @@ impl Source for Shelf {
         api::Fake::new(records, |_| None).list(query, before, limit, &StreamCancel::new())
     }
     fn authors(&self, _: &StreamCancel) -> Result<api::Authors, api::Error> {
-        Ok(Default::default())
+        self.answers()?;
+        api::Fake::new(self.records.lock().unwrap().clone(), |_| None).authors(&StreamCancel::new())
     }
-    fn still(&self, _: &Record, _: &StreamCancel) -> Result<Vec<u8>, api::Error> {
-        Err(api::Error::Missing)
+    fn still(&self, _: &Record, cancel: &StreamCancel) -> Result<Vec<u8>, api::Error> {
+        let Some(waiting) = &self.waiting else {
+            return Err(api::Error::Missing);
+        };
+        waiting.fetch_add(1, Ordering::SeqCst);
+        while cancel.is_live() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        waiting.fetch_sub(1, Ordering::SeqCst);
+        Err(api::Error::Cancelled)
     }
 }
 
@@ -229,5 +254,52 @@ fn a_change_moves_nothing_until_the_list_is_at_its_top(cx: &mut gpui::TestAppCon
             .filter(|record| record.video_id == "video-3");
         assert_eq!(once.count(), 1);
         assert_eq!(view.held.records.len(), 100);
+    });
+}
+
+#[gpui::test]
+fn a_search_that_finds_nothing_stops_the_stills_being_read(cx: &mut gpui::TestAppContext) {
+    let mut records = shelf(30);
+    for record in &mut records {
+        record.still = Some(api::Still {
+            media_type: "image/png".into(),
+            bytes: 1,
+            sha256: String::new(),
+        });
+    }
+    let source = Arc::new(Shelf {
+        records: records.into(),
+        waiting: Some(Default::default()),
+        ..Shelf::default()
+    });
+    let (view, cx) = open(cx, source.clone());
+    let waiting = || source.waiting.as_ref().unwrap().load(Ordering::SeqCst);
+    until(cx, &view, "the stills", |_| waiting() == 4);
+    view.update(cx, |view, cx| {
+        view.list.query = "nothing like it".into();
+        view.ask(cx);
+    });
+    until(cx, &view, "their end", |view| {
+        view.next == Next::End && waiting() == 0
+    });
+}
+
+#[gpui::test]
+fn trying_again_brings_back_the_list_and_who_made_it(cx: &mut gpui::TestAppContext) {
+    let source = Arc::new(Shelf {
+        records: shelf(3).into(),
+        away: true.into(),
+        ..Shelf::default()
+    });
+    cx.executor().allow_parking();
+    let shown = source.clone();
+    let (view, cx) = cx.add_window_view(|window, cx| Videos::new(shown, window, cx));
+    until(cx, &view, "the failure", |view| {
+        view.next == Next::Failed(None) && view.reading_authors.is_none()
+    });
+    source.away.store(false, Ordering::SeqCst);
+    view.update(cx, |view, cx| view.try_again(cx));
+    until(cx, &view, "the list", |view| {
+        view.held.records.len() == 3 && view.authors.as_ref().is_some_and(|all| all.len() == 1)
     });
 }
