@@ -38,7 +38,7 @@ mkdir -p "$1" && out=$(cd "$1" && pwd) && shift
 if [ $# = 0 ]; then
   set -- shell library code
   for view in activity interactions access skills policies plans usage team reviews connections; do set -- "$@" "views:$view"; done
-  for view in documents sheets beside short; do set -- "$@" "writing:$view"; done
+  for view in documents sheets beside short empty menus narrow; do set -- "$@" "writing:$view"; done
   for view in 1x 2x; do set -- "$@" "browser:$view"; done
 fi
 for part in "$@"; do for size in ${SIZES:-1710x1076}; do for theme in $THEMES; do

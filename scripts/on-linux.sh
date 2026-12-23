@@ -14,14 +14,19 @@ set -euo pipefail
 host=$1 folder=$2; shift 2
 cd "$(dirname "$0")/.."
 ssh "$host" "mkdir -p $(printf %q "$folder")"
+# The copy is made under the lock, so it changes no file under a run that goes,
+# and names this run, which starts only if no other has copied since.
+lock=$(printf %q "$folder.lock") last=$(printf %q "$folder.run") run=$(uname -n)-$$-$(date +%s)
 # By content and without times, so what changed is newer than its build. What
 # Git ignores is excluded by name: macOS's rsync would take a `:-` filter for
 # what it sends alone, and delete the host's build and native sources.
-rsync -rlpc --delete --exclude .git --exclude .tmux/ --exclude-from .gitignore ./ "$host:$folder/"
+rsync -rlpc --delete --rsync-path "echo $run >$last && flock -n $lock rsync" --exclude .git --exclude .tmux/ --exclude-from .gitignore ./ "$host:$folder/" ||
+  { echo "nothing was copied: $host can't be reached, or another run is in $folder" >&2; exit 9; }
 printf -v command '%q ' "$@"
 ssh "$host" bash -l <<REMOTE
-exec 9>$(printf %q "$folder.lock"); cd $(printf %q "$folder") || exit 9
-flock -n 9 || { echo "another run is in $folder"; exit 9; }
+exec 9>$lock
+flock -n 9 && [ "\$(cat $last)" = $run ] || { echo "another run is in $folder"; exit 9; }
+cd $(printf %q "$folder") || exit 9
 [ -d .git ] || git init -q .
 unset TMUX RUSTC_WRAPPER; mkdir -p .tmux; export TMUX_TMPDIR=\$PWD/.tmux
 python3 scripts/prepare-native.py >/dev/null || exit 9
