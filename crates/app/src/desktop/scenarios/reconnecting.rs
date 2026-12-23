@@ -9,10 +9,10 @@ use super::core_terminals::{
     Beside, pane_error, pass_a_minute, press_open_again, retained_run, terminal_opens,
     worker_away_from_the_home,
 };
-use super::moved_agents::{open_worker, place_worker};
+use super::moved_agents::{open_worker, place_worker, worker_listed};
 use super::{
     bind_workspace, close_browser, end_session, open_bound_browser, open_browser,
-    route_default_core, seed_library, wait_for_browser_loaded, wait_for_save,
+    route_default_core, seed_library, terminal_screen_text, wait_for_browser_loaded, wait_for_save,
     wait_for_terminal_text, wait_until,
 };
 use crate::{
@@ -448,5 +448,181 @@ fn a_runs_view_is_opened_again_only_where_it_was_open_before(cx: &mut TestAppCon
         pane_error(window, &vcx, &pane).as_deref(),
         Some("Run service returned 500")
     );
+    close_browser(window, &mut vcx);
+}
+
+/// A window at the profile's home, and its pane with the first screen of
+/// `worker`, which runs on another machine.
+fn worker_on_another_machine(
+    core: &FakeCore,
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    WindowHandle<Browser>,
+    VisualTestContext,
+    String,
+) {
+    route_default_core(core);
+    place_worker(core, "other-machine", "busy");
+    core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
+    let (dir, window, mut vcx) = open_bound_browser(core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    (dir, window, vcx, pane)
+}
+
+/// End the session in `pane` for `reason` while Core answers every open with
+/// `answer`, and wait for the first one, which says `said`. No time passes.
+fn lose_the_session(
+    core: &FakeCore,
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    pane: &str,
+    reason: &str,
+    (answer, said): (FakeReply, &str),
+) {
+    core.withdraw_remote_terminal("worker");
+    core.route("POST", OPEN, answer);
+    end_session(window, vcx, pane, || core.end_remote_terminal(reason));
+    wait_until(vcx, window, |browser, cx| {
+        let terminal = browser.terminals[pane].read(cx);
+        terminal.error() == Some(said) && !terminal.is_connecting()
+    });
+}
+
+/// Whether `name` is drawn, and what `pane` paints over its terminal.
+fn drawn(
+    name: &'static str,
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    pane: &str,
+) -> (bool, Option<String>) {
+    vcx.refresh().unwrap();
+    let painted = window
+        .read_with(vcx, |browser, cx| {
+            let view = browser.terminals[pane].read(cx).terminal_view();
+            view.expect("a screen").read(cx).message()
+        })
+        .unwrap();
+    (vcx.debug_bounds(name).is_some(), painted)
+}
+
+/// A lost connection is no error while the pane opens it again by itself. Its
+/// last screen stays, and only once that takes a moment a small mark says so,
+/// until the screen is the session's own again.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_that_reconnects_shows_its_last_screen_and_after_a_moment_a_mark(cx: &mut TestAppContext) {
+    let core = FakeCore::start("calm");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    let before = terminal_opens(&core);
+    let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+    let away = (away, "The machine is away. (machine_unreachable)");
+    lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
+    assert_eq!(terminal_opens(&core), before + 1, "tried at once");
+    let last =
+        |vcx: &VisualTestContext| terminal_screen_text(window, vcx, &pane).contains("FIRST_SCREEN");
+    assert_eq!(
+        drawn("reopen-remote", window, &mut vcx, &pane),
+        (false, None)
+    );
+    assert_eq!(
+        drawn("reconnecting", window, &mut vcx, &pane),
+        (false, None)
+    );
+    assert!(last(&vcx), "at once");
+
+    let clock = vcx.executor();
+    clock.advance_clock(std::time::Duration::from_millis(1_600));
+    vcx.run_until_parked();
+    assert_eq!(drawn("reconnecting", window, &mut vcx, &pane), (true, None));
+    assert_eq!(
+        drawn("reopen-remote", window, &mut vcx, &pane),
+        (false, None)
+    );
+    assert!(last(&vcx), "after a moment");
+
+    // Open again, with the screen still on its way.
+    core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    clock.advance_clock(std::time::Duration::from_secs(4));
+    wait_until(&mut vcx, window, |browser, cx| {
+        let terminal = browser.terminals[&pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    });
+    assert_eq!(drawn("reconnecting", window, &mut vcx, &pane), (true, None));
+    assert!(last(&vcx), "once it is open");
+    core.repaint_remote_terminal(b"SECOND_SCREEN");
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert_eq!(
+        drawn("reconnecting", window, &mut vcx, &pane),
+        (false, None)
+    );
+    close_browser(window, &mut vcx);
+}
+
+/// A refusal needs a person. It is said without delay, and in one place, also
+/// when the session before it had not sent its screen yet.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_that_core_refuses_says_so_at_once_and_only_once(cx: &mut TestAppContext) {
+    let core = FakeCore::start("refused-once");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    wait_until(&mut vcx, window, |browser, cx| {
+        let terminal = browser.terminals[&pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    });
+    let refused = FakeReply::refused(403, "forbidden", "This terminal is not shared with you.");
+    let refused = (refused, "This terminal is not shared with you. (forbidden)");
+    lose_the_session(&core, window, &mut vcx, &pane, "access_ended", refused);
+    assert_eq!(
+        drawn("reopen-remote", window, &mut vcx, &pane),
+        (true, None)
+    );
+    pass_a_minute(&mut vcx);
+    assert_eq!(
+        drawn("reconnecting", window, &mut vcx, &pane),
+        (false, None)
+    );
+    close_browser(window, &mut vcx);
+}
+
+/// That its agent's program exited says nothing yet of the agent, which may
+/// have stopped or may start again. The next roster read tells.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_whose_agent_exited_waits_for_the_roster_before_it_says_so(cx: &mut TestAppContext) {
+    let core = FakeCore::start("exited-unheard");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    let offline = worker_listed(&core, "other-machine", "offline", None);
+    let read = core.enqueue_held("GET", "/api/agents", offline);
+    place_worker(&core, "other-machine", "offline");
+    read.wait_arrived();
+    end_session(window, &mut vcx, &pane, || {
+        core.stop_remote_terminal("worker")
+    });
+    assert_eq!(
+        drawn("reopen-remote", window, &mut vcx, &pane),
+        (false, None)
+    );
+    assert!(terminal_screen_text(window, &vcx, &pane).contains("FIRST_SCREEN"));
+
+    read.release();
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.terminals[&pane].read(cx).shows_stopped_agent()
+    });
+    assert_eq!(drawn("stopped-card", window, &mut vcx, &pane), (true, None));
     close_browser(window, &mut vcx);
 }
