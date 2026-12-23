@@ -401,6 +401,8 @@ def plan(name, directions, **more):
 
 STEP = "Add direct executor unit test for Broker::Start membership_generation admission"
 ASK = [dict(kind="decision", decision_id="d1", title="Which install line should the download page lead with?", state="open")]
+CUT = "Cut the release branch once the swarms merge"
+BRANCH = [dict(kind="plan_node", author_id=ID["harbor"], node_id="a2w1", agent_name="harbor", level="work", title=CUT, state="open")]
 
 
 def core_plan(whole):
@@ -409,6 +411,7 @@ def core_plan(whole):
     if whole:
         w1["steps"] = [node("s1", "done", "Verify #399 Git replacement protections and close it"), node("s2", "now", STEP, note="The test drives the executor directly.")]
     work = [node("c1w1", "done", "Read-only clean-session isolation and recovery trace across all CLIs"), w1,
+            node("c1w7", "waiting_on_agent", "Publish the upgrade notes with the release", waits_on=BRANCH),
             node("c1w5", "next", "Implement Local Web Previews with 10-port contiguous ranges (#1632)", progress=dict(done=1, of=3)),
             node("c1w6", "outline", "Profile measured SessionStart latency gap (#1368)")]
     dirs = [node("c1d", "now", "Deliver the accounts and delivery swarms", work=work), node("c2d", "next", "Make the CLI reliable through upgrades", work=[])]
@@ -418,7 +421,7 @@ def core_plan(whole):
 
 
 FLEET = [plan(SITE, [node("a1d", "now", "Ship the January site", work=[node("a1w1", "waiting_on_you", "Get the owner's call on the install line", waits_on=ASK)])]),
-         plan("harbor", [node("a2d", "now", "Release branch", work=[node("a2w1", "now", "Cut the release branch once the swarms merge")])]), core_plan(False),
+         plan("harbor", [node("a2d", "now", "Release branch", work=[node("a2w1", "now", CUT)])]), core_plan(False),
          plan(IFACE, [node("a5d", "now", "Refined interface", work=[node("a5w1", "now", "Build the four designed states")])]),
          plan("atlas", [node("a6d", "now", "Profiles", work=[node("a6w1", "next", "Fix profile terminal starting directories")])]),
          plan("Beacon", [node("a7d", "now", "Policies", work=[node("a7w1", "now", "Keep the plan help equal to the live templates")])])]

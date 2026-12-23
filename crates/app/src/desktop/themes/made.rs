@@ -14,11 +14,13 @@ use toml::{Table, Value};
 use crate::desktop::{
     components::{mix, over},
     design,
+    reads::{contrast, distance, luminance, step_that_reads},
 };
 
 const SURFACE: &str = "color.surface";
 const TEXT: &str = "color.text";
 const MUTED: &str = "color.muted";
+const FIELD: &str = "color.field";
 const TERMINAL_GROUND: &str = "terminal.background";
 const TERMINAL_TEXT: &str = "terminal.text";
 /// The contrast words need on what they stand on.
@@ -53,7 +55,20 @@ const ACCENTED: Grounds = &[
     (TINTED_CARD, READS),
     (TINTED_GROUP, READS),
 ];
-/// The contrast to the pane from which a panel no longer counts as near it.
+/// Attention's tint on a group's card.
+const WARNED_GROUP: &str = "attention's tint on a group";
+/// What the words of an error stand on: the pane, a list's card, a field, and
+/// attention's own tint on the pane and on a group's card. As for the accent,
+/// not the window, and neither a field nor a panel `FAR` from the pane.
+const WARNED: Grounds = &[
+    (SURFACE, READS),
+    ("color.raised", READS),
+    (FIELD, READS),
+    ("color.attention_soft", READS),
+    (WARNED_GROUP, READS),
+];
+/// The contrast to the pane from which a panel or a field no longer counts as
+/// near it.
 const FAR: f32 = 1.3;
 /// What quiet shapes stand on, as an idle agent's ring in the panel, and a
 /// code view's line numbers, on changed lines too. These need less than a
@@ -64,6 +79,21 @@ const SHAPES: Grounds = &[
     ("color.added_wash", 2.9),
     ("color.removed_wash", 2.9),
 ];
+
+/// The code drawn on words put in or taken out, and the contrast it needs
+/// there: less than on the line around them, as they are short.
+const CHANGED_CODE: &[(&str, f32)] = &[
+    ("color.text_2", READS),
+    (MUTED, 3.0),
+    ("color.violet", 3.0),
+    ("color.info", 3.0),
+    ("color.code", 3.0),
+    ("color.code_string", 3.0),
+    ("color.code_number", 3.0),
+];
+/// How far from their line's ground, as `distance` counts, words put in or
+/// taken out keep theirs, also where code does not read on it yet.
+const CHANGE_SHOWS: f32 = 7.0;
 
 /// How one colour is made.
 pub(super) struct Rule {
@@ -84,6 +114,9 @@ enum How {
     Step(Toward, Toward),
     /// This colour, at the alpha the built-in theme gives the token.
     Like(&'static str, &'static str),
+    /// This colour behind changed words, on a line with this wash: at the
+    /// alpha the built-in theme gives the token, or weaker (see `behind`).
+    Behind(&'static str, &'static str),
     /// Halfway between these.
     Between(&'static str, &'static str),
     /// The surface or the text, whichever reads better on this fill, or black
@@ -125,10 +158,7 @@ const RULES: &[Rule] = &[
     step("color.panel", -0.02, 0.02),
     step("color.outgoing_surface", 0.03, 0.05),
     step("color.outgoing_border", 0.1, 0.14),
-    rule(
-        "color.field",
-        How::Step(Toward::Text(0.02), Toward::White(0.8)),
-    ),
+    rule(FIELD, How::Step(Toward::Text(0.02), Toward::White(0.8))),
     step("color.hover", 0.025, 0.065),
     step("color.selected", 0.055, 0.1),
     rule(
@@ -150,13 +180,11 @@ const RULES: &[Rule] = &[
     rule("color.on_accent", How::On("color.accent")),
     like("color.focus", "color.accent"),
     like("color.focus_halo", "color.accent"),
-    words(PANE, like("color.attention_text", "color.attention")),
-    rule("color.on_attention", How::On("color.attention")),
     like("color.attention_soft", "color.attention"),
+    words(WARNED, like("color.attention_text", "color.attention")),
+    rule("color.on_attention", How::On("color.attention")),
     like("color.added_wash", "color.ok"),
-    like("color.added_strong", "color.ok"),
     like("color.removed_wash", "color.attention"),
-    like("color.removed_strong", "color.attention"),
     words(SHAPES, step("color.faint", 0.44, 0.5)),
     words(CODE, like("color.code_string", "color.green")),
     words(
@@ -165,6 +193,14 @@ const RULES: &[Rule] = &[
             "color.code_number",
             How::Between("color.code", "color.attention"),
         ),
+    ),
+    rule(
+        "color.added_strong",
+        How::Behind("color.ok", "color.added_wash"),
+    ),
+    rule(
+        "color.removed_strong",
+        How::Behind("color.attention", "color.removed_wash"),
     ),
     rule("color.well", How::Like("color.ground", TEXT)),
     like(TERMINAL_GROUND, SURFACE),
@@ -177,6 +213,10 @@ impl Rule {
         let mut sources = match self.how {
             How::Step(..) => vec![SURFACE, TEXT],
             How::Like(dark, bright) => vec![if light { bright } else { dark }],
+            How::Behind(source, line) => {
+                let code = CHANGED_CODE.iter().map(|&(name, _)| name);
+                [source, line, SURFACE].into_iter().chain(code).collect()
+            }
             How::Between(one, other) => vec![one, other],
             How::On(fill) => vec![fill, SURFACE, TEXT],
             How::Window => vec!["color.ground", SURFACE, TEXT],
@@ -196,7 +236,7 @@ impl Rule {
         let grounds = self.on.iter().flat_map(|&(ground, _)| match ground {
             FOOT => vec!["color.chrome", "color.accent", "color.chrome_fade"],
             TINTED_CARD => vec!["color.raised"],
-            TINTED_GROUP => vec!["color.panel"],
+            TINTED_GROUP | WARNED_GROUP => vec!["color.panel"],
             ground => vec![ground],
         });
         let end = (self.on == SHAPES).then_some(MUTED);
@@ -207,18 +247,23 @@ impl Rule {
     fn make(&self, table: &Table) -> Option<Rgba> {
         let (surface, text) = (colour(table, SURFACE)?, colour(table, TEXT)?);
         let light = is_light(table, SURFACE, TEXT);
+        let like = |source| {
+            let a = written(design::base(light), self.name)?.a;
+            Some(Rgba {
+                a,
+                ..colour(table, source)?
+            })
+        };
         let made = match self.how {
             How::Step(dark, bright) => match if light { bright } else { dark } {
                 Toward::Text(by) => mix(surface, text, by),
                 Toward::White(by) => mix(surface, gpui::rgb(0xffffff), by),
             },
-            How::Like(dark, bright) => Rgba {
-                a: colour(design::base(light), self.name)?.a,
-                ..colour(table, if light { bright } else { dark })?
-            },
+            How::Like(dark, bright) => like(if light { bright } else { dark })?,
+            How::Behind(source, line) => behind(table, like(source)?, colour(table, line)?)?,
             How::Between(one, other) => mix(colour(table, one)?, colour(table, other)?, 0.5),
             How::On(fill) => {
-                let fill = over(colour(table, fill)?, surface);
+                let fill = colour(table, fill)?;
                 let better = |one: Rgba, other: Rgba| {
                     if contrast(one, fill) >= contrast(other, fill) {
                         one
@@ -253,25 +298,25 @@ impl Rule {
         if self.on.is_empty() {
             return Some(words);
         }
-        let surface = Rgba {
-            a: 1.0,
-            ..colour(table, SURFACE)?
-        };
-        // A theme may set a see-through panel or card: words stand on what is
-        // seen of it on the pane.
-        let seen = |name| Some(over(colour(table, name)?, surface));
-        let tinted = |under| Some(over(colour(table, "color.accent_soft")?, seen(under)?));
-        let near = contrast(seen("color.panel")?, surface) <= FAR;
+        let surface = colour(table, SURFACE)?;
+        let tinted = |tint, under| Some(over(written(table, tint)?, colour(table, under)?));
+        let near = |name| Some(contrast(colour(table, name)?, surface) <= FAR);
+        let (panel, field) = (near("color.panel")?, near(FIELD)?);
         let grounds: Vec<(Rgba, f32)> = self
             .on
             .iter()
-            .filter(|(ground, _)| near || *ground != TINTED_GROUP)
+            .filter(|(ground, _)| match *ground {
+                TINTED_GROUP | WARNED_GROUP => panel,
+                FIELD => field,
+                _ => true,
+            })
             .map(|&(ground, least)| {
                 let ground = match ground {
                     FOOT => foot(table)?,
-                    TINTED_CARD => tinted("color.raised")?,
-                    TINTED_GROUP => tinted("color.panel")?,
-                    ground => seen(ground)?,
+                    TINTED_CARD => tinted("color.accent_soft", "color.raised")?,
+                    TINTED_GROUP => tinted("color.accent_soft", "color.panel")?,
+                    WARNED_GROUP => tinted("color.attention_soft", "color.panel")?,
+                    ground => colour(table, ground)?,
                 };
                 Some((ground, least))
             })
@@ -289,16 +334,36 @@ impl Rule {
             _ if is_light(table, SURFACE, TEXT) => gpui::rgb(0x000000),
             _ => gpui::rgb(0xffffff),
         };
-        // Checked as the theme gets them: in whole bytes, as `to_hex` writes.
-        (0..=100u8)
-            .map(|percent| design::byte_exact(mix(words, end, f32::from(percent) / 100.0)))
-            .find(|step| {
-                grounds
-                    .iter()
-                    .all(|(ground, least)| contrast(*step, *ground) >= *least)
-            })
-            .or(Some(end))
+        Some(step_that_reads(words, end, &grounds))
     }
+}
+
+/// `tint` behind changed words on their `line`, a 255th weaker at a time until
+/// all code reads on it. It stops where the words would no longer show.
+fn behind(table: &Table, tint: Rgba, line: Rgba) -> Option<Rgba> {
+    let code: Vec<(Rgba, f32)> = CHANGED_CODE
+        .iter()
+        .map(|&(name, least)| Some((colour(table, name)?, least)))
+        .collect::<Option<_>>()?;
+    let mut made = tint;
+    for a in (0..=(tint.a * 255.0).round() as u8).rev() {
+        let weaker = Rgba {
+            a: f32::from(a) / 255.0,
+            ..tint
+        };
+        let ground = over(weaker, line);
+        if distance(ground, line) < CHANGE_SHOWS {
+            break;
+        }
+        made = weaker;
+        if code
+            .iter()
+            .all(|&(word, least)| contrast(word, ground) >= least)
+        {
+            break;
+        }
+    }
+    Some(made)
 }
 
 /// The rules a theme over `parent` leaves open. `set` holds the colours the
@@ -309,7 +374,7 @@ pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> 
     RULES
         .iter()
         .filter(|rule| {
-            let hex = |name| colour(parent, name).map(design::to_hex);
+            let hex = |name| written(parent, name).map(design::to_hex);
             let now = hex(rule.name);
             !set.contains(rule.name)
                 || rule.make(parent).map(design::to_hex) == now
@@ -346,7 +411,7 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
             _ => None,
         }
         .filter(|half| chosen(half))
-        .and_then(|half| colour(table, half));
+        .and_then(|half| kept_half(table, half));
         if let Some(made) = made
             && half.is_none_or(|half| contrast(made, half) >= READS)
         {
@@ -358,16 +423,20 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
         if let How::On(fill) = rule.how
             && own.contains(fill)
             && !own.contains(rule.name)
-            && let Some(label) = colour(table, rule.name)
+            && let Some(label) = written(table, rule.name)
             && let Some(fill) = colour(table, fill)
-            && let Some(surface) = colour(table, SURFACE)
-            && contrast(label, over(fill, surface)) < READS
+            && contrast(over(label, fill), fill) < READS
             && let Some(made) = rule.make(table)
         {
             put(table, rule.name, made);
         }
     }
-    if changed.contains(TERMINAL_GROUND) || changed.contains(TERMINAL_TEXT) {
+    // A see-through ground is seen on the pane, so it changes with it.
+    let through = written(table, TERMINAL_GROUND).is_some_and(|ground| ground.a < 1.0);
+    if changed.contains(TERMINAL_GROUND)
+        || changed.contains(TERMINAL_TEXT)
+        || through && changed.contains(SURFACE)
+    {
         match (chosen(TERMINAL_GROUND), chosen(TERMINAL_TEXT)) {
             (true, true) => {}
             (false, true) => pair(table, TERMINAL_TEXT, TERMINAL_GROUND, SURFACE, STAYS),
@@ -382,7 +451,7 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
 /// interface's `own`, Dark's, Light's, black and white; one of them always
 /// does.
 fn pair(table: &mut Table, kept: &str, other: &str, own: &str, least: f32) {
-    let (Some(kept), Some(now)) = (colour(table, kept), colour(table, other)) else {
+    let (Some(kept), Some(now)) = (kept_half(table, kept), colour(table, other)) else {
         return;
     };
     if contrast(now, kept) >= least {
@@ -398,6 +467,20 @@ fn pair(table: &mut Table, kept: &str, other: &str, own: &str, least: f32) {
     let mut first = first.into_iter().flatten();
     if let Some(half) = first.find(|half| contrast(*half, kept) >= READS) {
         put(table, other, half);
+    }
+}
+
+/// The half of the terminal's pair at `name` as the other is weighed against
+/// it where this one is kept: the ground as it is seen, the text without its
+/// alpha. That says how dim the words are, not which ground they need, and on
+/// another ground they are seen as another colour.
+fn kept_half(table: &Table, name: &str) -> Option<Rgba> {
+    match name {
+        TERMINAL_TEXT => Some(Rgba {
+            a: 1.0,
+            ..written(table, name)?
+        }),
+        _ => colour(table, name),
     }
 }
 
@@ -433,7 +516,8 @@ fn is_light(table: &Table, ground: &str, text: &str) -> bool {
     }
 }
 
-/// The window's colour at its foot, as `components::window_at` draws it.
+/// The window's colour at its foot, as `components::window_at` draws it: from
+/// both colours without their alpha.
 fn foot(table: &Table) -> Option<Rgba> {
     let fade = table.get("color")?.get("chrome_fade")?;
     let fade = fade
@@ -441,8 +525,8 @@ fn foot(table: &Table) -> Option<Rgba> {
         .or(fade.as_integer().map(|fade| fade as f64))?;
     let (chrome, accent) = ("color.chrome", "color.accent");
     Some(mix(
-        colour(table, chrome)?,
-        colour(table, accent)?,
+        written(table, chrome)?,
+        written(table, accent)?,
         fade as f32,
     ))
 }
@@ -455,27 +539,24 @@ fn put(table: &mut Table, name: &str, colour: Rgba) {
     }
 }
 
-/// The colour a theme's table holds at a dotted name.
+/// The colour at a dotted name as it is seen, which is what is measured and
+/// what others are made from: a theme may write any of them see-through. It
+/// lies on the pane, the terminal's text on the terminal's ground; the pane
+/// and the window count as opaque.
 fn colour(table: &Table, name: &str) -> Option<Rgba> {
+    let top = written(table, name)?;
+    let under = match name {
+        SURFACE | "color.chrome" => return Some(Rgba { a: 1.0, ..top }),
+        TERMINAL_TEXT => TERMINAL_GROUND,
+        _ => SURFACE,
+    };
+    Some(over(top, colour(table, under)?))
+}
+
+/// The colour a theme's table holds at a dotted name, with its alpha.
+fn written(table: &Table, name: &str) -> Option<Rgba> {
     let (group, name) = name.split_once('.')?;
     table.get(group)?.get(name)?.as_str().and_then(design::hex)
-}
-
-pub(super) fn luminance(colour: Rgba) -> f32 {
-    let channel = |c: f32| {
-        if c <= 0.039_28 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(colour.r) + 0.7152 * channel(colour.g) + 0.0722 * channel(colour.b)
-}
-
-/// The WCAG contrast ratio of two opaque colours.
-pub(in crate::desktop) fn contrast(a: Rgba, b: Rgba) -> f32 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 #[cfg(test)]
@@ -530,6 +611,33 @@ mod tests {
     }
 
     #[test]
+    fn a_text_still_reads_on_a_see_through_ground_when_a_child_changes_the_pane() {
+        for (light, ground, surface) in [
+            (false, "#ffffff66", "#646464"),
+            (true, "#00000080", "#848484"),
+        ] {
+            let parent = child(&root(light), &[(TERMINAL_GROUND, ground)]);
+            let (table, _) = child(&parent, &[(SURFACE, surface)]);
+            let seen = |name| colour(&table, name).unwrap();
+            let ratio = contrast(seen(TERMINAL_TEXT), seen(TERMINAL_GROUND));
+            assert!(ratio >= STAYS, "{ground} on {surface}: {ratio:.2}");
+        }
+    }
+
+    #[test]
+    fn a_dim_pair_a_parent_wrote_whole_stays_when_a_child_changes_the_pane() {
+        // Its ground is what the rule makes of its pane, so it is open again.
+        let whole = [
+            (SURFACE, "#000000"),
+            (TERMINAL_GROUND, "#000000"),
+            (TERMINAL_TEXT, "#404040"),
+        ];
+        let parent = child(&root(false), &whole);
+        let (table, _) = child(&parent, &[(SURFACE, "#101010")]);
+        assert_eq!(terminal(&table), ("#000000".into(), "#404040".into()));
+    }
+
+    #[test]
     fn a_terminal_nobody_chose_whole_always_reads() {
         const TOKENS: [&str; 4] = [SURFACE, TEXT, TERMINAL_GROUND, TERMINAL_TEXT];
         let colours = [
@@ -572,11 +680,26 @@ mod tests {
     }
 
     #[test]
+    fn a_see_through_label_a_parent_chose_counts_as_it_lies_on_its_fill() {
+        const FILL: &str = "color.accent";
+        const LABEL: &str = "color.on_accent";
+        let set = |name: &str| HashSet::from([name.to_owned()]);
+        let mut table = design::base(false).clone();
+        put(&mut table, LABEL, design::hex("#00000080").unwrap());
+        let open = open(&table, &set(LABEL));
+        put(&mut table, FILL, design::hex("#f0c040").unwrap());
+        fill(&mut table, &open, &set(FILL));
+        let ground = colour(&table, FILL).unwrap();
+        let label = over(written(&table, LABEL).unwrap(), ground);
+        assert!(contrast(label, ground) >= READS);
+    }
+
+    #[test]
     fn the_rules_make_the_built_in_themes_from_themselves() {
         for light in [false, true] {
             let base = design::base(light);
             for rule in RULES {
-                let own = colour(base, rule.name).expect(rule.name);
+                let own = written(base, rule.name).expect(rule.name);
                 let made = rule.make(base).expect(rule.name);
                 // The built-in themes' words and dots are picked by eye.
                 let near = match rule.how {
@@ -587,7 +710,13 @@ mod tests {
                     let off = (own - made.clamp(0.0, 1.0)).abs() * 255.0;
                     assert!(off <= near, "light {light}, {}: {off}", rule.name);
                 }
-                assert_eq!(own.a, made.a, "light {light}, {}", rule.name);
+                // Dark's comments stand just under their floor on words put in.
+                let near = match rule.how {
+                    How::Behind(..) => 2.5,
+                    _ => 0.0,
+                };
+                let off = (own.a - made.a).abs() * 255.0;
+                assert!(off <= near, "light {light}, {}: alpha {off}", rule.name);
             }
         }
     }

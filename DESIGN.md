@@ -292,7 +292,9 @@ A colour that belongs to another (a menu's ground to the surface, a wash to
 its state colour) has a rule in `themes/made.rs`, so a theme that leaves it
 out never shows the built-in theme's. A new colour token gets a rule there
 unless every theme must choose it; a test holds each rule close to what Dark
-and Light themselves use.
+and Light themselves use. Settings and quick views have a page of their own in
+a dark theme (`design/pages.rs`), and a theme's words are made to read there in
+the same way; Dark's own stay as they are.
 
 The code view colours what a word is, with these tokens and no others:
 
@@ -314,9 +316,9 @@ Every shipped theme is held to these contrasts by one test
 | What | Where | At least |
 | --- | --- | --- |
 | Words and names (`text`, `text_2`) | Everything they stand on, a row under the pointer or chosen too | 4.5:1 |
-| Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors in a page's wells too | 4.5:1 |
-| The same | The window and its wells; a card or a list's row under the pointer; labels also in a page's wells and on cards and rows | 3.5:1 |
-| The same | A menu's row while it is washed; a count in the status row while its word is under the pointer | 3:1 |
+| Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors and `ok` in a page's wells too, `info` on its panel | 4.5:1 |
+| The same | The window and its wells; a card or a list's row under the pointer, for `ok` and `info` a chosen row too; labels also in a page's wells and on cards and rows | 3.5:1 |
+| The same | A menu's row while it is washed; a count in the status row while its word is under the pointer; a `Danger` button under the pointer in Settings | 3:1 |
 | Code, every colour of it | The pane and both washes of changed lines | 4.5:1 |
 | Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
 | `+` and `−` beside a changed line | Their line's wash | 3:1 |
@@ -326,15 +328,19 @@ Every shipped theme is held to these contrasts by one test
 A menu's row is washed only while it is pointed at or chosen, and its words
 keep 4.5:1 at rest; so do the coloured words of a card and a list's row, lit
 no longer than that. A count in the status row keeps 3.5:1 at rest. Words put
-in or taken out are short marks in a line that itself keeps 4.5:1. The sign
-beside a line needs less because the line's ground says the same; where `ok`
-and `attention_text` are words they keep 4.5:1. The test also tells the states
-of a row from each other, and the colours of the code and of an agent's state.
+in or taken out are short marks in a line that itself keeps 4.5:1; their ground
+is made weaker where code would not read on it, but never so weak that it no
+longer stands out from the line. The sign beside a line needs less because the
+line's ground says the same; where `ok` and `attention_text` are words they keep
+4.5:1. The test also tells the states of a row from each other, the pinned tabs'
+block and the status row from the window, changed words from their line, and the
+colours of the code and of an agent's state.
 
 A pair under its floor stands in the test by name with the contrast it has.
-Three are Dark's and four are Light's, on purpose; the others are faults of the
-bundled themes that are not mended yet. A new pair of colour and ground gets a
-row in the test.
+Three are Dark's and six are Light's, on purpose, and so is Nord's `attention`
+as a shape: it stays the red of Nord's palette and shows by its hue, with words
+beside it. The others are faults of the bundled themes that are not mended yet.
+A new pair of colour and ground gets a row in the test.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal

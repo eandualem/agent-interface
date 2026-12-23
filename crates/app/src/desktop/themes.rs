@@ -7,7 +7,7 @@
 //! bundled themes are read-only and can be copied there to change them.
 
 pub mod jsonc;
-pub(super) mod made;
+mod made;
 pub mod vscode;
 
 use std::{
@@ -231,10 +231,21 @@ struct Read {
     set: HashSet<String>,
 }
 
+impl Read {
+    fn design(&self) -> Result<Design, design::TokenError> {
+        let design = Design::from_table(&self.table, &self.name, self.light)?;
+        Ok(Design {
+            own_colors: self.set.iter().any(|name| name.starts_with("color.")),
+            ..design
+        })
+    }
+}
+
 /// Theme `id`, resolved through the themes it extends.
 pub fn resolve(id: &str) -> Result<Design, Error> {
     let theme = table(id, &mut Vec::new())?;
-    Design::from_table(&theme.table, &theme.name, theme.light)
+    theme
+        .design()
         .map_err(|error| Error::new(error.to_string()))
 }
 
@@ -245,7 +256,7 @@ pub fn resolve_text(id: &str, text: &str) -> Result<Design, Error> {
         return Err(Error::new("A theme must be 256 KiB or smaller"));
     }
     let theme = overlay(text, id, &mut vec![id.to_owned()])?;
-    Design::from_table(&theme.table, &theme.name, theme.light).map_err(|error| {
+    theme.design().map_err(|error| {
         let path: Vec<&str> = error.path.split('.').collect();
         let place = jsonc::locate(text, &path);
         Error {

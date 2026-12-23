@@ -105,8 +105,9 @@ The bundled themes were made the same way, from each project's own VS Code
 theme or published palette (Dracula, One Dark Pro, Tokyo Night, Catppuccin
 Mocha and Latte, Nord, Gruvbox, Solarized Dark and Light, GitHub Dark and
 Light, One Light), with an accent chosen where the original's buttons are
-grey, and a string or number colour made lighter or darker, its hue kept, where
-it would not read on a changed line. Their sources and MIT licences are listed in
+grey, and a colour of words or code made lighter or darker, or taken from
+elsewhere in the palette, where it would not read or was too close to another.
+Their sources and MIT licences are listed in
 [`packaging/extra-notices.txt`](../packaging/extra-notices.txt).
 
 ## Tokens
@@ -175,19 +176,26 @@ parent's own colours is made again. A theme counts as light here when its
 | `accent_text`, `attention_text` | `accent`, `attention` | The same colour, made to read |
 | `on_accent`, `on_attention` | `accent`, `attention`, `surface`, `text` | `surface` or `text`, whichever reads better on the fill; black or white where neither reaches 4.5:1 |
 | `accent_soft`, `focus`, `focus_halo`, `attention_soft` | `accent`, `attention` | The same colour at the built-in theme's opacity |
-| `added_wash`, `added_strong` | `ok` | The same colour at the built-in theme's opacity |
-| `removed_wash`, `removed_strong` | `attention` | The same colour at the built-in theme's opacity |
+| `added_wash`, `removed_wash` | `ok`, `attention` | The same colour at the built-in theme's opacity |
+| `added_strong`, `removed_strong` | `ok`, `attention`, and the code drawn on them | The same colour at the built-in theme's opacity, or weaker until `text_2` has 4.5:1 on it and the other colours of code 3:1, but never so weak that the words no longer stand out from their line |
 | `code_string` | `green` | The same colour, made to read |
 | `code_number` | `code`, `attention` | Halfway between them, made to read |
 | `well` | `ground` (`text`) | The same colour at the built-in theme's opacity |
-| `terminal.background`, `terminal.text`, `terminal.cursor` | `surface`, `text`, `accent` | The same colour. Where a theme chose only one of ground and text, the other is made only if the two then read at 4.5:1. If the two are then under 3:1 (4.5:1 where it chose neither), the other becomes the first that reads of `surface` or `text`, Dark's, Light's, black and white |
+| `terminal.background`, `terminal.text`, `terminal.cursor` | `surface`, `text`, `accent` | The same colour. Where a theme chose only one of ground and text, the other is made only if the two then read at 4.5:1. If the two are then under 3:1 (4.5:1 where it chose neither), the other becomes the first that reads of `surface` or `text`, Dark's, Light's, black and white. A see-through text counts here as if it were opaque where a theme chose it |
 | `terminal.palette` | `terminal.background`, `terminal.text` | Dark's 16 colours when the ground is darker than the text, otherwise Light's |
 
 "Made to read" keeps the hue and makes the colour only as much lighter (darker
 in a light theme) as gives a contrast of 4.5:1 on `surface`, for the code
-colours on the changed lines' washes too, and for `accent_text` on
-`accent_soft` over `surface`, `raised` and `panel`. A `panel` far from
-`surface`, with a contrast of more than 1.3:1 to it, does not count there.
+colours on the changed lines' washes too, for `accent_text` on `accent_soft`
+over `surface`, `raised` and `panel`, and for `attention_text` on `raised`,
+`field`, and `attention_soft` over `surface` and `panel`. A `panel` or a
+`field` far from `surface`, with a contrast of more than 1.3:1 to it, does not
+count there.
+
+In a dark theme Settings and quick views have a page of their own, made from
+`chrome`. Where one of a theme's word colours would not read on it, that page
+alone draws it a little further from the page; the panes keep the colour as the
+theme has it. `text` moves with `text_2`, so that the two stay apart.
 
 ### Terminal colours (`terminal`)
 
