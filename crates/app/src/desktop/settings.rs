@@ -183,6 +183,7 @@ impl StatusRow {
     /// `order` lists the views by name, `off` what is switched off, `fold`
     /// the folded groups. A view the file does not name keeps its place after
     /// those it does, and shows; a name it no longer knows is passed over.
+    /// Without `off`, off is what is so without a file.
     fn parse(table: &toml::Table) -> Self {
         let names = |key| -> Vec<&str> {
             table
@@ -205,7 +206,16 @@ impl StatusRow {
                 views.push(kind);
             }
         }
-        let on = |name: &str| !off.contains(&name);
+        let usual = Self::default();
+        let on = |name: &str| {
+            if table.contains_key("off") {
+                return !off.contains(&name);
+            }
+            usual
+                .views
+                .iter()
+                .all(|(kind, on)| *on || kind.id() != name)
+        };
         Self {
             views: views
                 .into_iter()
@@ -1014,59 +1024,53 @@ fn bounded(text: String) -> io::Result<String> {
     Ok(text)
 }
 
-/// As [`encode`], with what `saved`, the file these settings replace, holds
-/// that this version of the app does not know: settings of a newer one, or of
-/// another tool. `read` is that file as this version reads and writes it.
+/// `saved`, the file these settings replace, with their changes made in it:
+/// `read` is that file as this version of the app reads and writes it, and
+/// what these settings would write the same way stays as it is there, known
+/// to this version or not.
 fn encode_over(settings: &Settings, saved: &str, read: &str) -> io::Result<String> {
-    let content = encode(settings)?;
     let table = |text: &str| text.parse::<toml::Table>().unwrap_or_default();
-    let mut saved = table(saved);
+    let (mut file, read) = (table(saved), table(read));
     // A shortcut left out of a command that is known has a key it can't have,
     // or one of another command, and would take others down with it again.
-    if let Some(toml::Value::Table(shortcuts)) = saved.get_mut("shortcuts") {
-        shortcuts.retain(|id, _| !super::shortcuts::is_command(id));
+    if let Some(toml::Value::Table(shortcuts)) = file.get_mut("shortcuts") {
+        let taken = read.get("shortcuts").and_then(toml::Value::as_table);
+        shortcuts.retain(|id, _| {
+            !super::shortcuts::is_command(id) || taken.is_some_and(|taken| taken.contains_key(id))
+        });
     }
-    let rest = unknown(saved, &table(read));
-    if rest.is_empty() {
-        return Ok(content);
-    }
-    let mut all = table(&content);
-    add(rest, &mut all);
-    bounded(toml::to_string(&all).map_err(io::Error::other)?)
+    change(&mut file, &read, &table(&settings.to_toml()));
+    bounded(toml::to_string(&file).map_err(io::Error::other)?)
 }
 
-/// What is in `saved` and not in `read`, at any depth.
-fn unknown(saved: toml::Table, read: &toml::Table) -> toml::Table {
-    let mut rest = toml::Table::new();
-    for (key, value) in saved {
-        let value = match (value, read.get(&key)) {
-            (toml::Value::Table(saved), Some(toml::Value::Table(read))) => {
-                toml::Value::Table(unknown(saved, read))
+/// Make in `file` what changed from `before` to `after`, at any depth.
+fn change(file: &mut toml::Table, before: &toml::Table, after: &toml::Table) {
+    use toml::Value;
+    let none = toml::Table::new();
+    for (key, was) in before.iter().filter(|(key, _)| !after.contains_key(*key)) {
+        // A section gone from these settings may hold what is not theirs.
+        let rest = match (file.get_mut(key), was) {
+            (Some(Value::Table(held)), Value::Table(was)) => {
+                change(held, was, &none);
+                !held.is_empty()
             }
-            (_, Some(_)) => continue,
-            (value, None) => value,
+            _ => false,
         };
-        if value.as_table().is_none_or(|table| !table.is_empty()) {
-            rest.insert(key, value);
+        if !rest {
+            file.remove(key);
         }
     }
-    rest
-}
-
-/// Add `rest` to a table, which keeps what it has.
-fn add(rest: toml::Table, to: &mut toml::Table) {
-    use toml::map::Entry;
-    for (key, value) in rest {
-        match to.entry(key) {
-            Entry::Vacant(place) => {
-                place.insert(value);
+    for (key, now) in after {
+        let was = before.get(key);
+        if was == Some(now) {
+            continue;
+        }
+        match (file.get_mut(key), now) {
+            (Some(Value::Table(held)), Value::Table(now)) => {
+                change(held, was.and_then(Value::as_table).unwrap_or(&none), now);
             }
-            Entry::Occupied(mut held) => {
-                if let (toml::Value::Table(held), toml::Value::Table(rest)) =
-                    (held.get_mut(), value)
-                {
-                    add(rest, held);
-                }
+            _ => {
+                file.insert(key.clone(), now.clone());
             }
         }
     }

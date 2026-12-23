@@ -694,8 +694,10 @@ is not saved, and the person is told: with one key for two commands in it, the
 next read of the file would put these and others back to their defaults. Of two
 acceptances of the terms the one of the newer version counts, and of the same
 version the later one, as this copy's may be the older one from the earlier
-folders. What this version of the app does not know in the file, as a newer one
-or another tool writes, stays in it; comments do not. The same holds for what a person or another tool wrote
+folders. What a save does not change stays as it is written in the file, whether
+this version of the app knows it or not, as a newer one or another tool may
+write it; comments do not, and a list it changes is written as this version
+knows it. The same holds for what a person or another tool wrote
 there, for a returning symlink target, a mended file and a link pointed
 elsewhere. Where the file is gone, all settings in memory are written. A running copy does not take up what
 another one saves; two saves in the same instant are not serialized, so the
