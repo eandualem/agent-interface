@@ -129,6 +129,23 @@ pub fn width(line: &str) -> usize {
     }
 }
 
+/// The place in a line nearest to a column, or the one before it where two are
+/// as near.
+pub fn nearest(line: &str, column: usize) -> usize {
+    if plain(line) {
+        return column.min(line.len());
+    }
+    let mut near = Start::default();
+    let mut look = |at: Start| {
+        if at.column.abs_diff(column) < near.column.abs_diff(column) {
+            near = at;
+        }
+    };
+    let end = walk(line, &mut look);
+    look(end);
+    near.byte
+}
+
 /// The columns of the widest line. This looks at all of the text, so it belongs
 /// in the background.
 pub fn widest(text: &Text) -> usize {
