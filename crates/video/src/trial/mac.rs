@@ -1,10 +1,12 @@
 //! The trial's parts that touch macOS: writing clips, reading a drawn
 //! buffer, and the system's own video layer under a window.
 
-use std::{path::Path, ptr, ptr::NonNull, sync::mpsc, thread::sleep, time::Duration};
+use std::{
+    path::Path, ptr, ptr::NonNull, sync::mpsc, thread::sleep, time::Duration, time::Instant,
+};
 
 use block2::RcBlock;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, rc::Retained};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, rc::Retained, rc::autoreleasepool};
 use objc2_app_kit::{NSView, NSWindowOrderingMode};
 use objc2_av_foundation::{
     AVAssetWriter, AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor, AVAssetWriterStatus,
@@ -32,7 +34,8 @@ use objc2_core_video::{
     kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimariesKey,
     kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferTransferFunctionKey,
     kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVImageBufferYCbCrMatrixKey,
-    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVReturnSuccess,
 };
 use objc2_foundation::{NSNumber, NSString, NSURL};
 use raw_window_handle::RawWindowHandle;
@@ -157,58 +160,68 @@ pub fn write(path: &Path, clip: Clip) -> Result<(), String> {
         // A tenth of a second of sound at a time, in step with the pictures.
         let part = RATE / 10;
         let (mut frame, mut parts) = (0, 0);
+        let mut moved = Instant::now();
         while frame < frames || parts < clip.seconds * 10 {
             if writer.status() != AVAssetWriterStatus::Writing {
                 return Err(failed("writing stopped"));
             }
-            let sound_first = parts * clip.rate <= frame * 10;
-            if parts < clip.seconds * 10 && sound_first && tones.isReadyForMoreMediaData() {
-                let samples = sound(u64::from(parts * part), part as usize);
-                let buffer = sound_buffer(&samples, &described, parts * part)?;
-                if !tones.appendSampleBuffer(&buffer) {
-                    return Err(failed("sound was refused"));
+            // Without a pool of its own every picture would stay until the end.
+            autoreleasepool(|_| -> Result<(), String> {
+                let sound_first = parts * clip.rate <= frame * 10;
+                if parts < clip.seconds * 10 && sound_first && tones.isReadyForMoreMediaData() {
+                    let samples = sound(u64::from(parts * part), part as usize);
+                    let buffer = sound_buffer(&samples, &described, parts * part)?;
+                    if !tones.appendSampleBuffer(&buffer) {
+                        return Err(failed("sound was refused"));
+                    }
+                    parts += 1;
+                    if parts == clip.seconds * 10 {
+                        tones.markAsFinished();
+                    }
+                } else if frame < frames && pictures.isReadyForMoreMediaData() {
+                    let pool = buffers.pixelBufferPool().ok_or("no buffers to draw in")?;
+                    let mut buffer = ptr::null_mut();
+                    CVPixelBufferPool::create_pixel_buffer(None, &pool, NonNull::from(&mut buffer));
+                    let buffer = NonNull::new(buffer).ok_or("no buffer to draw in")?;
+                    let buffer = CFRetained::from_raw(buffer);
+                    let at = f64::from(frame) / f64::from(clip.rate);
+                    planes(&buffer, false, |luma, chroma| {
+                        picture.draw(frame, at, luma, chroma)
+                    })?;
+                    for (key, value) in [
+                        (
+                            kCVImageBufferColorPrimariesKey,
+                            kCVImageBufferColorPrimaries_ITU_R_709_2,
+                        ),
+                        (
+                            kCVImageBufferTransferFunctionKey,
+                            kCVImageBufferTransferFunction_ITU_R_709_2,
+                        ),
+                        (
+                            kCVImageBufferYCbCrMatrixKey,
+                            kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                        ),
+                    ] {
+                        buffer.set_attachment(key, value, CVAttachmentMode::ShouldPropagate);
+                    }
+                    let time = CMTime::new(i64::from(frame), clip.rate as i32);
+                    if !buffers.appendPixelBuffer_withPresentationTime(&buffer, time) {
+                        return Err(failed("a picture was refused"));
+                    }
+                    frame += 1;
+                    if frame == frames {
+                        pictures.markAsFinished();
+                    }
+                } else {
+                    if moved.elapsed() > Duration::from_secs(20) {
+                        return Err(failed("the writer took nothing for 20 s"));
+                    }
+                    sleep(Duration::from_millis(1));
+                    return Ok(());
                 }
-                parts += 1;
-                if parts == clip.seconds * 10 {
-                    tones.markAsFinished();
-                }
-            } else if frame < frames && pictures.isReadyForMoreMediaData() {
-                let pool = buffers.pixelBufferPool().ok_or("no buffers to draw in")?;
-                let mut buffer = ptr::null_mut();
-                CVPixelBufferPool::create_pixel_buffer(None, &pool, NonNull::from(&mut buffer));
-                let buffer = NonNull::new(buffer).ok_or("no buffer to draw in")?;
-                let buffer = CFRetained::from_raw(buffer);
-                let at = f64::from(frame) / f64::from(clip.rate);
-                planes(&buffer, false, |luma, chroma| {
-                    picture.draw(frame, at, luma, chroma)
-                });
-                for (key, value) in [
-                    (
-                        kCVImageBufferColorPrimariesKey,
-                        kCVImageBufferColorPrimaries_ITU_R_709_2,
-                    ),
-                    (
-                        kCVImageBufferTransferFunctionKey,
-                        kCVImageBufferTransferFunction_ITU_R_709_2,
-                    ),
-                    (
-                        kCVImageBufferYCbCrMatrixKey,
-                        kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-                    ),
-                ] {
-                    buffer.set_attachment(key, value, CVAttachmentMode::ShouldPropagate);
-                }
-                let time = CMTime::new(i64::from(frame), clip.rate as i32);
-                if !buffers.appendPixelBuffer_withPresentationTime(&buffer, time) {
-                    return Err(failed("a picture was refused"));
-                }
-                frame += 1;
-                if frame == frames {
-                    pictures.markAsFinished();
-                }
-            } else {
-                sleep(Duration::from_millis(1));
-            }
+                moved = Instant::now();
+                Ok(())
+            })?;
         }
         let (done, ended) = mpsc::channel();
         writer.finishWritingWithCompletionHandler(&RcBlock::new(move || {
@@ -302,7 +315,16 @@ fn planes<T>(
     buffer: &CVPixelBuffer,
     read_only: bool,
     with: impl FnOnce(Plane<'_>, Plane<'_>) -> T,
-) -> T {
+) -> Result<T, String> {
+    let format = CVPixelBufferGetPixelFormatType(buffer);
+    if ![
+        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    ]
+    .contains(&format)
+    {
+        return Err(format!("a buffer of the format {}", letters(format)));
+    }
     let flags = if read_only {
         CVPixelBufferLockFlags::ReadOnly
     } else {
@@ -317,11 +339,19 @@ fn planes<T>(
         (unsafe { std::slice::from_raw_parts_mut(start, bytes) }, row)
     };
     // SAFETY: unlocked below with the same flags.
-    unsafe { CVPixelBufferLockBaseAddress(buffer, flags) };
+    let locked = unsafe { CVPixelBufferLockBaseAddress(buffer, flags) };
+    if locked != kCVReturnSuccess {
+        return Err(format!("a buffer that cannot be read: {locked}"));
+    }
     let result = with(plane(0), plane(1));
     // SAFETY: locked above.
     unsafe { CVPixelBufferUnlockBaseAddress(buffer, flags) };
-    result
+    Ok(result)
+}
+
+/// The four letters of a format.
+fn letters(format: u32) -> String {
+    String::from_utf8_lossy(&format.to_be_bytes()).into_owned()
 }
 
 /// What a decoded buffer really holds.
@@ -340,27 +370,26 @@ pub struct Seen {
 }
 
 /// Read a decoded buffer of a clip `picture` drew.
-pub fn seen(buffer: &CVPixelBuffer, picture: &Picture) -> Seen {
+pub fn seen(buffer: &CVPixelBuffer, picture: &Picture) -> Result<Seen, String> {
     let (number, red) = planes(buffer, true, |luma, chroma| {
         let number = picture.number(luma.0, luma.1);
         (
             number,
             picture.patch((luma.0, luma.1), (chroma.0, chroma.1)),
         )
-    });
-    let format = CVPixelBufferGetPixelFormatType(buffer).to_be_bytes();
+    })?;
     // SAFETY: no mode is asked for.
     let matrix = unsafe { buffer.attachment(kCVImageBufferYCbCrMatrixKey, ptr::null_mut()) };
-    Seen {
+    Ok(Seen {
         number,
         red,
-        format: String::from_utf8_lossy(&format).into_owned(),
+        format: letters(CVPixelBufferGetPixelFormatType(buffer)),
         size: (
             CVPixelBufferGetWidth(buffer),
             CVPixelBufferGetHeight(buffer),
         ),
         matrix: matrix.map_or_else(|| "none".into(), |matrix| format!("{matrix:?}")),
-    }
+    })
 }
 
 /// The system's own video layer, in a view under all that `window` draws.

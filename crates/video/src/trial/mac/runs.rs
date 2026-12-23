@@ -14,7 +14,7 @@ use std::{
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 
-use super::{Clip, Under, seen, shot, write};
+use super::{Clip, Seen, Under, seen, shot, write};
 use crate::{
     mac::{Drawn, Player, State, allow_vp9, clock, playable},
     trial::{PANE, Picture, RED, SlowFile, Speed, Stage, Turned, Usage},
@@ -61,6 +61,14 @@ pub fn every(out: &Path, vp9: Option<&Path>) {
                 ..clip
             },
         ),
+        (
+            "1080p60-long.mp4",
+            Clip {
+                seconds: 120,
+                bits: 20_000_000,
+                ..clip
+            },
+        ),
         ("2160p60.mp4", large),
         (
             "2160p60-hevc.mp4",
@@ -91,6 +99,8 @@ pub fn every(out: &Path, vp9: Option<&Path>) {
         own(&["play", "matched", &at("2160p60-hevc.mp4")]),
         own(&["play", "layer", &plain]),
         own(&["still", &plain]),
+        own(&["colours", &plain]),
+        own(&["long", &at("1080p60-long.mp4")]),
     ];
     for (wait, bits) in [("0", "0"), ("5", "0"), ("30", "20000000")] {
         for file in [&plain, &last] {
@@ -175,6 +185,8 @@ pub async fn one(stage: Rc<Stage<Buffer>>, words: Vec<String>) -> Result<(), Str
         ["empty"] => empty(&stage).await,
         ["play", drawn, file] => play(&stage, drawn, file).await,
         ["still", file] => still(&stage, file).await,
+        ["colours", file] => colours(&stage, file).await,
+        ["long", file] => long(&stage, file).await,
         ["open", file, wait, bits] => {
             let wait = wait.parse().map_err(|_| "the wait is a number")?;
             let bits: u64 = bits.parse().map_err(|_| "the rate is a number")?;
@@ -331,13 +343,14 @@ impl Show {
     }
 
     /// What the picture in the window really holds.
-    fn told(&self) -> Option<super::Seen> {
-        let buffer = self.stage.picture.borrow().clone()?;
+    fn told(&self) -> Result<Seen, String> {
+        let buffer = self.stage.picture.borrow().clone();
+        let buffer = buffer.ok_or("no picture in the window")?;
         let size = (
             objc2_core_video::CVPixelBufferGetWidth(&buffer),
             objc2_core_video::CVPixelBufferGetHeight(&buffer),
         );
-        Some(seen(&buffer, &Picture::new(size.0, size.1)))
+        seen(&buffer, &Picture::new(size.0, size.1))
     }
 
     /// The reads that began before `before` seconds after `opened`.
@@ -388,12 +401,11 @@ async fn play(stage: &Rc<Stage<Buffer>>, drawn: &str, file: &str) -> Result<(), 
     } else {
         let (painted, _) = show.picture(asked).await?;
         println!("  first picture painted after {}", ms(painted - asked));
-        if let Some(seen) = show.told() {
-            println!(
-                "  {}x{} {}, matrix {}, red patch {:?} (written as {RED:?} in BT.709, limited range)",
-                seen.size.0, seen.size.1, seen.format, seen.matrix, seen.red
-            );
-        }
+        let seen = show.told()?;
+        println!(
+            "  {}x{} {}, matrix {}, red patch {:?} (written as {RED:?} in BT.709, limited range)",
+            seen.size.0, seen.size.1, seen.format, seen.matrix, seen.red
+        );
     }
     stage.sleep(SETTLE).await;
     let length = show.player.length().unwrap_or(0.0);
@@ -473,6 +485,66 @@ fn smooth(show: &Show, from: f64, until: f64) {
             ms(late[late.len() / 2]),
         );
     }
+}
+
+/// Whether the player really converts a picture's colours for GPUI.
+async fn colours(stage: &Rc<Stage<Buffer>>, file: &str) -> Result<(), String> {
+    let mut reds = Vec::new();
+    for drawn in ["matched", "plain"] {
+        let show = Show::new(stage, drawn, file, Speed::default())?;
+        let asked = clock();
+        show.player.play();
+        show.player.show();
+        show.picture(asked).await?;
+        let seen = show.told()?;
+        println!(
+            "  {drawn}: red patch {:?}, matrix {}, {}",
+            seen.red, seen.matrix, seen.format
+        );
+        reds.push(seen.red);
+        show.player.hide();
+    }
+    println!("  by hand: matched about [76, 85, 255], plain about [55, 98, 255]");
+    if reds[0].iter().zip(reds[1]).all(|(a, b)| a.abs_diff(b) < 4) {
+        println!("  A and B are the same: the conversion did not happen");
+    }
+    Ok(())
+}
+
+/// Whether the system stops reading a long file it does not play yet.
+async fn long(stage: &Rc<Stage<Buffer>>, file: &str) -> Result<(), String> {
+    let show = Show::new(stage, "matched", file, Speed::default())?;
+    let given = || -> u64 { show.file.reads().iter().map(|read| read.given).sum() };
+    let asked = clock();
+    show.player.play();
+    show.player.show();
+    show.picture(asked).await?;
+    stage.sleep(8.0).await;
+    show.player.pause();
+    let (played, at_pause) = (show.player.now(), given());
+    stage.sleep(8.0).await;
+    let size = std::fs::metadata(file).map_or(0, |about| about.len()) as f64;
+    let length = show.player.length().unwrap_or(f64::NAN);
+    println!(
+        "  played {played:.1} s of {length:.1} s, which hold about {:.1} MB of {:.1} MB; read \
+         {:.1} MB at the pause and {:.1} MB 8 s later",
+        size * played / length / 1e6,
+        size / 1e6,
+        at_pause as f64 / 1e6,
+        given() as f64 / 1e6,
+    );
+    for read in show.file.reads() {
+        println!(
+            "    at {:.3} s: from {}, {} asked, {} read{}",
+            read.at.as_secs_f64(),
+            read.asked.start,
+            read.asked.end - read.asked.start,
+            read.given,
+            if read.cut { ", not to its end" } else { "" }
+        );
+    }
+    show.player.hide();
+    Ok(())
 }
 
 /// Paused, then hidden, then shown again.
@@ -570,12 +642,12 @@ async fn open(stage: &Rc<Stage<Buffer>>, file: &str, speed: Speed) -> Result<(),
                     continue;
                 }
             };
-            let shows = show.told().map(|seen| seen.number);
+            let shows = show.told()?.number;
             println!(
-                "  to {to:.4} s: picture of {:.4} s, number {shows:?} ({number} asked){}, painted \
+                "  to {to:.4} s: picture of {:.4} s, number {shows} ({number} asked){}, painted \
                  after {}",
                 taken.at,
-                if shows == Some(number) { "" } else { " WRONG" },
+                if shows == number { "" } else { " WRONG" },
                 ms(painted - asked)
             );
             stage.sleep(0.2).await;

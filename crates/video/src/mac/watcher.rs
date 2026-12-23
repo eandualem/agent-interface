@@ -22,8 +22,8 @@ use objc2_foundation::{
 use super::Wake;
 
 /// What of an item is followed: whether it can play, and whether it has the
-/// bytes to go on.
-const FOLLOWED: [&str; 2] = ["status", "playbackLikelyToKeepUp"];
+/// bytes to go on or takes no more of them.
+const FOLLOWED: [&str; 3] = ["status", "playbackLikelyToKeepUp", "playbackBufferFull"];
 
 pub(super) struct State {
     wake: Wake,

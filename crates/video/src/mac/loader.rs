@@ -29,7 +29,15 @@ unsafe impl Send for Request {}
 // SAFETY: as above.
 unsafe impl Sync for Request {}
 
-type Running = Arc<Mutex<Vec<(u64, Request)>>>;
+/// The reads that run.
+#[derive(Default)]
+struct Reads {
+    /// Nothing may begin any more.
+    closed: bool,
+    by: Vec<(u64, Request)>,
+}
+
+type Running = Arc<Mutex<Reads>>;
 
 pub(super) struct State {
     bytes: Arc<dyn Bytes>,
@@ -55,8 +63,7 @@ define_class!(
             request: &AVAssetResourceLoadingRequest,
         ) -> bool {
             self.ivars().calls.fetch_add(1, Ordering::Relaxed);
-            self.answer(request);
-            true
+            self.answer(request)
         }
 
         #[unsafe(method(resourceLoader:didCancelLoadingRequest:))]
@@ -67,7 +74,7 @@ define_class!(
         ) {
             self.ivars().calls.fetch_add(1, Ordering::Relaxed);
             let running = locked(&self.ivars().running);
-            if let Some((id, _)) = running.iter().find(|(_, own)| *own.0 == *request) {
+            if let Some((id, _)) = running.by.iter().find(|(_, own)| *own.0 == *request) {
                 self.ivars().bytes.cancel(*id);
             }
         }
@@ -90,15 +97,18 @@ impl Loader {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// End every read. What was already handed on stays with the system.
+    /// End every read and begin no other. What was already handed on stays
+    /// with the system.
     pub(super) fn cancel(&self) {
-        for (id, _) in locked(&self.ivars().running).iter() {
+        let mut running = locked(&self.ivars().running);
+        running.closed = true;
+        for (id, _) in &running.by {
             self.ivars().bytes.cancel(*id);
         }
     }
 
-    /// Runs on the queue.
-    fn answer(&self, request: &AVAssetResourceLoadingRequest) {
+    /// Whether the request is taken. Runs on the queue.
+    fn answer(&self, request: &AVAssetResourceLoadingRequest) -> bool {
         let state = self.ivars();
         let size = state.bytes.size();
         // SAFETY: the request was handed to this queue to be answered.
@@ -125,10 +135,17 @@ impl Loader {
         };
         let Some(range) = range.filter(|range| !range.is_empty()) else {
             // SAFETY: as above; nothing is left to hand on.
-            return unsafe { request.finishLoading() };
+            unsafe { request.finishLoading() };
+            return true;
         };
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        locked(&state.running).push((id, Request(request.retain())));
+        {
+            let mut running = locked(&state.running);
+            if running.closed {
+                return false;
+            }
+            running.by.push((id, Request(request.retain())));
+        }
         let (bytes, queue) = (state.bytes.clone(), state.queue.clone());
         let running = state.running.clone();
         let request = Request(request.retain());
@@ -143,9 +160,10 @@ impl Loader {
             });
             queue.exec_sync(|| {
                 finish(request, result.is_ok() && left == 0);
-                locked(&running).retain(|(own, _)| *own != id);
+                locked(&running).by.retain(|(own, _)| *own != id);
             });
         });
+        true
     }
 }
 

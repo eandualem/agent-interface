@@ -283,9 +283,13 @@ impl Player {
             open.next.set(Some(to));
             return;
         }
+        // A place asked for earlier must not follow this one.
+        open.next.set(None);
         open.seeking.store(true, Ordering::Release);
         let (seeking, wake) = (open.seeking.clone(), self.wake.clone());
+        let calls = self.calls.clone();
         let done = RcBlock::new(move |_: Bool| {
+            calls.fetch_add(1, Ordering::Relaxed);
             seeking.store(false, Ordering::Release);
             wake();
         });
@@ -324,7 +328,11 @@ impl Player {
             // SAFETY: on the player's own thread.
             unsafe {
                 if self.player.rate() == 0.0
-                    && item.is_some_and(|item| item.isPlaybackLikelyToKeepUp())
+                    // A full buffer brings no more bytes, so the system may
+                    // never call that enough to keep up.
+                    && item.is_some_and(|item| {
+                        item.isPlaybackLikelyToKeepUp() || item.isPlaybackBufferFull()
+                    })
                 {
                     if self.ended() {
                         self.wants.set(false);
@@ -383,7 +391,9 @@ impl Player {
         let open = self.open.borrow();
         // SAFETY: on the player's own thread.
         open.as_ref().is_some_and(|open| {
-            (open.owed.get() && !self.seeking()) || unsafe { self.player.rate() } > 0.0
+            // A layer owes no picture: it draws by itself.
+            (open.output.is_some() && open.owed.get() && !self.seeking())
+                || unsafe { self.player.rate() } > 0.0
         }) && self.state() == State::Ready
     }
 
