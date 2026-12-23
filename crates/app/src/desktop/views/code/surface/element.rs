@@ -73,11 +73,15 @@ impl Surface {
             bounds.bottom_right(),
         );
 
+        // The columns say how long a line is that was never in sight. One that
+        // was can be longer: after an edit, or in a font wider than thought.
         let shown = width(text.size.width);
-        let longest = self.widest as f64 * width(lines.advance) + f64::from(t.size.code_past);
+        let past = f64::from(t.size.code_past);
+        let furthest = |longest: f64| (longest + past - shown).max(0.0);
+        lines.longest = lines.longest.max(self.widest as f64 * width(lines.advance));
         self.last = Frame {
             height: width(bounds.size.height),
-            across: (longest - shown).max(0.0),
+            across: furthest(lines.longest),
         };
         let (heights, across) = (self.heights(), self.across.min(self.last.across));
 
@@ -148,23 +152,24 @@ impl Surface {
                 if words.columns.width() == 0 {
                     continue;
                 }
-                let (first, mut x) = lines.first(open, (side, line), &words, across, window);
+                let (mut piece, mut x) = lines.first(open, (side, line), &words, across, window);
                 window.with_content_mask(Some(ContentMask { bounds: text }), |window| {
-                    for piece in first..words.columns.pieces() {
-                        if x >= across + shown {
-                            break;
-                        }
-                        let piece = lines.piece(open, (side, line, piece), &words, x, window);
+                    while piece < words.columns.pieces() && x < across + shown {
+                        let shaped = lines.piece(open, (side, line, piece), &words, x, window);
                         let start = left + px((x - across) as f32);
-                        for (x, part) in &piece.parts {
+                        for (x, part) in &shaped.parts {
                             paint(part, start + *x, top, height, window, cx);
                         }
-                        x += piece.width;
+                        x += shaped.width;
+                        piece += 1;
                     }
                 });
+                let rest = words.columns.width() - words.columns.column(piece);
+                lines.longest = lines.longest.max(x + rest as f64 * width(lines.advance));
             }
         });
 
+        self.last.across = furthest(lines.longest);
         // Only the text goes sideways, so its thumb has no way over the
         // numbers. Down, both have the same edge.
         let (top, most) = open.place().scrolled(rows, heights);

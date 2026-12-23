@@ -162,6 +162,26 @@ fn the_wheel_goes_down_and_back_and_never_past_an_end(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_end_of_a_line_that_an_edit_made_long_can_be_reached(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(10, Mode::Whole), cx);
+    surface.update(cx, |surface, cx| {
+        surface.change(cx, |open, heights| {
+            let at = open.text().line(3).end;
+            let long = "x".repeat(500);
+            open.edit(heights, &[(at..at, long.as_str())], Selection::default());
+        });
+    });
+    cx.run_until_parked();
+    wheel(1e6, 0.0, cx);
+    surface.read_with(cx, |surface, _| {
+        let line = surface.open.text().line(3).len() as f64;
+        let end = line * width(surface.lines.as_ref().unwrap().advance);
+        // Not all of the 600 pixels are for text.
+        assert!(surface.across + 600.0 > end, "{}", surface.across);
+    });
+}
+
+#[gpui::test]
 fn only_a_line_that_looks_different_is_shaped_again(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(1000, Mode::Whole), cx);
     let edit = |line: usize, text: &str, cx: &mut VisualTestContext| {
