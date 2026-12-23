@@ -7,6 +7,8 @@ use std::{
 
 use super::*;
 
+mod lists;
+
 const SHOWN: &str = "shown\n";
 const TYPED: &str = "typed by the person\n";
 const AGENT: &str = "by an agent\n";
@@ -71,6 +73,12 @@ impl Disk {
             }
         }
         texts
+    }
+
+    /// The one file beside the file that is not theirs, by name.
+    fn ours(&self) -> (String, String) {
+        let mut texts = self.texts().into_iter();
+        texts.find(|(name, _)| name.starts_with(".saving")).unwrap()
     }
 
     /// Nobody's text is lost, and nothing of ours lies about unsaid.
@@ -193,19 +201,18 @@ fn run(program: &str, arguments: &[&str]) -> String {
 }
 
 /// The mode of the one file of ours beside the file, and its group.
-fn ours(disk: &Disk) -> (u32, u32) {
-    let entries = fs::read_dir(disk.at("worktree/src")).unwrap();
-    let mut entries = entries.map(Result::unwrap);
-    let ours = entries.find(|entry| entry.file_name().to_string_lossy().starts_with(".saving"));
-    let data = ours.unwrap().metadata().unwrap();
-    (data.mode() & 0o777, data.gid())
+fn open_to(disk: &Disk) -> (u32, u32) {
+    let data = fs::metadata(disk.at("worktree/src").join(disk.ours().0)).unwrap();
+    (data.mode() & 0o7777, data.gid())
 }
 
 /// The steps up to the exchange, but for the first look at the file.
-const BEFORE: [Step; 7] = [
+const BEFORE: [Step; 9] = [
     Step::Create,
+    Step::Unshare,
     Step::Fill,
     Step::Own,
+    Step::List,
     Step::Mode,
     Step::Settle,
     Step::Compare,
@@ -419,10 +426,8 @@ fn a_name_is_only_removed_from_the_file_that_was_meant() {
     let written = disk.save(&mut |step| {
         if step == Step::Exchange {
             let folder = OwnedFd::from(File::open(&src).unwrap());
-            let texts = disk.texts();
-            let ours = texts.iter().find(|(name, _)| name.starts_with(".saving"));
-            let ours = ours.unwrap().0.as_str();
-            renameat_with(&folder, ours, &folder, "file", RenameFlags::EXCHANGE).unwrap();
+            let (ours, _) = disk.ours();
+            renameat_with(&folder, &ours, &folder, "file", RenameFlags::EXCHANGE).unwrap();
             return Err(Errno::IO.into());
         }
         Ok(())
@@ -430,6 +435,33 @@ fn a_name_is_only_removed_from_the_file_that_was_meant() {
     assert_eq!(written.word(), "failed");
     let left = src.join(written.left.unwrap());
     assert_eq!(fs::read_to_string(left).unwrap(), SHOWN);
+}
+
+#[test]
+fn a_file_whose_name_stays_is_closed_but_not_for_who_has_it_elsewhere() {
+    for has_other_name in [false, true] {
+        let disk = Disk::new();
+        let src = disk.at("worktree/src");
+        let set_mode = |mode| fs::set_permissions(&src, Permissions::from_mode(mode)).unwrap();
+        let written = disk.save(&mut |step| {
+            if step == Step::Remove {
+                if has_other_name {
+                    let (name, _) = disk.ours();
+                    fs::hard_link(src.join(name), src.join("other")).unwrap();
+                }
+                set_mode(0o555);
+            }
+            Ok(())
+        });
+        set_mode(0o755);
+        assert!(written.is_saved());
+        // Root removes it all the same.
+        if let Some(left) = written.left {
+            let data = fs::metadata(src.join(left)).unwrap();
+            let mode = if has_other_name { 0o640 } else { 0o600 };
+            assert_eq!(data.mode() & 0o777, mode);
+        }
+    }
 }
 
 #[test]
@@ -501,7 +533,7 @@ fn a_file_keeps_its_mode_and_group_and_is_never_open_to_more() {
             fs::set_permissions(disk.file(), Permissions::from_mode(mode)).unwrap();
             let written = disk.save(&mut |step| {
                 if BEFORE[1..].contains(&step) {
-                    let (now, owner) = ours(&disk);
+                    let (now, owner) = open_to(&disk);
                     assert_eq!(now & !mode, 0, "{step:?}: {now:o}");
                     assert!(owner == group || now & 0o070 == 0, "{step:?}: {now:o}");
                 }

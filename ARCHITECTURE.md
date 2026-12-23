@@ -3388,9 +3388,16 @@ person's was made, and whether it did is found out from the file that gave way:
 1. The folder is opened below the worktree and the file in it, as for reading.
    Other bytes than those shown: nothing is written, and the new text comes back.
 2. A file with more than one name, or one that is read-only for us, is refused.
-3. The text goes into a new file in the same folder, made for nobody but us. It
-   gets the owner and the group of the old one, and the mode last, so that at no
-   moment more people can read it than could read that one. Then it is synced.
+3. A new file is made in the same folder, for nobody but us. A folder can hand
+   an access list on to the files in it. On Linux that one is taken off and lets
+   in nobody before. On macOS it counts at once, so if the old file has another
+   one, or none, saving is refused before the text is written. Then the new file
+   gets the text, the owner, group and attributes of the old one, its access list
+   and last its mode, so that at no moment more people can read it than could
+   read that one. That the system took a value says nothing, so all is read back,
+   and what differs is refused by name, but for the marks that the system sets as
+   it likes (`com.apple.provenance`, `com.apple.macl`, `security.*`). Then it is
+   synced.
 4. The folder is opened again. If it was moved meanwhile, nothing is exchanged.
 5. The two files exchange their names in one step, and what came out is read. If
    it holds the text that was shown and is otherwise as it was in 2, its name is
@@ -3410,7 +3417,8 @@ What stays open: a program that writes into the old file during or after the las
 look at it loses that. The name of our new file, `.saving-` and two numbers, is
 taken to be ours; after a crash such a file can lie beside the live one, and Git
 lists it. A folder moved after the last look at it is not noticed. A saved file
-has a new creation date and none of the file system's own flags, such as hidden.
+has a new creation date and none of the file system's own flags, such as hidden,
+and attributes that others change between 3 and 5 are lost.
 
 ### Agent Plans
 

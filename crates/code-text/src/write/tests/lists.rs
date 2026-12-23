@@ -1,0 +1,200 @@
+//! Attributes and access lists, each system with its own.
+
+use super::*;
+
+/// What is on the file at a path, by its descriptor.
+fn list_at(path: &Path) -> Option<impl PartialEq + std::fmt::Debug + use<>> {
+    list::of(&File::open(path).unwrap()).unwrap()
+}
+
+/// The path of the one file of ours beside the file.
+fn our_path(disk: &Disk) -> PathBuf {
+    disk.at("worktree/src").join(disk.ours().0)
+}
+
+/// Save, and see at every step that the new file is open to others only while
+/// it has the list of the old one, which may keep some of them out.
+fn save_and_watch(disk: &Disk) -> Written {
+    let list = list_at(&disk.file());
+    let written = disk.save(&mut |step| {
+        if BEFORE[1..].contains(&step) && open_to(disk).0 & 0o077 != 0 {
+            assert_eq!(list_at(&our_path(disk)), list, "{step:?}");
+        }
+        Ok(())
+    });
+    if written.is_saved() {
+        assert_eq!(list_at(&disk.file()), list);
+        assert_eq!(fs::read_to_string(disk.file()).unwrap(), TYPED);
+    } else {
+        assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
+    }
+    assert_eq!(written.left, None);
+    written
+}
+
+#[cfg(not(target_os = "macos"))]
+mod linux {
+    use std::ffi::CStr;
+
+    use super::*;
+    use crate::write::like::{LIST, attribute};
+    use rustix::fs::{XattrFlags, fsetxattr};
+
+    /// A list that lets in the owner, the group and others as this mode says,
+    /// and one user, ourselves, not at all.
+    fn list(mode: u16) -> Vec<u8> {
+        let us = fs::metadata("/proc/self").unwrap().uid();
+        let none = u32::MAX;
+        let entries = [
+            (0x01, mode >> 6 & 7, none),
+            (0x02, 0, us),
+            (0x04, mode >> 3 & 7, none),
+            (0x10, mode >> 3 & 7, none),
+            (0x20, mode & 7, none),
+        ];
+        let mut bytes = 2_u32.to_le_bytes().to_vec();
+        for (kind, may, id) in entries {
+            bytes.extend(u16::to_le_bytes(kind));
+            bytes.extend(u16::to_le_bytes(may));
+            bytes.extend(u32::to_le_bytes(id));
+        }
+        bytes
+    }
+
+    fn set(path: &Path, name: &CStr, value: &[u8]) {
+        fsetxattr(File::open(path).unwrap(), name, value, XattrFlags::empty()).unwrap();
+    }
+
+    #[test]
+    fn a_file_keeps_its_attributes() {
+        let disk = Disk::new();
+        set(&disk.file(), c"user.note", "a text, é".as_bytes());
+        set(&disk.file(), c"user.empty", b"");
+        assert!(disk.save(&mut |_| Ok(())).is_saved());
+        let file = File::open(disk.file()).unwrap();
+        let note = attribute(&file, c"user.note").unwrap();
+        assert_eq!(note, "a text, é".as_bytes());
+        assert_eq!(attribute(&file, c"user.empty").unwrap(), b"");
+
+        // One that is not as it should be in the end is named.
+        let disk = Disk::new();
+        let written = disk.save(&mut |step| {
+            if step == Step::Settle {
+                set(&our_path(&disk), c"user.more", b"x");
+            }
+            Ok(())
+        });
+        let Err(Unwritten::Refused(Refused::Attribute(name))) = written.result else {
+            panic!("{:?}", written.result);
+        };
+        assert_eq!(name, "user.more");
+        assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
+    }
+
+    #[test]
+    fn a_file_keeps_its_list_and_takes_none_from_its_folder() {
+        for (own, handed) in [(true, false), (false, true), (true, true)] {
+            let disk = Disk::new();
+            fs::set_permissions(disk.file(), Permissions::from_mode(0o600)).unwrap();
+            if own {
+                set(&disk.file(), LIST, &list(0o644));
+            }
+            if handed {
+                let folder = disk.at("worktree/src");
+                set(&folder, c"system.posix_acl_default", &list(0o777));
+                // A new file in it gets one.
+                let new = disk.at("worktree/src/new");
+                File::create(&new).unwrap();
+                assert!(list_at(&new).is_some());
+                fs::remove_file(new).unwrap();
+            }
+            assert_eq!(list_at(&disk.file()).is_some(), own);
+            assert!(save_and_watch(&disk).is_saved());
+            let mode = fs::metadata(disk.file()).unwrap().mode() & 0o777;
+            assert_eq!(mode, if own { 0o644 } else { 0o600 });
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+
+    fn allow(what: &str, path: &Path) {
+        run("/bin/chmod", &["+a", what, path.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn a_file_keeps_its_attributes() {
+        let disk = Disk::new();
+        let file = disk.file();
+        let file = file.to_str().unwrap();
+        // What the Finder keeps: a colour, here.
+        let finder = "0000000000000000000C00000000000000000000000000000000000000000000";
+        let given = [
+            ("com.apple.FinderInfo", finder),
+            ("com.example.note", "6120746578742C20C3A9"),
+            (
+                "com.apple.quarantine",
+                "303038313B30303030303030303B746573743B",
+            ),
+        ];
+        for (name, value) in given {
+            run("/usr/bin/xattr", &["-wx", name, value, file]);
+        }
+        let read = || given.map(|(name, _)| run("/usr/bin/xattr", &["-px", name, file]));
+        let before = read();
+        let written = disk.save(&mut |_| Ok(()));
+        assert!(written.is_saved(), "{:?}", written.result);
+        assert_eq!(read(), before);
+    }
+
+    #[test]
+    fn a_file_keeps_its_list() {
+        for what in ["everyone allow read", "nobody deny read,write"] {
+            let disk = Disk::new();
+            fs::set_permissions(disk.file(), Permissions::from_mode(0o644)).unwrap();
+            allow(what, &disk.file());
+            let written = save_and_watch(&disk);
+            assert!(written.is_saved(), "{what}: {:?}", written.result);
+        }
+        // This may keep the file from being replaced, but never leaves one of
+        // ours behind.
+        let disk = Disk::new();
+        allow("everyone deny delete", &disk.file());
+        let written = save_and_watch(&disk);
+        println!("with a list that forbids deleting: {:?}", written.result);
+    }
+
+    #[test]
+    fn a_file_that_does_not_share_the_list_of_its_folder_is_refused() {
+        let share = |disk: &Disk| {
+            let folder = disk.at("worktree/src");
+            allow("everyone allow read,file_inherit", &folder);
+        };
+        // One that was made there has the same list.
+        let disk = Disk::new();
+        share(&disk);
+        fs::remove_file(disk.file()).unwrap();
+        fs::write(disk.file(), SHOWN).unwrap();
+        assert!(list_at(&disk.file()).is_some());
+        let written = save_and_watch(&disk);
+        assert!(written.is_saved(), "{:?}", written.result);
+
+        // One that was moved there has none, or its own.
+        for own in [None, Some("everyone allow read")] {
+            let disk = Disk::new();
+            if let Some(own) = own {
+                allow(own, &disk.file());
+            }
+            share(&disk);
+            let written = disk.save(&mut |step| {
+                assert!(step != Step::Fill, "nothing may be written into it");
+                Ok(())
+            });
+            let is_so = matches!(written.result, Err(Unwritten::Refused(Refused::Shared)));
+            assert!(is_so, "{:?}", written.result);
+            assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
+        }
+    }
+}

@@ -11,6 +11,8 @@
 
 mod late;
 mod like;
+#[cfg(not(target_os = "macos"))]
+mod list;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -28,9 +30,11 @@ use rustix::{
     io::Errno,
 };
 
+#[cfg(target_os = "macos")]
+use agent_interface_native_fs::access_list as list;
 pub use late::Late;
 use late::holds;
-use like::Traits;
+use like::{Traits, is_unsupported};
 
 use crate::{
     reading::{self, Stamp, Unread, Working},
@@ -100,6 +104,19 @@ pub enum Refused {
     /// It belongs to somebody else, or to a group we are not in.
     #[error("the owner, group or permissions of this file cannot be kept")]
     Owner,
+    /// One of its extended attributes, by name.
+    #[error("the attribute {0} of this file cannot be kept")]
+    Attribute(String),
+    /// Who else may use it.
+    #[error("the access list of this file cannot be kept")]
+    List,
+    /// On a Mac: whom a folder shares its files with is on each of them from
+    /// the moment it is made.
+    #[error(
+        "its folder shares new files with others, and this file is not shared like that: \
+         save it elsewhere, or give it the folder's sharing"
+    )]
+    Shared,
 }
 
 /// Write `text` into the file at `path` below `worktree`, if that still holds
@@ -115,10 +132,14 @@ enum Step {
     Read,
     /// The file beside it is made.
     Create,
+    /// What it got from the folder is looked at, while it is empty.
+    Unshare,
     /// The text is written into it.
     Fill,
-    /// It is given to the owner and the group.
+    /// It is given to the owner and the group, with the attributes.
     Own,
+    /// It gets the access list.
+    List,
     /// It gets the mode.
     Mode,
     /// It is looked at and synced.
@@ -200,7 +221,7 @@ impl Save<'_> {
             Err(Errno::NOENT) => return Err(Unread::Missing.into()),
             Err(error) => return Err(io::Error::from(error).into()),
         };
-        let filled = self.fill(&was, &new).and_then(|()| {
+        let filled = self.fill(&old, &was, &new).and_then(|()| {
             // Taken after the exchange, the stamp could be that of a write by
             // somebody else.
             let ours = (reading::file(&folder, &short)?, Stamp::of(&new)?);
@@ -226,10 +247,7 @@ impl Save<'_> {
             return Err(match Errno::from_io_error(&error) {
                 Some(Errno::NOENT) if is_missing(&folder, name) => Unread::Missing.into(),
                 Some(Errno::INVAL | Errno::NOSYS) => Refused::Exchange.into(),
-                // The two are one number on Linux and two on a Mac.
-                Some(error) if error == Errno::NOTSUP || error == Errno::OPNOTSUPP => {
-                    Refused::Exchange.into()
-                }
+                Some(error) if is_unsupported(error) => Refused::Exchange.into(),
                 _ => error.into(),
             });
         }
@@ -251,7 +269,9 @@ impl Save<'_> {
     /// who may not read or write that one may do so with this one, at no
     /// moment. So the order counts, and each step only follows if the one
     /// before it went.
-    fn fill(&mut self, was: &Traits, new: &File) -> Result<(), Unwritten> {
+    fn fill(&mut self, old: &File, was: &Traits, new: &File) -> Result<(), Unwritten> {
+        (self.stop)(Step::Unshare)?;
+        like::unshare(old, new)?;
         (self.stop)(Step::Fill)?;
         let mut into = BufWriter::new(new);
         for chunk in self.text.chunks() {
@@ -259,11 +279,13 @@ impl Save<'_> {
         }
         into.flush()?;
         (self.stop)(Step::Own)?;
-        like::own(was, new)?;
+        like::own(old, was, new)?;
+        (self.stop)(Step::List)?;
+        like::share(old, new)?;
         (self.stop)(Step::Mode)?;
         like::open_up(was, new)?;
         (self.stop)(Step::Settle)?;
-        like::check(was, new)?;
+        like::check(old, was, new)?;
         Ok(new.sync_all()?)
     }
 
@@ -396,14 +418,21 @@ fn is_missing(folder: &OwnedFd, name: &OsStr) -> bool {
 /// Remove a name, if it is still that of this file. An exchange can have
 /// happened although the system says that it failed.
 fn remove(folder: &OwnedFd, name: &OsStr, file: &File) -> io::Result<()> {
-    match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(there) if is_same_file(&there, &fstat(file)?) => {
-            Ok(unlinkat(folder, name, AtFlags::empty())?)
-        }
+    let is_there = || match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(there) if is_same_file(&there, &fstat(file)?) => Ok(true),
         Ok(_) => Err(io::Error::other("another file has this name now")),
-        Err(Errno::NOENT) => Ok(()),
+        Err(Errno::NOENT) => Ok(false),
         Err(error) => Err(error.into()),
+    };
+    if !is_there()? || unlinkat(folder, name, AtFlags::empty()).is_ok() {
+        return Ok(());
     }
+    // On a Mac its list can forbid that.
+    like::unlock(file)?;
+    if is_there()? {
+        unlinkat(folder, name, AtFlags::empty())?;
+    }
+    Ok(())
 }
 
 fn is_same_file(one: &Stat, other: &Stat) -> bool {
