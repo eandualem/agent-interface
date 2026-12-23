@@ -3480,7 +3480,7 @@ sending input, though a key sent just before the next page takes over can be
 lost. After a second of refusals the client connects again at once, and only
 if that connection fails does the view say the page can't be reached. This
 holds for every restart the client makes itself, also for another size or
-format (below). In 170 navigations with restarts, most timed to meet that
+format (below). In 160 navigations with restarts, most timed to meet that
 moment (Chrome 159 on a Mac, 23 Dec 2026), 31 were refused, and all were
 accepted again within 51 ms.
 
