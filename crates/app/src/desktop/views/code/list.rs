@@ -351,6 +351,7 @@ fn format_count(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::views::test_core::{close_window, draw_window, open_window};
 
     #[test]
     fn format_count_adds_thousands_commas() {
@@ -518,14 +519,14 @@ mod tests {
             cx.notify();
         });
 
-        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+        let (window, mut visual) = open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
             code.set_shown(true, cx);
             code
         });
         visual.simulate_resize(gpui::size(px(1200.0), px(600.0)));
-        super::super::test_core::draw_window(&mut visual);
-        super::super::test_core::draw_window(&mut visual);
+        draw_window(&mut visual);
+        draw_window(&mut visual);
 
         let texts = window
             .read_with(&visual, |code, _| code.text_selection.borrow().texts())
@@ -541,7 +542,7 @@ mod tests {
                 "alpha",
             ]
         );
-        super::super::test_core::close_window(&mut visual, window);
+        close_window(&mut visual, window);
     }
 
     #[gpui::test]
@@ -577,8 +578,8 @@ mod tests {
                             is_default: false,
                             last_work: now,
                             changed_files: 12,
-                            total_added: 19_885,
-                            total_removed: 3_910,
+                            total_added: 1_554,
+                            total_removed: 420,
                             counts_known: true,
                         },
                         KnownWorktree {
@@ -594,8 +595,8 @@ mod tests {
                             is_default: false,
                             last_work: now - 60,
                             changed_files: 6,
-                            total_added: 12_480,
-                            total_removed: 1_205,
+                            total_added: 640,
+                            total_removed: 115,
                             counts_known: true,
                         },
                     ],
@@ -658,15 +659,15 @@ mod tests {
             cx.notify();
         });
 
-        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+        let (window, mut visual) = open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
             code.set_shown(true, cx);
             code
         });
         // 900 px is the narrowest non-slim width (list_slim = 900).
         visual.simulate_resize(gpui::size(px(900.0), px(600.0)));
-        super::super::test_core::draw_window(&mut visual);
-        super::super::test_core::draw_window(&mut visual);
+        draw_window(&mut visual);
+        draw_window(&mut visual);
 
         window
             .read_with(&visual, |code, _| {
@@ -677,11 +678,11 @@ mod tests {
                     vec![
                         "atlas-platform-service",
                         "feat/very-long-branch-name-for-streaming-diff-engine",
-                        "+19,885",
-                        "\u{2212}3,910",
+                        "+1,554",
+                        "\u{2212}420",
                         "fix/another-very-long-branch-name-for-worktree-cache",
-                        "+12,480",
-                        "\u{2212}1,205",
+                        "+640",
+                        "\u{2212}115",
                         "refactor scanner queue",
                         "alpha, beta",
                         "beacon-clean",
@@ -724,8 +725,8 @@ mod tests {
 
         // Slim pane (< 900 px) shows only the newest worktree tag.
         visual.simulate_resize(gpui::size(px(700.0), px(600.0)));
-        super::super::test_core::draw_window(&mut visual);
-        super::super::test_core::draw_window(&mut visual);
+        draw_window(&mut visual);
+        draw_window(&mut visual);
 
         let slim_texts = window
             .read_with(&visual, |code, _| code.text_selection.borrow().texts())
@@ -735,13 +736,13 @@ mod tests {
             vec![
                 "atlas-platform-service",
                 "feat/very-long-branch-name-for-streaming-diff-engine",
-                "+19,885",
-                "\u{2212}3,910",
+                "+1,554",
+                "\u{2212}420",
                 "refactor scanner queue",
                 "beacon-clean",
                 "release prep",
             ]
         );
-        super::super::test_core::close_window(&mut visual, window);
+        close_window(&mut visual, window);
     }
 }
