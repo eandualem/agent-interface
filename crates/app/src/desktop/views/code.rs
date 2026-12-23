@@ -5151,7 +5151,7 @@ mod tests {
         // trigger a redraw, then Cmd-C copies name BEFORE letter and opens no file.
         let y = name_bounds.center().y;
         let start = point(name_bounds.left() + px(1.0), y);
-        let end = point(badge_bounds.right() - px(1.0), y);
+        let end = point(badge_bounds.right() + px(1.0), y);
         visual.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
         visual.simulate_mouse_move(
             end,
@@ -7065,18 +7065,17 @@ mod tests {
             })
             .unwrap();
 
-        // Open `docs`, start a reread held at gate, close `docs` WHILE the tree
-        // job runs, release gate -> `docs` MUST stay closed after the job finishes.
+        // `docs` is already open (first changed file is `docs/guide.md`). Start
+        // a reread held at gate, close `docs` WHILE the tree job runs, release
+        // gate -> `docs` MUST stay closed after the job finishes.
         let gate = TestGate::new();
         let g = Arc::clone(&gate);
         window
-            .update(&mut visual, |code, _, cx| {
-                let docs_idx = {
-                    let tree = &code.open.as_ref().unwrap().tree.as_ref().unwrap().tree;
-                    tree.visible_index_of(tree.find_dir("docs").unwrap())
-                        .unwrap()
-                };
-                code.toggle_dir(docs_idx, "docs".into(), cx);
+            .update(&mut visual, |code, _, _| {
+                assert!(
+                    code.open.as_ref().unwrap().open_dirs.contains("docs"),
+                    "docs must start open before the held reread"
+                );
                 code.tree_hook = Some(Arc::new(move |_| {
                     g.pause();
                     None

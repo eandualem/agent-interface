@@ -3684,11 +3684,27 @@ mod tests {
                 r.pane_shown(id, vec![repo_canon.clone()], Some(Vec::new()), cx);
             });
         });
-        harness.wait_until(|pane, cx| {
-            pane.code_repos
-                .as_ref()
-                .is_some_and(|r| r.read(cx).has_openable_worktree(&common))
-        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let ready = harness.read(|pane, cx| {
+                pane.code_repos
+                    .as_ref()
+                    .is_some_and(|r| r.read(cx).has_openable_worktree(&common))
+            });
+            if ready {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for openable worktree"
+            );
+            harness
+                .visual
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(50));
+            harness.visual.run_until_parked();
+            std::thread::yield_now();
+        }
 
         // 1. Open repository, verify reader-bar + reader-back, click reader-back -> returns to list.
         harness.update(|pane, _, cx| {
