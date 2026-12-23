@@ -7,8 +7,8 @@
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
     InteractiveElement, Interactivity, IntoElement, LayoutId, ListState, ParentElement, Pixels,
-    ScrollHandle, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas,
-    fill, point, px, size,
+    Point, ScrollHandle, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    canvas, fill, point, px, size,
 };
 
 use crate::desktop::design::{colors, tokens};
@@ -168,17 +168,28 @@ impl Element for Scrolls {
         if self.on
             && let Some(handle) = &self.handle
         {
-            let (at, most) = (handle.offset(), handle.max_offset());
-            let width = px(tokens().size.scroll_thumb);
-            if let Some((start, length)) = thumb(bounds.size.height, -at.y, most.y) {
-                let origin = point(bounds.right() - width, bounds.top() + start);
-                draw(Bounds::new(origin, size(width, length)), window);
-            }
-            if let Some((start, length)) = thumb(bounds.size.width, -at.x, most.x) {
-                let origin = point(bounds.left() + start, bounds.bottom() - width);
-                draw(Bounds::new(origin, size(length, width)), window);
-            }
+            let at = handle.offset();
+            paint_thumbs(bounds, point(-at.x, -at.y), handle.max_offset(), window);
         }
+    }
+}
+
+/// The thumbs of an area scrolled `at` of `most`, down and sideways, for one
+/// that keeps its own place. To be called after what is in it is painted.
+pub fn paint_thumbs(
+    bounds: Bounds<Pixels>,
+    at: Point<Pixels>,
+    most: Point<Pixels>,
+    window: &mut Window,
+) {
+    let width = px(tokens().size.scroll_thumb);
+    if let Some((start, length)) = thumb(bounds.size.height, at.y, most.y) {
+        let origin = point(bounds.right() - width, bounds.top() + start);
+        draw(Bounds::new(origin, size(width, length)), window);
+    }
+    if let Some((start, length)) = thumb(bounds.size.width, at.x, most.x) {
+        let origin = point(bounds.left() + start, bounds.bottom() - width);
+        draw(Bounds::new(origin, size(length, width)), window);
     }
 }
 

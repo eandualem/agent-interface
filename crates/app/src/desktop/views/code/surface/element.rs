@@ -13,7 +13,7 @@ use super::{
     lines::{Label, Lines, Side, width},
 };
 use crate::desktop::{
-    components::wash,
+    components::{paint_thumbs, wash},
     design::{colors, tokens},
 };
 
@@ -164,6 +164,14 @@ impl Surface {
                 });
             }
         });
+
+        // Only the text goes sideways, so its thumb has no way over the
+        // numbers. Down, both have the same edge.
+        let (top, most) = open.place().scrolled(rows, heights);
+        let pixels = |x: f64, y: f64| point(px(x as f32), px(y as f32));
+        let (at, most) = (pixels(across, top), pixels(self.last.across, most));
+        paint_thumbs(text, at, most, window);
+
         lines.end_frame();
         self.lines = Some(lines);
     }
