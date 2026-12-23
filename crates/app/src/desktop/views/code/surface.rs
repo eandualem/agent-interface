@@ -45,6 +45,13 @@ pub(super) enum SurfaceEvent {
     Seen,
 }
 
+/// Where to begin in a file that was just opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GoTo {
+    First,
+    Last,
+}
+
 /// One open file as it is shown.
 pub(super) struct Surface {
     /// Only [`Surface::change`] and the wheel change it.
@@ -66,8 +73,8 @@ pub(super) struct Surface {
     past_edge: Option<Instant>,
     /// Drawn since the last step past an edge.
     drawn: bool,
-    /// The number of the change to go to once that is possible.
-    wanted: Option<usize>,
+    /// The change to go to once that is possible.
+    wanted: Option<GoTo>,
     stepped: Option<steps::Stepped>,
     /// The change the reader was last said to be at, and of how many.
     told: Option<(usize, usize)>,

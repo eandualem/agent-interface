@@ -774,12 +774,16 @@ fn a_step_back_from_within_a_change_goes_to_its_start(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_change_to_go_to_waits_for_the_comparison(cx: &mut TestAppContext) {
-    for scrolls in [false, true] {
+    for (wanted, scrolls, change) in [
+        (GoTo::First, false, 0),
+        (GoTo::Last, false, 8),
+        (GoTo::Last, true, 0),
+    ] {
         let made = file(300, Mode::Changed);
         let open = Open::new(None, made.base().clone(), made.text().clone(), made.mode());
         let (surface, cx) = shown(open, cx);
         let events = told(&surface, cx);
-        surface.update(cx, |surface, cx| surface.go_to_change(usize::MAX, cx));
+        surface.update(cx, |surface, cx| surface.go_to_change(wanted, cx));
         key("f7", &surface, cx);
         if scrolls {
             wheel(0.0, 10.0, cx);
@@ -792,7 +796,6 @@ fn a_change_to_go_to_waits_for_the_comparison(cx: &mut TestAppContext) {
             });
         });
         cx.run_until_parked();
-        let change = if scrolls { 0 } else { 8 };
         assert_eq!(events.take(), [SurfaceEvent::Moved { change, of: 9 }]);
     }
 }
@@ -807,6 +810,9 @@ fn a_file_without_changes_leads_on_at_once(cx: &mut TestAppContext) {
     key("shift-f7", &surface, cx);
     let expected = [SurfaceEvent::NextFile, SurfaceEvent::PreviousFile];
     assert_eq!(events.take(), expected);
+    surface.update(cx, |surface, cx| surface.go_to_change(GoTo::Last, cx));
+    cx.run_until_parked();
+    assert!(events.take().is_empty(), "only the keys lead on");
 }
 
 /// Let some time go by, and say whether the file is now told to be seen.

@@ -6,7 +6,7 @@ use agent_interface_code_text::{
 };
 use gpui::Context;
 
-use super::{Surface, SurfaceEvent, element::in_sight};
+use super::{GoTo, Surface, SurfaceEvent, element::in_sight};
 
 /// How far down the view a change is put, so that what leads to it is in sight.
 const PUT_AT: f64 = 0.3;
@@ -38,7 +38,10 @@ impl Surface {
             None => At::Row(self.row_read()),
         };
         match self.open.rows().next_change(from) {
-            Some(change) => self.go_to_change(change, cx),
+            Some(change) => {
+                self.put(change);
+                cx.notify();
+            }
             None => cx.emit(SurfaceEvent::NextFile),
         }
     }
@@ -61,15 +64,18 @@ impl Surface {
             }
         });
         match to {
-            Some(change) => self.go_to_change(change, cx),
+            Some(change) => {
+                self.put(change);
+                cx.notify();
+            }
             None => cx.emit(SurfaceEvent::PreviousFile),
         }
     }
 
-    /// Go to a change by its number, from 0, or to the last one if there are
-    /// not as many. In a file that was just opened this waits for the first
-    /// comparison, unless the reader scrolls or clicks before it.
-    pub(super) fn go_to_change(&mut self, change: usize, cx: &mut Context<Self>) {
+    /// Go to the first or the last change. In a file that was just opened this
+    /// waits for the first comparison, unless the reader scrolls or clicks
+    /// before it. A file without changes stays where it is.
+    pub(super) fn go_to_change(&mut self, change: GoTo, cx: &mut Context<Self>) {
         self.wanted = Some(change);
         self.go_to_wanted();
         cx.notify();
@@ -78,18 +84,21 @@ impl Surface {
     /// Go to the change that is wanted, as soon as the changes and the height
     /// of the view are known.
     pub(super) fn go_to_wanted(&mut self) {
-        let heights = self.heights();
-        if !self.open.is_compared() || heights.view <= 0.0 {
+        if !self.open.is_compared() || self.heights().view <= 0.0 {
             return;
         }
-        let Some(wanted) = self.wanted.take() else {
-            return;
-        };
-        let rows = self.open.rows();
-        let Some(last) = rows.changes().len().checked_sub(1) else {
-            return;
-        };
-        let number = wanted.min(last);
+        let last = self.open.rows().changes().len().checked_sub(1);
+        if let (Some(wanted), Some(last)) = (self.wanted.take(), last) {
+            self.put(match wanted {
+                GoTo::First => 0,
+                GoTo::Last => last,
+            });
+        }
+    }
+
+    /// Put the start of a change where it is read.
+    fn put(&mut self, number: usize) {
+        let (rows, heights) = (self.open.rows(), self.heights());
         let change = rows.changes()[number].clone();
         if let Some(row) = rows.row_of_change(number) {
             let top = top_of(rows, heights, row) - PUT_AT * heights.view;
