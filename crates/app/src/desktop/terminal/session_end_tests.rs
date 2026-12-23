@@ -146,20 +146,19 @@ impl Pane {
     #[track_caller]
     fn ends(&self, session: &str, tick: Duration, cx: &mut TestAppContext) {
         if session == SIGN_IN {
-            // Its browser closes the pane, so nothing is retried after this.
             self.wait("end of the sign-in", tick, cx, |_, _| self.ended.get() > 0);
-            assert_eq!(self.ended.get(), 1);
-            return;
+        } else {
+            self.wait("end of the run view", tick, cx, |terminal, _| {
+                terminal.error.as_deref() == Some(RUN_VIEW_ENDED)
+            });
         }
-        self.wait("end of the run view", tick, cx, |terminal, _| {
-            terminal.error.as_deref() == Some(RUN_VIEW_ENDED)
-        });
         let asked = self.core.requests().len();
         for _ in 0..5 {
             cx.executor().advance_clock(Duration::from_secs(60));
             cx.run_until_parked();
         }
-        assert_eq!(self.core.requests().len(), asked, "an ended view was tried");
+        assert_eq!(self.core.requests().len(), asked, "an ended one was tried");
+        assert_eq!(self.ended.get(), usize::from(session == SIGN_IN));
     }
 }
 

@@ -1036,6 +1036,32 @@ mod tests {
         });
     }
 
+    /// Core refuses Flexible while a machine must have a root, as once another
+    /// one joined.
+    #[gpui::test]
+    fn going_flexible_is_no_longer_asked_once_a_machine_must_have_a_root(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let server = crate::desktop::tests::FakeCore::start("loosening");
+        let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+        cx.run_until_parked();
+        let roots = |revision: u64, required: bool| -> Result<Roots, Error> {
+            let roots = serde_json::json!({
+                "revision": revision, "workspace_mode": "dedicated",
+                "roots": [{"machine_id": "far", "root": null, "root_required": required}],
+            });
+            Ok(serde_json::from_value(roots).unwrap())
+        };
+        section.update(cx, |section, cx| {
+            section.take(1, roots(1, false), cx);
+            section.loosening = true;
+            section.take(2, roots(2, false), cx);
+            assert!(section.loosening, "still possible");
+            section.take(3, roots(3, true), cx);
+            assert!(!section.loosening, "Core would refuse it now");
+        });
+    }
+
     #[gpui::test]
     fn an_earlier_read_that_ends_later_changes_nothing(cx: &mut gpui::TestAppContext) {
         let server = crate::desktop::tests::FakeCore::start("order");

@@ -607,9 +607,9 @@ impl LiveTerminal {
 
 #[cfg(test)]
 mod tests {
-    use crate::desktop::tests::BrowserHarness;
+    use crate::desktop::tests::{BrowserHarness, FakeReply};
     use agent_interface_model::{Attachment, Direction};
-    use agent_interface_roster::Snapshot;
+    use agent_interface_roster::{AgentDetails, Machine, Snapshot};
     use gpui::{
         Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
     };
@@ -774,5 +774,59 @@ mod tests {
         assert_eq!(open, Some(true), "the menu is open with the keys");
         assert_eq!(closed, None, "Escape closes it");
         assert_eq!(asked, None);
+    }
+
+    /// Another machine may have other CLIs than the one its last session ran on.
+    #[gpui::test]
+    fn a_stopped_agent_that_moved_is_offered_the_clis_of_its_new_machine(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = stopped("moved-clis", cx);
+        let server = harness.server.as_ref().unwrap();
+        let machines = [("firstmachine", "claude"), ("secondmachine", "codex")];
+        for (machine, cli) in machines {
+            let runtimes = serde_json::json!({
+                "schema_version": 1,
+                "machine": machine,
+                "items": [{
+                    "id": cli, "display_name": cli, "available": true, "launch_supported": true,
+                    "setup_supported": false, "models": [], "efforts": [],
+                    "authentication": "unknown",
+                }],
+            });
+            let path = format!("/api/profile/machines/{machine}/runtimes");
+            server.route("GET", &path, FakeReply::ok(runtimes));
+        }
+        drawn(&mut vcx, "stopped-card");
+        let terminal = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.terminals[&worker].clone())
+            .unwrap();
+        for (machine, cli) in machines {
+            let details = AgentDetails {
+                machine: Some(Machine {
+                    id: machine.into(),
+                    name: machine.into(),
+                }),
+                ..Default::default()
+            };
+            harness.agents.as_ref().unwrap().update(Snapshot {
+                states: [("worker".to_owned(), "offline".to_owned())].into(),
+                details: [("worker".to_owned(), details)].into(),
+                observed_at: Some(Instant::now()),
+                ..Default::default()
+            });
+            let own = vec![(cli.to_owned(), cli.to_owned())];
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                vcx.run_until_parked();
+                vcx.refresh().unwrap();
+                let clis = terminal.read_with(&vcx, |terminal, _| terminal.card.clis.clone());
+                if clis.as_ref() == Some(&own) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{clis:?} on {machine}");
+                std::thread::yield_now();
+            }
+        }
+        harness.close(&mut vcx);
     }
 }

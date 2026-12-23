@@ -5,13 +5,14 @@ use std::sync::Mutex;
 
 use agent_interface_model::Attachment;
 use agent_interface_test_support::TmuxServer;
-use gpui::{TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
 use super::{
-    bind_workspace, close_browser, end_session, focus_terminal_pane, open_bound_browser,
-    open_browser, reload_layout, route_default_core, start_tmux_session, terminal_screen_text,
-    type_terminal_text, wait_for_browser_loaded, wait_for_save, wait_for_terminal_text, wait_until,
+    bind_workspace, close_browser, core_terminals::drop_file, end_session, focus_terminal_pane,
+    open_bound_browser, open_browser, reload_layout, route_default_core, start_tmux_session,
+    terminal_screen_text, type_terminal_text, wait_for_browser_loaded, wait_for_save,
+    wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     Browser,
@@ -40,6 +41,14 @@ fn list_worker(core: &FakeCore, machine: &str, state: &str, registered: Option<&
             }
         }
     }
+    core.route("GET", "/api/agents", FakeReply::ok(agents));
+}
+
+/// Serve a roster that lists nobody under the worker's name.
+fn unlist_worker(core: &FakeCore) {
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
+    let items = agents["items"].as_array_mut().unwrap();
+    items.retain(|agent| agent["name"] != "worker");
     core.route("GET", "/api/agents", FakeReply::ok(agents));
 }
 
@@ -433,7 +442,7 @@ fn another_window_moves_a_pane_only_as_the_window_that_shows_it_allows(cx: &mut 
 struct Away {
     tmux: TmuxServer,
     core: FakeCore,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     window: WindowHandle<Browser>,
     vcx: VisualTestContext,
     pane: String,
@@ -453,7 +462,7 @@ impl Away {
         Self {
             tmux,
             core,
-            _dir: dir,
+            dir,
             window,
             vcx,
             pane,
@@ -563,6 +572,78 @@ fn a_pane_moved_here_leaves_another_agent_of_its_name_to_a_person(cx: &mut TestA
         attachment.remote_profile.is_none() && !terminal.is_connecting()
     });
     away.rename(&here);
+    start_tmux_session(&away.tmux, "worker", "SOMEONE_ELSE");
+    away.shows_no_one_else();
+    let again = away.vcx.debug_bounds("reopen-remote").expect("Open again");
+    away.vcx
+        .simulate_click(again.center(), gpui::Modifiers::none());
+    wait_for_terminal_text(away.window, &mut away.vcx, &away.pane, "SOMEONE_ELSE");
+    close_browser(away.window, &mut away.vcx);
+}
+
+/// What is dropped on a session is for the agent it shows. One registered under
+/// its name since never gets it, though an upload goes by the name.
+#[gpui::test]
+fn a_file_dropped_on_a_live_session_never_goes_to_another_agent_of_its_name(
+    cx: &mut TestAppContext,
+) {
+    let mut away = Away::open("moved-renamed-drop", cx);
+    focus_terminal_pane(away.window, &mut away.vcx, &away.pane);
+    away.rename("second-machine");
+    away.core.route(
+        "POST",
+        "/api/agents/worker/files?name=note.txt",
+        FakeReply::json(
+            201,
+            json!({"path": "/copy/note.txt", "bytes": 3, "media_type": "text/plain"}),
+        ),
+    );
+    let file = away.dir.path().join("note.txt");
+    std::fs::write(&file, b"abc").unwrap();
+    let position = away
+        .window
+        .read_with(&away.vcx, |browser, cx| {
+            let view = browser.terminals[&away.pane].read(cx).terminal_view();
+            let grid = view.unwrap().read(cx).grid_bounds_and_cell();
+            grid.unwrap().0.center()
+        })
+        .unwrap();
+    away.vcx
+        .simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    let taken = away
+        .vcx
+        .update(|window, cx| drop_file(window, cx, position, &file));
+    let said = said(away.window, &away.vcx, &away.pane);
+    away.wait_for_next_read();
+    let sent = away.core.requests();
+    let sent = sent.iter().any(|request| request.path.contains("/files?"));
+    assert!(!sent, "sent to the other agent");
+    assert!(!taken, "said to be on its way");
+    assert!(said.is_some_and(|said| said.contains("File not sent")));
+    close_browser(away.window, &mut away.vcx);
+}
+
+/// A session found under a name that nobody is listed under may be another
+/// agent's, which the roster does not list yet. Only a person opens it.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_pane_leaves_a_session_of_its_name_to_a_person_while_nobody_is_listed(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-unlisted", cx);
+    let here = away.core.connection().identity().installation_id.clone();
+    away.end();
+    place_worker(&away.core, &here, "offline");
+    // The open here found no session.
+    wait_until(&mut away.vcx, away.window, |browser, cx| {
+        let terminal = browser.terminals[&away.pane].read(cx);
+        let attachment = terminal.target.leaf.attachment.as_ref().unwrap();
+        attachment.remote_profile.is_none() && !terminal.is_connecting()
+    });
+    unlist_worker(&away.core);
+    wait_until(&mut away.vcx, away.window, |browser, _| {
+        let agents = browser.active_agents();
+        agents.is_some_and(|agents| agents.absent("worker"))
+    });
     start_tmux_session(&away.tmux, "worker", "SOMEONE_ELSE");
     away.shows_no_one_else();
     let again = away.vcx.debug_bounds("reopen-remote").expect("Open again");

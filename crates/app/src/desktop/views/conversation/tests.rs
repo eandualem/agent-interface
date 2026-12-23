@@ -3488,6 +3488,57 @@ mod view_tests {
         );
     }
 
+    /// A hidden conversation keeps the old text in its field. It is no draft
+    /// once another revision sent it, and must not hold the conversation.
+    #[gpui::test]
+    fn a_hidden_revision_has_no_draft_left_once_another_one_sent_it(cx: &mut gpui::TestAppContext) {
+        let (mut harness, meta42, profile_id, draft_key, _) = open_two_revision_document(
+            "doc-rev-draft-sent-elsewhere",
+            |core, conv_base| {
+                core.route(
+                    "POST",
+                    &format!("{conv_base}/read"),
+                    FakeReply::ok(json!({ "read_through": 101, "unread": 0, "total": 1 })),
+                );
+                core.enqueue(
+                    "POST",
+                    &format!("{conv_base}/messages"),
+                    FakeReply::ok(json!({
+                        "result": "accepted",
+                        "entry": entry_json(101, true, "Check total", Some("delivered"))
+                    })),
+                );
+            },
+            cx,
+        );
+        let hidden = harness.read(|pane, _| pane.conversation.clone().unwrap());
+        harness.update(|_, _, cx| {
+            hidden.update(cx, |c, cx| c.set_draft_for_test("Check total", cx));
+        });
+        open_document_revision(&mut harness, revision_of_metadata(&meta42, 41));
+        harness.wait_until(|pane, cx| {
+            let shown = pane.conversation.as_ref();
+            shown.is_some_and(|c| c.read(cx).stored.as_ref().is_some_and(Stored::live))
+        });
+        let holds = harness.read(|_, cx| hidden.read(cx).keep_for_eviction(cx));
+        assert!(holds, "the draft is still there");
+
+        harness.update(|pane, _, cx| {
+            let shown = pane.conversation.clone().unwrap();
+            shown.update(cx, |c, cx| c.send(cx));
+        });
+        harness.wait_until(|pane, cx| {
+            let shown = pane.conversation.as_ref().unwrap().read(cx);
+            let sent = shown.messages.last();
+            sent.is_some_and(|m| m.delivery == Delivery::Stored)
+                && drafts::get(&profile_id, &draft_key).is_none()
+        });
+        let holds = harness.read(|_, cx| hidden.read(cx).keep_for_eviction(cx));
+        drop(hidden);
+        harness.finish();
+        assert!(!holds, "what was sent counts as a draft");
+    }
+
     #[gpui::test]
     fn returning_to_earlier_document_revision_preserves_newer_draft_edit(
         cx: &mut gpui::TestAppContext,
@@ -6229,6 +6280,157 @@ mod view_tests {
         assert_eq!(posts[0].1["text"], json!("Retry once across panes"));
         assert!(remaining_record.is_none());
         assert!(remaining_waiting.is_empty());
+    }
+
+    /// The pane that sent it is gone, so another one on the same discussion has
+    /// to say that it was not sent: it holds back the next message.
+    #[gpui::test]
+    fn a_message_refused_after_its_pane_closed_shows_in_the_other_pane(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let core = FakeCore::start("conv-refused-other-pane");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &format!("{conv_base}?limit=50"),
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &format!("{conv_base}/messages"),
+            FakeReply::json(
+                422,
+                json!({"result": "refused", "error": "too_long", "message": "Too long."}),
+            ),
+        );
+        let (win_a, mut vis_a) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win_b.update(&mut vis_b, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_b);
+
+        win_a
+            .update(&mut vis_a, |c, _, cx| c.set_draft_for_test("Message A", cx))
+            .unwrap();
+        win_a.update(&mut vis_a, |c, _, cx| c.send(cx)).unwrap();
+        close_doc_conv(win_a, &mut vis_a);
+        drop(vis_a);
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key)
+                .and_then(|record| record.outgoing)
+                .is_some_and(|outgoing| outgoing.refused_reason.is_some())
+        });
+        vis_b.run_until_parked();
+        draw_window(&mut vis_b);
+
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                let rows: Vec<_> = c.messages.iter().map(|m| (&*m.text, &m.delivery)).collect();
+                let refused = Delivery::NotSent("Too long.".into());
+                assert_eq!(rows, [("Message A", &refused)]);
+                c.set_draft_for_test("Message B", cx);
+                assert!(!c.can_send(cx));
+                c.discard_not_sent(0, cx);
+                assert!(c.can_send(cx), "Discard lets the next one go");
+            })
+            .unwrap();
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+    }
+
+    /// A row two panes restored from one record goes from the second once the
+    /// first has sent the message: editing it there would send it twice.
+    #[gpui::test]
+    fn a_restored_message_sent_from_one_pane_leaves_the_other(cx: &mut gpui::TestAppContext) {
+        for uncertain in [false, true] {
+            let conv_base = format!("/api/conversations/document/{DOC_ID}");
+            let msg_path = format!("{conv_base}/messages");
+            let core = FakeCore::start(&format!("conv-settled-elsewhere-{uncertain}"));
+            let profile_id = core.profile_id().to_owned();
+            let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+                kind: Kind::Document,
+                id: DOC_ID.into(),
+            });
+            core.route(
+                "GET",
+                &format!("{conv_base}?limit=50"),
+                FakeReply::ok(conversation_page(vec![], None, None)),
+            );
+            core.enqueue(
+                "POST",
+                &msg_path,
+                FakeReply::ok(json!({
+                    "result": "accepted",
+                    "entry": entry_json(530, true, "Message A", Some("delivered"))
+                })),
+            );
+            let req_id = uuid::Uuid::now_v7().simple().to_string();
+            drafts::mark_outgoing(
+                &profile_id,
+                &draft_key,
+                Outgoing {
+                    request_id: req_id.clone(),
+                    origin: Origin::from_identity(core.connection().identity()),
+                    was_uncertain: false,
+                    replay_conflicted: false,
+                    refused_reason: None,
+                    payload: OutgoingPayload::StoredConversation {
+                        artifact_kind: Kind::Document,
+                        artifact_id: DOC_ID.into(),
+                        text: "Message A".into(),
+                        recipient: None,
+                        anchor: None,
+                        anchor_label: Some("rev #42".into()),
+                        attachments: Vec::new(),
+                        uploaded_image_labels: Vec::new(),
+                        dropped_images: Vec::new(),
+                    },
+                },
+            )
+            .unwrap();
+            if uncertain {
+                drafts::settle_uncertain_on_worker(&profile_id, &draft_key, &req_id);
+            } else {
+                let why = Some("Too long.");
+                let _ =
+                    drafts::settle_refused_on_worker(&profile_id, &draft_key, &req_id, None, why);
+            }
+
+            let (win_a, mut vis_a) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+            let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+            win_b.update(&mut vis_b, |c, _, _| c.open = true).unwrap();
+            draw_window(&mut vis_b);
+            let shown = win_b.read_with(&vis_b, |c, _| c.messages.len()).unwrap();
+            assert_eq!(shown, 1, "both restored it");
+            win_a.update(&mut vis_a, |c, _, cx| c.retry(0, cx)).unwrap();
+            wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+                c.messages[0].delivery == Delivery::Stored
+            });
+            vis_b.run_until_parked();
+            draw_window(&mut vis_b);
+
+            let (row, text) = win_b
+                .update(&mut vis_b, |c, window, cx| {
+                    if uncertain {
+                        c.edit_uncertain(0, window, cx);
+                    } else {
+                        c.edit(0, window, cx);
+                    }
+                    (c.messages[0].is_shown(), c.draft(cx).to_owned())
+                })
+                .unwrap();
+            let kept = drafts::get(&profile_id, &draft_key);
+            close_doc_conv(win_b, &mut vis_b);
+            close_doc_conv(win_a, &mut vis_a);
+            drop(core);
+            assert_eq!(text, "", "what was sent is back in the message box");
+            assert!(kept.is_none(), "it would be sent once more: {kept:?}");
+            assert!(!row, "the row of what was sent stays");
+        }
     }
 
     #[gpui::test]
