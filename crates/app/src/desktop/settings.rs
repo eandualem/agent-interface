@@ -930,7 +930,8 @@ fn load_text(path: &Path) -> io::Result<String> {
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static PENDING: AtomicU32 = AtomicU32::new(0);
-static WRITTEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+/// The newest save written, and what it left out: it answers for those before.
+static WRITTEN: std::sync::Mutex<(u64, Option<String>)> = std::sync::Mutex::new((0, None));
 
 /// Save these settings on a background thread, so slow storage never blocks
 /// the windows. Saves run one at a time and an older one never replaces a
@@ -959,14 +960,14 @@ fn spawn_save(
         let _pending = pending;
         let done = callback.lock().unwrap().take().unwrap();
         let mut written = WRITTEN.lock().unwrap_or_else(|error| error.into_inner());
-        if *written > generation {
-            return done(Ok(None));
+        if written.0 > generation {
+            return done(Ok(written.1.clone()));
         }
         let result = path()
             .ok_or_else(|| io::Error::other("no home directory"))
             .and_then(|path| save(&settings, &path));
-        if result.is_ok() {
-            *written = generation;
+        if let Ok(refused) = &result {
+            *written = (generation, refused.clone());
             tracing::debug!(event = "settings_saved", generation, "Settings saved");
         }
         if let Err(error) = &result {
@@ -1757,12 +1758,21 @@ mod tests {
         ours.shortcuts = Bindings::from_entries([("next-pane", "ctrl-alt-j")]);
         ours.interface_size = 125;
         let (told, outcome) = std::sync::mpsc::channel();
-        save_in_background(ours, move |result| told.send(result).unwrap());
-        let refused = outcome
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap()
-            .expect("the rest is saved");
-        assert!(refused.unwrap().contains("Next pane"));
+        let mut saves = Vec::new();
+        for _ in 0..2 {
+            let told = told.clone();
+            let done = move |result| told.send(result).unwrap();
+            spawn_save(ours.clone(), done, |save| {
+                saves.push(save);
+                Ok(())
+            });
+        }
+        // The later one is written first and answers for the earlier one too.
+        while let Some(save) = saves.pop() {
+            save();
+            let refused = outcome.try_recv().unwrap().expect("the rest is saved");
+            assert!(refused.unwrap().contains("Next pane"));
+        }
         assert_eq!(load_from(&path).unwrap().interface_size, 125);
     }
 
