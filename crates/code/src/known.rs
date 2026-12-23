@@ -1,10 +1,7 @@
 //! Serde-serializable last-known repository list for instant first draw
 //! before any Git scan completes.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-};
+use std::{collections::HashMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,70 +9,6 @@ use crate::{
     changes::{BEING_CHANGED_WINDOW_SECS, WorktreeChanges},
     repository::Repository,
 };
-
-/// Schema version of [`KnownStore`].
-pub const VERSION: u32 = 1;
-
-/// Persisted last-known repositories grouped by profile origin key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KnownStore {
-    /// Format version (`VERSION`).
-    #[serde(default = "default_version")]
-    pub version: u32,
-    /// Last-known repositories per profile origin key.
-    #[serde(default)]
-    pub profiles: BTreeMap<String, Vec<KnownRepository>>,
-}
-
-fn default_version() -> u32 {
-    VERSION
-}
-
-impl Default for KnownStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl KnownStore {
-    /// Create an empty store at the current schema version.
-    pub fn new() -> Self {
-        Self {
-            version: VERSION,
-            profiles: BTreeMap::new(),
-        }
-    }
-
-    /// Whether this loaded store matches the current schema version.
-    pub fn is_compatible(&self) -> bool {
-        self.version == VERSION
-    }
-
-    /// Last-known repositories for `profile_key` (empty slice if absent or incompatible).
-    pub fn for_profile(&self, profile_key: &str) -> &[KnownRepository] {
-        if !self.is_compatible() {
-            return &[];
-        }
-        self.profiles
-            .get(profile_key)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-    }
-
-    /// Replace the stored list for `profile_key`, resetting version to [`VERSION`].
-    pub fn set_profile(&mut self, profile_key: String, repos: Vec<KnownRepository>) {
-        if !self.is_compatible() {
-            self.profiles.clear();
-            self.version = VERSION;
-        }
-        self.profiles.insert(profile_key, repos);
-    }
-
-    /// Remove stored repositories for `profile_key`.
-    pub fn remove_profile(&mut self, profile_key: &str) -> bool {
-        self.profiles.remove(profile_key).is_some()
-    }
-}
 
 /// Last-known summary of one repository for instant list drawing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,14 +156,8 @@ mod tests {
         repository::Worktree,
     };
 
-    fn assert_serde<T: Serialize + for<'de> Deserialize<'de>>() {}
-
     #[test]
-    fn builds_known_snapshot_and_handles_store_profiles_and_versions() {
-        assert_serde::<KnownStore>();
-        assert_serde::<KnownRepository>();
-        assert_serde::<KnownWorktree>();
-
+    fn builds_known_snapshot_and_checks_being_changed_window() {
         let repo = Repository {
             common: PathBuf::from("/work/demo/.git"),
             name: "demo".into(),
@@ -296,18 +223,5 @@ mod tests {
         assert_eq!(known.worktrees[1].total_removed, 3);
         assert!(known.is_being_changed(1_700_001_100));
         assert!(!known.is_being_changed(1_700_001_000 + BEING_CHANGED_WINDOW_SECS + 1));
-
-        let mut store = KnownStore::new();
-        assert!(store.is_compatible());
-        store.set_profile("profile-a".into(), vec![known.clone()]);
-        assert_eq!(store.for_profile("profile-a"), &[known]);
-        assert!(store.for_profile("profile-b").is_empty());
-
-        store.version = VERSION + 1;
-        assert!(!store.is_compatible());
-        assert!(store.for_profile("profile-a").is_empty());
-        store.set_profile("profile-b".into(), Vec::new());
-        assert!(store.is_compatible());
-        assert!(store.for_profile("profile-a").is_empty());
     }
 }

@@ -12,7 +12,7 @@ use std::{
     fs,
     path::Path,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Barrier, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -93,74 +93,153 @@ fn bench_100_repos(root: &Path) {
     assert_eq!(places.len(), 100);
     assert_eq!(disc_git, 0, "discovery must start 0 git processes");
 
-    // 1b. First scan across 4 workers from one shared queue.
-    let queue: Arc<Mutex<VecDeque<Place>>> = Arc::new(Mutex::new(places.clone().into()));
+    // 1b. First scan across 4 workers from one shared queue: all 100
+    //     repositories first ("list stands"), then their worktrees ("all counts in").
+    let repo_queue: Arc<Mutex<VecDeque<Place>>> = Arc::new(Mutex::new(places.clone().into()));
+    let wt_queue: Arc<Mutex<VecDeque<(usize, usize)>>> =
+        Arc::new(Mutex::new(VecDeque::with_capacity(100)));
     let cache = Arc::new(MergeBaseCache::new());
-    let scanned: Arc<Mutex<Vec<(Place, RepoStamp, Repository, usize)>>> =
+    let repos_read: Arc<Mutex<Vec<(Place, RepoStamp, Repository)>>> =
         Arc::new(Mutex::new(Vec::with_capacity(100)));
+    let total_changed = Arc::new(Mutex::new(0usize));
+    let phase_barrier = Arc::new(Barrier::new(4));
+    let list_stands = Arc::new(Mutex::new((0.0f64, 0u64)));
 
     let g1 = git::spawned_count();
     let t1 = Instant::now();
     let mut handles = Vec::with_capacity(4);
     for _ in 0..4 {
-        let queue = Arc::clone(&queue);
+        let repo_queue = Arc::clone(&repo_queue);
+        let wt_queue = Arc::clone(&wt_queue);
         let cache = Arc::clone(&cache);
-        let scanned = Arc::clone(&scanned);
+        let repos_read = Arc::clone(&repos_read);
+        let total_changed = Arc::clone(&total_changed);
+        let phase_barrier = Arc::clone(&phase_barrier);
+        let list_stands = Arc::clone(&list_stands);
         handles.push(thread::spawn(move || {
             let deadline = until(120);
             loop {
-                let next = queue.lock().unwrap().pop_front();
+                let next = repo_queue.lock().unwrap().pop_front();
                 let Some(place) = next else {
                     break;
                 };
                 let stamp = repository::stamp(&place);
                 let repo = repository::read(&place, &deadline).expect("repo read");
-                let mut changed = 0usize;
-                for wt in &repo.worktrees {
-                    let ch =
-                        changes::read(&repo, wt, Some(&cache), &deadline).expect("changes read");
-                    changed += ch.files.len();
+                let wt_count = repo.worktrees.len();
+                let repo_idx = {
+                    let mut guard = repos_read.lock().unwrap();
+                    let idx = guard.len();
+                    guard.push((place, stamp, repo));
+                    idx
+                };
+                let mut wq = wt_queue.lock().unwrap();
+                for wt_idx in 0..wt_count {
+                    wq.push_back((repo_idx, wt_idx));
                 }
-                scanned.lock().unwrap().push((place, stamp, repo, changed));
+            }
+            if phase_barrier.wait().is_leader() {
+                let mut ls = list_stands.lock().unwrap();
+                *ls = (t1.elapsed().as_secs_f64() * 1000.0, git::spawned_count() - g1);
+            }
+            loop {
+                let next = wt_queue.lock().unwrap().pop_front();
+                let Some((repo_idx, wt_idx)) = next else {
+                    break;
+                };
+                let (repo, wt) = {
+                    let guard = repos_read.lock().unwrap();
+                    let repo = guard[repo_idx].2.clone();
+                    let wt = repo.worktrees[wt_idx].clone();
+                    (repo, wt)
+                };
+                let ch = changes::read(&repo, &wt, Some(&cache), &deadline).expect("changes read");
+                *total_changed.lock().unwrap() += ch.files.len();
             }
         }));
     }
     for h in handles {
         h.join().unwrap();
     }
-    let scan_ms = t1.elapsed().as_secs_f64() * 1000.0;
-    let scan_git = git::spawned_count() - g1;
-    let results = scanned.lock().unwrap();
+    let all_counts_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let all_counts_git = git::spawned_count() - g1;
+    let (list_stands_ms, list_stands_git) = *list_stands.lock().unwrap();
+    let counts_only_git = all_counts_git - list_stands_git;
+    let results = repos_read.lock().unwrap();
     assert_eq!(results.len(), 100);
-    let total_changed: usize = results.iter().map(|(_, _, _, c)| *c).sum();
-    assert_eq!(total_changed, 100);
+    let changed_total = *total_changed.lock().unwrap();
+    assert_eq!(changed_total, 100);
 
-    // 1c. Second opening: unchanged stamps start 0 Git processes.
+    // 1c. Second opening: stamp check (0 processes), then reading worktrees again.
     let g2 = git::spawned_count();
     let t2 = Instant::now();
     let mut unchanged = 0usize;
-    for (place, prev_stamp, repo, _) in results.iter() {
+    let mut second_wt_jobs = VecDeque::with_capacity(100);
+    for (repo_idx, (place, prev_stamp, repo)) in results.iter().enumerate() {
         if repository::stamp(place) == *prev_stamp && repo.worktree_dirs_match() {
             unchanged += 1;
+        }
+        for wt_idx in 0..repo.worktrees.len() {
+            second_wt_jobs.push_back((repo_idx, wt_idx));
         }
     }
     let stamp_ms = t2.elapsed().as_secs_f64() * 1000.0;
     let stamp_git = git::spawned_count() - g2;
+    drop(results);
     assert_eq!(unchanged, 100);
     assert_eq!(
         stamp_git, 0,
         "unchanged stamp check must start 0 git processes"
     );
 
+    let second_queue = Arc::new(Mutex::new(second_wt_jobs));
+    let second_changed = Arc::new(Mutex::new(0usize));
+    let g3 = git::spawned_count();
+    let t3 = Instant::now();
+    let mut handles2 = Vec::with_capacity(4);
+    for _ in 0..4 {
+        let queue = Arc::clone(&second_queue);
+        let cache = Arc::clone(&cache);
+        let repos_read = Arc::clone(&repos_read);
+        let second_changed = Arc::clone(&second_changed);
+        handles2.push(thread::spawn(move || {
+            let deadline = until(120);
+            loop {
+                let next = queue.lock().unwrap().pop_front();
+                let Some((repo_idx, wt_idx)) = next else {
+                    break;
+                };
+                let (repo, wt) = {
+                    let guard = repos_read.lock().unwrap();
+                    let repo = guard[repo_idx].2.clone();
+                    let wt = repo.worktrees[wt_idx].clone();
+                    (repo, wt)
+                };
+                let ch = changes::read(&repo, &wt, Some(&cache), &deadline).expect("changes read");
+                *second_changed.lock().unwrap() += ch.files.len();
+            }
+        }));
+    }
+    for h in handles2 {
+        h.join().unwrap();
+    }
+    let reread_wt_ms = t3.elapsed().as_secs_f64() * 1000.0;
+    let reread_wt_git = git::spawned_count() - g3;
+    assert_eq!(*second_changed.lock().unwrap(), 100);
+
     println!("[100 repositories, 4 workers]");
-    println!("  setup:       {setup_ms:8.2} ms");
-    println!("  discovery:   {disc_ms:8.2} ms  (git spawns: {disc_git})");
+    println!("  setup:          {setup_ms:8.2} ms");
+    println!("  discovery:      {disc_ms:8.2} ms  (git spawns: {disc_git})");
     println!(
-        "  first scan:  {scan_ms:8.2} ms  ({:.2} ms/repo, git spawns: {scan_git}, changed files: {total_changed})",
-        scan_ms / 100.0
+        "  list stands:    {list_stands_ms:8.2} ms  (100 repos read, git spawns: {list_stands_git})"
     );
     println!(
-        "  stamp check: {stamp_ms:8.2} ms  (unchanged: {unchanged}/100, git spawns: {stamp_git})"
+        "  all counts in:  {all_counts_ms:8.2} ms  (worktrees git spawns: {counts_only_git}, total: {all_counts_git}, changed: {changed_total})"
+    );
+    println!(
+        "  stamp check:    {stamp_ms:8.2} ms  (unchanged: {unchanged}/100, git spawns: {stamp_git})"
+    );
+    println!(
+        "  worktrees 2nd:  {reread_wt_ms:8.2} ms  (100 worktrees reread, git spawns: {reread_wt_git})"
     );
 }
 
@@ -196,7 +275,7 @@ fn bench_50k_tree(root: &Path) {
 
     // 2b. Pure in-memory build time from 50,000 paths.
     let t_build = Instant::now();
-    let _built = FileTree::from_paths(synthetic_paths);
+    let mut toggle_tree = FileTree::from_paths(synthetic_paths);
     let build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
 
     // 2c. Reveal deep file.
@@ -210,16 +289,17 @@ fn bench_50k_tree(root: &Path) {
         "pkg-25/mod-10/file-42.rs"
     );
 
-    // 2d. 200 expand/collapse toggles across top-level directories.
+    // 2d. 200 expand/collapse toggles across all 50 top-level directories on a
+    //     fresh collapsed tree so every toggle hits a real directory row.
     let mut toggle_us = Vec::with_capacity(200);
     for round in 0..100 {
         let idx = round % 50;
         let t_open = Instant::now();
-        let _ = tree.toggle_row(idx);
+        assert!(toggle_tree.toggle_row(idx));
         toggle_us.push(t_open.elapsed().as_secs_f64() * 1_000_000.0);
 
         let t_close = Instant::now();
-        let _ = tree.toggle_row(idx);
+        assert!(toggle_tree.toggle_row(idx));
         toggle_us.push(t_close.elapsed().as_secs_f64() * 1_000_000.0);
     }
     toggle_us.sort_by(|a, b| a.total_cmp(b));

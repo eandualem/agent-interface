@@ -52,7 +52,6 @@ pub struct VisibleRow<'a> {
 }
 
 struct Node {
-    id: NodeId,
     parent: Option<NodeId>,
     name: String,
     path: String,
@@ -104,7 +103,6 @@ impl FileTree {
         let estimated_dirs = (paths.len() / 8).max(16);
         let mut nodes = Vec::with_capacity(paths.len() + estimated_dirs + 1);
         nodes.push(Node {
-            id: NodeId(0),
             parent: None,
             name: String::new(),
             path: String::new(),
@@ -148,7 +146,6 @@ impl FileTree {
             let id = NodeId(nodes.len());
             let name = file_name.to_owned();
             nodes.push(Node {
-                id,
                 parent: Some(parent_id),
                 name,
                 path,
@@ -227,7 +224,7 @@ impl FileTree {
             NodeKind::File { change } => (false, false, change.is_some(), *change),
         };
         Some(VisibleRow {
-            id: node.id,
+            id,
             name: &node.name,
             path: &node.path,
             depth: node.depth,
@@ -527,17 +524,6 @@ impl FileTree {
 /// Read all tracked and non-ignored untracked files of `worktree_top` via
 /// `git ls-files -z --cached --others --exclude-standard` and build a [`FileTree`].
 pub fn read(worktree_top: &Path, timeout: Duration, until: &Until) -> Result<FileTree, ReadError> {
-    read_with_excludes(worktree_top, None, timeout, until)
-}
-
-/// Like [`read`], accepting a precomputed `repo_has_excludes_file` flag to
-/// avoid re-reading repository config when the caller already inspected it.
-pub fn read_with_excludes(
-    worktree_top: &Path,
-    repo_has_excludes_file: Option<bool>,
-    timeout: Duration,
-    until: &Until,
-) -> Result<FileTree, ReadError> {
     if until.is_cancelled() {
         return Err(ReadError::Unchanged);
     }
@@ -548,11 +534,7 @@ pub fn read_with_excludes(
         return Err(ReadError::Unchanged);
     }
 
-    let has_repo_excludes = match repo_has_excludes_file {
-        Some(flag) => flag,
-        None => git::worktree_config(worktree_top, timeout, until)?.has_excludes_file,
-    };
-
+    let has_repo_excludes = git::worktree_config(worktree_top, timeout, until)?.has_excludes_file;
     let global_excludes = (!has_repo_excludes)
         .then(|| git::global_excludes_file(until))
         .flatten();
@@ -620,7 +602,6 @@ fn ensure_dir(
     };
     let id = NodeId(nodes.len());
     nodes.push(Node {
-        id,
         parent: Some(parent_id),
         name: name.to_owned(),
         path: dir_path.to_owned(),
