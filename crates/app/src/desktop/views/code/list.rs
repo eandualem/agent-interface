@@ -892,7 +892,11 @@ mod tests {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(div().w_full().flex().justify_end().child(controls))
+                    .child(crate::desktop::views::reports::bar_frame(
+                        div().child(controls),
+                        crate::desktop::views::reports::Reach::Column,
+                        None,
+                    ))
                     .child(div().flex_1().min_h_0().child(self.code.clone()))
             }
         }
