@@ -333,8 +333,8 @@ fn scroll(count: usize, how: &str) {
     videos_trial(source, setup, step);
 }
 
-/// The list from its top, further down with the keyboard on a card, searched
-/// and searched for nothing.
+/// The list from its top, with the menu of its order open, further down with
+/// the keyboard on a card, searched and searched for nothing.
 fn picture(theme: &str, width: f32, out: String) {
     let height = 1000.0;
     let shoot = move |name: &str| {
@@ -356,7 +356,7 @@ fn picture(theme: &str, width: f32, out: String) {
             quiet + 1
         };
         // Between key presses nothing is pictured.
-        if quiet < if (2..7).contains(&steps) { 1 } else { 10 } {
+        if quiet < if (4..9).contains(&steps) { 1 } else { 10 } {
             return Step::Wait(Duration::from_millis(40));
         }
         quiet = 0;
@@ -365,14 +365,18 @@ fn picture(theme: &str, width: f32, out: String) {
             1 => Step::Mark,
             2 => {
                 shoot("top");
-                Step::Key("down")
+                Step::Menu
             }
-            3..=7 => Step::Key("down"),
-            8 => {
+            3 => {
+                shoot("order");
+                Step::Menu
+            }
+            4..=9 => Step::Key("down"),
+            10 => {
                 shoot("keys");
                 Step::Search("kite".into())
             }
-            9 => {
+            11 => {
                 shoot("search");
                 Step::Search("submarine".into())
             }
