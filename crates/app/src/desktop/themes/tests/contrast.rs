@@ -168,7 +168,6 @@ const NOT_YET: &str = "
     one-light accent: status row 2.84
     one-light accent_text: tint on outgoing_surface 4.29, tint in status row 3.49
     one-light attention_text: tint in status row 3.45
-    one-light code: lifted panel 4.38
     one-light muted: status row 3.29, tint in status row 2.93, status row hover 2.87
     solarized-dark accent_text: tint on outgoing_surface 4.16
     solarized-dark attention_text: menu 4.12
