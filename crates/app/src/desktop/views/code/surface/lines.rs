@@ -70,6 +70,8 @@ pub(super) struct Lines {
     pub(super) digit: Pixels,
     /// The width of a character that is thought to take two columns.
     wide: Pixels,
+    /// A letter of the text, which says where all that is on its row stands.
+    pub(super) letter: ShapedLine,
     /// Where the line that goes on furthest ends, of all that were in sight.
     /// It gets less only when the whole text was measured again, or the text
     /// would move sideways on the way down.
@@ -109,6 +111,8 @@ impl Lines {
         };
         let wide = run("界".len(), &font, colors().text_2);
         let wide = text.shape_line("界".into(), design.text.code.size(), &[wide], None);
+        let letter = run("M".len(), &font, colors().text_2);
+        let letter = text.shape_line("M".into(), design.text.code.size(), &[letter], None);
         Self {
             advance: advance(&design.text.code),
             digit: advance(&design.text.clock),
@@ -116,6 +120,7 @@ impl Lines {
             colours: colors(),
             font,
             wide: wide.width,
+            letter,
             longest: 0.0,
             measured: false,
             lines: Kept::new(),

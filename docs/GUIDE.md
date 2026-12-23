@@ -2880,7 +2880,8 @@ go to the next change and the one before, and past the last or the first one to
 the next changed file or the one before. Under **Changed**, a row below the last
 change names the next file; click it to go there. After a click on a file the
 keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
-scroll, and Cmd+A and Cmd+C (Ctrl on Linux) select all of it and copy. Code
+scroll, the left and right arrows along a long line, and Cmd+A and Cmd+C (Ctrl
+on Linux) select all of it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
 when new changes arrive or you click the open file again. Empty, deleted,
 missing, binary, oversized, submodule, and symlinked files, and those that are

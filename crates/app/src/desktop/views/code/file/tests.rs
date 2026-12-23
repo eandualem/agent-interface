@@ -9,6 +9,9 @@ struct Pane {
     file: Entity<File>,
     /// What each frame had: the text, the words or nothing.
     frames: Vec<String>,
+    /// How far sideways which view stood in each frame that another one
+    /// followed.
+    places: Vec<(gpui::EntityId, f64)>,
     steps: Vec<Step>,
 }
 
@@ -17,6 +20,10 @@ impl Render for Pane {
         let file = self.file.read(cx);
         let (surface, words) = (file.surface().cloned(), file.message().map(str::to_owned));
         let text = file.text();
+        let place = surface
+            .as_ref()
+            .and_then(|view| Some((view.entity_id(), view.read(cx).drawn_across()?)));
+        self.places.extend(place);
         let waits = surface
             .as_ref()
             .is_some_and(|surface| surface.update(cx, |surface, _| surface.holds_first_frame()));
@@ -43,6 +50,7 @@ fn pane(cx: &mut TestAppContext) -> (Entity<Pane>, Entity<File>, &mut VisualTest
         Pane {
             file,
             frames: Vec::new(),
+            places: Vec::new(),
             steps: Vec::new(),
         }
     });
@@ -148,6 +156,18 @@ fn key(name: &str, file: &Entity<File>, cx: &mut VisualTestContext) {
     let key = Keystroke::parse(name).unwrap();
     assert!(file.update(cx, |file, cx| file.key(&key, cx)), "{name}");
     cx.run_until_parked();
+}
+
+/// How far sideways a view was drawn, frame by frame.
+fn places(view: &Entity<Surface>, pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Vec<f64> {
+    // Each frame tells of the one before, so there is one more.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let all = pane.read_with(cx, |pane, _| pane.places.clone());
+    let of_view = all.iter().filter(|(id, _)| *id == view.entity_id());
+    let drawn: Vec<f64> = of_view.map(|(_, place)| *place).collect();
+    assert!(!drawn.is_empty(), "no frame of it was seen: {all:?}");
+    drawn
 }
 
 fn steps(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Vec<Step> {
@@ -339,6 +359,59 @@ fn the_reader_stays_where_they_are_when_text_or_base_change(cx: &mut TestAppCont
         position(&file, cx) > 100,
         "the keyboard is still in the code"
     );
+}
+
+#[gpui::test]
+fn a_new_base_leaves_the_reader_far_along_a_long_line(cx: &mut TestAppContext) {
+    let (pane, file, cx) = pane(cx);
+    let text = Text::new(&("x".repeat(500) + "\n" + &whole(&lines("a", many))));
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &lines("a", |_| false)), cx);
+    let first = surface(&file, cx);
+    for _ in 0..20 {
+        key("right", &file, cx);
+    }
+    let across = first.read_with(cx, |surface, _| surface.drawn_across());
+    assert!(across > Some(0.0));
+    pane.update(cx, |pane, _| pane.places.clear());
+
+    let reader = refresh(&file, commit("two"), cx);
+    let base = lines("a", |line| line.is_multiple_of(10));
+    tell(&reader, both(&text, &base), cx);
+    let second = surface(&file, cx);
+    assert_ne!(second, first);
+    let now = second.read_with(cx, |surface, _| surface.drawn_across());
+    assert_eq!(now, across);
+    // Nor did it stand at the start of the lines for a frame before that.
+    let drawn = places(&second, &pane, cx);
+    assert!(
+        drawn.iter().all(|place| Some(*place) == across),
+        "{drawn:?}"
+    );
+}
+
+/// The only long line is one that was taken out, and that is committed.
+#[gpui::test]
+fn a_new_view_of_short_lines_never_stands_beside_them(cx: &mut TestAppContext) {
+    let (pane, file, cx) = pane(cx);
+    let text = lines("a", many);
+    let base = Text::new(&("x".repeat(500) + "\n" + &whole(&text)));
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &base), cx);
+    let first = surface(&file, cx);
+    for _ in 0..20 {
+        key("right", &file, cx);
+    }
+    let across = first.read_with(cx, |surface, _| surface.drawn_across());
+    assert!(across > Some(0.0));
+    pane.update(cx, |pane, _| pane.places.clear());
+
+    let reader = refresh(&file, commit("two"), cx);
+    tell(&reader, both(&text, &text), cx);
+    let second = surface(&file, cx);
+    assert_ne!(second, first);
+    let drawn = places(&second, &pane, cx);
+    assert!(drawn.iter().all(|place| *place == 0.0), "{drawn:?}");
 }
 
 #[gpui::test]
