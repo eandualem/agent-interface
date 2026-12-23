@@ -62,6 +62,8 @@ fn main() {
             rows.set_mode(mode);
             let all = rows.count_rows();
             let places: Vec<usize> = (0..1000).map(|n| n * 7919 % (all - 60)).collect();
+            // Not every row is a line of the current text.
+            let current: Vec<usize> = (0..1000).map(|n| n * 7919 % lines).collect();
             let screen = time(99, || {
                 for first in &places {
                     for row in *first..first + 60 {
@@ -70,7 +72,7 @@ fn main() {
                 }
             });
             let find = time(99, || {
-                for line in &places {
+                for line in &current {
                     black_box(rows.row_of(*line));
                 }
             });
