@@ -87,6 +87,8 @@ SEEN = {SITE: [(1000, "busy"), (900, "idle"), (420, "busy"), (300, "idle"), (190
 CHANGES = sorted(((m, a, s) for a, seen in SEEN.items() for m, s in seen), key=lambda c: c[0])  # newest first
 STATES = [dict(id=len(CHANGES) - i, agent=a, state=s, reason=None, at=ago(m)) for i, (m, a, s) in enumerate(CHANGES)]
 ID = {r[0]: hexid("agent", r[0]) for r in ROSTER}
+PURPOSE = {CORE: "Owns the service every agent runs on, and its releases.",
+           "accounts-055-coder": "Writes the change its swarm was started for, and the tests that prove it."}
 CAPS = ["folders", "repos", "agents", "revoke", "profile_settings", "named_browsers", "docker", "unsandbox_subordinates", "unsandboxed_prompts", "machines"]
 
 
@@ -488,6 +490,8 @@ def answer(path, q, served):
     if len(p) == 4 and p[:2] == ["api", "agents"] and p[3] == "access":
         role, sup, repo = next(((r[3], r[4], r[6]) for r in ROSTER if r[0] == p[2]), ("main", None, ""))
         return 200, access(p[2], role, sup, repo, detail=True)
+    if len(p) == 4 and p[:2] == ["api", "agents"] and p[3] == "inspect":
+        return 200, dict(name=p[2], description=PURPOSE.get(p[2], ""))
     if len(p) == 4 and p[:2] == ["api", "agents"] and p[3] == "instructions":
         return 200, dict(name=p[2], runtime="claude", enabled=True, notices=[], sources=[dict(name="base", kind="base", path=None, scope="base", applied=True,
                                                                                                text=BASE, size=dict(bytes=len(BASE), tokens=len(BASE) // 4))])
@@ -610,9 +614,9 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
 
             taken = {}
 
-            def shot(view, name):
+            def shot(view, name, **how):
                 taken[view] = taken.get(view, 0) + 1
-                ui.shot(f"{view}/{taken[view]:02}-{name}")
+                ui.shot(f"{view}/{taken[view]:02}-{name}", **how)
 
             def label(view):
                 return "Usage" if view == "usage" else view.capitalize()
@@ -741,6 +745,16 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         # The step, not the same words in the row above.
                         if click("membership_generation", tries=3, min_x=280, min_y=why["top"], max_y=ui.size[1] - 40):
                             shot(v, "step")
+                # The cards in the navigation panel: of a swarm's agent, which has no plan, and of one that has.
+                for name, word in (("card-swarm-agent", "coder"), ("card-agent", CORE)):
+                    row = ui.poll(lambda: ui.find(word, max_x=270, min_y=ui.size[1] // 2), 10)
+                    if row:
+                        x, y = ui.middle(row)
+                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(y))
+                        time.sleep(2)
+                        shot(v, name, rest=False)
+                    else:
+                        print("missing", word)
 
             def usage(v):
                 at = tabs("Accounts", "Agents")
