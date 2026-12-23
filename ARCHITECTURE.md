@@ -3251,7 +3251,10 @@ stopped agents. A row's second line is the step its work is on
 it waits on. Its state counts
 for a plan only while its registration is the plan's author: an agent no longer
 registered is listed as stopped, also when another agent has
-taken its name.
+taken its name. `plan_tree::groups` leaves out the plan of an agent the roster
+calls a swarm's (`LiveAgents::is_swarm_agent`, by its registration), so neither
+the view nor the keyboard comes to it, and a link to it leaves the plans shown;
+before the roster is read none is left out.
 `plan_tree` draws the groups and opens one agent in its place. An opened agent
 is a list of lines (`Line`); each has at most one action (`Act`), which a click
 and **Enter** both do. The keyboard also stops on a direction, work item or
@@ -3264,7 +3267,7 @@ to the frame; a refresh keeps them while the nodes they name exist. Plans
 changes no plan; **Resume** starts an agent through the same action as Team,
 and **Decide** opens Decisions. `plan_peek` draws the card shown while the
 pointer rests on an agent's name in the panel or a pane header: it reads the
-agent's inspection and its plan on a worker once the pointer arrives, shows
+agent's inspection and, unless it is a swarm's, its plan on a worker once the pointer arrives, shows
 after a short rest, and is cut out of native web pages under it. Each frame
 closes it first when the profile, workspace, tab, panes or quick view it opened
 on have changed (`settle_peek`).

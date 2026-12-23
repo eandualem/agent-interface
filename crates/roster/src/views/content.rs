@@ -239,11 +239,13 @@ pub struct AgentPeek {
 }
 
 /// The plan of agent `name`, registered as `registration`, and what it runs
-/// now. An agent whose record cannot be read keeps its plan.
+/// now. An agent whose record cannot be read keeps its plan. Its plan is read
+/// only when `planned`: a swarm's agent has none.
 pub fn agent_peek(
     connection: &Connection,
     name: &str,
     registration: &str,
+    planned: bool,
 ) -> Result<AgentPeek, Error> {
     let api = Api::new(connection, &|| true);
     let agent = crate::valid_agent(name)
@@ -265,7 +267,11 @@ pub fn agent_peek(
     ) {
         api.error.set(None);
     }
-    let result = super::agent_plans::read_plan(&api, registration, None);
+    let result = if planned {
+        super::agent_plans::read_plan(&api, registration, None)
+    } else {
+        Ok(None)
+    };
     let plan = finish(&api, result)?;
     Ok(AgentPeek {
         running: agent.newest_command(),

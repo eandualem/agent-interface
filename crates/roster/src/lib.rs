@@ -72,6 +72,8 @@ const UNAVAILABLE: &str = "Agent Interface Core unavailable; states stale";
 pub struct AgentDetails {
     /// Durable registration from the profile, when reported.
     pub registration_id: Option<String>,
+    /// Whether a swarm brought it ([`is_swarm_agent`]).
+    pub swarm_agent: bool,
     /// Machine serving this agent, when the profile reports it.
     pub machine: Option<Machine>,
     /// Whether the provider observes an online agent, including unknown states.
@@ -571,6 +573,12 @@ fn decode(response: &[u8]) -> Option<Decoded> {
             AgentDetails {
                 registration_id: field("registration_id")
                     .and_then(|value| serde_json::from_str(value).ok()),
+                swarm_agent: is_swarm_agent(
+                    field("role")
+                        .and_then(|value| serde_json::from_str::<String>(value).ok())
+                        .as_deref(),
+                    &field("tags").map(decode_strings).unwrap_or_default(),
+                ),
                 machine: field("machine")
                     .and_then(object::<Machine>)
                     .filter(Machine::valid),

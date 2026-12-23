@@ -561,6 +561,17 @@ impl LiveAgents {
         snapshot.details.get(name)?.registration_id.clone()
     }
 
+    /// Whether the agent registered as `registration` is a swarm's, by the
+    /// newest roster read. A later failed read does not change what it is.
+    pub fn is_swarm_agent(&self, registration: &str) -> bool {
+        let current = self.0.current.borrow();
+        current.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.details.values().any(|details| {
+                details.swarm_agent && details.registration_id.as_deref() == Some(registration)
+            })
+        })
+    }
+
     /// Whether the agent's clean browser is recorded open: none while no
     /// current observation is read, so an unread or failed read never
     /// reads as closed.
@@ -1098,6 +1109,7 @@ fn drawn_details_alike(
 ) -> bool {
     let agent_interface_roster::AgentDetails {
         registration_id: a_registration_id,
+        swarm_agent: a_swarm_agent,
         machine: a_machine,
         online: a_online,
         runtime: a_runtime,
@@ -1121,6 +1133,7 @@ fn drawn_details_alike(
     } = a;
     let agent_interface_roster::AgentDetails {
         registration_id: b_registration_id,
+        swarm_agent: b_swarm_agent,
         machine: b_machine,
         online: b_online,
         runtime: b_runtime,
@@ -1143,6 +1156,7 @@ fn drawn_details_alike(
         browser: b_browser,
     } = b;
     if !(a_registration_id == b_registration_id
+        && a_swarm_agent == b_swarm_agent
         && a_machine == b_machine
         && a_online == b_online
         && a_runtime == b_runtime

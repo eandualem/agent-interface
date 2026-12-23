@@ -2541,7 +2541,8 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 per agent: the directions it is heading in, the work in each and the steps of
 that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
-reads them every 20 seconds while it is shown.
+reads them every 20 seconds while it is shown. A swarm works on one task of the
+agent that started it, so its agents have no plan here.
 
 Agents are grouped by how they are, each group on its own card:
 
@@ -2590,7 +2591,8 @@ then closes the agent, then the view.
 
 To see what one agent is on without opening Plans, rest the pointer on its
 name in the panel or in its pane's header. A card shows its direction, work
-and step, how much of each is done, and what follows.
+and step, how much of each is done, and what follows. For a swarm's agent it
+shows what the agent is for and how it is, and nothing of a plan.
 
 ## Interactions
 
