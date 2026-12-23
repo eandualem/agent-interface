@@ -3279,9 +3279,14 @@ Changed already built on the worker. The pane has two worktree jobs, both
 cancelled when it switches, goes back or closes. The read job renews a stale
 worktree and puts its answer into the store. The tree job
 (`tree::read_with_extra`, so that deleted paths stand too) belongs to one
-`WorktreeRead`, is started only by `sync_from_repos`, and its tree is dropped
-when the store has moved on. The first tree applied settles which file is
-chosen. Both file-column lists draw only the rows in sight, inside `scrolls_y`
+`WorktreeRead` and is started only by `sync_from_repos`. It goes to its end, and
+its tree is shown also when the store has moved on, or steady writes would keep
+every tree from the screen. It has the marks of its own changes: with newer ones a
+path that was put back as deleted could stand there as a file. What is decided
+beside it goes by the newest changes. The first tree applied settles which file is
+chosen. Whether the open file is still there is said by the disk
+(`desktop::views::code::reading`), never by a tree.
+Both file-column lists draw only the rows in sight, inside `scrolls_y`
 rather than `uniform_list`, so that `row_text` registers before
 `Selection::finish`; a selection goes when its rows scroll away.
 
@@ -3302,6 +3307,19 @@ worktree that is open. A read that fails while something is written
 changes nothing on screen, and the next one decides; a second failure in a row is
 shown. A pane that nobody can see reads nothing: the first call pauses its watch,
 and what was told is kept until it is shown again.
+
+`Opened::tree_due` alone says whether the tree under All files is read, and from
+when on, with a `Turn` of its own. It is, when the changes name other files than
+those it was read for (the base commit, or the path, old path or status of one of
+them), when Git's own records changed or track was lost, and when a call names a
+path that is not among the changes but in the tree, or any such path while a tree
+is read: a file can come and go between two reads of the changes, and its row would
+stay. If only the counts differ, `sync_from_repos` puts them on the tree that is
+there. A tree waits for a read of the changes that runs, but not for them to be up
+to date. Only the first one does not wait if the store has fresh changes from
+elsewhere. One that fails while something is asked for is treated as a failed read
+of the changes is; one that is shown is tried again with any new changes, and when
+the pane is shown.
 
 `desktop::views::code::reading` reads the open file and its base on a thread of
 its own, and writes nothing. The file comes from the disk alone, after a check

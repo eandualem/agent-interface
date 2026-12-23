@@ -255,6 +255,21 @@ impl WorktreeRead {
     pub(super) fn same_changes(a: &Arc<Self>, b: &Arc<Self>) -> bool {
         Arc::ptr_eq(a, b) || a.changes == b.changes
     }
+
+    /// Whether both name the same files, changed in the same way from the same
+    /// commit. How many lines changed does not count.
+    pub(super) fn same_files(a: &Arc<Self>, b: &Arc<Self>) -> bool {
+        if Arc::ptr_eq(a, b) {
+            return true;
+        }
+        let (a, b) = (&a.changes, &b.changes);
+        let mut pairs = a.files.iter().zip(&b.files);
+        a.base == b.base
+            && a.files.len() == b.files.len()
+            && pairs.all(|(a, b)| {
+                (&a.path, &a.from, a.status) == (&b.path, &b.from, b.status)
+            })
+    }
 }
 
 /// Whether `answer` was read against the same diff-base inputs for `top` as

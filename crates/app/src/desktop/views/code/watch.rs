@@ -1,7 +1,7 @@
 //! What is written in the open worktree, followed while a person looks at it:
-//! what the watch tells, and when the changes are to be read again.
+//! what the watch tells, and when the changes and the tree are to be read again.
 
-use std::{path::Path, time::Instant};
+use std::{collections::HashSet, path::Path, sync::Arc, time::Instant};
 
 use agent_interface_code::{
     turn::Turn,
@@ -9,10 +9,10 @@ use agent_interface_code::{
 };
 use gpui::{App, Context, Task};
 
-use super::{Code, workers::spawn_watch_worker};
+use super::{Code, open::Opened, repositories::WorktreeRead, workers::spawn_watch_worker};
 
 /// The watch on the open worktree, which pauses while nobody looks, and the
-/// turns in which its changes are read.
+/// turns in which its changes and its tree are read.
 pub(super) struct Watched {
     /// What comes with another one is of a worktree that was open before.
     token: u64,
@@ -20,9 +20,12 @@ pub(super) struct Watched {
     watch: Option<Watch>,
     /// What was told while nobody looked, and when the last of it was.
     kept: Option<(Touched, Instant)>,
+    /// The turns of the changes.
     pub(super) turn: Turn,
+    pub(super) tree_turn: Turn,
     /// Asks at the end of a pause whether to read.
     pub(super) _next_read: Option<Task<()>>,
+    pub(super) _next_tree: Option<Task<()>>,
     /// A read failed, told or not, and no good one came since, from here or
     /// from elsewhere.
     pub(super) read_failed: bool,
@@ -44,7 +47,9 @@ impl Watched {
             watch: None,
             kept: None,
             turn: Turn::with_git(),
+            tree_turn: Turn::with_git(),
             _next_read: None,
+            _next_tree: None,
             read_failed: false,
             #[cfg(test)]
             by_hand: None,
@@ -80,6 +85,33 @@ impl Watched {
             }
             None => self.kept = Some((touched, at)),
         }
+    }
+}
+
+impl Opened {
+    /// Whether the tree may be another one after this, though the changes name the
+    /// same files. Git can have gone to another commit, and a file that came and
+    /// went between two reads of the changes can have been there for the tree.
+    fn alters_tree(&self, touched: &Touched) -> bool {
+        if touched.git || touched.all {
+            return true;
+        }
+        let changes = self.read.iter().flat_map(|read| &read.changes.files);
+        let changed: HashSet<&str> = changes.map(|file| file.path.as_str()).collect();
+        touched.paths.iter().any(|path| {
+            let path = path.to_string_lossy();
+            // The top folder stands for every file.
+            path.is_empty() || (!changed.contains(&*path) && self.may_have(&path))
+        })
+    }
+
+    /// From when on the tree is to be read, or `None` if the one there can stay.
+    /// Every read of it begins with this. `newest` is what the store has.
+    pub(super) fn tree_due(&mut self, newest: &Arc<WorktreeRead>) -> Option<Instant> {
+        if !self.has_tree_of(newest) {
+            self.watched.tree_turn.changed(Instant::now());
+        }
+        self.watched.tree_turn.due()
     }
 }
 
@@ -124,6 +156,9 @@ impl Code {
         // Also while nobody looks: a read can still be under way, and if it
         // fails this says why.
         open.watched.turn.changed(at);
+        if open.alters_tree(&touched) {
+            open.watched.tree_turn.changed(at);
+        }
         if is_seen {
             self.follow(&touched, at, cx);
         } else {
@@ -160,6 +195,12 @@ impl Code {
             self.sync_file(Some(at), cx);
         }
         self.start_read_if_stale(cx);
+        // A tree that is to be read begins with the answer. None comes if another
+        // pane has read the changes already.
+        let is_reading = self.open.as_ref().is_some_and(Opened::is_reading);
+        if !is_reading && self.changes_due(cx).is_none() {
+            self.sync_from_repos(cx);
+        }
     }
 
     /// From when on the changes of the open worktree are to be read, or `None`

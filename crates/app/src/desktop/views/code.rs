@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Instant,
 };
 
 use futures::{StreamExt, channel::mpsc};
@@ -226,8 +227,10 @@ impl Code {
     /// told, if its last read is older than [`WORKTREE_FRESH`], and sync with
     /// the store while keeping file, scrolls, and open folders.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
-        if let Some(open) = self.open.as_mut() {
-            open.failed_tree_of = None;
+        if let Some(open) = self.open.as_mut()
+            && open.failed_tree_of.is_some()
+        {
+            open.watched.tree_turn.changed(Instant::now());
         }
         self.go_on_watching(cx);
         self.start_read_if_stale(cx);

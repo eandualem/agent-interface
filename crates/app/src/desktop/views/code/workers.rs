@@ -256,6 +256,7 @@ pub(super) fn spawn_watch_worker(
         });
 }
 
+/// Says whether the thread is there. If not, no answer comes.
 pub(super) fn spawn_tree_worker(
     token: u64,
     top: PathBuf,
@@ -264,8 +265,8 @@ pub(super) fn spawn_tree_worker(
     cancel: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<OpenEvent>,
     #[cfg(test)] hook: Option<TreeHook>,
-) {
-    let _ = std::thread::Builder::new()
+) -> bool {
+    let thread = std::thread::Builder::new()
         .name(format!("code-tree-{token}"))
         .spawn(move || {
             if cancel.load(Ordering::Acquire) {
@@ -316,4 +317,5 @@ pub(super) fn spawn_tree_worker(
             }
             let _ = tx.unbounded_send(OpenEvent::Tree(TreeAnswer::Ready { token, tree }));
         });
+    thread.is_ok()
 }

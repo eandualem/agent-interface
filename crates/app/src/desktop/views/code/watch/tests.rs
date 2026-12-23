@@ -4,12 +4,12 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
-use agent_interface_code::place;
+use agent_interface_code::{place, tree::VisibleRow};
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle, px, size};
 
 use super::*;
@@ -17,6 +17,35 @@ use crate::desktop::views::{
     code::{surface::SurfaceEvent, test_support::*, *},
     test_core,
 };
+
+/// Where each read of one kind comes by when it begins.
+#[derive(Default)]
+struct Gates {
+    passed: AtomicUsize,
+    /// What holds the next ones, in their order.
+    shut: Mutex<VecDeque<Arc<TestGate>>>,
+}
+
+impl Gates {
+    fn pass(&self) {
+        self.passed.fetch_add(1, Ordering::SeqCst);
+        let gate = self.shut.lock().unwrap().pop_front();
+        if let Some(gate) = gate {
+            gate.pause();
+        }
+    }
+
+    fn passed(&self) -> usize {
+        self.passed.load(Ordering::SeqCst)
+    }
+
+    /// Hold the next read that has no gate yet.
+    fn hold(&self) -> Arc<TestGate> {
+        let gate = TestGate::new();
+        self.shut.lock().unwrap().push_back(Arc::clone(&gate));
+        gate
+    }
+}
 
 /// A worktree that is open in a pane, with `a.rs` chosen, which has changed.
 /// The test says what its watch tells.
@@ -28,10 +57,11 @@ struct Pane {
     window: WindowHandle<Code>,
     visual: VisualTestContext,
     visible: Rc<Cell<bool>>,
-    /// How many reads of the changes the pane has begun.
-    reads: Arc<AtomicUsize>,
-    /// What holds the next ones, in their order.
-    gates: Arc<Mutex<VecDeque<Arc<TestGate>>>>,
+    /// The reads of the changes that the pane has begun.
+    reads: Arc<Gates>,
+    trees: Arc<Gates>,
+    /// Whether a tree fails once it is let through.
+    trees_fail: Arc<AtomicBool>,
 }
 
 /// A hundred lines, some of them changed.
@@ -73,17 +103,16 @@ impl Pane {
         wait_for(cx, &repos, |repos| !repos.scanning && repos.scanned_once);
 
         let visible = Rc::new(Cell::new(true));
-        let reads = Arc::new(AtomicUsize::new(0));
-        let gates = Arc::new(Mutex::new(VecDeque::<Arc<TestGate>>::new()));
+        let (reads, trees) = (Arc::<Gates>::default(), Arc::<Gates>::default());
+        let trees_fail = Arc::new(AtomicBool::new(false));
         let (window, visual) = test_core::open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), visible.clone(), window, cx);
-            let (reads, gates) = (Arc::clone(&reads), Arc::clone(&gates));
-            code.read_gate = Some(Arc::new(move |_| {
-                reads.fetch_add(1, Ordering::SeqCst);
-                let gate = gates.lock().unwrap().pop_front();
-                if let Some(gate) = gate {
-                    gate.pause();
-                }
+            let reads = Arc::clone(&reads);
+            code.read_gate = Some(Arc::new(move |_| reads.pass()));
+            let (trees, fail) = (Arc::clone(&trees), Arc::clone(&trees_fail));
+            code.tree_hook = Some(Arc::new(move |_| {
+                trees.pass();
+                fail.load(Ordering::SeqCst).then(|| NO_TREE.to_owned())
             }));
             code.set_shown(true, cx);
             code
@@ -98,7 +127,8 @@ impl Pane {
             visual,
             visible,
             reads,
-            gates,
+            trees,
+            trees_fail,
         }
     }
 
@@ -154,15 +184,23 @@ impl Pane {
         self.visual.run_until_parked();
     }
 
-    /// Hold the next read that has none yet.
+    /// The watch says that Git's own records have changed.
+    fn tell_git(&mut self) {
+        let touched = Touched {
+            git: true,
+            ..Touched::default()
+        };
+        let token = self.code(|code, _| code.open.as_ref().unwrap().watched.token);
+        self.tell_for(token, touched);
+    }
+
+    /// Hold the next read of the changes that has no gate yet.
     fn hold(&self) -> Arc<TestGate> {
-        let gate = TestGate::new();
-        self.gates.lock().unwrap().push_back(Arc::clone(&gate));
-        gate
+        self.reads.hold()
     }
 
     fn reads(&self) -> usize {
-        self.reads.load(Ordering::SeqCst)
+        self.reads.passed()
     }
 
     /// The last good read of the changes is older than what counts as fresh.
@@ -185,9 +223,18 @@ impl Pane {
     fn settle(&mut self, cx: &mut TestAppContext) {
         wait_code_cx(cx, &self.window, |code, cx| {
             let open = code.open.as_ref().unwrap();
-            open.is_idle() && !open.watched.turn.is_behind() && code.file.read(cx).is_idle()
+            let is_behind = open.watched.turn.is_behind() || open.watched.tree_turn.is_behind();
+            open.is_idle() && !is_behind && code.file.read(cx).is_idle()
         });
         test_core::draw_window(&mut self.visual);
+    }
+
+    /// Wait until so many files stand under Changed.
+    fn wait_changed(&self, count: usize, cx: &mut TestAppContext) {
+        wait_code(cx, &self.window, |code| {
+            let read = code.open.as_ref().unwrap().read.as_ref().unwrap();
+            read.rows.len() == count
+        });
     }
 
     fn text(&mut self) -> Option<String> {
@@ -209,6 +256,22 @@ impl Pane {
             let read = code.open.as_ref().unwrap().read.as_ref().unwrap();
             let rows = read.rows.iter();
             rows.map(|row| (row.path.clone(), row.added)).collect()
+        })
+    }
+
+    /// The rows under All files, with how each file changed and the lines added.
+    fn rows(&mut self) -> Vec<String> {
+        let words = |row: VisibleRow<'_>| match row.change {
+            Some(change) => {
+                let added = change.added.unwrap_or(0);
+                format!("{} {:?} +{added}", row.path, change.status)
+            }
+            None => row.path.to_owned(),
+        };
+        self.code(|code, _| {
+            let tree = &code.open.as_ref().unwrap().tree.as_ref().unwrap().tree;
+            let rows = (0..tree.visible_len()).filter_map(|at| tree.visible_row(at));
+            rows.map(words).collect()
         })
     }
 }
@@ -296,12 +359,7 @@ fn a_commit_during_a_read_is_not_missed(cx: &mut TestAppContext) {
     pane.tell(&["a.rs"]);
     gate.wait_entered(cx);
     fixtures::git(&pane.top, &["commit", "-qam", "second"]);
-    let token = pane.code(|code, _| code.open.as_ref().unwrap().watched.token);
-    let touched = Touched {
-        git: true,
-        ..Touched::default()
-    };
-    pane.tell_for(token, touched);
+    pane.tell_git();
     gate.release();
     pane.settle(cx);
     assert!(pane.changed().is_empty());
@@ -350,6 +408,7 @@ fn old_changes_are_read_again_only_where_not_every_change_is_told(cx: &mut TestA
 }
 
 const FAILED: &str = "Git failed to read changes";
+const NO_TREE: &str = "Could not read the files";
 
 #[gpui::test]
 fn a_read_that_fails_while_files_are_written_shows_it_only_the_second_time(
@@ -502,6 +561,228 @@ fn a_call_for_a_worktree_that_was_left_does_nothing(cx: &mut TestAppContext) {
     assert_eq!((pane.reads(), pane.text()), (0, Some(lines(&[90]))));
 }
 
+#[gpui::test]
+fn a_deletion_committed_while_the_tree_is_read_never_stands_there_as_a_file(
+    cx: &mut TestAppContext,
+) {
+    let mut pane = Pane::new(cx);
+    let gates = [pane.trees.hold(), pane.trees.hold()];
+    fs::remove_file(pane.top.join("b.rs")).unwrap();
+    pane.tell(&["b.rs"]);
+    gates[0].wait_entered(cx);
+    fixtures::git(&pane.top, &["commit", "-qm", "second", "b.rs"]);
+    pane.tell_git();
+    pane.wait_changed(1, cx);
+    gates[0].release();
+
+    gates[1].wait_entered(cx);
+    let rows = ["a.rs Modified +1", "b.rs Deleted +0", "README.md"];
+    assert_eq!(pane.rows(), rows, "marked as when this tree was begun");
+    gates[1].release();
+    pane.settle(cx);
+    assert_eq!(pane.rows(), ["a.rs Modified +1", "README.md"]);
+}
+
+#[gpui::test]
+fn a_tree_is_shown_though_files_were_made_while_it_was_read(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let before = pane.trees.passed();
+    let gates = [pane.trees.hold(), pane.trees.hold()];
+    pane.write("c.rs", "new\n");
+    pane.tell(&["c.rs"]);
+    gates[0].wait_entered(cx);
+    for name in ["d.rs", "e.rs"] {
+        pane.write(name, "new\n");
+        pane.tell(&[name]);
+    }
+    pane.wait_changed(4, cx);
+    gates[0].release();
+
+    gates[1].wait_entered(cx);
+    assert!(pane.rows().contains(&"c.rs Untracked +1".to_owned()));
+    gates[1].release();
+    pane.settle(cx);
+    let rows = [
+        "a.rs Modified +1",
+        "b.rs",
+        "c.rs Untracked +1",
+        "d.rs Untracked +1",
+        "e.rs Untracked +1",
+        "README.md",
+    ];
+    assert_eq!(pane.rows(), rows);
+    assert_eq!(pane.trees.passed(), before + 2);
+}
+
+#[gpui::test]
+fn a_save_of_a_changed_file_only_puts_its_new_count_on_the_tree(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let before = pane.trees.passed();
+    for changed in [&[90, 91][..], &[90, 91, 92]] {
+        pane.write("a.rs", &lines(changed));
+        pane.tell(&["a.rs"]);
+        pane.settle(cx);
+        let row = format!("a.rs Modified +{}", changed.len());
+        assert_eq!(pane.rows(), [row.as_str(), "b.rs", "README.md"]);
+    }
+    assert_eq!(pane.trees.passed(), before);
+}
+
+#[gpui::test]
+fn what_git_did_has_the_tree_read_once_also_with_equal_changes(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let before = pane.trees.passed();
+    pane.tell_git();
+    pane.settle(cx);
+    assert_eq!(pane.trees.passed(), before + 1);
+}
+
+/// Neither the changes before it nor those after it name the file.
+#[gpui::test]
+fn a_file_that_was_there_only_for_the_tree_loses_its_row(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let tree = pane.trees.hold();
+    pane.tell_git();
+    tree.wait_entered(cx);
+    let read = pane.hold();
+    pane.write("c.rs", "new\n");
+    pane.tell(&["c.rs"]);
+    read.wait_entered(cx);
+    tree.release();
+    wait_code(cx, &pane.window, |code| {
+        let standing = code.open.as_ref().unwrap().tree.as_ref().unwrap();
+        standing.tree.find_file("c.rs").is_some()
+    });
+
+    fs::remove_file(pane.top.join("c.rs")).unwrap();
+    pane.tell(&["c.rs"]);
+    read.release();
+    pane.settle(cx);
+    assert_eq!(pane.rows(), ["a.rs Modified +1", "b.rs", "README.md"]);
+}
+
+#[gpui::test]
+fn a_file_that_the_tree_does_not_have_yet_keeps_its_text(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let gates = [pane.trees.hold(), pane.trees.hold()];
+    pane.tell_git();
+    gates[0].wait_entered(cx);
+    pane.write("c.rs", "new\n");
+    pane.tell(&["c.rs"]);
+    pane.wait_changed(2, cx);
+    pane.code(|code, cx| code.select_file("c.rs".to_owned(), cx));
+    wait_code_cx(cx, &pane.window, |code, cx| code.file.read(cx).is_idle());
+
+    // As if this tree had been read just before the file was made.
+    let (file, aside) = (pane.top.join("c.rs"), pane.top.with_extension("aside"));
+    fs::rename(&file, &aside).unwrap();
+    gates[0].release();
+    gates[1].wait_entered(cx);
+    fs::rename(&aside, &file).unwrap();
+    assert_eq!(pane.rows(), ["a.rs Modified +1", "b.rs", "README.md"]);
+    let text = Some("new\n".to_owned());
+    assert_eq!((pane.words(), pane.text()), (None, text.clone()));
+    gates[1].release();
+    pane.settle(cx);
+    assert_eq!(pane.rows()[2], "c.rs Untracked +1");
+    assert_eq!((pane.words(), pane.text()), (None, text));
+}
+
+#[gpui::test]
+fn a_tree_without_changes_that_comes_late_leaves_changed_open(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let gates = [pane.trees.hold(), pane.trees.hold()];
+    pane.write("a.rs", &lines(&[]));
+    pane.tell(&["a.rs"]);
+    gates[0].wait_entered(cx);
+    pane.write("a.rs", &lines(&[90]));
+    pane.tell(&["a.rs"]);
+    pane.wait_changed(1, cx);
+    gates[0].release();
+    gates[1].wait_entered(cx);
+    let mode = |code: &mut Code, _: &mut Context<Code>| code.open.as_ref().unwrap().mode;
+    assert_eq!(pane.code(mode), FilesMode::Changed);
+    gates[1].release();
+    pane.settle(cx);
+    assert_eq!(pane.code(mode), FilesMode::Changed);
+    assert_eq!(pane.rows(), ["a.rs Modified +1", "b.rs", "README.md"]);
+}
+
+#[gpui::test]
+fn a_tree_that_fails_while_files_are_written_shows_it_only_the_second_time(
+    cx: &mut TestAppContext,
+) {
+    let mut pane = Pane::new(cx);
+    let view = pane.view();
+    let gates = [pane.trees.hold(), pane.trees.hold(), pane.trees.hold()];
+    pane.trees_fail.store(true, Ordering::SeqCst);
+    pane.tell_git();
+    gates[0].wait_entered(cx);
+    pane.tell_git();
+    gates[0].release();
+
+    gates[1].wait_entered(cx);
+    assert_eq!((pane.words(), pane.view()), (None, view));
+    pane.tell_git();
+    gates[1].release();
+
+    gates[2].wait_entered(cx);
+    assert_eq!(pane.words().as_deref(), Some(NO_TREE));
+    pane.trees_fail.store(false, Ordering::SeqCst);
+    gates[2].release();
+    pane.settle(cx);
+    assert_eq!((pane.words(), pane.text()), (None, Some(lines(&[90]))));
+}
+
+#[gpui::test]
+fn a_tree_that_fails_in_a_hidden_pane_is_tried_again_and_not_told(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let view = pane.view();
+    let gates = [pane.trees.hold(), pane.trees.hold()];
+    pane.trees_fail.store(true, Ordering::SeqCst);
+    pane.tell_git();
+    gates[0].wait_entered(cx);
+    pane.visible.set(false);
+    pane.tell_git();
+    gates[0].release();
+    wait_code(cx, &pane.window, |code| {
+        code.open.as_ref().unwrap().is_idle()
+    });
+
+    pane.trees_fail.store(false, Ordering::SeqCst);
+    pane.visible.set(true);
+    pane.code(|code, cx| code.wake(cx));
+    gates[1].wait_entered(cx);
+    assert_eq!((pane.words(), pane.view()), (None, view));
+    gates[1].release();
+    pane.settle(cx);
+    assert_eq!((pane.words(), pane.view()), (None, view));
+}
+
+#[gpui::test]
+fn an_open_file_that_is_not_tracked_goes_and_comes_back(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.write("c.rs", "new\n");
+    pane.tell(&["c.rs"]);
+    pane.settle(cx);
+    pane.code(|code, cx| code.select_file("c.rs".to_owned(), cx));
+    pane.settle(cx);
+    assert_eq!(pane.text().as_deref(), Some("new\n"));
+
+    fs::remove_file(pane.top.join("c.rs")).unwrap();
+    pane.tell(&["c.rs"]);
+    pane.settle(cx);
+    let words = pane.words();
+    assert_eq!(words.as_deref(), Some("This file is no longer there"));
+    assert_eq!(pane.rows(), ["a.rs Modified +1", "b.rs", "README.md"]);
+
+    pane.write("c.rs", "again\n");
+    pane.tell(&["c.rs"]);
+    pane.settle(cx);
+    let text = Some("again\n".to_owned());
+    assert_eq!((pane.words(), pane.text()), (None, text));
+}
+
 /// The one test with a real watch.
 #[cfg(target_os = "linux")]
 #[gpui::test]
@@ -512,7 +793,7 @@ fn a_file_written_by_another_program_shows_by_itself(cx: &mut TestAppContext) {
     // The first call has everything read. Only what comes after it shows that
     // the watch told of the write.
     let reads = Arc::clone(&pane.reads);
-    wait_code(cx, &pane.window, |_| reads.load(Ordering::SeqCst) == 1);
+    wait_code(cx, &pane.window, |_| reads.passed() == 1);
     pane.settle(cx);
     pane.write("a.rs", &lines(&[3, 90]));
     let text = Some(lines(&[3, 90]));

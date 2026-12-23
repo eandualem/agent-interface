@@ -548,7 +548,6 @@ fn drag_over_file_name_copies_without_opening_and_selection_scales_with_viewport
             mode: FilesMode::AllFiles,
             file: None,
             first_line: 0,
-            file_gone: false,
             worktree_gone: false,
             pending_intent: None,
             user_picked_mode: false,
@@ -1982,7 +1981,7 @@ fn tree_job_failure_keeps_rows_ignores_store_notify_and_retries_on_wake(
 }
 
 #[gpui::test]
-fn equal_changes_and_hidden_pane_start_no_tree_job_and_stale_hidden_tree_is_dropped(
+fn equal_changes_and_hidden_pane_start_no_tree_job_and_a_tree_read_meanwhile_is_kept(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.executor().allow_parking();
@@ -2070,8 +2069,8 @@ fn equal_changes_and_hidden_pane_start_no_tree_job_and_stale_hidden_tree_is_drop
         .unwrap();
 
     // First opening of wt_b with tree job held, pane hidden, new changes in
-    // store with a new first file (000_first_new.rs), job released, pane shown:
-    // stale tree is dropped with intent kept, then new tree chooses 000_first_new.rs.
+    // store with a new first file (000_first_new.rs), job released: its tree is
+    // kept, and 000_first_new.rs chosen by the changes in the store.
     let gate = TestGate::new();
     let gate_armed = Arc::new(AtomicBool::new(true));
     let g = Arc::clone(&gate);
@@ -2128,22 +2127,21 @@ fn equal_changes_and_hidden_pane_start_no_tree_job_and_stale_hidden_tree_is_drop
     wait_code(cx, &window, |c| {
         c.open.as_ref().is_some_and(Opened::is_idle)
     });
-    // Stale tree was dropped and intent kept while hidden.
     window
         .read_with(&visual, |code, _| {
             let open = code.open.as_ref().unwrap();
-            assert!(open.tree.is_none());
-            assert!(open.pending_intent.is_some());
+            assert!(open.tree.is_some());
+            assert_eq!(open.file.as_deref(), Some("000_first_new.rs"));
         })
         .unwrap();
-    // Showing pane starts the tree job for the new changes and chooses 000_first_new.rs.
+    // Showing the pane starts the tree job for the new changes. The choice stays.
     window
         .update(&mut visual, |code, _, cx| code.set_shown(true, cx))
         .unwrap();
     wait_code(cx, &window, |c| {
-        c.open
-            .as_ref()
-            .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        let open = c.open.as_ref().unwrap();
+        let (standing, read) = (open.tree.as_ref().unwrap(), open.read.as_ref().unwrap());
+        open.is_idle() && Arc::ptr_eq(&standing.of, read)
     });
     window
         .read_with(&visual, |code, _| {
@@ -2157,7 +2155,7 @@ fn equal_changes_and_hidden_pane_start_no_tree_job_and_stale_hidden_tree_is_drop
 }
 
 #[gpui::test]
-fn tree_a_stays_when_job_b_is_superseded_by_return_to_a(cx: &mut gpui::TestAppContext) {
+fn job_b_ends_after_return_to_a_and_a_failed_one_is_tried_again(cx: &mut gpui::TestAppContext) {
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
@@ -2223,7 +2221,8 @@ fn tree_a_stays_when_job_b_is_superseded_by_return_to_a(cx: &mut gpui::TestAppCo
     });
     gate.wait_entered(cx);
 
-    // Store reverts to changes equal to A: cancels job B, leaves standing tree A.
+    // Store reverts to changes equal to A: job B goes on.
+    fs::remove_file(wt_a.join("src/temp_b.rs")).unwrap();
     let read_a2 = Arc::new(WorktreeRead::from_changes(read_a.changes.clone()));
     repos.update(cx, |r, cx| {
         let seq = r.next_read_seq();
@@ -2242,13 +2241,17 @@ fn tree_a_stays_when_job_b_is_superseded_by_return_to_a(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
     window
         .read_with(&visual, |code, _| {
-            assert!(code.open.as_ref().unwrap().tree_job.is_none());
+            assert!(code.open.as_ref().unwrap().tree_job.is_some());
         })
         .unwrap();
 
-    // Release job B: its cancelled/stale answer is dropped, standing tree A stays.
+    // Release job B: its tree is shown, and then one more for A.
     gate.release();
-    cx.run_until_parked();
+    wait_code(cx, &window, |c| {
+        let open = c.open.as_ref().unwrap();
+        let (standing, read) = (open.tree.as_ref().unwrap(), open.read.as_ref().unwrap());
+        open.is_idle() && Arc::ptr_eq(&standing.of, read)
+    });
     window
         .read_with(&visual, |code, _| {
             let standing = code.open.as_ref().unwrap().tree.as_ref().unwrap();
@@ -2256,8 +2259,8 @@ fn tree_a_stays_when_job_b_is_superseded_by_return_to_a(cx: &mut gpui::TestAppCo
         })
         .unwrap();
 
-    // Part 2: job for B FAILS while tree A stands, then store returns to A:
-    // the standing-tree shortcut must clear B's `error` and `failed_tree_of`.
+    // Part 2: job for B FAILS while tree A stands, then store returns to A: a
+    // tree is read for it, which clears B's `error` and `failed_tree_of`.
     window
         .update(&mut visual, |code, _, _| {
             code.tree_hook = Some(Arc::new(|_| Some("Could not read tree B".to_owned())));
@@ -2291,6 +2294,9 @@ fn tree_a_stays_when_job_b_is_superseded_by_return_to_a(cx: &mut gpui::TestAppCo
         })
         .unwrap();
 
+    window
+        .update(&mut visual, |code, _, _| code.tree_hook = None)
+        .unwrap();
     let read_a3 = Arc::new(WorktreeRead::from_changes(read_a.changes.clone()));
     repos.update(cx, |r, cx| {
         let seq = r.next_read_seq();
@@ -2306,16 +2312,15 @@ fn tree_a_stays_when_job_b_is_superseded_by_return_to_a(cx: &mut gpui::TestAppCo
         r.rebuild_entries();
         cx.notify();
     });
-    cx.run_until_parked();
+    wait_code(cx, &window, |c| {
+        c.open
+            .as_ref()
+            .is_some_and(|o| o.is_idle() && o.error.is_none())
+    });
     window
         .read_with(&visual, |code, _| {
             let open = code.open.as_ref().unwrap();
-            assert_eq!(
-                open.error, None,
-                "returning to standing tree A must clear failed job B's error"
-            );
             assert!(open.failed_tree_of.is_none());
-            assert!(open.tree_job.is_none());
             assert!(
                 open.tree
                     .as_ref()
@@ -3876,7 +3881,6 @@ fn perf_scroll_frame_changed_and_all_files(cx: &mut gpui::TestAppContext) {
             mode: FilesMode::Changed,
             file: Some("pkg-00/mod-00/file-00.rs".into()),
             first_line: 0,
-            file_gone: false,
             worktree_gone: false,
             pending_intent: None,
             user_picked_mode: false,
@@ -4062,7 +4066,6 @@ fn perf_apply_tree_answer_reveal_10k_folder(cx: &mut gpui::TestAppContext) {
                     mode: FilesMode::AllFiles,
                     file: None,
                     first_line: 0,
-                    file_gone: false,
                     worktree_gone: false,
                     pending_intent: Some(OpenIntent::Keep {
                         mode: FilesMode::AllFiles,
@@ -4180,7 +4183,6 @@ fn perf_apply_tree_answer_replace_50k_tree(cx: &mut gpui::TestAppContext) {
             mode: FilesMode::AllFiles,
             file: Some(open_file.into()),
             first_line: 0,
-            file_gone: false,
             worktree_gone: false,
             pending_intent: None,
             user_picked_mode: false,
@@ -4248,6 +4250,140 @@ fn perf_apply_tree_answer_replace_50k_tree(cx: &mut gpui::TestAppContext) {
         "perf_apply_tree_answer_replace_50k_tree",
         "files=50000 open_dirs=6",
         &mut apply_ms,
+    );
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+#[ignore = "headless --release timing benchmark: new counts on a standing 50,000-file tree, and a call of the watch with 4,096 paths, on UI thread"]
+fn perf_follow_50k_tree_1k_changed(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let path = |i: usize| {
+        let (dir, sub, file) = (i / 1_000, i / 100 % 10, i % 100);
+        format!("dir_{dir:02}/sub_{sub:02}/file_{file:03}.rs")
+    };
+    // Every fiftieth file has changed, each time by another number of lines.
+    let read_with = |added: u64| {
+        let files = (0..1_000).map(|i| ChangedFile {
+            path: path(i * 50),
+            from: None,
+            status: ChangeStatus::Modified,
+            added: Some(added),
+            removed: Some(4),
+            binary: false,
+        });
+        Arc::new(WorktreeRead::from_changes(WorktreeChanges {
+            base: None,
+            no_common_ancestor: false,
+            files: files.collect(),
+            total_added: 1_000 * added,
+            total_removed: 4_000,
+            last_work: now_unix_secs(),
+        }))
+    };
+
+    let common = PathBuf::from("/bench/follow-50k/.git");
+    let top = PathBuf::from("/bench/follow-50k/main");
+    let first = read_with(1);
+    let (known_repo, repo_arc) = bench_known_and_repo(
+        &common,
+        "follow-50k",
+        &[(&top, "main", true)],
+        1_000,
+        now_unix_secs(),
+    );
+    let mut initial = BTreeMap::new();
+    initial.insert("p-perf-follow-50k".to_owned(), vec![known_repo]);
+    let (repos, _) = new_test_repos("p-perf-follow-50k", initial, cx);
+    wait_for(cx, &repos, |r| r.known_loaded);
+    repos.update(cx, |r, _| {
+        let state = r.repos.get_mut(&common).unwrap();
+        state.repo = Some(repo_arc);
+        state.changes.insert(top.clone(), Arc::clone(&first));
+        state.worktree_read_at.insert(top.clone(), Instant::now());
+    });
+
+    // There is nothing on disk, so the tree is put there by hand.
+    let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+        let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+        code.set_shown(true, cx);
+        code.tree_hook = Some(Arc::new(|_| Some("bench-noop".to_owned())));
+        code.open_worktree(common.clone(), top.clone(), cx);
+        code
+    });
+    wait_code(cx, &window, |c| {
+        c.open.as_ref().is_some_and(Opened::is_idle)
+    });
+    window
+        .update(&mut visual, |code, _, _| {
+            let mut tree = FileTree::from_paths((0..50_000).map(path).collect());
+            tree.apply_changes(&first.changes.files);
+            let open = code.open.as_mut().unwrap();
+            open.tree = Some(TreeStanding { of: first, tree });
+            (open.failed_tree_of, open.error) = (None, None);
+            open.watched = Watched::new(7);
+        })
+        .unwrap();
+
+    let mut counts_ms = Vec::with_capacity(100);
+    for added in 2..112 {
+        let newest = read_with(added);
+        repos.update(cx, |r, _| {
+            let state = r.repos.get_mut(&common).unwrap();
+            state.changes.insert(top.clone(), Arc::clone(&newest));
+        });
+        let elapsed = window
+            .update(&mut visual, |code, _, cx| {
+                let start = Instant::now();
+                code.sync_from_repos(cx);
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                let open = code.open.as_ref().unwrap();
+                assert!(Arc::ptr_eq(&open.tree.as_ref().unwrap().of, &newest));
+                assert!(open.tree_job.is_none());
+                ms
+            })
+            .unwrap();
+        if added >= 12 {
+            counts_ms.push(elapsed);
+        }
+    }
+    print_timing(
+        "perf_follow_new_counts",
+        "files=50000 changed=1000",
+        &mut counts_ms,
+    );
+
+    // All changed files, and new ones beside others that the tree has. None of
+    // them asks for a tree, so each is looked for.
+    let changed = (0..1_000).map(|i| path(i * 50));
+    let new = (0..3_096).map(|i| format!("dir_25/sub_05/new_{i:04}.rs"));
+    let touched = agent_interface_code::watch::Touched {
+        paths: changed.chain(new).map(PathBuf::from).collect(),
+        ..Default::default()
+    };
+    assert_eq!(touched.paths.len(), 4_096);
+    let mut touched_ms = Vec::with_capacity(100);
+    for iter in 0..110 {
+        let touched = touched.clone();
+        let elapsed = window
+            .update(&mut visual, |code, _, cx| {
+                let start = Instant::now();
+                code.touched(7, touched, start, cx);
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                let open = code.open.as_ref().unwrap();
+                assert!(!open.watched.tree_turn.is_behind());
+                ms
+            })
+            .unwrap();
+        if iter >= 10 {
+            touched_ms.push(elapsed);
+        }
+    }
+    print_timing(
+        "perf_follow_touched",
+        "files=50000 changed=1000 paths=4096",
+        &mut touched_ms,
     );
 
     super::super::test_core::close_window(&mut visual, window);

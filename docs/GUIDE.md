@@ -2884,8 +2884,9 @@ scroll, the left and right arrows along a long line, and Cmd+A and Cmd+C (Ctrl
 on Linux) select all of it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
 when new changes arrive or you click the open file again. On Linux it follows the
-open worktree by itself: while an agent writes, the open file, its marks and the
-changed files with their counts stay up to date. Empty, deleted,
+open worktree by itself: while an agent writes, the open file, its marks, the
+changed files with their counts and the tree under **All files** stay up to date.
+Empty, deleted,
 missing, binary, oversized, submodule, and symlinked files, and those that are
 not UTF-8 text, show a clear notice instead of a blank page (Code never follows symlinks
 and never writes to your repositories). Returning to the list keeps your
