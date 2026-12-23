@@ -3020,6 +3020,25 @@ the error shown in the muted line, and absent repositories are pruned and saved
 only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
+Opening a repository (`desktop::views::code::files`) is per-pane state kept
+alongside per-repository last-opened worktree memory and per-worktree memory
+(mode, file, line, and open folder set as a `BTreeSet<String>` updated on click
+so nothing walks the tree). A dedicated open worker (outside the four scan
+workers) runs `repository::read` when only `code.json` is present,
+`changes::read`, and `tree::read_with_extra` (merging deleted paths so staged
+and unstaged deletions both appear with `D`), then applies changes, saved open
+folders, `reveal`, and disambiguated Changed rows off the UI thread. Its cancel
+flag drops automatically when switching worktrees, returning to the list, or
+closing the pane, and a shared monotonic `AtomicU64` sequence counter orders
+scan and open answers (including failures) per worktree so an older read never
+overwrites a newer one. When a background scan brings new changes for the open
+worktree, the open view runs a tree-only read (two Git processes) while keeping
+open folders and selection. Both Changed and All files render through a
+windowed 24 px row virtualizer inside `scrolls_y` (not `uniform_list`) so
+`row_text` drag-selection registers in reading order before `Selection::finish`
+and scales with rows in sight rather than total files; a selection clears if
+its rows scroll out of sight.
+
 ### Agent Plans
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the

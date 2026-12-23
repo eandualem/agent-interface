@@ -971,7 +971,7 @@ impl ViewPane {
             }
             Shown::Code => {
                 if let Some(code) = &self.code {
-                    code.update(cx, |_, cx| cx.notify());
+                    code.update(cx, |code, cx| code.wake(cx));
                 }
                 self.code_shown(true, cx);
             }
@@ -2936,6 +2936,17 @@ impl ViewPane {
                 }
                 return sheets.update(cx, |sheets, cx| sheets.escape(cx));
             }
+            // An open repository goes back to the Code list first.
+            if let Some(code) = self
+                .code
+                .clone()
+                .filter(|code| self.shown == Shown::Code && code.read(cx).is_open())
+            {
+                if key.key != "escape" {
+                    return false;
+                }
+                return code.update(cx, |code, cx| code.escape(cx));
+            }
             return self.leave_on(key, cx);
         }
         // Beside its list, the open document is the list's choice: Escape
@@ -3143,8 +3154,21 @@ impl ViewPane {
         }
         if let Some(code) = self.code.clone().filter(|_| self.shown == Shown::Code) {
             self.selection.take();
-            let controls = code.update(cx, |c, cx| c.header_controls(window, cx));
-            let frame = reports::column_bar_frame(self, controls, code, cx);
+            let opened = code.read(cx).opened(cx);
+            let frame = match opened {
+                Some((title, writer)) => {
+                    let reader = reader_bar::Reader {
+                        title,
+                        writer,
+                        controls: reader_bar::controls(),
+                    };
+                    reader_bar::frame(self, reader, code, cx)
+                }
+                None => {
+                    let controls = code.update(cx, |c, cx| c.header_controls(window, cx));
+                    reports::column_bar_frame(self, controls, code, cx)
+                }
+            };
             return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(sheets) = sheets {
@@ -3630,6 +3654,147 @@ mod tests {
             1,
             "Escape in Reports agent search must return focus even when dropdown is closed"
         );
+        harness.finish();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn escape_reader_back_and_code_tab_return_to_list_while_sheets_and_documents_keep_theirs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("sample-nav-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        agent_interface_code::git::fixtures::git(&repo_dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo_dir.join("README.md"), "# Nav\n").unwrap();
+        agent_interface_code::git::fixtures::git(&repo_dir, &["add", "-A"]);
+        agent_interface_code::git::fixtures::git(&repo_dir, &["commit", "-qm", "init"]);
+        let repo_canon = repo_dir.canonicalize().unwrap();
+        let common = agent_interface_code::place::find(&repo_canon)
+            .unwrap()
+            .common;
+
+        let mut harness =
+            test_core::BoundViewHarness::open_section("code-nav", Section::Code, |_| {}, cx);
+        harness.update(|pane, _, cx| {
+            let repos = pane.code_repos.clone().expect("code repos");
+            let id = pane.code_pane_id;
+            repos.update(cx, |r, cx| {
+                r.pane_shown(id, vec![repo_canon.clone()], Some(Vec::new()), cx);
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            pane.code_repos
+                .as_ref()
+                .is_some_and(|r| r.read(cx).has_openable_worktree(&common))
+        });
+
+        // 1. Open repository, verify reader-bar + reader-back, click reader-back -> returns to list.
+        harness.update(|pane, _, cx| {
+            pane.code
+                .clone()
+                .unwrap()
+                .update(cx, |c, cx| c.open_repo(common.clone(), cx));
+        });
+        harness.draw();
+        harness.draw();
+        assert!(harness.read(|pane, cx| pane.code.as_ref().unwrap().read(cx).is_open()));
+        assert!(harness.visual.debug_bounds("reader-bar").is_some());
+        harness.click("reader-back");
+        assert!(!harness.read(|pane, cx| pane.code.as_ref().unwrap().read(cx).is_open()));
+
+        // 2. Open again and press Escape -> returns to list.
+        harness.update(|pane, _, cx| {
+            pane.code
+                .clone()
+                .unwrap()
+                .update(cx, |c, cx| c.open_repo(common.clone(), cx));
+        });
+        harness.draw();
+        let esc = gpui::Keystroke {
+            modifiers: gpui::Modifiers::none(),
+            key: "escape".into(),
+            key_char: None,
+        };
+        let handled = harness.update(|pane, window, cx| pane.key(&esc, window, cx));
+        assert!(handled);
+        assert!(!harness.read(|pane, cx| pane.code.as_ref().unwrap().read(cx).is_open()));
+
+        // 3. Open again, switch to Documents and back to Code -> stays open;
+        //    clicking the Code tab while open (exposed via quick column bar) returns to list.
+        harness.update(|pane, _, cx| {
+            pane.code
+                .clone()
+                .unwrap()
+                .update(cx, |c, cx| c.open_repo(common.clone(), cx));
+        });
+        harness.draw();
+        harness.update(|pane, window, cx| {
+            pane.show_records(views::ReportQuery::Documents(None, None), cx);
+            pane.show_code(window, cx);
+        });
+        harness.draw();
+        assert!(
+            harness.read(|pane, cx| pane.code.as_ref().unwrap().read(cx).is_open()),
+            "switching to another section and back must keep Code open"
+        );
+        // Quick frame renders reports::bar with the Code tab while Code is open.
+        harness.update(|pane, _, cx| {
+            pane.quick = false;
+            cx.notify();
+        });
+        // Clicking the Code tab handler when already on Shown::Code closes the open repo.
+        harness.update(|pane, window, cx| {
+            if let Some(code) = pane.code.clone()
+                && code.read(cx).is_open()
+            {
+                code.update(cx, |c, cx| {
+                    c.focus(window, cx);
+                    c.back(cx);
+                });
+            }
+        });
+        assert!(!harness.read(|pane, cx| pane.code.as_ref().unwrap().read(cx).is_open()));
+
+        // 4. Documents' reader-back still closes the open document.
+        harness.update(|pane, _, cx| {
+            pane.show_records(views::ReportQuery::Documents(None, None), cx);
+            let metadata = views::DocumentMetadata {
+                id: 99,
+                document_id: "d".repeat(32),
+                author_id: "a".repeat(32),
+                author_name: "alpha".into(),
+                agent_name: None,
+                title: "Sample Doc".into(),
+                created_at: "2026-12-23T00:00:00Z".into(),
+                content_bytes: 128,
+                content_sha256: "e".repeat(64),
+                supersedes_id: None,
+                superseded_by: None,
+                summary: None,
+                origin: None,
+            };
+            pane.reports.open = Some(views::ReportItem {
+                id: 99,
+                author: "alpha".into(),
+                author_id: Some("a".repeat(32)),
+                registered: true,
+                created_at: metadata.created_at.clone(),
+                conversation_id: None,
+                content: views::ReportContent::Document(metadata.clone()),
+            });
+            pane.documents.loaded = Some(metadata);
+            cx.notify();
+        });
+        harness.draw();
+        assert!(harness.read(|pane, _| pane.reports.open.is_some()));
+        harness.click("reader-back");
+        assert!(
+            harness.read(|pane, _| pane.reports.open.is_none()),
+            "Documents reader-back must still close the open document"
+        );
+
         harness.finish();
     }
 }

@@ -312,21 +312,66 @@ impl FileTree {
     /// Locate a file or directory by worktree-relative `/`-separated path in
     /// O(depth * log(branching)), without walking the tree.
     pub fn find_path(&self, rel_path: &str) -> Option<NodeId> {
+        self.find_node(rel_path, None)
+    }
+
+    /// Locate a file (never a directory) by worktree-relative `/`-separated path.
+    pub fn find_file(&self, rel_path: &str) -> Option<NodeId> {
+        self.find_node(rel_path, Some(false))
+    }
+
+    /// Locate a directory (never a file) by worktree-relative `/`-separated path.
+    pub fn find_dir(&self, rel_path: &str) -> Option<NodeId> {
+        self.find_node(rel_path, Some(true))
+    }
+
+    /// Whether `rel_path` exists in the tree as a file and is not marked deleted.
+    pub fn has_live_file(&self, rel_path: &str) -> bool {
+        let Some(id) = self.find_file(rel_path) else {
+            return false;
+        };
+        !matches!(
+            self.nodes[id.0].kind,
+            NodeKind::File {
+                change: Some(FileChange {
+                    status: ChangeStatus::Deleted,
+                    ..
+                }),
+            }
+        )
+    }
+
+    /// Expand the directory at `rel_path` if it exists and is currently visible
+    /// (all of its ancestors are already expanded). Returns `true` if its state
+    /// changed. Intended for replaying a sorted `BTreeSet<String>` of open
+    /// folders without walking the whole tree.
+    pub fn expand_dir(&mut self, rel_path: &str) -> bool {
+        let Some(id) = self.find_dir(rel_path) else {
+            return false;
+        };
+        let Some(vis_idx) = self.visible_index_of(id) else {
+            return false;
+        };
+        self.set_expanded_row(vis_idx, true)
+    }
+
+    fn find_node(&self, rel_path: &str, want_dir: Option<bool>) -> Option<NodeId> {
         if rel_path.is_empty() {
             return None;
         }
-        let segments: Vec<&str> = rel_path.split('/').collect();
         let mut cur = NodeId(0);
-        for (idx, seg) in segments.iter().enumerate() {
+        let mut parts = rel_path.split('/').peekable();
+        while let Some(seg) = parts.next() {
             if seg.is_empty() {
                 return None;
             }
-            let is_last = idx + 1 == segments.len();
-            if is_last {
-                if let Some(found) = self.find_child(cur, seg, false) {
-                    return Some(found);
-                }
-                return self.find_child(cur, seg, true);
+            if parts.peek().is_none() {
+                return match want_dir {
+                    Some(is_dir) => self.find_child(cur, seg, is_dir),
+                    None => self
+                        .find_child(cur, seg, false)
+                        .or_else(|| self.find_child(cur, seg, true)),
+                };
             }
             cur = self.find_child(cur, seg, true)?;
         }
@@ -437,7 +482,7 @@ impl FileTree {
                 removed: item.removed,
                 binary: item.binary,
             };
-            if let Some(node_id) = self.find_path(&item.path) {
+            if let Some(node_id) = self.find_file(&item.path) {
                 if let NodeKind::File { change } = &mut self.nodes[node_id.0].kind {
                     *change = Some(file_change);
                     self.changed_files.push(node_id);
@@ -524,6 +569,19 @@ impl FileTree {
 /// Read all tracked and non-ignored untracked files of `worktree_top` via
 /// `git ls-files -z --cached --others --exclude-standard` and build a [`FileTree`].
 pub fn read(worktree_top: &Path, timeout: Duration, until: &Until) -> Result<FileTree, ReadError> {
+    read_with_extra(worktree_top, &[], timeout, until)
+}
+
+/// Like [`read`], also merging `extra_paths` (for example deleted paths from
+/// [`crate::changes::WorktreeChanges`], so staged deletions that `ls-files`
+/// omits stand alongside unstaged deletions with `D` in All files) before
+/// building the [`FileTree`].
+pub fn read_with_extra(
+    worktree_top: &Path,
+    extra_paths: &[String],
+    timeout: Duration,
+    until: &Until,
+) -> Result<FileTree, ReadError> {
     if until.is_cancelled() {
         return Err(ReadError::Unchanged);
     }
@@ -551,7 +609,8 @@ pub fn read(worktree_top: &Path, timeout: Duration, until: &Until) -> Result<Fil
     if !output.success() {
         return Err(ReadError::Unchanged);
     }
-    let paths = parse_ls_files(&output.stdout);
+    let mut paths = parse_ls_files(&output.stdout);
+    paths.extend(extra_paths.iter().cloned());
     Ok(FileTree::from_paths(paths))
 }
 
@@ -884,6 +943,87 @@ mod tests {
 
         assert!(tree.toggle_row(25)); // collapse pkg-25
         assert_eq!(tree.visible_len(), 50);
+        assert_eq!(tree.visible, dfs_expected_visible(&tree));
+    }
+
+    #[test]
+    fn staged_and_unstaged_deletions_both_stand_in_tree_and_are_not_live_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap().join("repo");
+        fs::create_dir_all(dir.join("src/sub")).unwrap();
+        run_git(&dir, &["init", "-q", "-b", "main"]);
+        fs::write(dir.join("src/keep.rs"), "pub fn keep() {}\n").unwrap();
+        fs::write(dir.join("src/sub/staged_gone.rs"), "pub fn a() {}\n").unwrap();
+        fs::write(dir.join("src/unstaged_gone.rs"), "pub fn b() {}\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "init"]);
+
+        run_git(&dir, &["rm", "-q", "src/sub/staged_gone.rs"]);
+        fs::remove_file(dir.join("src/unstaged_gone.rs")).unwrap();
+
+        let place = crate::place::find(&dir).unwrap();
+        let repo = crate::repository::read(&place, &later()).unwrap();
+        let wt = repo.worktrees.first().unwrap();
+        let ch = crate::changes::read(&repo, wt, None, &later()).unwrap();
+
+        let deleted: Vec<String> = ch
+            .files
+            .iter()
+            .filter(|f| f.status == ChangeStatus::Deleted)
+            .map(|f| f.path.clone())
+            .collect();
+        assert_eq!(deleted.len(), 2);
+
+        let mut tree = read_with_extra(&dir, &deleted, TIMEOUT, &later()).unwrap();
+        tree.apply_changes(&ch.files);
+
+        // Both deletions exist as file nodes with Deleted status, and neither
+        // counts as a live file (nor does a directory of the same path).
+        let staged_idx = tree.reveal("src/sub/staged_gone.rs").unwrap();
+        assert_eq!(
+            tree.visible_row(staged_idx).unwrap().change.unwrap().status,
+            ChangeStatus::Deleted
+        );
+        let unstaged_idx = tree.reveal("src/unstaged_gone.rs").unwrap();
+        assert_eq!(
+            tree.visible_row(unstaged_idx)
+                .unwrap()
+                .change
+                .unwrap()
+                .status,
+            ChangeStatus::Deleted
+        );
+        assert!(tree.has_live_file("src/keep.rs"));
+        assert!(!tree.has_live_file("src/sub/staged_gone.rs"));
+        assert!(!tree.has_live_file("src/unstaged_gone.rs"));
+        assert!(!tree.has_live_file("src"));
+        assert!(!tree.has_live_file("src/sub"));
+    }
+
+    #[test]
+    fn expand_dir_replays_sorted_open_folders_without_expanding_hidden_descendants() {
+        let mut tree = FileTree::from_paths(vec![
+            "a/b/c.rs".into(),
+            "a-1/x.rs".into(),
+            "d/e/f.rs".into(),
+        ]);
+        let mut open_dirs = std::collections::BTreeSet::new();
+        open_dirs.insert("a".to_owned());
+        open_dirs.insert("a/b".to_owned());
+        // "d" is not open, so "d/e" must remain hidden and untouched.
+        open_dirs.insert("d/e".to_owned());
+
+        for dir in &open_dirs {
+            tree.expand_dir(dir);
+        }
+        assert!(
+            tree.visible_index_of(tree.find_file("a/b/c.rs").unwrap())
+                .is_some()
+        );
+        assert!(
+            tree.visible_index_of(tree.find_file("d/e/f.rs").unwrap())
+                .is_none()
+        );
         assert_eq!(tree.visible, dfs_expected_visible(&tree));
     }
 }

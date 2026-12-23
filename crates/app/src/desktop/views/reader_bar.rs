@@ -208,14 +208,14 @@ pub(super) fn frame(
         .into_any_element()
 }
 
-/// Back to the list the document or sheet was opened from: its arrow and
-/// name, then a rule; its arrow alone when `narrow`.
+/// Back to the list the document, sheet, or repository was opened from: its
+/// arrow and name, then a rule; its arrow alone when `narrow`.
 fn back(pane: &ViewPane, narrow: bool, cx: &mut Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    let list = if pane.shown == Shown::Sheets {
-        "Sheets"
-    } else {
-        "Documents"
+    let list = match pane.shown {
+        Shown::Sheets => "Sheets",
+        Shown::Code => "Code",
+        Shown::Records | Shown::Plans | Shown::Interactions | Shown::Reviews => "Documents",
     };
     let button = div()
         .id("reader-back")
@@ -239,15 +239,24 @@ fn back(pane: &ViewPane, narrow: bool, cx: &mut Context<ViewPane>) -> gpui::Div 
         .hover(|el| el.bg(ui::wash(false)))
         .debug_selector(|| "reader-back".into())
         .child(ui::icon("chevron-left", t.size.icon + 1.0, c.muted))
-        .on_click(cx.listener(|pane, _, window, cx| {
-            if pane.shown == Shown::Sheets {
+        .on_click(cx.listener(|pane, _, window, cx| match pane.shown {
+            Shown::Sheets => {
                 if let Some(sheets) = pane.sheets.clone() {
                     sheets.update(cx, |s, cx| {
                         s.focus(window, cx);
                         s.back(cx);
                     });
                 }
-            } else {
+            }
+            Shown::Code => {
+                if let Some(code) = pane.code.clone() {
+                    code.update(cx, |c, cx| {
+                        c.focus(window, cx);
+                        c.back(cx);
+                    });
+                }
+            }
+            Shown::Records | Shown::Plans | Shown::Interactions | Shown::Reviews => {
                 pane.leave_reader(cx);
             }
         }));

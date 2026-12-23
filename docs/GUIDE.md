@@ -2798,3 +2798,18 @@ folders, a new scan replaces it); once a scan finishes, unchanged repositories
 start no Git and a worktree is read again only when its last read is older than
 30 seconds, while a repository with new commits, branches or worktrees is read
 again at once.
+
+Click a repository row (or press **Enter** on the selected row) to open its
+last opened worktree in this pane, or the worktree with the newest work; click
+a worktree tag to open that worktree directly. Repositories with no readable
+worktrees stay plain. Inside an open repository, the top bar shows **Code** to
+return to the list (along with **Escape** or clicking the **Code** tab), the
+repository name, and the active worktree. The files column switches between
+**Changed** (flat list of modified, added, deleted and renamed files with `+`
+and `−` counts; dimmed when a worktree has no changes) and **All files** (folder
+tree with change dots and `M`/`A`/`D`/`R` badges). When a repository has more
+than one worktree, **Worktrees** appears at the foot of the column (up to five
+rows visible before scrolling) so you can switch between worktrees while each
+remembers its mode, file, and open folders. Returning to the list keeps your
+search, filter, sort order, and scroll position, and switching to another
+section and back keeps the repository open.
