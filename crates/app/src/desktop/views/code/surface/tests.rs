@@ -510,7 +510,7 @@ fn lines_taken_out_are_selected_only_by_themselves(cx: &mut TestAppContext) {
     drag(spot(&surface, removed, 12, cx), cx);
     assert_eq!(selected(&surface, cx), ["value_20", ""]);
     surface.update(cx, |surface, cx| {
-        surface.change(cx, |open, _| open.set_mode(Mode::Whole));
+        surface.set_mode(Mode::Whole, cx);
         assert!(surface.drag.is_none());
     });
     assert_eq!(selected(&surface, cx), ["", ""]);
@@ -841,6 +841,76 @@ fn scrolling_away_and_back_ends_a_step(cx: &mut TestAppContext) {
     wheel(0.0, -10.0, cx);
     wheel(0.0, 10.0, cx);
     assert_eq!(events.take(), [SurfaceEvent::Moved { change: 7, of: 9 }]);
+}
+
+/// Show the file the other way.
+fn switch(surface: &Entity<Surface>, cx: &mut VisualTestContext) {
+    surface.update(cx, |surface, cx| {
+        let other = match surface.mode() {
+            Mode::Changed => Mode::Whole,
+            Mode::Whole => Mode::Changed,
+        };
+        surface.set_mode(other, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_line_stays_at_its_height_when_the_file_is_shown_the_other_way(cx: &mut TestAppContext) {
+    // Line 150 is beside a change, line 165 lies in a fold among the changes.
+    for (mode, line) in [(Mode::Changed, 150), (Mode::Whole, 150), (Mode::Whole, 165)] {
+        let (surface, cx) = shown(file(300, mode), cx);
+        let height = |cx: &mut VisualTestContext| {
+            surface.read_with(cx, |surface, _| {
+                let (rows, heights) = (surface.open.rows(), surface.heights());
+                let top = top_of(rows, heights, rows.row_of(line));
+                top - surface.open.place().scrolled(rows, heights).0
+            })
+        };
+        // To where the reader is taken to read.
+        let down = height(cx) - 150.0;
+        wheel(0.0, down as f32, cx);
+        for _ in 0..3 {
+            let now = height(cx);
+            assert!((now - 150.0).abs() < 1e-3, "{line} from {mode:?}: {now}");
+            switch(&surface, cx);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_step_holds_when_the_file_is_shown_the_other_way(cx: &mut TestAppContext) {
+    // The first of these has a line taken out and one put in, the other only
+    // one taken out.
+    for change in [3, 5] {
+        let (surface, cx) = shown(file(300, Mode::Changed), cx);
+        for _ in 0..change {
+            key("f7", &surface, cx);
+        }
+        let events = told(&surface, cx);
+        for _ in 0..3 {
+            let start = start_of(change, &surface, cx);
+            assert!((start - 0.3).abs() < 1e-6, "{change} at {start}");
+            switch(&surface, cx);
+        }
+        assert!(events.take().is_empty(), "the reader is where they were");
+    }
+}
+
+#[gpui::test]
+fn the_way_to_show_a_file_can_be_chosen_before_its_comparison(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(10, Mode::Changed), cx);
+    surface.update(cx, |surface, cx| {
+        surface.open = unread(300);
+        surface.work(cx);
+        surface.go_to_change(GoTo::Last, cx);
+        surface.set_mode(Mode::Whole, cx);
+    });
+    cx.run_until_parked();
+    surface.read_with(cx, |surface, _| {
+        assert_eq!(surface.open.rows().mode(), Mode::Whole);
+        assert_eq!(surface.told, Some((8, 9)));
+    });
 }
 
 /// A file that nothing is known of but its two texts.

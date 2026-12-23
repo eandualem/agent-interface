@@ -30,6 +30,7 @@ mod pictures;
 mod seen;
 mod select;
 mod steps;
+mod switch;
 #[cfg(test)]
 mod tests;
 
@@ -89,6 +90,7 @@ pub(super) struct Surface {
     /// change cannot be put there, and in the whole file several can share a
     /// row. Not its number, which another change above it moves.
     stepped: Option<Hunk>,
+    switched: Option<switch::Switched>,
     /// The change the reader was last said to be at, and of how many.
     told: Option<(usize, usize)>,
     seen: seen::Seen,
@@ -124,6 +126,7 @@ impl Surface {
             drawn: false,
             wanted: None,
             stepped: None,
+            switched: None,
             told: None,
             seen: seen::Seen::default(),
             focus: cx.focus_handle(),

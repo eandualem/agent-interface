@@ -70,7 +70,7 @@ impl Surface {
     }
 
     /// Whether the changes and the height of the view are known.
-    fn can_step(&self) -> bool {
+    pub(super) fn can_step(&self) -> bool {
         self.open.is_compared() && self.heights().view > 0.0
     }
 
@@ -97,6 +97,8 @@ impl Surface {
             self.open.scroll_to(heights, top);
         }
         self.stepped = Some(change);
+        // Also where nothing had to be scrolled.
+        self.switched = None;
     }
 
     /// Say at which change the reader is, if that is not what was said last.
@@ -123,7 +125,7 @@ impl Surface {
     }
 
     /// The change last gone to, if it is still one and the reader did not scroll.
-    fn stepped_to(&self) -> Option<usize> {
+    pub(super) fn stepped_to(&self) -> Option<usize> {
         let change = self.stepped.as_ref()?;
         let changes = self.open.rows().changes();
         let start = change.current.start;
@@ -134,7 +136,7 @@ impl Surface {
     }
 
     /// The row the reader is taken to read, or the last one above it.
-    fn row_read(&self) -> usize {
+    pub(super) fn row_read(&self) -> usize {
         let (rows, place, heights) = (self.open.rows(), *self.open.place(), self.heights());
         let line = READ_AT * heights.view;
         let above = in_sight(rows, place, heights)

@@ -3108,6 +3108,10 @@ wholly in sight for 700 ms without a break. Scrolling it away or another last
 change starts that again, and a view that is not drawn never says it. Once other
 bytes come from the disk it has to be seen anew, and is told again.
 
+`Surface::set_mode` changes between the changes alone and the whole file. The
+change last gone to, or else the line four tenths down the view, stays at its
+height, and changing back at once leads to where the reader was.
+
 ### Agent Plans
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the
