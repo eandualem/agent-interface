@@ -7,15 +7,16 @@
 //! bundled themes are read-only and can be copied there to change them.
 
 pub mod jsonc;
+pub(super) mod made;
 pub mod vscode;
 
 use std::{
+    collections::HashSet,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
-use gpui::Rgba;
 use toml::{Table, Value};
 
 use super::design::{self, Design, GROUPS};
@@ -221,10 +222,19 @@ pub fn source(id: &str) -> Result<Option<String>, Error> {
     }
 }
 
+/// A theme's tokens, read through the themes it extends.
+struct Read {
+    table: Table,
+    light: bool,
+    name: String,
+    /// The colours its files set, such as `color.menu`.
+    set: HashSet<String>,
+}
+
 /// Theme `id`, resolved through the themes it extends.
 pub fn resolve(id: &str) -> Result<Design, Error> {
-    let (table, light, name) = table(id, &mut Vec::new())?;
-    Design::from_table(&table, &name, light).map_err(|error| Error::new(error.to_string()))
+    let theme = table(id, &mut Vec::new())?;
+    Design::from_table(&theme.table, &theme.name, theme.light).map_err(|error| Error::new(error.to_string()))
 }
 
 /// The theme `text` would be if it were saved as `id`; errors in `text`
@@ -233,8 +243,8 @@ pub fn resolve_text(id: &str, text: &str) -> Result<Design, Error> {
     if text.len() as u64 > MAX_THEME_BYTES {
         return Err(Error::new("A theme must be 256 KiB or smaller"));
     }
-    let (table, light, name) = overlay(text, id, &mut vec![id.to_owned()])?;
-    Design::from_table(&table, &name, light).map_err(|error| {
+    let theme = overlay(text, id, &mut vec![id.to_owned()])?;
+    Design::from_table(&theme.table, &theme.name, theme.light).map_err(|error| {
         let path: Vec<&str> = error.path.split('.').collect();
         let place = jsonc::locate(text, &path);
         Error {
@@ -245,11 +255,18 @@ pub fn resolve_text(id: &str, text: &str) -> Result<Design, Error> {
     })
 }
 
-fn table(id: &str, chain: &mut Vec<String>) -> Result<(Table, bool, String), Error> {
-    match id {
-        "dark" => return Ok((design::base(false).clone(), false, "Dark".into())),
-        "light" => return Ok((design::base(true).clone(), true, "Light".into())),
-        _ => {}
+fn table(id: &str, chain: &mut Vec<String>) -> Result<Read, Error> {
+    if let Some((light, name)) = match id {
+        "dark" => Some((false, "Dark")),
+        "light" => Some((true, "Light")),
+        _ => None,
+    } {
+        return Ok(Read {
+            table: design::base(light).clone(),
+            light,
+            name: name.into(),
+            set: HashSet::new(),
+        });
     }
     if chain.iter().any(|seen| seen == id) {
         return Err(Error::new(format!(
@@ -267,40 +284,8 @@ fn table(id: &str, chain: &mut Vec<String>) -> Result<(Table, bool, String), Err
     overlay(&text, id, chain)
 }
 
-/// Colours a theme need not set: each name, the colours it is made from,
-/// and how it is made from the theme's lightness, ground, surface and text.
-type Made = (&'static str, &'static [&'static str], Make);
-
-type Make = fn(bool, Rgba, Rgba, Rgba) -> Rgba;
-
-const MADE: [Made; 5] = [
-    ("chrome", &["ground", "surface", "text"], vscode::chrome),
-    ("menu", &["surface", "text"], vscode::menu),
-    ("menu_line", &["surface", "text"], vscode::menu_line),
-    ("raised", &["surface", "text"], vscode::raised),
-    ("raised_hover", &["surface", "text"], vscode::raised_hover),
-];
-
-fn colour(table: &Table, key: &str) -> Option<Rgba> {
-    table
-        .get("color")
-        .and_then(|colour| colour.get(key))
-        .and_then(Value::as_str)
-        .and_then(design::hex)
-}
-
-/// A colour made from `table`'s own ground, surface and text.
-fn made_from(table: &Table, light: bool, make: Make) -> Option<Rgba> {
-    Some(make(
-        light,
-        colour(table, "ground")?,
-        colour(table, "surface")?,
-        colour(table, "text")?,
-    ))
-}
-
 /// Read theme JSON over the theme it extends.
-fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool, String), Error> {
+fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<Read, Error> {
     let at = |path: &[&str], message: String| {
         let place = jsonc::locate(text, path);
         Error {
@@ -324,25 +309,20 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
             format!("extends: \"{extends}\" is not a theme id"),
         ));
     }
-    let (mut table, mut light, base_name) = table(extends, chain).map_err(|error| {
+    let Read {
+        mut table,
+        mut light,
+        name: base_name,
+        mut set,
+    } = table(extends, chain).map_err(|error| {
         if error.line.is_some() {
             Error::new(format!("In theme \"{extends}\": {error}"))
         } else {
             error
         }
     })?;
-    // A made colour some theme in the chain set is kept; one made from a
-    // base's or a parent's own colours is made again from this theme's.
-    let remade: Vec<&Made> = MADE
-        .iter()
-        .filter(|(name, _, make)| {
-            matches!(extends, "dark" | "light")
-                || match (colour(&table, name), made_from(&table, light, *make)) {
-                    (Some(set), Some(made)) => design::to_hex(set) == design::to_hex(made),
-                    _ => true,
-                }
-        })
-        .collect();
+    let open = made::open(&table, light, &set);
+    let mut own = HashSet::new();
     let mut name = None;
     for (key, value) in object {
         match key.as_str() {
@@ -370,6 +350,9 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
                     let path: Vec<&str> = path.iter().map(String::as_str).collect();
                     at(&path, format!("{} {message}", path.join(".")))
                 })?;
+                if let ("color" | "terminal", Some(tokens)) = (group, value.as_object()) {
+                    own.extend(tokens.keys().map(|token| format!("{group}.{token}")));
+                }
             }
             other => {
                 return Err(at(
@@ -382,21 +365,8 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
             }
         }
     }
-    // A theme that changes the colours one is made from without setting it,
-    // such as one written before it, gets it made from its own colours
-    // rather than the base's.
-    if let Some(serde_json::Value::Object(colours)) = object.get("color") {
-        for (name, from, make) in remade {
-            if colours.contains_key(*name) || !from.iter().any(|key| colours.contains_key(*key)) {
-                continue;
-            }
-            if let Some(made) = made_from(&table, light, *make)
-                && let Some(Value::Table(colour)) = table.get_mut("color")
-            {
-                colour.insert((*name).into(), Value::String(design::to_hex(made)));
-            }
-        }
-    }
+    made::fill(&mut table, light, &open, &own);
+    set.extend(own);
     let name = name.unwrap_or_else(|| {
         if id.is_empty() {
             base_name
@@ -404,7 +374,12 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
             id.to_owned()
         }
     });
-    Ok((table, light, name))
+    Ok(Read {
+        table,
+        light,
+        name,
+        set,
+    })
 }
 
 type MergeError = (Vec<String>, String);
@@ -630,145 +605,4 @@ pub fn problem() -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
-        let theme = r##"{ "color": { "edge": "#232529", "accent": "#112233" },
-            "size": { "plan_column": 20, "peer_strip": 30, "browser_sheet": 500 },
-            "text": { "step_key": { "size": 11, "weight": 600 } } }"##;
-        let design = resolve_text("mine", theme).expect("a 0.4.2 theme loads");
-        let accent = resolve_text("mine", r##"{ "color": { "accent": "#112233" } }"##).unwrap();
-        assert_eq!(design.colors.accent, accent.colors.accent);
-    }
-
-    #[test]
-    fn every_shipped_theme_keeps_its_words_readable_on_the_window() {
-        // The navigation panel and the status row stand on the window, from
-        // its top to its accent-faded foot.
-        let mut designs = vec![
-            ("dark", design::builtin(false).clone()),
-            ("light", design::builtin(true).clone()),
-        ];
-        for (id, text) in BUNDLED {
-            designs.push((id, resolve_text(id, text).unwrap()));
-        }
-        for (id, design) in designs {
-            let c = &design.colors;
-            let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
-            for (name, colour, floor) in [
-                ("text", c.text, 4.5),
-                ("text_2", c.text_2, 4.5),
-                ("muted", c.muted, 3.5),
-                ("attention_text", c.attention_text, 3.5),
-            ] {
-                for window in [c.chrome, foot] {
-                    let ratio = vscode::contrast(colour, window);
-                    assert!(ratio >= floor, "{id} {name}: {ratio:.2} < {floor}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn code_is_readable_on_the_pane_and_on_changed_lines() {
-        for light in [false, true] {
-            let c = &design::builtin(light).colors;
-            let washed = |wash: Rgba| {
-                let full = Rgba { a: 1.0, ..wash };
-                crate::desktop::components::mix(c.surface, full, wash.a)
-            };
-            for (name, colour) in [
-                ("violet", c.violet),
-                ("info", c.info),
-                ("code", c.code),
-                ("muted", c.muted),
-                ("text_2", c.text_2),
-                ("code_string", c.code_string),
-                ("code_number", c.code_number),
-            ] {
-                for ground in [c.surface, washed(c.added_wash), washed(c.removed_wash)] {
-                    let ratio = vscode::contrast(colour, ground);
-                    assert!(ratio >= 4.5, "light {light}, {name}: {ratio:.2}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_theme_without_chrome_takes_its_window_from_its_own_colours() {
-        let dark = resolve_text(
-            "mine",
-            r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
-        )
-        .unwrap();
-        assert_eq!(design::to_hex(dark.colors.chrome), "#171717");
-        let light = resolve_text(
-            "mine",
-            r##"{ "extends": "light", "color": { "ground": "#cccccc" } }"##,
-        )
-        .unwrap();
-        assert_eq!(design::to_hex(light.colors.chrome), "#cccccc");
-        let set = resolve_text(
-            "mine",
-            r##"{ "color": { "surface": "#000000", "chrome": "#123456" } }"##,
-        )
-        .unwrap();
-        assert_eq!(design::to_hex(set.colors.chrome), "#123456");
-        // A child of a theme that set its window keeps that window.
-        let parent = resolve_text("github-dark", bundled("github-dark").unwrap()).unwrap();
-        let child = resolve_text(
-            "mine",
-            r##"{ "extends": "github-dark", "color": { "text": "#ffffff" } }"##,
-        )
-        .unwrap();
-        assert_eq!(child.colors.chrome, parent.colors.chrome);
-    }
-
-    #[test]
-    fn a_theme_without_menu_colours_takes_them_from_its_own() {
-        let own = resolve_text(
-            "mine",
-            r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
-        )
-        .unwrap();
-        assert_eq!(design::to_hex(own.colors.menu), "#242424");
-        assert_eq!(design::to_hex(own.colors.menu_line), "#383838");
-        let set = resolve_text(
-            "mine",
-            r##"{ "color": { "surface": "#000000", "text": "#ffffff", "menu": "#123456" } }"##,
-        )
-        .unwrap();
-        assert_eq!(design::to_hex(set.colors.menu), "#123456");
-        assert_eq!(set.colors.menu_line, own.colors.menu_line);
-    }
-
-    #[test]
-    fn a_theme_without_raised_colours_takes_them_from_its_own() {
-        let own = resolve_text(
-            "mine",
-            r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
-        )
-        .unwrap();
-        assert_eq!(design::to_hex(own.colors.raised), "#0d0d0d");
-        assert_eq!(design::to_hex(own.colors.raised_hover), "#141414");
-    }
-
-    #[test]
-    fn theme_files_are_bounded_and_pipes_are_refused_without_waiting() {
-        let directory = tempfile::tempdir().unwrap();
-        let pipe = directory.path().join("pipe.json");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&pipe)
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(read(&pipe).is_err());
-        let large = directory.path().join("large.json");
-        std::fs::write(&large, " ".repeat(MAX_THEME_BYTES as usize + 1)).unwrap();
-        assert!(read(&large).is_err());
-    }
-}
+mod tests;

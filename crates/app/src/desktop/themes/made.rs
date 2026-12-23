@@ -1,0 +1,278 @@
+//! The colours a theme leaves out, made from the theme's own.
+//!
+//! A theme file sets what it wants changed. Every colour named here follows
+//! from others by one rule, so a theme of three colours is itself in its
+//! menus, lines and washes too, instead of showing the built-in theme's. The
+//! amounts are measured from the built-in themes, which never pass through
+//! the rules.
+
+use std::collections::HashSet;
+
+use gpui::Rgba;
+use toml::{Table, Value};
+
+use crate::desktop::{
+    components::{mix, over},
+    design,
+};
+
+const SURFACE: &str = "color.surface";
+const TEXT: &str = "color.text";
+/// The contrast words need on what they stand on.
+const READS: f32 = 4.5;
+/// What the code view's words stand on: the pane and its changed lines.
+const CODE: &[&str] = &[SURFACE, "color.added_wash", "color.removed_wash"];
+
+/// How one colour is made.
+pub(super) struct Rule {
+    /// Its token, such as `color.menu`.
+    name: &'static str,
+    how: How,
+    /// What it must read on, if words are drawn in it. Until it does, a step
+    /// goes on toward the text; any other colour keeps its hue and becomes
+    /// lighter in a dark theme, darker in a light one.
+    on: &'static [&'static str],
+}
+
+/// Where two are named, the first is for a dark theme, the second for a light.
+#[derive(Clone, Copy)]
+enum How {
+    /// The surface, a step toward another colour.
+    Step(Toward, Toward),
+    /// This colour, at the alpha the built-in theme gives the token.
+    Like(&'static str, &'static str),
+    /// Halfway between these.
+    Between(&'static str, &'static str),
+    /// The surface or the text, whichever reads better on this fill.
+    On(&'static str),
+    /// The window behind the panes: a light theme's ground, when that stands
+    /// apart from its surface, otherwise a step from the surface.
+    Window,
+}
+
+#[derive(Clone, Copy)]
+enum Toward {
+    /// Below zero, away from it.
+    Text(f32),
+    White(f32),
+}
+
+const fn step(name: &'static str, dark: f32, light: f32) -> Rule {
+    let how = How::Step(Toward::Text(dark), Toward::Text(light));
+    rule(name, how)
+}
+
+const fn like(name: &'static str, source: &'static str) -> Rule {
+    rule(name, How::Like(source, source))
+}
+
+const fn rule(name: &'static str, how: How) -> Rule {
+    Rule { name, how, on: &[] }
+}
+
+const fn words(on: &'static [&'static str], rule: Rule) -> Rule {
+    Rule { on, ..rule }
+}
+
+/// Every rule, each after the ones it is made from.
+const RULES: &[Rule] = &[
+    step("color.ground", -0.05, 0.12),
+    rule("color.chrome", How::Window),
+    step("color.panel", -0.02, 0.02),
+    step("color.outgoing_surface", 0.03, 0.05),
+    step("color.outgoing_border", 0.1, 0.14),
+    rule(
+        "color.field",
+        How::Step(Toward::Text(0.02), Toward::White(0.8)),
+    ),
+    step("color.hover", 0.025, 0.065),
+    step("color.selected", 0.055, 0.1),
+    rule(
+        "color.raised",
+        How::Step(Toward::Text(0.05), Toward::White(0.8)),
+    ),
+    step("color.raised_hover", 0.08, 0.03),
+    rule(
+        "color.menu",
+        How::Step(Toward::Text(0.14), Toward::White(0.8)),
+    ),
+    step("color.menu_line", 0.22, 0.17),
+    step("color.line", 0.05, 0.11),
+    step("color.line_strong", 0.11, 0.18),
+    step("color.text_2", 0.84, 0.84),
+    words(&[SURFACE], step("color.muted", 0.66, 0.7)),
+    step("color.faint", 0.44, 0.5),
+    words(&[SURFACE], like("color.accent_text", "color.accent")),
+    rule("color.on_accent", How::On("color.accent")),
+    like("color.accent_soft", "color.accent"),
+    like("color.focus", "color.accent"),
+    like("color.focus_halo", "color.accent"),
+    words(&[SURFACE], like("color.attention_text", "color.attention")),
+    rule("color.on_attention", How::On("color.attention")),
+    like("color.attention_soft", "color.attention"),
+    like("color.added_wash", "color.ok"),
+    like("color.added_strong", "color.ok"),
+    like("color.removed_wash", "color.attention"),
+    like("color.removed_strong", "color.attention"),
+    words(CODE, like("color.code_string", "color.green")),
+    words(
+        CODE,
+        rule(
+            "color.code_number",
+            How::Between("color.code", "color.attention"),
+        ),
+    ),
+    rule("color.well", How::Like("color.ground", TEXT)),
+    like("terminal.background", SURFACE),
+    like("terminal.text", TEXT),
+    like("terminal.cursor", "color.accent"),
+];
+
+impl Rule {
+    fn sources(&self, light: bool) -> Vec<&'static str> {
+        let mut sources = match self.how {
+            How::Step(..) => vec![SURFACE, TEXT],
+            How::Like(dark, bright) => vec![if light { bright } else { dark }],
+            How::Between(one, other) => vec![one, other],
+            How::On(fill) => vec![fill, SURFACE, TEXT],
+            How::Window => vec!["color.ground", SURFACE, TEXT],
+        };
+        sources.extend(self.on);
+        sources
+    }
+
+    /// The colour as `table`'s others make it.
+    fn make(&self, table: &Table, light: bool) -> Option<Rgba> {
+        let (surface, text) = (colour(table, SURFACE)?, colour(table, TEXT)?);
+        let made = match self.how {
+            How::Step(dark, bright) => match if light { bright } else { dark } {
+                Toward::Text(by) => mix(surface, text, by),
+                Toward::White(by) => mix(surface, gpui::rgb(0xffffff), by),
+            },
+            How::Like(dark, bright) => Rgba {
+                a: colour(design::base(light), self.name)?.a,
+                ..colour(table, if light { bright } else { dark })?
+            },
+            How::Between(one, other) => mix(colour(table, one)?, colour(table, other)?, 0.5),
+            How::On(fill) => {
+                let fill = colour(table, fill)?;
+                if contrast(surface, fill) >= contrast(text, fill) {
+                    surface
+                } else {
+                    text
+                }
+            }
+            How::Window => {
+                let ground = colour(table, "color.ground")?;
+                if light && contrast(ground, surface) >= 1.1 {
+                    ground
+                } else {
+                    mix(surface, text, 0.09)
+                }
+            }
+        };
+        let grounds: Vec<Rgba> = self
+            .on
+            .iter()
+            .map(|ground| Some(over(colour(table, ground)?, surface)))
+            .collect::<Option<_>>()?;
+        let end = match self.how {
+            How::Step(..) => text,
+            _ if light => gpui::rgb(0x000000),
+            _ => gpui::rgb(0xffffff),
+        };
+        (0..=100u8)
+            .map(|percent| match percent {
+                0 => made,
+                _ => mix(made, end, f32::from(percent) / 100.0),
+            })
+            .find(|colour| {
+                grounds
+                    .iter()
+                    .all(|ground| contrast(*colour, *ground) >= READS)
+            })
+            .or(Some(end))
+    }
+}
+
+/// The rules a theme over `parent` leaves open. `set` holds the colours the
+/// parent's files set: one of those was chosen and is kept, unless it is just
+/// what its rule makes of the parent's own colours.
+pub(super) fn open(parent: &Table, light: bool, set: &HashSet<String>) -> Vec<&'static Rule> {
+    RULES
+        .iter()
+        .filter(|rule| {
+            !set.contains(rule.name)
+                || rule.make(parent, light).map(design::to_hex)
+                    == colour(parent, rule.name).map(design::to_hex)
+        })
+        .collect()
+}
+
+/// Make the `open` colours a theme did not set (`own` holds those it did)
+/// wherever one they are made from changed.
+pub(super) fn fill(table: &mut Table, light: bool, open: &[&Rule], own: &HashSet<String>) {
+    let mut changed: HashSet<&str> = own.iter().map(String::as_str).collect();
+    for rule in open {
+        if own.contains(rule.name) || !rule.sources(light).iter().any(|from| changed.contains(from))
+        {
+            continue;
+        }
+        if let Some(made) = rule.make(table, light)
+            && let Some((group, name)) = rule.name.split_once('.')
+            && let Some(Value::Table(group)) = table.get_mut(group)
+        {
+            group.insert(name.into(), Value::String(design::to_hex(made)));
+            changed.insert(rule.name);
+        }
+    }
+}
+
+/// The colour a theme's table holds at a dotted name.
+fn colour(table: &Table, name: &str) -> Option<Rgba> {
+    let (group, name) = name.split_once('.')?;
+    table.get(group)?.get(name)?.as_str().and_then(design::hex)
+}
+
+pub(super) fn luminance(colour: Rgba) -> f32 {
+    let channel = |c: f32| {
+        if c <= 0.039_28 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(colour.r) + 0.7152 * channel(colour.g) + 0.0722 * channel(colour.b)
+}
+
+/// The WCAG contrast ratio of two opaque colours.
+pub(in crate::desktop) fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rules_make_the_built_in_themes_from_themselves() {
+        for light in [false, true] {
+            let base = design::base(light);
+            for rule in RULES {
+                let own = colour(base, rule.name).expect(rule.name);
+                let made = rule.make(base, light).expect(rule.name);
+                // The built-in themes' words and dots are picked by eye.
+                let near = match rule.how {
+                    How::Step(..) | How::Window => 6.5,
+                    _ => 24.5,
+                };
+                for (own, made) in [(own.r, made.r), (own.g, made.g), (own.b, made.b)] {
+                    let off = (own - made.clamp(0.0, 1.0)).abs() * 255.0;
+                    assert!(off <= near, "light {light}, {}: {off}", rule.name);
+                }
+                assert_eq!(own.a, made.a, "light {light}, {}", rule.name);
+            }
+        }
+    }
+}

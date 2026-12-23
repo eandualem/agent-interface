@@ -1,0 +1,193 @@
+use gpui::Rgba;
+
+use super::*;
+
+#[test]
+fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
+    let theme = r##"{ "color": { "edge": "#232529", "accent": "#112233" },
+        "size": { "plan_column": 20, "peer_strip": 30, "browser_sheet": 500 },
+        "text": { "step_key": { "size": 11, "weight": 600 } } }"##;
+    let design = resolve_text("mine", theme).expect("a 0.4.2 theme loads");
+    let accent = resolve_text("mine", r##"{ "color": { "accent": "#112233" } }"##).unwrap();
+    assert_eq!(design.colors.accent, accent.colors.accent);
+}
+
+#[test]
+fn every_shipped_theme_keeps_its_words_readable_on_the_window() {
+    // The navigation panel and the status row stand on the window, from
+    // its top to its accent-faded foot.
+    let mut designs = vec![
+        ("dark", design::builtin(false).clone()),
+        ("light", design::builtin(true).clone()),
+    ];
+    for (id, text) in BUNDLED {
+        designs.push((id, resolve_text(id, text).unwrap()));
+    }
+    for (id, design) in designs {
+        let c = &design.colors;
+        let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
+        for (name, colour, floor) in [
+            ("text", c.text, 4.5),
+            ("text_2", c.text_2, 4.5),
+            ("muted", c.muted, 3.5),
+            ("attention_text", c.attention_text, 3.5),
+        ] {
+            for window in [c.chrome, foot] {
+                let ratio = made::contrast(colour, window);
+                assert!(ratio >= floor, "{id} {name}: {ratio:.2} < {floor}");
+            }
+        }
+    }
+}
+
+#[test]
+fn code_is_readable_on_the_pane_and_on_changed_lines() {
+    for light in [false, true] {
+        let c = &design::builtin(light).colors;
+        let washed = |wash: Rgba| {
+            let full = Rgba { a: 1.0, ..wash };
+            crate::desktop::components::mix(c.surface, full, wash.a)
+        };
+        for (name, colour) in [
+            ("violet", c.violet),
+            ("info", c.info),
+            ("code", c.code),
+            ("muted", c.muted),
+            ("text_2", c.text_2),
+            ("code_string", c.code_string),
+            ("code_number", c.code_number),
+        ] {
+            for ground in [c.surface, washed(c.added_wash), washed(c.removed_wash)] {
+                let ratio = made::contrast(colour, ground);
+                assert!(ratio >= 4.5, "light {light}, {name}: {ratio:.2}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_theme_without_chrome_takes_its_window_from_its_own_colours() {
+    let dark = resolve_text(
+        "mine",
+        r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
+    )
+    .unwrap();
+    assert_eq!(design::to_hex(dark.colors.chrome), "#171717");
+    let light = resolve_text(
+        "mine",
+        r##"{ "extends": "light", "color": { "ground": "#cccccc" } }"##,
+    )
+    .unwrap();
+    assert_eq!(design::to_hex(light.colors.chrome), "#cccccc");
+    let set = resolve_text(
+        "mine",
+        r##"{ "color": { "surface": "#000000", "chrome": "#123456" } }"##,
+    )
+    .unwrap();
+    assert_eq!(design::to_hex(set.colors.chrome), "#123456");
+    // A child of a theme that set its window keeps that window.
+    let parent = resolve_text("github-dark", bundled("github-dark").unwrap()).unwrap();
+    let child = resolve_text(
+        "mine",
+        r##"{ "extends": "github-dark", "color": { "text": "#ffffff" } }"##,
+    )
+    .unwrap();
+    assert_eq!(child.colors.chrome, parent.colors.chrome);
+}
+
+#[test]
+fn a_theme_without_menu_colours_takes_them_from_its_own() {
+    let own = resolve_text(
+        "mine",
+        r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
+    )
+    .unwrap();
+    assert_eq!(design::to_hex(own.colors.menu), "#242424");
+    assert_eq!(design::to_hex(own.colors.menu_line), "#383838");
+    let set = resolve_text(
+        "mine",
+        r##"{ "color": { "surface": "#000000", "text": "#ffffff", "menu": "#123456" } }"##,
+    )
+    .unwrap();
+    assert_eq!(design::to_hex(set.colors.menu), "#123456");
+    assert_eq!(set.colors.menu_line, own.colors.menu_line);
+}
+
+#[test]
+fn a_theme_without_raised_colours_takes_them_from_its_own() {
+    let own = resolve_text(
+        "mine",
+        r##"{ "color": { "surface": "#000000", "text": "#ffffff" } }"##,
+    )
+    .unwrap();
+    assert_eq!(design::to_hex(own.colors.raised), "#0d0d0d");
+    assert_eq!(design::to_hex(own.colors.raised_hover), "#141414");
+}
+
+#[test]
+fn a_theme_of_a_few_colours_gets_the_rest_from_them() {
+    let read = |text: &str| resolve_text("mine", text).unwrap();
+    let dark = &design::builtin(false).colors;
+    let blue = read(
+        r##"{ "color": { "surface": "#101830", "text": "#d0d8f0", "ok": "#40c0a0",
+            "green": "#60e080", "line": "#ff0000" } }"##,
+    );
+    let c = &blue.colors;
+    let hex = design::to_hex;
+    // Its panels, fields and rules are blue, its code's green its own.
+    for (name, own) in [
+        ("ground", c.ground),
+        ("panel", c.panel),
+        ("field", c.field),
+        ("hover", c.hover),
+        ("selected", c.selected),
+        ("line_strong", c.line_strong),
+        ("muted", c.muted),
+    ] {
+        assert!(own.b > own.r + 0.05, "{name}: {}", hex(own));
+    }
+    assert_eq!(hex(c.code_string), "#60e080");
+    assert_eq!(hex(c.added_wash), "#40c0a021");
+    assert_eq!(hex(blue.terminal.background), "#101830");
+    // What it set is kept, and what follows from nothing it set.
+    assert_eq!(hex(c.line), "#ff0000");
+    assert_eq!(c.accent_soft, dark.accent_soft);
+    assert_eq!(c.removed_wash, dark.removed_wash);
+    // An accent too dark to read is only lightened as text.
+    let deep = read(r##"{ "color": { "accent": "#0000ff" } }"##).colors;
+    assert!(made::contrast(deep.accent_text, deep.surface) >= 4.5);
+    assert!(deep.accent_text.b > 0.99 && deep.accent_text.r == deep.accent_text.g);
+}
+
+#[test]
+fn a_child_theme_remakes_what_its_parent_did_not_choose() {
+    // Nord's file writes its tints as the rules make them, its window not.
+    let nord = resolve("nord").unwrap().colors;
+    let child = resolve_text(
+        "mine",
+        r##"{ "extends": "nord", "color": { "accent": "#a0ffa0", "text": "#ffffff" } }"##,
+    )
+    .unwrap()
+    .colors;
+    assert_eq!(design::to_hex(child.accent_soft), "#a0ffa024");
+    assert_eq!(design::to_hex(child.focus), "#a0ffa073");
+    assert_eq!(child.chrome, nord.chrome);
+    assert_eq!(child.panel, nord.panel);
+}
+
+#[test]
+fn theme_files_are_bounded_and_pipes_are_refused_without_waiting() {
+    let directory = tempfile::tempdir().unwrap();
+    let pipe = directory.path().join("pipe.json");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(read(&pipe).is_err());
+    let large = directory.path().join("large.json");
+    std::fs::write(&large, " ".repeat(MAX_THEME_BYTES as usize + 1)).unwrap();
+    assert!(read(&large).is_err());
+}

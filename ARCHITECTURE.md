@@ -693,7 +693,10 @@ in `themes/` beside `settings.toml`, read up to 256 KiB each (VS Code imports
 up to 1 MiB). `settings.toml` stores only the chosen theme's id. A theme is
 merged over the TOML table of the theme it extends, so one checked reader
 (`design.rs`) builds every theme, and each mistake is reported with its token
-path, which the JSON lexer turns into a line and column. The theme in use is
+path, which the JSON lexer turns into a line and column. A colour the theme
+leaves out is then made from the theme's own (`themes/made.rs`, one table of
+rules) when one it follows from changed; one that a theme in the chain chose
+is kept. Dark and Light never pass through the rules. The theme in use is
 an interned `&'static` design behind a lock read once per lookup: views keep
 calling `tokens()` and `colors()` as before, and a theme switch repaints every
 window. The cost is that each distinct theme applied stays in memory until

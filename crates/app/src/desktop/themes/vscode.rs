@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use gpui::Rgba;
 use serde_json::{Map, Value};
 
-use super::{Error, jsonc};
+use super::{
+    Error, jsonc,
+    made::{contrast, luminance},
+};
 use crate::desktop::{
     components::{mix, over},
     design::{self, Design},
@@ -273,23 +276,6 @@ pub(super) fn raised(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -> R
 /// One of them under the pointer, for a theme that does not set it.
 pub(super) fn raised_hover(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
     mix(surface, text, if light { 0.03 } else { 0.08 })
-}
-
-fn luminance(colour: Rgba) -> f32 {
-    let channel = |c: f32| {
-        if c <= 0.039_28 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(colour.r) + 0.7152 * channel(colour.g) + 0.0722 * channel(colour.b)
-}
-
-/// The WCAG contrast ratio of two opaque colours.
-pub(in crate::desktop) fn contrast(a: Rgba, b: Rgba) -> f32 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Whichever of `choices` reads best on `fill`.

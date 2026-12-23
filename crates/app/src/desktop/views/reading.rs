@@ -67,7 +67,7 @@ pub(super) fn look() -> Reading {
 /// A diff's added and removed lines: each one's fill, and a colour for its
 /// sign that reads on that fill at 4.5:1, darkened or lightened if needed.
 fn diff_colours(c: &crate::desktop::design::Colors) -> [(Rgba, Rgba); 2] {
-    use crate::desktop::themes::vscode::contrast;
+    use crate::desktop::themes::made::contrast;
     let readable = |ink: Rgba, fill: Rgba| {
         // Black or white, whichever reads better, reads at 4.5:1 or more on
         // any fill.
