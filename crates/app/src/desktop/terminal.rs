@@ -1,8 +1,8 @@
 //! Connect each saved leaf to its actual existing tmux session.
 
+mod moved;
 #[cfg(test)]
 mod profile_isolation_tests;
-mod moved;
 mod retry;
 #[cfg(test)]
 mod session_end_tests;
@@ -354,10 +354,12 @@ pub(super) struct LiveTerminal {
     /// Its remote agent was started here, or the roster lists it running:
     /// keep opening it until its session is there.
     awaited: bool,
-    /// Whether the roster lists its agent running where this pane reaches it.
-    /// A read from before its session ended, or an open was refused, does not
-    /// count.
+    /// Whether the roster lists its agent running where this pane reaches it,
+    /// in a read since `gone`.
     running: bool,
+    /// When its remote session ended or an open found none: what the roster
+    /// said before says nothing of the next one.
+    gone: Option<Instant>,
     /// The registration of the agent it was last attached to, once the roster
     /// has given one.
     registration: Option<String>,
@@ -590,7 +592,7 @@ impl LiveTerminal {
         // never reached one says nothing.
         let step = self.restarts.list(&seen, self.client_gone(cx));
         self.restart_step(step, cx);
-        self.follow_agent(&agents, &name, seen.offline(), cx);
+        self.follow_agent(&agents, &name, &seen, cx);
         self.sync_reconnect_task(cx);
         if self.restarts != before {
             self.redraw(cx);
@@ -870,6 +872,7 @@ impl LiveTerminal {
             remote_restarting: false,
             awaited: false,
             running: false,
+            gone: None,
             registration: None,
             view: None,
             access: None,
@@ -1271,8 +1274,8 @@ impl LiveTerminal {
                                 }
                                 terminal.error = Some(error);
                                 terminal.error_is_end = true;
-                                terminal.running = false;
                                 terminal.awaited = false;
+                                terminal.lose_session();
                                 terminal.restarts.disconnected();
                                 terminal.sync_reconnect_task(cx);
                                 cx.notify();
@@ -1290,7 +1293,9 @@ impl LiveTerminal {
                             == Some("not_found");
                         terminal.remote_restarting = missing && !terminal.target.is_run_view();
                         terminal.awaited &= terminal.remote_retry;
-                        terminal.running &= terminal.awaited;
+                        if !terminal.awaited {
+                            terminal.lose_session();
+                        }
                         if error.kind() == std::io::ErrorKind::AddrNotAvailable {
                             cx.emit(RefreshProfile);
                         }
@@ -1529,6 +1534,7 @@ impl LiveTerminal {
             remote_restarting: false,
             awaited: false,
             running: false,
+            gone: None,
             registration: None,
             access: None,
             view: Some(view),

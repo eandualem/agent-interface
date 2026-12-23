@@ -191,9 +191,9 @@ impl Observation {
         })
     }
 
-    /// Whether the agent is offline in this read.
-    pub(super) fn offline(&self) -> bool {
-        self.offline
+    /// Whether this read lists the agent running, and is newer than `gone`.
+    pub(super) fn running_since(&self, gone: Option<Instant>) -> bool {
+        !self.offline && gone.is_none_or(|gone| self.at > gone)
     }
 }
 

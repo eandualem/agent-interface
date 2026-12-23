@@ -3,8 +3,9 @@
 
 use agent_interface_model::{Leaf, Workspace};
 use gpui::Context;
+use std::time::Instant;
 
-use super::{LiveTerminal, Retry, Target};
+use super::{LiveTerminal, Observation, Retry, Target};
 use crate::desktop::{agent_status::LiveAgents, follow_agent::placed, pane_open::in_profile};
 
 impl Target {
@@ -50,14 +51,22 @@ impl LiveTerminal {
         !self.connecting && !self.attached(cx) && self.is_own(agents, name)
     }
 
-    /// Follow one roster read that says whether the agent `name` is `offline`.
-    /// The first since the pane's session ended that lists it running where
-    /// this pane reaches it opens a remote pane again.
+    /// Its remote session ended, or an open found none: only a later roster
+    /// read says that its agent runs again.
+    pub(super) fn lose_session(&mut self) {
+        self.running = false;
+        self.gone = Some(Instant::now());
+    }
+
+    /// Follow what the roster read `seen` says of the agent `name`, which a
+    /// pane reads again on every frame. The first read since the pane's session
+    /// ended that lists the agent running where this pane reaches it opens a
+    /// remote pane again.
     pub(super) fn follow_agent(
         &mut self,
         agents: &LiveAgents,
         name: &str,
-        offline: bool,
+        seen: &Observation,
         cx: &mut Context<Self>,
     ) {
         let (Some(connection), Some(attachment)) =
@@ -65,19 +74,23 @@ impl LiveTerminal {
         else {
             return;
         };
-        let here = placed(agents, name, connection)
-            .map(|profile| profile == attachment.remote_profile);
+        let here =
+            placed(agents, name, connection).map(|profile| profile == attachment.remote_profile);
         if here == Some(true) && self.attached(cx) {
             self.registration = agents.registration_id(name);
         }
-        let running = !offline && here != Some(false) && self.is_own(agents, name);
+        // Its own restart opens it again by itself, and is followed until then.
+        if self.restarts.under_way() {
+            return;
+        }
+        let running =
+            seen.running_since(self.gone) && here != Some(false) && self.is_own(agents, name);
         if running == self.running {
             return;
         }
         self.running = running;
         self.awaited = running;
-        // Its own restart opens it again by itself.
-        if running && self.remote_restarting && !self.restarts.under_way() {
+        if running && self.remote_restarting {
             self.error = None;
             self.error_is_end = false;
             self.retry = Retry::default();
@@ -105,6 +118,7 @@ impl LiveTerminal {
         self.launch_result_agent = None;
         self.retry = Retry::default();
         self.running = false;
+        self.gone = None;
         self.awaited = false;
         self.remote_retry = false;
         // Its session ended as an agent's process exits on another machine.
@@ -116,6 +130,7 @@ impl LiveTerminal {
             self.restarts.disconnected();
         }
         self.start(cx);
+        self.sync_maintenance(cx);
         self.redraw(cx);
     }
 }
