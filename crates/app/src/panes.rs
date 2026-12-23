@@ -150,6 +150,8 @@ struct State {
     /// because the panes are being dropped.
     finished: bool,
     failure: Option<String>,
+    /// Whether typed input came after the end, and was not sent.
+    unsent: bool,
     /// A pipe failure is reported without abandoning already queued output.
     transport_failure: Option<String>,
     gone: Vec<PaneId>,
@@ -976,8 +978,10 @@ impl Panes {
         {
             let mut state = self.shared.lock();
             if state.closed || state.cancelled || state.finished || state.failure.is_some() {
-                // A scroll or a click over the last screen loses nothing.
-                return if typed {
+                // A scroll or a click over the last screen loses nothing, and
+                // leaves what was said of the typed input before it.
+                state.unsent |= typed;
+                return if state.unsent {
                     Err(io::Error::other(crate::view::remote::NOT_SENT))
                 } else {
                     Ok(())
