@@ -339,7 +339,8 @@ fn moved_line(edits: &[(Range<usize>, Range<usize>)], line: usize) -> usize {
 }
 
 /// Find the last line of every name, and the name it is inside of. This goes
-/// by how far lines are indented, so it takes all of the text, but no lexer.
+/// by how far lines are indented, and by the level of headings, so it takes
+/// all of the text, but no lexer.
 fn nest(
     language: Language,
     text: &Text,
@@ -372,12 +373,16 @@ fn nest(
         let comment = language.line_comment();
         let comment = in_code && comment.is_some_and(|sign| code.starts_with(sign));
         if !comment && !code.trim_ascii_end().is_empty() {
-            let named = names.get(next).is_some_and(|name| name.lines.start == line);
-            if in_code {
+            let named = names.get(next).filter(|name| name.lines.start == line);
+            let heading = named.filter(|name| name.kind == Kind::Heading);
+            let (named, level) = (named.is_some(), heading.map(|name| name.indent));
+            // A line can start in a fence and end it.
+            if in_code || level.is_some() {
                 let closes = closes(language, code);
                 open.retain(|name| {
                     let name = &mut names[*name];
                     let ends = match name.kind {
+                        Kind::Heading => level.is_some_and(|level| level <= name.indent),
                         // A table goes on up to the next one.
                         Kind::Section => named,
                         _ => indent < name.indent || (indent == name.indent && !closes),
@@ -572,6 +577,7 @@ mod tests {
             "~~~\n",
             "> ",
             "- ",
+            "# é\n",
             &long,
         ];
         for language in [
@@ -590,7 +596,7 @@ mod tests {
                 let length = [0, 0, 3, 40, end][dice.below(5) * usize::from(dice.below(3) > 0)];
                 let last = text.whole((start + length).min(end));
                 let count = dice.below(6);
-                let with: String = (0..count).map(|_| pieces[dice.below(25)]).collect();
+                let with: String = (0..count).map(|_| pieces[dice.below(26)]).collect();
                 kept.follow(&text.edit(&[(start..last, &with)]));
                 // The view asks before the background has read anything.
                 for line in 0..text.lines().min(9) {
@@ -649,6 +655,16 @@ mod tests {
         assert_eq!(
             arounds(Language::Toml, text),
             ["", "", "b", "b", "b", "", "d"]
+        );
+    }
+
+    #[test]
+    fn a_heading_goes_on_to_the_next_of_its_level() {
+        // The second ends a string in a fence that was never closed.
+        let text = "# A\na\n## B\n- ~~~js\n  `c\n## D ##\ne\n\n# E\n";
+        assert_eq!(
+            arounds(Language::Markdown, text),
+            ["", "A", "A", "B", "B", "A", "D", "", ""]
         );
     }
 

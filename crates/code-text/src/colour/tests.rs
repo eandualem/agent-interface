@@ -18,6 +18,12 @@ impl Sink for Drawn {
             Class::Punctuation => b'.',
             Class::String => b's',
             Class::Number => b'n',
+            Class::Heading => b'h',
+            Class::Strong => b'b',
+            Class::Emphasis => b'i',
+            Class::StrongEmphasis => b'e',
+            Class::Literal => b'l',
+            Class::Link => b'a',
         };
         assert!(range.start < range.end, "an empty span");
         assert!(
@@ -631,6 +637,31 @@ fn markdown_can_hold_markdown_with_a_fence() {
     );
 }
 
+#[test]
+fn a_heading_has_a_level_and_a_name_without_its_marks() {
+    let text = "# One two ##\n##Three\n> - ### C#\n#######  x\n#\n## ##\n~~~sh\n# a\n~~~\n";
+    assert_seen(
+        Language::Markdown,
+        text,
+        &[
+            (1, "#", '.'),
+            (1, "One two", 'h'),
+            (2, "##Three", ' '),
+            (3, "###", '.'),
+            (3, "C#", 'h'),
+            (4, "#######", ' '),
+            (5, "#", '.'),
+            (8, "# a", 'c'),
+        ],
+    );
+    let (_, names) = draw(Language::Markdown, text);
+    let names: Vec<_> = names.iter().map(|(n, k, i)| (n.as_str(), *k, *i)).collect();
+    assert_eq!(
+        names,
+        [("One two", Kind::Heading, 1), ("C#", Kind::Heading, 3)]
+    );
+}
+
 /// The view colours a long line in pieces, as they come into sight.
 #[test]
 fn a_line_in_pieces_is_coloured_as_the_whole() {
@@ -662,6 +693,7 @@ fn a_line_in_pieces_is_coloured_as_the_whole() {
         (Language::Markdown, quoted, ">    ~~~"),
         (Language::Markdown, quoted, "> 2. ~~~sh"),
         (Language::Markdown, quoted, "2. ~~~sh"),
+        (Language::Markdown, "", "> ## A  b ##"),
         (
             Language::Python,
             "",

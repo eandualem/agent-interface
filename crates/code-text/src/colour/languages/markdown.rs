@@ -1,18 +1,21 @@
-//! Markdown: quotes, lists and fences. A fence names the language in it.
+//! Markdown: quotes, lists, headings and fences. A fence names the language in
+//! it.
 
 use std::ops::Range;
 
-use super::{PLAIN, Rules, named, prose};
+use super::{PLAIN, Rules, named};
 use crate::colour::{
-    AHEAD, Class,
+    AHEAD, Class, Kind,
     scanner::{Lexer, blank},
+    state::{Mode, State},
 };
 
 pub(super) static RULES: Rules = Rules {
     endings: &["md", "markdown", "mdown", "mkd", "mdx"],
     guest_goes_on,
     line_starts,
-    token: prose,
+    line_ends,
+    mode: text,
     ..PLAIN
 };
 
@@ -22,6 +25,10 @@ const MARKS: usize = AHEAD / 4;
 
 /// The most quote marks that are counted.
 const QUOTES: usize = 15;
+
+/// The text of a line is a heading. Like all that is said of such text, this
+/// is gone at the end of its line.
+const HEADING: u32 = 1;
 
 /// What is kept from line to line.
 #[derive(Clone, Copy)]
@@ -68,9 +75,11 @@ impl Block {
     }
 }
 
-/// Read the marks a line starts with: of quotes, then of lists, then a fence.
+/// Read the marks a line starts with: of quotes, then of lists, then of a
+/// heading or a fence.
 fn line_starts(lexer: &mut Lexer<'_>) {
     let mut block = Block::of(lexer);
+    let mut argument = 0;
     let marks = &lexer.text[..lexer.text.len().min(MARKS)];
     let (count, end) = quotes(marks, QUOTES);
     read_quotes(lexer, end);
@@ -98,6 +107,10 @@ fn line_starts(lexer: &mut Lexer<'_>) {
         if fence_opens(lexer, at, start - block.margin, block) {
             return;
         }
+        if heading_starts(lexer, at) {
+            argument = HEADING;
+            break;
+        }
         let Some(length) = list_mark(&marks[at..]) else {
             break;
         };
@@ -106,6 +119,48 @@ fn line_starts(lexer: &mut Lexer<'_>) {
         column = start + length;
     }
     block.keep(lexer);
+    lexer.place.state = lexer.place.state.with(Mode::Text, 0, argument);
+}
+
+fn line_ends(lexer: &mut Lexer<'_>) {
+    if lexer.place.state.mode() == Mode::Text {
+        lexer.place.state = State::start(lexer.place.state.guests);
+    }
+}
+
+/// Go on in the text of a line.
+fn text(lexer: &mut Lexer<'_>, _: usize) {
+    let from = lexer.at;
+    lexer.stop();
+    if lexer.place.state.argument() & HEADING != 0 {
+        lexer.emit(from, Class::Heading);
+    }
+}
+
+/// Read the marks of a heading at `at` and say what it is called. False if
+/// none starts there.
+fn heading_starts(lexer: &mut Lexer<'_>, at: usize) -> bool {
+    let line = &lexer.text[at..];
+    let level = line.iter().take_while(|byte| **byte == b'#').count();
+    let alone = line.get(level).is_none_or(|next| blank(*next));
+    if !((1..=6).contains(&level) && alone) {
+        return false;
+    }
+    lexer.at = at + level;
+    lexer.emit(at, Class::Punctuation);
+    lexer.at = lexer.run(lexer.at, blank);
+    let mut name = lexer.text[lexer.at..].trim_ascii_end();
+    // It can have marks at its end too.
+    let marks = name.iter().rev().take_while(|byte| **byte == b'#').count();
+    let before = &name[..name.len() - marks];
+    if before.last().is_none_or(|last| blank(*last)) {
+        name = before.trim_ascii_end();
+    }
+    if lexer.place.short && !name.is_empty() {
+        let name = lexer.at..lexer.at + name.len();
+        lexer.out.name(name, Kind::Heading, level);
+    }
+    true
 }
 
 /// Whether the fence goes on in this line. If so, its marks of quotes and the

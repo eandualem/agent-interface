@@ -61,6 +61,18 @@ pub enum Class {
     String,
     /// A number, or a constant by its capitals.
     Number,
+    /// The text of a heading.
+    Heading,
+    /// Text that stands out.
+    Strong,
+    /// Text that is stressed.
+    Emphasis,
+    /// Text that is both.
+    StrongEmphasis,
+    /// Code in a line of text.
+    Literal,
+    /// The text of a link.
+    Link,
 }
 
 /// What a name in a file stands for.
@@ -78,13 +90,16 @@ pub enum Kind {
     Implementation,
     /// A TOML table.
     Section,
+    /// A heading and all below it, up to the next of its level or a higher one.
+    Heading,
 }
 
 /// Takes what a line holds, in order. Ranges are bytes of the line.
 pub trait Sink {
     /// A piece that has a colour.
     fn span(&mut self, range: Range<usize>, class: Class);
-    /// A name defined here, on a line indented by `indent` bytes.
+    /// A name defined here, on a line indented by `indent` bytes. For a heading
+    /// that is its level.
     fn name(&mut self, range: Range<usize>, kind: Kind, indent: usize);
 }
 
