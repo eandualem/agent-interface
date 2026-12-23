@@ -1327,7 +1327,7 @@ impl LiveTerminal {
                                 terminal.remote_restarting =
                                     error == crate::view::remote::PROCESS_EXITED;
                                 terminal.session_over =
-                                    !terminal.remote_retry || terminal.restarts.under_way();
+                                    !outlasts_end(&error) || terminal.restarts.under_way();
                                 if opened.elapsed() >= STABLE {
                                     terminal.retry = Retry::default();
                                 }
