@@ -94,9 +94,10 @@ pub(super) struct File {
     is_slow: bool,
     /// One for all views, so that it stays when one replaces another.
     focus: FocusHandle,
-    /// Instead of reading anything, leave the answers to the test.
+    /// Instead of reading anything, leave the answers to the test, and what
+    /// tells the thread to stop.
     #[cfg(test)]
-    pub(super) by_hand: Option<Vec<mpsc::UnboundedSender<Answer>>>,
+    pub(super) by_hand: Option<Vec<(mpsc::UnboundedSender<Answer>, Arc<AtomicBool>)>>,
 }
 
 impl File {
@@ -286,7 +287,7 @@ impl File {
         });
         #[cfg(test)]
         if let Some(readers) = &mut self.by_hand {
-            readers.push(tell);
+            readers.push((tell, cancel));
             return;
         }
         let base = self.base.clone();

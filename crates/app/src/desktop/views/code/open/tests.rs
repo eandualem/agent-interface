@@ -3008,13 +3008,15 @@ fn messages_and_file_switch_cancellation_through_code(cx: &mut gpui::TestAppCont
     wt_gate.wait_entered(cx);
     window
         .update(&mut visual, |code, _, cx| {
-            let is_read = |code: &Code, cx: &gpui::App| {
-                let file = code.file.read(cx);
-                !file.by_hand.as_ref().unwrap()[0].is_closed()
+            // Whether an answer is still awaited, and whether the thread is
+            // told to stop.
+            let read_of_a = |code: &Code, cx: &gpui::App| {
+                let (tell, cancel) = &code.file.read(cx).by_hand.as_ref().unwrap()[0];
+                (!tell.is_closed(), cancel.load(Ordering::Acquire))
             };
-            assert!(is_read(code, cx));
+            assert_eq!(read_of_a(code, cx), (true, false));
             code.select_file("src/other.rs".into(), cx);
-            assert!(!is_read(code, cx), "nobody waits for file A any more");
+            assert_eq!(read_of_a(code, cx), (false, true));
             assert!(
                 !code
                     .open
@@ -3242,7 +3244,7 @@ fn open_file_is_read_again_in_place_and_keeps_its_line_through_a_store_error(
                 .update(cx, |file, _| file.by_hand = Some(Vec::new()));
             code.select_file("src/live.rs".into(), cx);
             code.file
-                .update(cx, |file, _| file.by_hand.take().unwrap().remove(0))
+                .update(cx, |file, _| file.by_hand.take().unwrap().remove(0).0)
         })
         .unwrap();
 

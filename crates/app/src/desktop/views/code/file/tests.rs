@@ -74,14 +74,14 @@ fn open(
     };
     file.update(cx, |file, cx| {
         file.open(target, base, Mode::Changed, begin, cx);
-        file.by_hand.as_ref().unwrap().last().unwrap().clone()
+        file.by_hand.as_ref().unwrap().last().unwrap().0.clone()
     })
 }
 
 fn refresh(file: &Entity<File>, base: Base, cx: &mut VisualTestContext) -> Reader {
     file.update(cx, |file, cx| {
         file.refresh(base, cx);
-        file.by_hand.as_ref().unwrap().last().unwrap().clone()
+        file.by_hand.as_ref().unwrap().last().unwrap().0.clone()
     })
 }
 
