@@ -953,6 +953,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_field_of_a_machine_that_left_the_profile_closes(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::tests::{FakeCore, FakeReply};
+        use serde_json::json;
+        let server = FakeCore::start("left");
+        let on = |revision: u64, machines: &[&str]| {
+            let roots: Vec<_> = machines
+                .iter()
+                .map(|id| json!({"machine_id": id, "root": null, "root_required": true}))
+                .collect();
+            FakeReply::ok(
+                json!({"revision": revision, "workspace_mode": "dedicated", "roots": roots}),
+            )
+        };
+        let path = "/api/profile/workspace-roots";
+        server.route("GET", path, on(1, &["machine-left", "far"]));
+        let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let listed = Listed {
+            connection: server.connection(),
+            names: BTreeMap::new(),
+        };
+        section.update_in(cx, |section, window, cx| {
+            section.choose_root("far".into(), "/ws", window, cx)
+        });
+        // A refresh that finds the machine still there leaves the field open.
+        section.update(cx, |section, cx| section.reload(&listed, cx));
+        cx.run_until_parked();
+        assert!(section.read_with(cx, |section, _| section.rooting.is_some()));
+        server.route("GET", path, on(2, &["machine-left"]));
+        section.update(cx, |section, cx| section.reload(&listed, cx));
+        cx.run_until_parked();
+        section.read_with(cx, |section, _| {
+            assert!(section.rooting.is_none());
+            assert!(section.note.is_some(), "it is said why");
+        });
+    }
+
+    #[gpui::test]
     fn machines_of_one_name_are_told_apart_by_their_ids(cx: &mut gpui::TestAppContext) {
         use crate::desktop::tests::{FakeCore, FakeReply};
         use serde_json::json;

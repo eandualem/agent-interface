@@ -1328,6 +1328,31 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn a_read_begun_before_a_folder_was_set_does_not_bring_the_warning_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let server = FakeCore::start("both");
+        let dir = tempfile::tempdir().unwrap();
+        let (section, cx) = page_with_a_code(&server, &dir.path().canonicalize().unwrap(), cx);
+        let set: Roots = serde_json::from_value(json!({
+            "revision": 2, "workspace_mode": "dedicated", "roots": [
+                {"machine_id": "machine-both", "root": "/ws/team", "root_required": true}
+            ],
+        }))
+        .unwrap();
+        // The read answers what was there before, after the folder was set.
+        section.update(cx, |section, cx| {
+            section.read_roots(cx);
+            section.folders_changed(&set, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            section.read_with(cx, |section, _| section.rootless_note()),
+            None
+        );
+    }
+
     #[test]
     fn standing_shows_optional_core_version_from_real_fixture() {
         let mut snapshot = agent_interface_roster::Snapshot::default();

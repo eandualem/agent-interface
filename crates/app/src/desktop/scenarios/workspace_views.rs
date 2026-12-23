@@ -1048,6 +1048,49 @@ fn open_after_a_join_shows_a_workspace_of_the_joined_profile(cx: &mut TestAppCon
         })
         .expect("show the first workspace");
     assert_eq!(open(&mut vcx), made);
+
+    // Left before, the profile could not be reached from its workspace:
+    // joined again, Open reaches it.
+    let cli_dir = tempfile::tempdir().expect("fake profile cli dir");
+    let cli_script = format!(
+        "#!/bin/sh\nif [ \"$1 $2\" = \"profiles show\" ]; then\n  /bin/cat \"{base}/$5.json\"\n  exit 0\nfi\nexit 9\n",
+        base = cli_dir.path().display()
+    );
+    let cli_exec = crate::desktop::tests::write_test_script(cli_dir.path(), "core", &cli_script);
+    let client = crate::profiles::Client::new(cli_exec, "/usr/bin:/bin".into())
+        .expect("profile discovery client");
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.profile_client = Some(Ok(client));
+            cx.notify();
+        })
+        .expect("give the window a client");
+    wait_until(&mut vcx, window, |browser, _| {
+        let model = browser.layout.as_ref().unwrap().model();
+        let space = model.workspace().unwrap();
+        browser.workspace_profiles.failure(space).is_some()
+    });
+    let show = json!({
+        "state": "serving",
+        "protocol_version": 2,
+        "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
+        "profile_id": profile,
+        "display_name": "Team",
+        "instance_id": joined.identity_json()["instance_id"],
+        "machine": {"id": joined.connection().identity().installation_id},
+        "socket": joined.socket_path(),
+        "tmux_socket": cli_dir.path().join("tmux.sock"),
+        "credential_reference": {"type": "socket"},
+    });
+    std::fs::write(
+        cli_dir.path().join(format!("{profile}.json")),
+        show.to_string(),
+    )
+    .unwrap();
+    assert_eq!(open(&mut vcx), made);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
     close_browser(window, &mut vcx);
 }
 
