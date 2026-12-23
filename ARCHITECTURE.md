@@ -3535,11 +3535,14 @@ power failure, and which name could not be removed.
 What stays open: a program that writes into the old file during or after the last
 look at it loses that. The name of our new file, `.saving-` and two numbers, is
 taken to be ours; after a crash such a file can lie beside the live one, and Git
-lists it. A folder moved after the last look at it is not noticed. A saved file
-has a new creation date and none of the file system's own flags, such as hidden,
-and attributes that others change between 3 and 5 are lost. If others change the
-mode or the access list then, the two change back, but until they have, our file
-stands at the path with the old ones, and whom these let in can read the new text.
+lists it. A folder moved after the last look at it is not noticed. The worktree
+is opened by its path at each save, so if another checkout stands there by then,
+through a link or in its own right, the save goes into that one, but only if the
+file there holds the very text that was shown. A saved file has a new creation
+date and none of the file system's own flags, such as hidden, and attributes that
+others change between 3 and 5 are lost. If others change the mode or the access
+list then, the two change back, but until they have, our file stands at the path
+with the old ones, and whom these let in can read the new text.
 
 `code-text`'s `unsaved` says what becomes of the person's text when another
 program writes the file. No view calls it yet, and but for a save nothing in it
