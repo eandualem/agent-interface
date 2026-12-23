@@ -8,12 +8,13 @@
 //! through it ([`endpoint`]): `Target.getTargets` lists the pages,
 //! `Target.attachToTarget` attaches to one, and `Target.getTargetInfo` reads
 //! its address and title. Chrome keeps a few frames in flight and sends more
-//! only after the client acknowledges them. The client acknowledges frames
-//! only when the view takes one to draw, then also those a newer frame
-//! replaced, so a view that is not painting pauses Chrome after a few frames
-//! instead of decoding a full-rate stream, and sends the newest one it kept
-//! back once the view paints again (`sendLastFrame`). A frame that cannot be
-//! decoded is acknowledged at once. Frames come at the page's own pixel
+//! only after the client acknowledges them. Frames put in the view's slot are
+//! acknowledged when the view takes one to draw, together with those a newer
+//! frame replaced, so a view that is not painting pauses Chrome after a few
+//! frames instead of decoding a full-rate stream. Dropped frames, and those
+//! that cannot be decoded, are acknowledged at once. The client asks Chrome to
+//! keep the newest frame it holds back and send it at the next
+//! acknowledgement (`sendLastFrame`). Frames come at the page's own pixel
 //! size, with its size in CSS pixels, and are decoded off the UI thread into
 //! one slot that the newest frame replaces, so nothing queues: each on a
 //! thread of its own, so that input never waits for it.
