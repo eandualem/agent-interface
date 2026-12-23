@@ -168,9 +168,9 @@ fn scroll(count: usize, build_all: bool) {
         vec![("120 points a frame", 15, 120.0)]
     } else {
         vec![
-            ("120 points a frame", 900, 120.0),
-            ("2,500 points a frame", 600, 2_500.0),
-            ("jumps over the list", 200, -1.0),
+            ("120 points a frame", 400, 120.0),
+            ("2,500 points a frame", 300, 2_500.0),
+            ("jumps over the list", 100, -1.0),
         ]
     };
     scrolls.reverse();
@@ -268,7 +268,8 @@ fn picture(theme: &str, width: f32, out: String) {
         } else {
             quiet + 1
         };
-        if quiet < 12 {
+        // Between key presses nothing is pictured.
+        if quiet < if (2..7).contains(&steps) { 1 } else { 10 } {
             return Step::Wait(Duration::from_millis(40));
         }
         quiet = 0;
