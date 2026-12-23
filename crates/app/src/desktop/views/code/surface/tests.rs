@@ -804,3 +804,65 @@ fn a_file_without_changes_leads_on_at_once(cx: &mut TestAppContext) {
     let expected = [SurfaceEvent::NextFile, SurfaceEvent::PreviousFile];
     assert_eq!(events.take(), expected);
 }
+
+/// Let some time go by, and say whether the file is now told to be seen.
+fn is_seen_after(
+    milliseconds: u64,
+    events: &RefCell<Vec<SurfaceEvent>>,
+    cx: &mut VisualTestContext,
+) -> bool {
+    let time = std::time::Duration::from_millis(milliseconds);
+    cx.executor().advance_clock(time);
+    cx.run_until_parked();
+    events.take().contains(&SurfaceEvent::Seen)
+}
+
+#[gpui::test]
+fn a_file_is_seen_once_its_last_change_was_in_the_view_for_a_moment(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let events = told(&surface, cx);
+    assert!(!is_seen_after(2000, &events, cx), "it is further down");
+    wheel(0.0, 1e6, cx);
+    assert!(!is_seen_after(600, &events, cx));
+    wheel(0.0, -1e6, cx);
+    wheel(0.0, 1e6, cx);
+    assert!(!is_seen_after(600, &events, cx), "it was away in between");
+    wheel(0.0, -10.0, cx);
+    assert!(is_seen_after(200, &events, cx), "it is still in the view");
+    wheel(0.0, -1e6, cx);
+    wheel(0.0, 1e6, cx);
+    assert!(!is_seen_after(2000, &events, cx), "it was said");
+
+    let (surface, cx) = shown(file(300, Mode::Whole), cx);
+    let events = told(&surface, cx);
+    wheel(0.0, 1e6, cx);
+    assert!(!is_seen_after(2000, &events, cx), "only among the changes");
+}
+
+#[gpui::test]
+fn a_file_is_not_seen_while_its_view_is_not_shown(cx: &mut TestAppContext) {
+    let open = file(300, Mode::Changed);
+    let columns = columns(&open);
+    let (pane, cx) = cx.add_window_view(|_, cx| Pane {
+        surface: cx.new(|cx| Surface::new(open, columns, cx)),
+        shown: true,
+    });
+    cx.simulate_resize(size(px(600.0), px(400.0)));
+    let surface = pane.read_with(cx, |pane, _| pane.surface.clone());
+    let events = told(&surface, cx);
+    wheel(0.0, 1e6, cx);
+    let show = |shown, cx: &mut VisualTestContext| {
+        pane.update(cx, |pane, cx| {
+            pane.shown = shown;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    show(false, cx);
+    assert!(!is_seen_after(2000, &events, cx));
+    // Longer than a frame takes to come.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    show(true, cx);
+    assert!(!is_seen_after(600, &events, cx), "it begins anew");
+    assert!(is_seen_after(200, &events, cx));
+}

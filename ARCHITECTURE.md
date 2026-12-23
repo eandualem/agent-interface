@@ -3091,7 +3091,11 @@ view, and past the last or first one ask for another file (`NextFile`,
 `PreviousFile`). Going back from within a long change leads to its start first.
 The reader is at the change last gone to until they scroll, and then at the last
 one that starts in the upper four tenths of the view or above it. `Moved` says
-which, after a frame in which that or the number of changes is another.
+which, after a frame in which that or the number of changes is another. `Seen`
+comes once for a file: when, in the view of its changes, the last row of the
+last one was wholly in sight for 700 ms without a break. Scrolling it away or
+another last change starts that again, and a view that is not drawn never says
+it.
 
 ### Agent Plans
 

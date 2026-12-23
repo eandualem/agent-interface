@@ -20,6 +20,7 @@ mod bench;
 mod element;
 mod fold;
 mod lines;
+mod seen;
 mod select;
 mod steps;
 #[cfg(test)]
@@ -39,6 +40,9 @@ pub(super) enum SurfaceEvent {
     NextFile,
     /// A step went back past the first change.
     PreviousFile,
+    /// The last change was in the view for a moment. Said once, and only where
+    /// the changes are shown.
+    Seen,
 }
 
 /// One open file as it is shown.
@@ -67,6 +71,7 @@ pub(super) struct Surface {
     stepped: Option<steps::Stepped>,
     /// The change the reader was last said to be at, and of how many.
     told: Option<(usize, usize)>,
+    seen: seen::Seen,
     focus: FocusHandle,
 }
 
@@ -98,6 +103,7 @@ impl Surface {
             wanted: None,
             stepped: None,
             told: None,
+            seen: seen::Seen::default(),
             focus: cx.focus_handle(),
         }
     }
@@ -196,6 +202,7 @@ impl Render for Surface {
                         let pointed = surface.update(cx, |surface, cx| {
                             surface.draw(bounds, pointer, window, cx);
                             surface.tell_change(cx);
+                            surface.tell_seen(cx);
                             surface.last.pointed
                         });
                         if pointed.is_some() {
