@@ -36,6 +36,17 @@ const LIMIT: Duration = Duration::from_secs(90);
 /// own. `vp9` is the folder with the clips made on Linux.
 pub fn every(out: &Path, vp9: Option<&Path>) {
     println!(
+        "Writes its clips first, then measures for about 4 minutes; a measurement that hangs is \
+         ended after {} s. It opens one window after another, which must stay in sight. {} \
+         Everything it writes is in the folder given, and the clips are deleted at the end.",
+        LIMIT.as_secs(),
+        if std::env::var_os("VIDEO_TRIAL_SOUND").is_some() {
+            "It plays SOUND."
+        } else {
+            "It is silent."
+        },
+    );
+    println!(
         "Times end when the window has painted; the display shows it one turn later or more. \
          The machine is shared, so the processor's numbers hold only beside the empty window's."
     );
@@ -129,6 +140,9 @@ pub fn every(out: &Path, vp9: Option<&Path>) {
         if let Err(error) = alone(&words) {
             println!("FAILED: {error}");
         }
+    }
+    for (name, _) in clips {
+        let _ = std::fs::remove_file(out.join(name));
     }
 }
 

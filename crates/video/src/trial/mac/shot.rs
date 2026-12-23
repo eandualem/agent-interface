@@ -22,6 +22,7 @@ unsafe impl RefEncode for CGImage {
     const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGImage", &[]));
 }
 
+type Allowed = unsafe extern "C-unwind" fn() -> bool;
 type Take = unsafe extern "C-unwind" fn(CGRect, u32, u32, u32) -> *mut CGImage;
 
 unsafe extern "C" {
@@ -38,8 +39,9 @@ const NO_SHADOW: u32 = 1;
 /// `NSBitmapImageFileTypePNG`.
 const PNG: usize = 4;
 
-/// Save `window` as PNG at `path`. Only this process's own window is read.
-/// Newer systems may no longer offer it.
+/// Save `window` as PNG at `path`. Only this process's own window is read,
+/// and only where the system already lets this process: it never asks the
+/// person. Newer systems may no longer offer it.
 pub(super) fn save(window: RawWindowHandle, path: &Path) -> Result<(), String> {
     let RawWindowHandle::AppKit(handle) = window else {
         return Err("not a window of AppKit".into());
@@ -52,6 +54,10 @@ pub(super) fn save(window: RawWindowHandle, path: &Path) -> Result<(), String> {
         let window: Option<Retained<AnyObject>> = msg_send![view, window];
         let window = window.ok_or("the view has no window")?;
         let number: isize = msg_send![&*window, windowNumber];
+        let allowed = dlsym(ANYWHERE, c"CGPreflightScreenCaptureAccess".as_ptr());
+        if allowed.is_null() || !std::mem::transmute::<*mut c_void, Allowed>(allowed)() {
+            return Err("this process may not take one, and does not ask to".into());
+        }
         let take = dlsym(ANYWHERE, c"CGWindowListCreateImage".as_ptr());
         if take.is_null() {
             return Err("this system no longer gives a window's picture".into());
