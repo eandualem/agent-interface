@@ -12,7 +12,7 @@ use gpui::Rgba;
 use crate::desktop::{
     components::{mix, over},
     design::{self, Colors},
-    reads::contrast,
+    reads::{contrast, distance},
     themes::{BUNDLED, resolve},
 };
 
@@ -126,84 +126,56 @@ const NOT_YET: &str = "
     catppuccin-latte text: status row hover 4.46
     catppuccin-latte text_2: selected 4.45, status row 4.32, tab well hover 4.41, added word 3.92
     catppuccin-latte text_2: removed word 3.75
-    catppuccin-mocha accent_text: lifted accent tint 4.38
-    catppuccin-mocha attention_text: quick attention tint 4.47
     catppuccin-mocha info: added word 2.95
     catppuccin-mocha muted: added word 2.79
     catppuccin-mocha text_2: added word 3.51, removed word 4.46
     dracula attention: menu 2.94
-    dracula attention_text: lifted surface 3.70, quick surface 3.92, quick panel 4.44
-    dracula attention_text: quick field 4.44, quick hover 3.45, menu 3.42, menu row 2.66
-    dracula attention_text: quick attention tint 3.49, quick attention tint on panel 3.89
-    dracula attention_text: quick attention tint on hover 3.11
+    dracula attention_text: menu 3.42, menu row 2.66
     dracula code_number: added word 2.38
     dracula muted: menu 4.20, added word 2.47
     dracula text_2: added word 3.85
     dracula violet: added word 2.38
     github-dark accent: menu 2.87
-    github-dark accent_text: menu 4.10, lifted accent tint 4.01, quick accent tint 4.21
-    github-dark accent_text: lifted tint on panel 4.40, quick tint on panel 4.44
-    github-dark attention_text: lifted surface 4.47, menu 3.97, quick attention tint 4.10
-    github-dark attention_text: quick attention tint on panel 4.33
+    github-dark accent_text: menu 4.10
+    github-dark attention_text: menu 3.97
     github-dark hover: surface 1.01
     github-dark muted: menu 3.67, menu row 2.84, added word 2.59, removed word 2.65
     github-light accent_text: tint on outgoing_surface 4.35, tint in status row 3.43
     github-light attention_text: tint in status row 3.48
     github-light muted: tint in status row 3.20
-    gruvbox-dark accent_text: lifted accent tint 3.76, quick accent tint 3.93
-    gruvbox-dark accent_text: lifted tint on panel 4.46, quick tint on panel 4.36
-    gruvbox-dark attention_text: lifted surface 3.81, quick surface 4.00, tint in status row 3.15
-    gruvbox-dark attention_text: menu 3.68, menu row 2.96, quick attention tint 3.55
-    gruvbox-dark attention_text: quick attention tint on panel 3.94
-    gruvbox-dark attention_text: quick attention tint on hover 3.21
+    gruvbox-dark attention_text: tint in status row 3.15, menu 3.68, menu row 2.96
     gruvbox-dark code_number: added word 2.70
-    gruvbox-dark info: lifted surface 4.17, quick surface 4.39, added word 2.70
-    gruvbox-dark muted: lifted surface 4.47, lifted selected 3.49, tint in status row 3.46
-    gruvbox-dark muted: menu 4.04, added word 2.70
+    gruvbox-dark info: added word 2.70
+    gruvbox-dark muted: tint in status row 3.46, menu 4.04, added word 2.70
     gruvbox-dark text_2: added word 3.97
     gruvbox-dark violet: added word 2.73
-    nord accent_text: lifted accent tint 3.77, quick accent tint 3.92, quick tint on panel 4.44
     nord accent_text: tint on outgoing_surface 4.22
-    nord attention_text: lifted surface 3.95, quick surface 4.14, tint in status row 3.47, menu 3.87
-    nord attention_text: quick attention tint 3.79, quick attention tint on panel 4.31
-    nord attention_text: quick attention tint on hover 3.46
+    nord attention_text: tint in status row 3.47, menu 3.87
     nord code_number: added word 2.82
     nord code_string: added word 2.95
-    nord info: lifted surface 4.10, quick surface 4.30, added word 2.80
-    nord muted: lifted surface 4.34, lifted selected 3.45, menu 4.05, added word 2.82
-    nord ok: lifted surface 4.32
-    nord text_2: lifted selected 4.04, quick selected 4.21, menu row 4.05, added word 3.47
+    nord info: added word 2.80
+    nord muted: menu 4.05, added word 2.82
+    nord text_2: menu row 4.05, added word 3.47
     nord violet: added word 2.80
-    one-dark accent_text: lifted accent tint 4.19, quick accent tint 4.34
-    one-dark attention_text: lifted surface 4.43, menu 4.04, quick attention tint 3.96
-    one-dark attention_text: quick attention tint on panel 4.36
-    one-dark code: added word 2.73, lifted inline code 4.47
+    one-dark attention_text: menu 4.04
+    one-dark code: added word 2.73
     one-dark code_number: added word 2.70
-    one-dark muted: lifted surface 3.96, quick surface 4.11, lifted selected 3.28
-    one-dark muted: quick selected 3.40, tint in status row 3.16, menu 3.47, menu row 2.95
-    one-dark muted: added line 3.53, removed line 3.91, added word 2.12, removed word 2.70
+    one-dark muted: tint in status row 3.16, menu 3.47, menu row 2.95, added line 3.53
+    one-dark muted: removed line 3.91, added word 2.12, removed word 2.70
     one-dark text: menu row 4.23
-    one-dark text_2: lifted hover 4.48, lifted selected 4.03, quick selected 4.18, menu 4.43
-    one-dark text_2: menu row 3.77, added word 2.71, removed word 3.45
+    one-dark text_2: menu 4.43, menu row 3.77, added word 2.71, removed word 3.45
     one-dark violet: added word 2.75
     one-light accent: status row 2.84
     one-light accent_text: tint on outgoing_surface 4.29, tint in status row 3.49
     one-light attention_text: tint in status row 3.45
     one-light code: lifted panel 4.38
     one-light muted: status row 3.29, tint in status row 2.93, status row hover 2.87
-    solarized-dark accent_text: lifted accent tint 4.11, quick accent tint 4.23
     solarized-dark accent_text: tint on outgoing_surface 4.16
-    solarized-dark attention_text: lifted surface 4.33, quick surface 4.47, menu 4.12
-    solarized-dark attention_text: quick attention tint 4.15
-    solarized-dark code: lifted inline code 4.10, quick inline code 4.23
-    solarized-dark info: lifted surface 4.44
-    solarized-dark muted: lifted surface 4.05, quick surface 4.18, lifted selected 3.44, menu 3.76
-    solarized-dark muted: added line 4.01, added word 2.77
-    solarized-dark ok: lifted surface 4.33, quick surface 4.47
+    solarized-dark attention_text: menu 4.12
+    solarized-dark muted: menu 3.76, added line 4.01, added word 2.77
     solarized-dark selected: hover 1.02
-    solarized-dark text: lifted selected 4.18, quick selected 4.31, menu row 4.04
-    solarized-dark text: window chosen 4.45, button hover 4.42
-    solarized-dark text_2: lifted selected 4.14, quick selected 4.27, menu row 4.00, added word 3.41
+    solarized-dark text: menu row 4.04, window chosen 4.45, button hover 4.42
+    solarized-dark text_2: menu row 4.00, added word 3.41
     solarized-light accent_text: tint on outgoing_surface 4.22
     solarized-light muted: surface 4.30, selected 3.40, status row 3.23, tint in status row 2.85
     solarized-light muted: status row hover 2.91, added line 3.73, removed line 3.78
@@ -215,7 +187,6 @@ const NOT_YET: &str = "
     solarized-light text_2: added word 3.56, removed word 3.64
     tokyo-night accent: menu 2.84
     tokyo-night muted: menu 4.14
-    tokyo-night ok: lifted surface 4.49
     tokyo-night text_2: menu row 4.30
 ";
 
@@ -281,30 +252,6 @@ fn seen(c: &Colors, name: &str) -> Rgba {
         "removed word" => over(c.removed_strong, over(c.removed_wash, c.surface)),
         _ => panic!("no colour is named {name}"),
     }
-}
-
-/// How far apart two colours look, in hundredths of OKLab's unit.
-fn distance(one: Rgba, other: Rgba) -> f32 {
-    let lab = |colour: Rgba| {
-        let [r, g, b] = [colour.r, colour.g, colour.b].map(|c| {
-            if c <= 0.040_45 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        let l = (0.412_221_5 * r + 0.536_332_5 * g + 0.051_446 * b).cbrt();
-        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_397 * b).cbrt();
-        let s = (0.088_302_5 * r + 0.281_718_8 * g + 0.629_978_7 * b).cbrt();
-        [
-            0.210_454_3 * l + 0.793_617_8 * m - 0.004_072 * s,
-            1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
-            0.025_904 * l + 0.782_771_8 * m - 0.808_675_8 * s,
-        ]
-    };
-    let (one, other) = (lab(one), lab(other));
-    let square = |at: usize| (one[at] - other[at]).powi(2);
-    100.0 * (square(0) + square(1) + square(2)).sqrt()
 }
 
 /// Every pair of `theme` under its floor, as the lists name it, and its value.

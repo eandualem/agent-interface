@@ -192,6 +192,11 @@ over `surface`, `raised` and `panel`, and for `attention_text` on `raised`,
 `field` far from `surface`, with a contrast of more than 1.3:1 to it, does not
 count there.
 
+In a dark theme Settings and quick views have a page of their own, made from
+`chrome`. Where one of a theme's word colours would not read on it, that page
+alone draws it a little further from the page; the panes keep the colour as the
+theme has it. `text` moves with `text_2`, so that the two stay apart.
+
 ### Terminal colours (`terminal`)
 
 The default `text`, `background` and `cursor` colours, the selection's

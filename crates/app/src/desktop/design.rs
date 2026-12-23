@@ -391,6 +391,9 @@ pub struct Design {
     pub name: String,
     /// Whether the theme is light, for web views and window captions.
     pub light: bool,
+    /// Whether a theme file set any of its colours. None set Dark's and
+    /// Light's own, which are the measure for the others.
+    pub own_colors: bool,
     pub colors: Colors,
     pub terminal: Terminal,
     pub font: Fonts,
@@ -421,6 +424,7 @@ impl Design {
         Ok(Self {
             name: name.to_owned(),
             light,
+            own_colors: false,
             colors: Colors::read(group("color")?, "color")?,
             terminal: Terminal::read(group("terminal")?, "terminal")?,
             font: Fonts::read(group("font")?, "font")?,

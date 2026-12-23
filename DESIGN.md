@@ -292,7 +292,9 @@ A colour that belongs to another (a menu's ground to the surface, a wash to
 its state colour) has a rule in `themes/made.rs`, so a theme that leaves it
 out never shows the built-in theme's. A new colour token gets a rule there
 unless every theme must choose it; a test holds each rule close to what Dark
-and Light themselves use.
+and Light themselves use. Settings and quick views have a page of their own in
+a dark theme (`design/pages.rs`), and a theme's words are made to read there in
+the same way; Dark's own stay as they are.
 
 The code view colours what a word is, with these tokens and no others:
 
