@@ -20,3 +20,6 @@ pub trait Bytes: Send + Sync {
     /// End the read `id`, also while it waits for bytes.
     fn cancel(&self, id: u64);
 }
+
+#[doc(hidden)]
+pub mod trial;
