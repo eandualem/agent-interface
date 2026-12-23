@@ -9,10 +9,14 @@ use std::{
 };
 
 pub(super) use agent_interface_code::git::{self, fixtures};
-use agent_interface_code::place;
+use agent_interface_code::{
+    known::{KnownRepository, KnownWorktree},
+    place,
+};
 use gpui::Entity;
 
 use super::*;
+use crate::desktop::agent_status::LocalAgent;
 
 pub(super) fn init_repo(dir: &std::path::Path, subject: &str) {
     fs::create_dir_all(dir).unwrap();
@@ -210,4 +214,113 @@ pub(super) fn init_repo_with_worktrees(root: &Path) -> (PathBuf, PathBuf, PathBu
     let wt_b_canon = wt_b.canonicalize().unwrap();
     let common = place::find(&main_canon).unwrap().common;
     (common, main_canon, wt_a_canon, wt_b_canon)
+}
+
+pub(super) struct BenchRepositories {
+    pub(super) known: Vec<KnownRepository>,
+    pub(super) canonical_folders: HashMap<PathBuf, Option<PathBuf>>,
+    pub(super) local_agents: Vec<LocalAgent>,
+}
+
+/// Synthetic repositories with three worktrees each (two being changed) and
+/// one agent per repository, shared by list and rebuild timing benchmarks.
+pub(super) fn bench_repositories(count: usize) -> BenchRepositories {
+    let now = now_unix_secs();
+    let mut known = Vec::with_capacity(count);
+    let mut canonical_folders = HashMap::with_capacity(count);
+    let mut local_agents = Vec::with_capacity(count);
+
+    for i in 0..count {
+        let common = PathBuf::from(format!("/bench/workspace/repo-{i:03}/.git"));
+        let main_top = PathBuf::from(format!("/bench/workspace/repo-{i:03}"));
+        let wt1_top = PathBuf::from(format!("/bench/workspace/repo-{i:03}-wt-1"));
+        let wt2_top = PathBuf::from(format!("/bench/workspace/repo-{i:03}-wt-2"));
+        let t0 = now - (i as i64) * 60;
+        let worktrees = vec![
+            KnownWorktree {
+                top: main_top.clone(),
+                name: "main".into(),
+                branch: Some("main".into()),
+                head: Some("1".repeat(40)),
+                committer_time: t0 - 30,
+                subject: format!("commit main {i:03}"),
+                is_main: true,
+                is_default: true,
+                last_work: t0 - 30,
+                changed_files: 0,
+                total_added: 0,
+                total_removed: 0,
+                counts_known: true,
+            },
+            KnownWorktree {
+                top: wt1_top.clone(),
+                name: format!("feat/work-{i:03}-a"),
+                branch: Some(format!("feat/work-{i:03}-a")),
+                head: Some("2".repeat(40)),
+                committer_time: t0 - 10,
+                subject: format!("commit wt1 {i:03}"),
+                is_main: false,
+                is_default: false,
+                last_work: t0 - 10,
+                changed_files: 3,
+                total_added: 120,
+                total_removed: 24,
+                counts_known: true,
+            },
+            KnownWorktree {
+                top: wt2_top.clone(),
+                name: format!("fix/work-{i:03}-b"),
+                branch: Some(format!("fix/work-{i:03}-b")),
+                head: Some("3".repeat(40)),
+                committer_time: t0,
+                subject: format!("commit wt2 {i:03}"),
+                is_main: false,
+                is_default: false,
+                last_work: t0,
+                changed_files: 1,
+                total_added: 15,
+                total_removed: 2,
+                counts_known: true,
+            },
+        ];
+        known.push(KnownRepository {
+            common,
+            name: format!("repo-{i:03}"),
+            default_branch: Some("main".into()),
+            last_work: t0,
+            subject: format!("commit wt2 {i:03}"),
+            worktrees,
+        });
+
+        let base = match i % 3 {
+            0 => &main_top,
+            1 => &wt1_top,
+            _ => &wt2_top,
+        };
+        let folder = base.join("crates/core/src/module");
+        canonical_folders.insert(folder.clone(), Some(folder.clone()));
+        local_agents.push(LocalAgent {
+            name: format!("agent-{i:03}"),
+            folder,
+            working: i.is_multiple_of(2),
+        });
+    }
+
+    BenchRepositories {
+        known,
+        canonical_folders,
+        local_agents,
+    }
+}
+
+pub(super) fn print_timing(name: &str, details: &str, samples_ms: &mut [f64]) {
+    samples_ms.sort_by(f64::total_cmp);
+    let n = samples_ms.len();
+    println!(
+        "{name} {details} runs={n} min_ms={:.3} median_ms={:.3} p95_ms={:.3} max_ms={:.3}",
+        samples_ms[0],
+        samples_ms[n / 2],
+        samples_ms[n * 95 / 100],
+        *samples_ms.last().unwrap(),
+    );
 }

@@ -2816,95 +2816,16 @@ mod tests {
     #[ignore = "headless --release timing benchmark for Repositories::rebuild_entries"]
     fn perf_rebuild_entries_100_repos_300_worktrees_100_agents(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
-        let now = now_unix_secs();
-        let mut known_repos = Vec::with_capacity(100);
-        let mut canonical_folders = HashMap::with_capacity(100);
-        let mut local_agents = Vec::with_capacity(100);
-
-        for i in 0..100usize {
-            let common = PathBuf::from(format!("/bench/workspace/repo-{i:03}/.git"));
-            let main_top = PathBuf::from(format!("/bench/workspace/repo-{i:03}"));
-            let wt1_top = PathBuf::from(format!("/bench/workspace/repo-{i:03}-wt-1"));
-            let wt2_top = PathBuf::from(format!("/bench/workspace/repo-{i:03}-wt-2"));
-            let t0 = now - (i as i64) * 60;
-            let worktrees = vec![
-                KnownWorktree {
-                    top: main_top.clone(),
-                    name: "main".into(),
-                    branch: Some("main".into()),
-                    head: Some("1".repeat(40)),
-                    committer_time: t0 - 30,
-                    subject: format!("commit main {i:03}"),
-                    is_main: true,
-                    is_default: true,
-                    last_work: t0 - 30,
-                    changed_files: 0,
-                    total_added: 0,
-                    total_removed: 0,
-                    counts_known: true,
-                },
-                KnownWorktree {
-                    top: wt1_top.clone(),
-                    name: format!("feat/work-{i:03}-a"),
-                    branch: Some(format!("feat/work-{i:03}-a")),
-                    head: Some("2".repeat(40)),
-                    committer_time: t0 - 10,
-                    subject: format!("commit wt1 {i:03}"),
-                    is_main: false,
-                    is_default: false,
-                    last_work: t0 - 10,
-                    changed_files: 3,
-                    total_added: 120,
-                    total_removed: 24,
-                    counts_known: true,
-                },
-                KnownWorktree {
-                    top: wt2_top.clone(),
-                    name: format!("fix/work-{i:03}-b"),
-                    branch: Some(format!("fix/work-{i:03}-b")),
-                    head: Some("3".repeat(40)),
-                    committer_time: t0,
-                    subject: format!("commit wt2 {i:03}"),
-                    is_main: false,
-                    is_default: false,
-                    last_work: t0,
-                    changed_files: 1,
-                    total_added: 15,
-                    total_removed: 2,
-                    counts_known: true,
-                },
-            ];
-            known_repos.push(KnownRepository {
-                common,
-                name: format!("repo-{i:03}"),
-                default_branch: Some("main".into()),
-                last_work: t0,
-                subject: format!("commit wt2 {i:03}"),
-                worktrees,
-            });
-
-            let base = match i % 3 {
-                0 => &main_top,
-                1 => &wt1_top,
-                _ => &wt2_top,
-            };
-            let folder = base.join("crates/core/src/module");
-            canonical_folders.insert(folder.clone(), Some(folder.clone()));
-            local_agents.push(LocalAgent {
-                name: format!("agent-{i:03}"),
-                folder,
-                working: i.is_multiple_of(2),
-            });
-        }
+        let bench = bench_repositories(100);
 
         let mut initial = BTreeMap::new();
-        initial.insert("p-perf-rebuild".to_owned(), known_repos);
+        initial.insert("p-perf-rebuild".to_owned(), bench.known);
         let (repos, _) = new_test_repos("p-perf-rebuild", initial, cx);
         wait_for(cx, &repos, |r| r.known_loaded);
 
         repos.update(cx, |r, _| {
-            r.canonical_folders = canonical_folders;
-            r.local_agents = local_agents;
+            r.canonical_folders = bench.canonical_folders;
+            r.local_agents = bench.local_agents;
             r.rebuild_entries();
             assert_eq!(r.entries().len(), 100);
             assert!(r.entries().iter().all(|e| !e.who.is_empty()));

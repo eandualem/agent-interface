@@ -952,4 +952,128 @@ mod tests {
 
         close_window(&mut visual, window);
     }
+
+    #[gpui::test]
+    #[ignore = "headless --release timing benchmark: one scroll frame of the repository list"]
+    fn perf_scroll_frame_repository_list(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+
+        const WARMUP: usize = 10;
+        const TIMED: usize = 100;
+
+        for count in [100usize, 300] {
+            let origin = format!("p-perf-repo-list-{count}");
+            let bench = test_support::bench_repositories(count);
+            let mut initial = BTreeMap::new();
+            initial.insert(origin.clone(), bench.known);
+            let (repos, _) = test_support::new_test_repos(&origin, initial, cx);
+            test_support::wait_for(cx, &repos, |r| r.known_loaded);
+            repos.update(cx, |r, cx| {
+                r.canonical_folders = bench.canonical_folders;
+                r.local_agents = bench.local_agents;
+                r.rebuild_entries();
+                cx.notify();
+            });
+
+            let (window, mut visual) = open_window(cx, |window, cx| {
+                let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+                code.set_shown(true, cx);
+                code
+            });
+            visual.simulate_resize(gpui::size(px(1200.0), px(800.0)));
+            draw_window(&mut visual);
+            draw_window(&mut visual);
+
+            let max_y = window
+                .read_with(&visual, |code, app| {
+                    assert!(
+                        !code.is_open(),
+                        "repository list timing must have no open repository"
+                    );
+                    assert!(
+                        code.width.get() >= tokens().size.list_two_tags,
+                        "list width {} must be >= list_two_tags {}",
+                        code.width.get(),
+                        tokens().size.list_two_tags
+                    );
+                    assert!(!code.width.slim(), "list must not be slim at 1200px");
+                    let repos = code.repos.read(app);
+                    assert_eq!(repos.entries().len(), count);
+                    for (i, entry) in repos.entries().iter().enumerate() {
+                        assert_eq!(
+                            repos.worktree_tags(i).len(),
+                            2,
+                            "repo {i} should have two being-changed tags"
+                        );
+                        assert!(
+                            entry.line.as_deref().is_some_and(|s| !s.is_empty()),
+                            "repo {i} should have a commit subject"
+                        );
+                    }
+                    f32::from(code.reveal.handle().max_offset().y)
+                })
+                .unwrap();
+            assert!(max_y > 0.0, "repository list must scroll at repos={count}");
+
+            let offsets: Vec<f32> = (0..TIMED)
+                .map(|i| {
+                    if i == TIMED - 1 {
+                        max_y
+                    } else {
+                        max_y * (i as f32) / ((TIMED - 1) as f32)
+                    }
+                })
+                .collect();
+            assert_eq!(offsets.first().copied(), Some(0.0));
+            assert_eq!(offsets.last().copied(), Some(max_y));
+            assert!(offsets.iter().all(|&y| (0.0..=max_y).contains(&y)));
+
+            for w in 0..WARMUP {
+                let y = if w == WARMUP - 1 {
+                    max_y
+                } else {
+                    max_y * (w as f32) / ((WARMUP - 1) as f32)
+                };
+                window
+                    .read_with(&visual, |code, _| {
+                        code.reveal
+                            .handle()
+                            .set_offset(gpui::point(px(0.0), px(-y)));
+                    })
+                    .unwrap();
+                draw_window(&mut visual);
+            }
+
+            let mut samples_ms = Vec::with_capacity(TIMED);
+            for &y in &offsets {
+                window
+                    .read_with(&visual, |code, _| {
+                        code.reveal
+                            .handle()
+                            .set_offset(gpui::point(px(0.0), px(-y)));
+                    })
+                    .unwrap();
+                let start = Instant::now();
+                draw_window(&mut visual);
+                samples_ms.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            let end_offset = window
+                .read_with(&visual, |code, _| {
+                    f32::from(code.reveal.handle().offset().y)
+                })
+                .unwrap();
+            assert!(
+                end_offset < 0.0,
+                "list should remain scrolled at bottom end (got {end_offset})"
+            );
+
+            test_support::print_timing(
+                "perf_scroll_frame_repository_list",
+                &format!("repos={count}"),
+                &mut samples_ms,
+            );
+
+            close_window(&mut visual, window);
+        }
+    }
 }
