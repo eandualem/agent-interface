@@ -706,20 +706,19 @@
     const cache = new Map();
     const results = new Map();
     const writes = [];
+    const rootStyle = getComputedStyle(document.body || document.documentElement);
     const match = (rule, element) => {
       if (element) return [element];
       if (!rule?.selectorText) return [];
       try { return document.querySelectorAll(rule.selectorText.replace(ONLY, '').replace(STATE, '')); }
       catch { return []; }
     };
-    const topOnly = (rule, element) => {
-      if (element) return element === document.documentElement || element === document.body;
-      const found = match(rule, null);
-      return (
-        found.length > 0 &&
-        Array.from(found).every((el) => el === document.documentElement || el === document.body)
-      );
-    };
+    const topOnly = (rule, element) =>
+      element
+        ? element === document.documentElement || element === document.body
+        : Array.from(match(rule, null)).every(
+            (el) => el === document.documentElement || el === document.body,
+          );
     const nonTop = new Set(scoped || []);
     for (const [style, rule, element] of all) {
       const defined = [...names(style)].filter((n) => n.startsWith('--') && !n.startsWith('--ai-'));
@@ -728,53 +727,29 @@
       }
     }
     if (!scoped) S.scoped = nonTop;
-    const topVar = (value) => {
-      const seen = new Set();
-      const queue = [...value.matchAll(REFERENCES)].map(([, name]) => name);
-      if (!queue.length) return false;
-      while (queue.length) {
-        const name = queue.pop();
-        if (seen.has(name)) continue;
-        seen.add(name);
-        if (name.startsWith('--ai-') || nonTop.has(name)) return false;
-        for (const target of aliases.get(name) || []) queue.push(target);
-      }
-      return true;
-    };
     for (const [style, rule, element] of all) {
       if ((rule && kept.has(rule)) || element?.closest('svg, .ai-git, .ai-json')) continue;
       const raw = style.getPropertyValue('color');
       if (!raw || KEEP.has(raw.trim().toLowerCase())) continue;
       let fg = parse(raw);
-      if (fg) {
-        if (fg.a <= 0 || oklch(fg).c < 0.045) continue;
-      } else if (!topVar(raw)) {
-        continue;
+      if (!fg) {
+        const ref = /^\s*var\(\s*(--[\w-]+)\s*(?:,\s*(?:[^()]|\([^()]*\))*)?\)\s*$/.exec(raw);
+        if (!ref || ref[1].startsWith('--ai-') || nonTop.has(ref[1])) continue;
+        fg = parse(rootStyle.getPropertyValue(ref[1]));
       }
+      if (!fg || fg.a <= 0 || oklch(fg).c < 0.045) continue;
       const bgImg = style.getPropertyValue('background-image');
       const ownBg = !bgImg || bgImg === 'none' ? parse(style.getPropertyValue('background-color')) : null;
       const fills = new Map();
       if (ownBg && ownBg.a >= 0.999) {
-        if (!fg) {
-          for (const el of match(rule, element)) {
-            if (el.closest('svg, .ai-git, .ai-json')) continue;
-            fg = parse(getComputedStyle(el).color);
-            break;
-          }
-          if (!fg || fg.a <= 0 || oklch(fg).c < 0.045) continue;
-        }
         fills.set(css(ownBg, 1), ownBg);
       } else {
-        let fgCss = fg && css(fg, fg.a);
+        const fgCss = css(fg, fg.a);
         let image = false;
         for (const el of match(rule, element)) {
           if (el.closest('svg, .ai-git, .ai-json')) continue;
           const computed = parse(getComputedStyle(el).color);
-          if (!fg) {
-            if (!computed || computed.a <= 0 || oklch(computed).c < 0.045) continue;
-            fg = computed;
-            fgCss = css(fg, fg.a);
-          } else if (!computed || css(computed, computed.a) !== fgCss) continue;
+          if (!computed || css(computed, computed.a) !== fgCss) continue;
           const bg = behind(el, cache);
           if (!bg) { image = true; break; }
           fills.set(css(bg, 1), bg);
