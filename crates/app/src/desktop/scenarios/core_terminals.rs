@@ -653,13 +653,13 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
         });
         wait_until(&mut vcx, window, |browser, cx| {
             let terminal = browser.terminals[&pane].read(cx);
-            let said = terminal.terminal_view().unwrap().read(cx).input_error();
+            let said = terminal.terminal_view().unwrap().read(cx).message();
             said.is_some_and(|said| said.contains("may have arrived"))
         });
         vcx.executor()
             .advance_clock(std::time::Duration::from_secs(4));
         wait_for_terminal_text(window, &mut vcx, &pane, screen);
-        let said = view(&vcx).read_with(&vcx, |view, _| view.input_error());
+        let said = view(&vcx).read_with(&vcx, |view, _| view.message());
         // Once, also when the kept message is kept again.
         let kept = "may have arrived. Click the terminal to dismiss.";
         assert!(
@@ -672,7 +672,7 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
     let view = view(&vcx);
     let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
     vcx.simulate_click(bounds.center(), Modifiers::none());
-    assert_eq!(view.read_with(&vcx, |view, _| view.input_error()), None);
+    assert_eq!(view.read_with(&vcx, |view, _| view.message()), None);
     close_browser(window, &mut vcx);
 }
 
