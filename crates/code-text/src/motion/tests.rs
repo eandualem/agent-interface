@@ -4,6 +4,7 @@ use crate::{
     open::{Arrived, Open},
     place::Heights,
     rows::Mode,
+    typing::Reach,
     undo::{Kind, Typed},
 };
 
@@ -69,6 +70,30 @@ fn left_and_right_stop_at_every_whole_character_and_once_at_a_line_ending() {
     let text = expected.replace('|', "");
     assert_eq!(stops(&text, Motion::Start, Motion::Right), expected);
     assert_eq!(stops(&text, Motion::End, Motion::Left), expected);
+}
+
+/// A sign put into a Hindi word joins the letters on both sides of it, and the
+/// cursor stays behind the sign, inside what is one character now.
+#[test]
+fn left_from_inside_a_character_goes_to_its_start_and_no_further() {
+    let typed = || {
+        let mut open = at("शक|ति");
+        let (syntax, selection) = (open.syntax(), open.selection());
+        let sign = open
+            .pairs()
+            .insert(open.text(), syntax, selection, "\u{94d}");
+        open.change(HEIGHTS, &sign);
+        assert_eq!(open.selection(), Selection::at(9));
+        open
+    };
+    let left = go(&mut typed(), Motion::Left);
+
+    let mut open = typed();
+    open.go(HEIGHTS, Motion::Left, true);
+    let (pairs, selection) = (open.pairs(), open.selection());
+    let gone = pairs.delete_back(open.text(), selection, Reach::Character);
+    open.change(HEIGHTS, &gone);
+    assert_eq!((left, marked(&open).as_str()), (3, "श|ति"));
 }
 
 #[test]

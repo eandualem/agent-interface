@@ -74,6 +74,8 @@ pub fn go(
     };
     let (head, aimed) = match motion {
         Motion::Left | Motion::Right if leaves => (byte, None),
+        // Back at the start of the character it was in, it has gone one.
+        Motion::Left if byte < from => (byte, None),
         Motion::Left => (left(text, byte), None),
         Motion::Right => (right(text, byte), None),
         Motion::WordLeft => (word_left(text, byte, false), None),
