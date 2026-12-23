@@ -3037,7 +3037,7 @@ only the rows in sight, inside `scrolls_y` rather than `uniform_list`, so that
 `row_text` registers before `Selection::finish`; a selection goes when its rows
 scroll away.
 
-The app reads working-tree files only through
+Code reads working-tree files only through
 `agent_interface_code::changes::open_inside_worktree` (which refuses symlinks
 in any path component) and writes none. `desktop::views::code::stand_in` is a
 read-only stand-in view behind an `open`/`position`/`reread` seam for the

@@ -161,7 +161,7 @@ impl QueueWindow {
         }
     }
 
-    /// Queue a frame sequence number and report the resulting flow state.
+    /// Queue a frame sequence number and report the resulting flow state; once the ring reaches high-water, upstream paired workers pause reads until an acknowledgement drains the queue below threshold and restores normal streaming throughput.
     pub fn push(&mut self, seq: u64) -> FlowState {
         if self.pending.len() >= self.limit {
             self.dropped_frames = self.dropped_frames.saturating_add(1);
@@ -583,6 +583,15 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             ROOT, env, library, OUT, (W, H)
         ) as ui:
             PANEL = 260
+            missed = []
+
+            def require_click(word, shot_name, **kwargs):
+                found = ui.click(word, **kwargs)
+                if not found:
+                    msg = f"{shot_name}: could not find {word!r}"
+                    print("MISSING SHOT:", msg)
+                    missed.append(msg)
+                return found
 
             # 01: Full list at wide size (several days, two long tags with large
             # counts, one tag, clean repos, unreadable repo, two agents, one working).
@@ -592,7 +601,14 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             ui.shot("01-code-list")
 
             # 02: One agent chosen from the Agents column.
-            if ui.click("sparrow", tries=8, min_x=PANEL, max_x=PANEL + 260, min_y=160):
+            if require_click(
+                "sparrow",
+                "02-code-agent-chosen",
+                tries=8,
+                min_x=PANEL,
+                max_x=PANEL + 260,
+                min_y=160,
+            ):
                 time.sleep(2)
                 ui.shot("02-code-agent-chosen")
                 ui.click(
@@ -637,91 +653,123 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             # 06: Slim pane (< 900 px) with choices menu open.
             ui.resize(980, 820)
             ui.still()
-            if ui.click("repositories", tries=8, min_x=PANEL, max_y=140):
+            if require_click(
+                "repositories",
+                "06-code-slim-choices",
+                tries=8,
+                min_x=PANEL,
+                max_y=140,
+            ):
                 time.sleep(1.5)
                 ui.shot("06-code-slim-choices")
                 ui.key("Escape")
-            else:
-                ui.shot("06-code-slim-choices")
 
             # Back to wide for opened-repository shots (S4) before mutating agents.
             ui.resize(W, H)
             ui.still()
 
-            # 09: Changed open (realistic Rust file, duplicate basenames with
-            #     muted folders, deleted/renamed/binary files, Worktrees at foot).
-            if ui.click("harbor-router", tries=10, min_x=PANEL + 260, min_y=80):
+            # 09: Changed open (realistic Rust file with a wide line for sideways
+            #     scrolling, duplicate basenames with muted folders,
+            #     deleted/renamed/binary files, Worktrees at foot).
+            if require_click(
+                "harbor-router",
+                "09-code-open-changed",
+                tries=10,
+                min_x=PANEL + 260,
+                min_y=80,
+            ):
                 time.sleep(2.5)
                 ui.still()
-                ui.click(
+                if require_click(
                     "window.rs",
+                    "09-code-open-changed",
                     tries=10,
                     min_x=PANEL,
                     max_x=PANEL + 280,
                     min_y=80,
                     max_y=H - 180,
-                )
-                ui.still()
-                ui.shot("09-code-open-changed")
+                ):
+                    ui.still()
+                    ui.shot("09-code-open-changed")
 
                 # 10: All files with a deep file revealed (indent guides, folder
                 #     change dots, M/A/D/R badges).
-                ui.click(
+                if require_click(
                     "files",
+                    "10-code-open-all-files",
                     tries=8,
                     min_x=PANEL,
                     max_x=PANEL + 280,
                     min_y=40,
                     max_y=140,
-                )
-                ui.still()
-                ui.shot("10-code-open-all-files")
+                ):
+                    ui.still()
+                    ui.shot("10-code-open-all-files")
 
                 # 11: File that cannot be shown (binary -> "Not a text file").
-                ui.click(
+                if require_click(
                     "Changed",
+                    "11-code-open-unreadable-file",
                     tries=8,
                     min_x=PANEL,
                     max_x=PANEL + 280,
                     min_y=40,
                     max_y=140,
-                )
-                ui.still()
-                ui.click(
-                    "binary.dat",
-                    tries=10,
-                    min_x=PANEL,
-                    max_x=PANEL + 280,
-                    min_y=80,
-                    max_y=H - 180,
-                )
-                ui.still()
-                ui.shot("11-code-open-unreadable-file")
+                ):
+                    ui.still()
+                    if require_click(
+                        "binary.dat",
+                        "11-code-open-unreadable-file",
+                        tries=10,
+                        min_x=PANEL,
+                        max_x=PANEL + 280,
+                        min_y=80,
+                        max_y=H - 180,
+                    ):
+                        ui.still()
+                        ui.shot("11-code-open-unreadable-file")
 
                 # 12: Open repository in a pane ~900 px wide.
-                ui.click(
+                if require_click(
                     "window.rs",
+                    "12-code-open-900",
                     tries=10,
                     min_x=PANEL,
                     max_x=PANEL + 280,
                     min_y=80,
                     max_y=H - 180,
-                )
-                ui.resize(1196, 900)
-                ui.still()
-                ui.shot("12-code-open-900")
+                ):
+                    ui.resize(1196, 900)
+                    ui.still()
+                    ui.shot("12-code-open-900")
 
                 # Return to wide list via Escape.
                 ui.resize(W, H)
                 ui.key("Escape")
                 ui.still()
+            else:
+                for skipped in (
+                    "10-code-open-all-files",
+                    "11-code-open-unreadable-file",
+                    "12-code-open-900",
+                ):
+                    msg = f"{skipped}: skipped because harbor-router did not open"
+                    print("MISSING SHOT:", msg)
+                    missed.append(msg)
 
             # 13: 16 worktrees with the open one below the fifth (shard-08).
-            if ui.click("lantern-index", tries=10, min_x=PANEL + 260, min_y=80):
+            if require_click(
+                "lantern-index",
+                "13-code-open-many-worktrees",
+                tries=10,
+                min_x=PANEL + 260,
+                min_y=80,
+            ):
                 time.sleep(2.5)
                 ui.still()
-                ui.click(
+                require_click(
                     "ranker.rs",
+                    "13-code-open-many-worktrees",
                     tries=8,
                     min_x=PANEL,
                     max_x=PANEL + 280,
@@ -742,15 +790,23 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.scroll(PANEL + 110, H - 80, up=False, times=4)
                 if found_wt:
                     ui.click_on(found_wt, settle=2.0)
+                    ui.still()
+                    ui.shot("13-code-open-many-worktrees")
                 else:
-                    print("missing shard-08")
-                ui.still()
-                ui.shot("13-code-open-many-worktrees")
+                    msg = "13-code-open-many-worktrees: could not find 'shard-08'"
+                    print("MISSING SHOT:", msg)
+                    missed.append(msg)
                 ui.key("Escape")
                 ui.still()
 
             # 14: Clean worktree (Changed dimmed, All files active, "Choose a file").
-            if ui.click("cobalt-ledger", tries=10, min_x=PANEL + 260, min_y=80):
+            if require_click(
+                "cobalt-ledger",
+                "14-code-open-clean",
+                tries=10,
+                min_x=PANEL + 260,
+                min_y=80,
+            ):
                 time.sleep(2.5)
                 ui.still()
                 ui.shot("14-code-open-clean")
@@ -762,8 +818,9 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             mode["agents"] = "clean"
             wait_for(lambda: polls["n"] > before, "clean agents poll", 30)
             time.sleep(3)
-            if ui.click(
+            if require_click(
                 "changed",
+                "07-code-being-changed-empty",
                 tries=8,
                 min_x=PANEL,
                 max_x=PANEL + 260,
@@ -788,6 +845,8 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             time.sleep(3)
             ui.still()
             ui.shot("08-code-no-repositories")
+            if missed:
+                raise RuntimeError("missed shots: " + "; ".join(missed))
             print("done")
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
