@@ -1,7 +1,8 @@
 //! The text of one file of a person's checkout, for the app's code view.
 //!
-//! Nothing here knows how it is drawn, and this crate depends on no other
-//! project crate (`ARCHITECTURE.md`).
+//! Nothing here knows how it is drawn. This crate depends on no other project
+//! crate but `native-fs`, on a Mac, for the access lists of the files it writes
+//! (`ARCHITECTURE.md`).
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +23,7 @@ pub mod syntax;
 pub mod text;
 pub mod typing;
 pub mod undo;
+pub mod write;
 
 #[cfg(test)]
 mod marked;

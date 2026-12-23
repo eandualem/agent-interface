@@ -1,6 +1,9 @@
 //! Small native bridge: descriptor-based filesystem checks and clearing a
 //! child's signal mask. Owns no application state or file paths.
 
+#[cfg(target_os = "macos")]
+pub mod access_list;
+
 /// Inspect the open descriptor's Darwin extended ACL, without following paths.
 /// Requires explicit filesystem support and a successful security-property
 /// query. Any ACL property, including an empty or deny-only ACL, returns true.

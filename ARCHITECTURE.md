@@ -146,8 +146,8 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
-| `code-text` | The text of one working file: reading it below its worktree without following links, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git |
-| `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
+| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
+| `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
@@ -3472,6 +3472,55 @@ file was opened: the last of them waits for the changes and the first frame.
 change last gone to, or else the line four tenths down the view, stays at its
 height, and changing back at once leads to where the reader was.
 
+`code-text`'s `write` saves the person's text. No view calls it yet. An agent can
+write the same file at any moment and its tools would honour no lock, so the
+file is replaced only if it still holds the text that was shown, from which the
+person's was made, and whether it did is found out from the file that gave way:
+
+1. The folder is opened below the worktree and the file in it, as for reading.
+   Other bytes than those shown: nothing is written, and the new text comes back.
+2. A file with more than one name, or one that is read-only for us, is refused.
+3. A new file is made in the same folder, for nobody but us. A folder can hand
+   an access list on to the files in it. On Linux that one is taken off and lets
+   in nobody before. On macOS it counts at once, so if the old file has another
+   one, or none, saving is refused before the text is written. Then the new file
+   gets the text, the owner, group and attributes of the old one, its access
+   list and last its mode, so that at no moment more people can read it than
+   could read that one. List and mode are only given to it once the old file
+   still has its owner, group and mode, and the same list before and after that
+   look, so that all stood side by side: of two moments they could let in
+   somebody whom the file let in at neither. That the system took a value says
+   nothing, so all is read back, and what differs is refused by name, but for
+   the marks that the system sets as it likes (`com.apple.provenance`,
+   `com.apple.macl`, `security.*`). Then it is synced.
+4. The folder is opened again. If it was moved meanwhile, nothing is exchanged.
+5. The two files exchange their names in one step, and what came out is read. If
+   it holds the text that was shown and is otherwise as it was in 2, its name is
+   removed and the folder synced.
+6. If not, the two change back, once, and the person's text is not saved. If that
+   fails, or something else than our file comes out, nothing is removed and the
+   answer names the file that lies beside the other. So it does if the system
+   calls the exchange in 5 failed and our file is no longer under its name: a
+   file system in a program of its own can be interrupted and not know.
+
+Wherever something turns out to be gone, the path is read once more before that
+is said: an agent can have removed the folder and made it anew, with its text in
+the file.
+
+So nothing is removed that holds neither the text shown nor the one written. A
+program that opened the old file before can still write into it when its name is
+gone: `Late` keeps it open and finds that, at the moments the caller looks. Where
+the file system cannot exchange two names, saving is refused. `Written` also says
+when the folder could not be synced, so that the old text can be back after a
+power failure, and which name could not be removed.
+
+What stays open: a program that writes into the old file during or after the last
+look at it loses that. The name of our new file, `.saving-` and two numbers, is
+taken to be ours; after a crash such a file can lie beside the live one, and Git
+lists it. A folder moved after the last look at it is not noticed. A saved file
+has a new creation date and none of the file system's own flags, such as hidden,
+and attributes that others change between 3 and 5 are lost.
+
 ### Agent Plans
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the
@@ -5392,8 +5441,10 @@ otherwise restrictive ACLs. Opening an existing journal syncs its parent too,
 so an interrupted directory initialization cannot bypass that durability step.
 
 The MIT `native-fs` workspace crate keeps Darwin ACL FFI, and the
-signal-mask reset for processes the app starts, outside the safe app crate. It
-uses the existing MIT/Apache-2.0 `libc` dependency for system types; no
+signal-mask reset for processes the app starts, outside the safe app and
+`code-text` crates. On macOS `code-text` uses it to keep the access list of a
+file it writes: it reads, sets and clears a list and refuses nothing itself.
+It uses the existing MIT/Apache-2.0 `libc` dependency for system types; no
 additional third-party dependency or service is introduced.
 
 The app's lifecycle controller stores exact request intent before submission and

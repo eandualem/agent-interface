@@ -19,5 +19,8 @@ thiserror.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+agent-interface-native-fs = { path = "../native-fs" }
+
 [dev-dependencies]
 tempfile.workspace = true
