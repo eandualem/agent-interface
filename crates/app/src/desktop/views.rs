@@ -54,6 +54,7 @@ mod archive;
 pub(super) mod artifact_web;
 mod bound_snapshot;
 mod clock;
+mod code;
 mod connections;
 pub(super) use connections::clock as local_clock;
 mod decisions;
@@ -248,7 +249,7 @@ struct TeamMenu {
 }
 
 /// Which kind of Workspace section a pane shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shown {
     /// Waiting on You, Responses or Documents.
     Records,
@@ -256,6 +257,7 @@ pub(super) enum Shown {
     Interactions,
     Reviews,
     Sheets,
+    Code,
 }
 
 /// A section of the workspace pane a new pane opens on, which the pane saves
@@ -347,9 +349,6 @@ pub(super) struct ViewPane {
     connection: Option<Connection>,
     /// Shares the open Document with a connected profile.
     share: Option<Entity<share_menu::ShareMenu>>,
-    /// Whether the window last asked to hide native page content, which an
-    /// open Share menu also does while its list is drawn over the page.
-    web_occluded: Cell<bool>,
     _share: Option<Subscription>,
     data: Option<Data>,
     /// Monotonic counter bumped whenever `data` changes, used by cached view summaries.
@@ -406,6 +405,9 @@ pub(super) struct ViewPane {
     visible: Rc<Cell<bool>>,
     documents: documents::State,
     sheets: Option<Entity<sheets::Sheets>>,
+    code_pane_id: u64,
+    code_repos: Option<Entity<code::Repositories>>,
+    code: Option<Entity<code::Code>>,
     plans: Option<Entity<plans::Plans>>,
     interactions: Option<Entity<interactions::Interactions>>,
     reviews: Option<Entity<reviews::Reviews>>,
@@ -964,6 +966,12 @@ impl ViewPane {
                     sheets.update(cx, |sheets, cx| sheets.wake(cx));
                 }
             }
+            Shown::Code => {
+                if let Some(code) = &self.code {
+                    code.update(cx, |_, cx| cx.notify());
+                }
+                self.code_shown(true, cx);
+            }
             Shown::Records => {}
         }
         // The open record's conversation, which polls every few seconds.
@@ -1013,17 +1021,32 @@ impl ViewPane {
 
     /// Hide its page while something is over it; returns whether the page
     /// is shown again and so must be drawn.
-    pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) -> bool {
-        self.web_occluded.set(occluded);
-        let share_open = self
+    pub fn occlude_web(&self, occluded: bool) -> bool {
+        self.documents.surface.borrow_mut().occlude(occluded)
+    }
+
+    /// Close any open document bar menu (Versions, Headings, More, or Share).
+    pub(super) fn close_bar_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let share = self
             .share
-            .as_ref()
-            .is_some_and(|share| share.read(cx).is_open());
-        let menu_open = self.documents.menu_open();
-        self.documents
-            .surface
-            .borrow_mut()
-            .occlude(occluded || share_open || menu_open)
+            .clone()
+            .is_some_and(|share| share.update(cx, |share, cx| share.dismiss(cx)));
+        documents::close_menu(self, cx) || share
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_bar_menu_for_test(&mut self, cx: &mut Context<Self>) {
+        self.documents.open_more_for_test();
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_bar_menu_open_for_test(&self, cx: &gpui::App) -> bool {
+        self.documents.menu_open()
+            || self
+                .share
+                .as_ref()
+                .is_some_and(|share| share.read(cx).is_open())
     }
 
     /// Whether a menu of its own is open: drawn over everything, it can
@@ -1154,6 +1177,8 @@ impl ViewPane {
         if view.kind == ViewKind::Reports && view.feed == Some(Section::Documents) {
             reports.query = views::ReportQuery::Documents(None, None);
         }
+        static NEXT_CODE_PANE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let code_pane_id = NEXT_CODE_PANE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut pane = Self {
             agents,
             folders,
@@ -1167,7 +1192,6 @@ impl ViewPane {
                 .filter(|_| view.kind == ViewKind::Reports)
                 .cloned()
                 .map(|connection| cx.new(|_| share_menu::ShareMenu::new(connection))),
-            web_occluded: Cell::new(false),
             _share: None,
             connection,
             data: None,
@@ -1205,6 +1229,9 @@ impl ViewPane {
             visible: Rc::new(Cell::new(true)),
             documents: documents::State::default(),
             sheets: None,
+            code_pane_id,
+            code_repos: None,
+            code: None,
             plans: None,
             interactions: None,
             reviews: None,
@@ -1218,21 +1245,15 @@ impl ViewPane {
             _search: Vec::new(),
             view,
         };
-        // The page is a native view above the Share menu's list: hide it
-        // while the list is open, and show it again once it closes. Share
-        // may open by itself, once a share is refused for want of Pro or Pro
-        // turns on: the reader's other bar menus close then, as a press on
+        // Share may open by itself, once a share is refused for want of Pro or
+        // Pro turns on: the reader's other bar menus close then, as a press on
         // Share closes them.
         pane._share = pane.share.clone().map(|share| {
             cx.observe(&share, |pane, share, cx| {
                 if share.read(cx).is_open() {
                     documents::close_menu(pane, cx);
                 }
-                let open = share.read(cx).is_open() || pane.documents.menu_open();
-                pane.documents
-                    .surface
-                    .borrow_mut()
-                    .occlude(pane.web_occluded.get() || open);
+                cx.notify();
             })
         });
         if let Some(share) = &pane.share {
@@ -1309,10 +1330,25 @@ impl ViewPane {
                     menu.stopping = None;
                 }
                 let now = pane.agents.revision();
-                if std::mem::replace(&mut drawn, now) != now && pane.visible.get() {
-                    cx.notify();
+                if std::mem::replace(&mut drawn, now) != now {
+                    if let Some(repos) = pane.code_repos.clone() {
+                        let agents = pane.code_agents();
+                        repos.update(cx, |repos, cx| repos.update_agents(agents, cx));
+                    }
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
                 }
             }));
+        // Remove this pane's registered workspace folders from the shared Code
+        // store on close without starting a new scan.
+        cx.on_release(|pane: &mut Self, cx| {
+            if let Some(repos) = &pane.code_repos {
+                let id = pane.code_pane_id;
+                repos.update(cx, |repos, _| repos.unregister_pane(id));
+            }
+        })
+        .detach();
         if pane.connection.is_none() && pane.view.registration_id.is_some() {
             pane.error = Some("This saved agent view requires its original profile.");
             return pane;
@@ -1607,6 +1643,7 @@ impl ViewPane {
             Section::Interactions => return self.show_interactions(window, cx),
             Section::Reviews => return self.show_reviews(cx),
             Section::Sheets => return self.show_sheets(window, cx),
+            Section::Code => return self.show_code(window, cx),
             Section::Waiting => views::ReportQuery::Waiting,
             Section::Responses => views::ReportQuery::Responses(None),
             Section::Documents => views::ReportQuery::Documents(None, None),
@@ -1662,6 +1699,7 @@ impl ViewPane {
         self.interactions_shown(false, cx);
         self.reviews_shown(false, cx);
         self.sheets_shown(false, cx);
+        self.code_shown(false, cx);
         let section = std::mem::discriminant(&query);
         let entered =
             self.shown != Shown::Records || std::mem::discriminant(&self.reports.query) != section;
@@ -1700,6 +1738,7 @@ impl ViewPane {
                 Some(Section::Documents)
             }
             Shown::Sheets => Some(Section::Sheets),
+            Shown::Code => Some(Section::Code),
             _ => return,
         };
         if self.view.feed != feed {
@@ -1813,10 +1852,53 @@ impl ViewPane {
         }
     }
 
+    /// Local agents for the Code store: known and empty when the pane has no
+    /// Core connection, otherwise the bound roster's last known local agents
+    /// (`None` before any roster read has succeeded).
+    fn code_agents(&self) -> Option<Vec<agent_status::LocalAgent>> {
+        if self.connection.is_none() {
+            Some(Vec::new())
+        } else {
+            self.agents.local_agents()
+        }
+    }
+
+    /// Notify the Code list view and shared repository store when this pane
+    /// shows or hides its Code section; hiding resets pane-local list state
+    /// while leaving registered folders intact until close. Deferred past the
+    /// current update so reading workspace folders through `self.folders` never
+    /// re-enters `Browser` while it is being updated.
+    fn code_shown(&self, shown: bool, cx: &mut Context<Self>) {
+        if let Some(code) = &self.code {
+            code.update(cx, |code, cx| code.set_shown(shown, cx));
+        }
+        if !shown || self.code_repos.is_none() {
+            return;
+        }
+        let pane = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = pane.update(cx, |pane, cx| {
+                if pane.shown != Shown::Code || !pane.visible.get() {
+                    return;
+                }
+                let Some(repos) = pane.code_repos.clone() else {
+                    return;
+                };
+                let pane_id = pane.code_pane_id;
+                let folders = (pane.folders)(cx);
+                let agents = pane.code_agents();
+                repos.update(cx, |repos, cx| {
+                    repos.pane_shown(pane_id, folders, agents, cx);
+                });
+            });
+        });
+    }
+
     fn show_plans(&mut self, cx: &mut Context<Self>) {
         self.interactions_shown(false, cx);
         self.reviews_shown(false, cx);
         self.sheets_shown(false, cx);
+        self.code_shown(false, cx);
         let Some(connection) = &self.connection else {
             return;
         };
@@ -1864,6 +1946,7 @@ impl ViewPane {
         }
         self.interactions_shown(false, cx);
         self.reviews_shown(false, cx);
+        self.code_shown(false, cx);
         self.switch_section(Shown::Sheets, cx);
         self.plans_shown(false, cx);
         if self.sheets.is_none() {
@@ -1883,6 +1966,38 @@ impl ViewPane {
             self.sheets = Some(sheets);
         }
         self.sheets_shown(true, cx);
+        cx.notify();
+    }
+
+    fn show_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.interactions_shown(false, cx);
+        self.reviews_shown(false, cx);
+        self.plans_shown(false, cx);
+        self.sheets_shown(false, cx);
+        self.switch_section(Shown::Code, cx);
+        if self.code.is_none() {
+            let origin = self
+                .connection
+                .as_ref()
+                .map(|connection| seen::origin_key(connection.identity()))
+                .unwrap_or_default();
+            let repos = self
+                .code_repos
+                .clone()
+                .unwrap_or_else(|| code::shared(origin, cx));
+            let visible = self.visible.clone();
+            let code = cx.new(|cx| code::Code::new(repos.clone(), visible, window, cx));
+            self._search.push(cx.observe(&code, |pane, _, cx| {
+                if pane.visible.get() && pane.shown == Shown::Code {
+                    cx.notify();
+                }
+            }));
+            self._search
+                .push(cx.subscribe(&code, |pane, _, _: &Leave, cx| pane.leave(cx)));
+            self.code_repos = Some(repos);
+            self.code = Some(code);
+        }
+        self.code_shown(true, cx);
         cx.notify();
     }
 
@@ -1912,6 +2027,7 @@ impl ViewPane {
         self.plans_shown(false, cx);
         self.interactions_shown(false, cx);
         self.sheets_shown(false, cx);
+        self.code_shown(false, cx);
         if self.reviews.is_none() {
             let visible = self.visible.clone();
             self.reviews = Some(cx.new(|cx| reviews::Reviews::new(connection, visible, cx)));
@@ -1977,6 +2093,7 @@ impl ViewPane {
         self.reviews_shown(false, cx);
         self.plans_shown(false, cx);
         self.sheets_shown(false, cx);
+        self.code_shown(false, cx);
         if self.interactions.is_none() {
             let visible = self.visible.clone();
             // A linked answer is read through the same connection as the history.
@@ -2314,6 +2431,7 @@ impl ViewPane {
             && !sheets.update(cx, |sheets, cx| sheets.can_leave(cx))
         {
             if self.shown != Shown::Sheets {
+                self.code_shown(false, cx);
                 self.switch_section(Shown::Sheets, cx);
                 self.sheets_shown(true, cx);
             }
@@ -2687,6 +2805,11 @@ impl ViewPane {
         {
             return true;
         }
+        if let Some(code) = self.code.as_ref().filter(|_| self.shown == Shown::Code)
+            && code.update(cx, |code, cx| code.notice_key(key, cx))
+        {
+            return true;
+        }
         if self.selection.borrow_mut().key(key, cx) {
             return true;
         }
@@ -2733,6 +2856,13 @@ impl ViewPane {
         // as when Sheets has just been chosen from the bar.
         if let Some(sheets) = self.sheets.clone().filter(|_| self.shown == Shown::Sheets)
             && sheets.update(cx, |sheets, cx| sheets.list_key(key, window, cx))
+        {
+            return true;
+        }
+        // The Code list's keys also work before its body has the focus,
+        // as when Code has just been chosen from the bar.
+        if let Some(code) = self.code.clone().filter(|_| self.shown == Shown::Code)
+            && code.update(cx, |code, cx| code.list_key(key, window, cx))
         {
             return true;
         }
@@ -3011,10 +3141,16 @@ impl ViewPane {
         }
         let sheets = self.sheets.clone().filter(|_| self.shown == Shown::Sheets);
         let plans = self.plans.clone().filter(|_| self.shown == Shown::Plans);
-        if sheets.is_some()
+        if (sheets.is_some() || self.shown == Shown::Code)
             && let Some(conversation) = self.conversation.take()
         {
             conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
+        }
+        if let Some(code) = self.code.clone().filter(|_| self.shown == Shown::Code) {
+            self.selection.take();
+            let controls = code.update(cx, |c, cx| c.header_controls(window, cx));
+            let frame = reports::column_bar_frame(self, controls, code, cx);
+            return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(sheets) = sheets {
             // A hidden reader must not handle Copy on the Sheets tab.

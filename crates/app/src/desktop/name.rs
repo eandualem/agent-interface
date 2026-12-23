@@ -487,6 +487,11 @@ impl NameField {
         self.text.marked.is_some()
     }
 
+    /// Byte range of the input method's current marked text, if composing.
+    pub fn marked_range(&self) -> Option<Range<usize>> {
+        self.text.marked.clone()
+    }
+
     pub fn value(&self) -> &str {
         &self.text.value
     }
@@ -494,6 +499,11 @@ impl NameField {
     /// Whether a growing field's text takes more than one line.
     pub fn wraps(&self) -> bool {
         self.wraps
+    }
+
+    /// One line's height in a multiline field, as last laid out.
+    pub fn line_height(&self) -> Pixels {
+        self.line_height
     }
 
     /// Draw the field, and what holds it, again on the next frame: a change

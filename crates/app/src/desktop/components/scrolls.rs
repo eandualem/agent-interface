@@ -22,6 +22,16 @@ pub struct Scrolls {
     /// Whether it scrolls now: what overflows an area that does not has no
     /// thumb.
     on: bool,
+    measured: Option<std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>>,
+}
+
+impl Scrolls {
+    /// Record this box's outer bounds during prepaint, before scrolling
+    /// shifts its children.
+    pub fn measure(mut self, into: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>) -> Self {
+        self.measured = Some(into);
+        self
+    }
 }
 
 /// An element with an id that can become a scrolling area.
@@ -41,6 +51,7 @@ impl Scrolling for Inner {
             inner: self.overflow_x_scroll(),
             handle: None,
             on: true,
+            measured: None,
         }
     }
     fn scrolls_when(self, on: bool) -> Scrolls {
@@ -48,6 +59,7 @@ impl Scrolling for Inner {
             inner: if on { self.overflow_y_scroll() } else { self },
             handle: None,
             on,
+            measured: None,
         }
     }
 }
@@ -135,6 +147,9 @@ impl Element for Scrolls {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        if let Some(into) = &self.measured {
+            into.set(Some(bounds));
+        }
         self.inner
             .prepaint(id, inspector, bounds, state, window, cx)
     }

@@ -461,6 +461,7 @@ version_when = 118.0        # the time column of a policy's versions
 list_width = 1320.0         # the widest a workspace view's column grows, its margins included, as the boards
 list_side = 256.0           # the Documents and Sheets lists' column: search, shelves and writers
 list_slim = 900.0           # under this width those lists fold their column into a button and lay cards on their side
+list_two_tags = 1100.0      # from this width a Code row may show a second worktree tag; below it, only the newest
 list_slim_search = 190.0    # the most their search takes then
 list_menu = 420.0           # the most the folded column's menu grows before it scrolls
 list_card_height = 236.0    # a pinned document's card

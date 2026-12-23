@@ -1106,6 +1106,7 @@ impl Conversation {
             (entity.clone(), self.thread.list.clone(), draw.clone());
         let thread = div()
             .id("conversation-thread")
+            .debug_selector(|| "conversation-thread".into())
             .relative()
             .w_full()
             .flex_1()
@@ -1133,9 +1134,12 @@ impl Conversation {
         div()
             .relative()
             .w_full()
-            .flex_1()
-            // A message box grown past the room keeps some of the thread.
-            .min_h(px(t.size.thread_least))
+            .flex_grow(1.)
+            // A message box grown past the room keeps some of the thread,
+            // giving way only once the box is down to one line.
+            .flex_basis(px(t.size.thread_least))
+            .min_h_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .child(thread)
@@ -1314,14 +1318,23 @@ impl Conversation {
             true,
             cx,
         );
+        let above_min = px(if pictures.is_some() || chooser.is_some() {
+            t.size.icon_button
+        } else {
+            0.0
+        });
         let above = (chooser.is_some() || reference.is_some() || pictures.is_some()).then(|| {
             div()
+                .id("conversation-above")
+                .debug_selector(|| "conversation-above".into())
+                .min_h(above_min)
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))
                 .children(chooser)
                 .children(reference.map(|reference| div().flex().child(reference)))
                 .children(pictures)
+                .scrolls_y()
         });
         let placeholder = if self.unchosen() {
             "Choose who to ask".to_owned()
@@ -1386,11 +1399,13 @@ impl Conversation {
         // Once the message wraps, the field spans the box until it is
         // emptied: wider, it may fit one line again, and must not flip back.
         self.tall = !self.draft(cx).is_empty() && (self.tall || self.field.read(cx).wraps());
+        let line = self.field.read(cx).line_height();
         let composer = ui::composer(
             above,
+            above_min,
             div()
                 .relative()
-                .min_h_0()
+                .min_h(line)
                 .flex()
                 .flex_col()
                 .text_size(t.text.doc_body.size())
@@ -1414,24 +1429,29 @@ impl Conversation {
                     .on_click(cx.listener(|conversation, _, _, cx| conversation.choose_images(cx)))
             }),
             ui::send_button("conversation-send", can_send)
+                .debug_selector(|| "conversation-send".into())
                 .role(gpui::accesskit::Role::Button)
                 .aria_label("Send")
                 .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
             self.tall,
             focused,
             self.blocked,
+            line,
         );
         let viewer = self.viewer(window, cx);
-        // Bounded by the card, so the thread inside it scrolls.
+        // Natural basis is header + thread_least + alert; explicit min_h keeps
+        // the header whole while letting thread yield after the composer hits
+        // its minimum height.
         let said = div()
             .w_full()
-            .flex_1()
-            .min_h_0()
+            .flex_grow(1.)
+            .min_h(px(t.size.conversation_header))
             .flex()
             .flex_col()
             .child(ui::conversation_header(
                 header,
                 ui::icon_button("conversation-close", "chevron-down")
+                    .debug_selector(|| "conversation-close".into())
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Put the chat away")
                     .on_click(

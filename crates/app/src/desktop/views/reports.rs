@@ -205,6 +205,15 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
                         pane.show_sheets(window, cx);
                     }
                 })),
+        )
+        .child(
+            tab("reports-Code", "Code", pane.shown == Shown::Code)
+                .debug_selector(|| "reports-Code".into())
+                .on_click(cx.listener(|pane, _, window, cx| {
+                    if pane.shown != Shown::Code {
+                        pane.show_code(window, cx);
+                    }
+                })),
         );
     div()
         .flex()

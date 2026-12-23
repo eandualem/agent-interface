@@ -112,11 +112,11 @@ impl Item {
     /// The link that opens it in its section.
     pub(super) fn link(&self) -> Link {
         let target = match self.shelf {
+            Scope::Documents => Target::Document {
+                document_id: self.id.clone(),
+            },
             Scope::Sheets => Target::Sheet {
                 sheet_id: self.id.clone(),
-            },
-            _ => Target::Document {
-                document_id: self.id.clone(),
             },
         };
         Link {
@@ -368,13 +368,13 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> Ve
     shown
 }
 
-/// A view a pane opens: the documents or the sheets.
+/// A view a pane opens: documents, sheets or code.
 pub(super) struct SectionChoice {
     pub(super) label: &'static str,
     pub(super) section: Section,
 }
 
-pub(super) const SECTIONS: [SectionChoice; 2] = [
+pub(super) const SECTIONS: [SectionChoice; 3] = [
     SectionChoice {
         label: "Documents",
         section: Section::Documents,
@@ -382,6 +382,10 @@ pub(super) const SECTIONS: [SectionChoice; 2] = [
     SectionChoice {
         label: "Sheets",
         section: Section::Sheets,
+    },
+    SectionChoice {
+        label: "Code",
+        section: Section::Code,
     },
 ];
 

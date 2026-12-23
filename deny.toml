@@ -62,6 +62,7 @@ deny = [
     { crate = "agent-interface-term", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app connects the terminal engine to the other crates; the benchmark harness measures the same path" },
     { crate = "agent-interface-code-text", wrappers = ["agent-interface-app"], reason = "only app shows the text of working files" },
     { crate = "agent-interface-roster", wrappers = ["agent-interface-app"], reason = "only app maps roster data into the model" },
+    { crate = "agent-interface-code", wrappers = ["agent-interface-app"], reason = "only app reads local Git repositories and worktrees for Code and code figures" },
     { crate = "agent-interface-core-release", wrappers = ["agent-interface-install"], reason = "only the installer's commands verify Agent Interface Core releases" },
     { crate = "agent-interface-install", wrappers = ["agent-interface-app"], reason = "only app dispatches the installer's Agent Interface Core commands" },
     { crate = "agent-interface-test-support", wrappers = [

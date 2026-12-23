@@ -498,6 +498,8 @@ impl Render for ShareMenu {
                         .child(
                             div()
                                 .id("share-popover")
+                                .debug_selector(|| "share-popover".into())
+                                .relative()
                                 .occlude()
                                 .on_mouse_down_out(cx.listener(|menu, _, _, cx| {
                                     menu.open = false;
@@ -505,6 +507,7 @@ impl Render for ShareMenu {
                                     menu.dismissed = Some(((), Instant::now()));
                                     cx.notify();
                                 }))
+                                .child(self.room.measure_menu())
                                 .child(content),
                         ),
                 );

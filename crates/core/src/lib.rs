@@ -149,7 +149,7 @@ pub struct View {
     pub section: Option<AgentSection>,
     /// Durable registration captured for a profile-bound agent view.
     pub registration_id: Option<String>,
-    /// The feed a Documents/Sheets pane was left on (`Documents` or `Sheets`);
+    /// The feed a Workspace pane was left on (`Documents`, `Sheets` or `Code`);
     /// none for every other kind (and for quick views).
     pub feed: Option<Feed>,
 }
@@ -195,8 +195,8 @@ impl View {
     }
 
     /// Whether a pane may show it: an agent's card, Connections, or the
-    /// documents or sheets. Every other view is a quick view of the status
-    /// row alone.
+    /// documents, sheets or code. Every other view is a quick view of the
+    /// status row alone.
     pub fn opens_in_pane(&self) -> bool {
         match self.kind {
             ViewKind::Agent | ViewKind::Connections => true,
@@ -224,7 +224,8 @@ impl View {
 }
 
 /// The Core views the app renders: Agent, Connections and Reports
-/// (Documents/Sheets) open in panes; the rest open only as status-row quick views.
+/// (Documents/Sheets/Code) open in panes; the rest open only as status-row
+/// quick views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewKind {
     /// Agents by folder, tag, swarm or machine, with their states.
@@ -240,7 +241,7 @@ pub enum ViewKind {
     /// The layers a brief is built from, team-wide.
     Policies,
     /// Waiting on You, Responses, Plans, Interactions and Reviews as quick views;
-    /// Documents and Sheets as a pane too.
+    /// Documents, Sheets and Code as a pane too.
     Reports,
     /// Conversations with other Core profiles.
     Connections,
@@ -283,9 +284,9 @@ impl ViewKind {
     }
 }
 
-/// The feeds of the Reports view family: Documents and Sheets open in panes;
-/// Waiting, Responses, Plans, Interactions and Reviews open only as status-row
-/// quick views.
+/// The feeds of the Reports view family: Documents, Sheets and Code open in
+/// panes; Waiting, Responses, Plans, Interactions and Reviews open only as
+/// status-row quick views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feed {
     /// Decisions waiting for the person's answer.
@@ -298,6 +299,8 @@ pub enum Feed {
     Documents,
     /// Tables agents keep up to date.
     Sheets,
+    /// Local Git repositories and worktrees.
+    Code,
     /// Conversations with each agent.
     Interactions,
     /// Independent reviews, with what each found.
@@ -306,12 +309,13 @@ pub enum Feed {
 
 impl Feed {
     /// Every feed, in order.
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Waiting,
         Self::Responses,
         Self::Plans,
         Self::Documents,
         Self::Sheets,
+        Self::Code,
         Self::Interactions,
         Self::Reviews,
     ];
@@ -324,6 +328,7 @@ impl Feed {
             Self::Plans => "plans",
             Self::Documents => "documents",
             Self::Sheets => "sheets",
+            Self::Code => "code",
             Self::Interactions => "interactions",
             Self::Reviews => "reviews",
         }
@@ -334,9 +339,9 @@ impl Feed {
         Self::ALL.into_iter().find(|feed| feed.as_str() == name)
     }
 
-    /// Whether a pane may show it: documents and sheets alone.
+    /// Whether a pane may show it: documents, sheets and code alone.
     pub fn opens_in_pane(self) -> bool {
-        matches!(self, Self::Documents | Self::Sheets)
+        matches!(self, Self::Documents | Self::Sheets | Self::Code)
     }
 }
 

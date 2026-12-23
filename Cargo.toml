@@ -11,6 +11,7 @@ members = [
     "crates/term",
     "crates/code-text",
     "crates/roster",
+    "crates/code",
     "crates/release",
     "crates/install",
     "crates/app",
