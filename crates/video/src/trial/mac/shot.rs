@@ -1,4 +1,5 @@
-//! A picture of the trial's own window, with whatever layers lie in it.
+//! What the system says of the trial's own window: whether it can be seen,
+//! and a picture of it with whatever layers lie in it.
 
 use std::{ffi::c_void, path::Path};
 
@@ -39,20 +40,40 @@ const NO_SHADOW: u32 = 1;
 /// `NSBitmapImageFileTypePNG`.
 const PNG: usize = 4;
 
-/// Save `window` as PNG at `path`. Only this process's own window is read,
-/// and only where the system already lets this process: it never asks the
-/// person. Newer systems may no longer offer it.
-pub(super) fn save(window: RawWindowHandle, path: &Path) -> Result<(), String> {
+/// `NSWindowOcclusionStateVisible`.
+const VISIBLE: usize = 1 << 1;
+
+/// The system's window behind `window`.
+fn native(window: RawWindowHandle) -> Result<Retained<AnyObject>, String> {
     let RawWindowHandle::AppKit(handle) = window else {
         return Err("not a window of AppKit".into());
     };
     // SAFETY: the handle names a view of an open window and this is the main
-    // thread; the function has had this signature since macOS 10.5, and what
+    // thread.
+    let window: Option<Retained<AnyObject>> = unsafe {
+        let view: &NSView = handle.ns_view.cast().as_ref();
+        msg_send![view, window]
+    };
+    window.ok_or_else(|| "the view has no window".into())
+}
+
+/// Whether any part of `window` can be seen: not covered whole, and the
+/// display neither asleep nor locked.
+pub(super) fn visible(window: RawWindowHandle) -> Result<bool, String> {
+    let window = native(window)?;
+    // SAFETY: a window answers this with its option set, on the main thread.
+    let state: usize = unsafe { msg_send![&*window, occlusionState] };
+    Ok(state & VISIBLE != 0)
+}
+
+/// Save `window` as PNG at `path`. Only this process's own window is read,
+/// and only where the system already lets this process: it never asks the
+/// person. Newer systems may no longer offer it.
+pub(super) fn save(window: RawWindowHandle, path: &Path) -> Result<(), String> {
+    let window = native(window)?;
+    // SAFETY: this is the main thread; the function has had this signature since macOS 10.5, and what
     // it returns is released once, after its last use.
     unsafe {
-        let view: &NSView = handle.ns_view.cast().as_ref();
-        let window: Option<Retained<AnyObject>> = msg_send![view, window];
-        let window = window.ok_or("the view has no window")?;
         let number: isize = msg_send![&*window, windowNumber];
         let allowed = dlsym(ANYWHERE, c"CGPreflightScreenCaptureAccess".as_ptr());
         if allowed.is_null() || !std::mem::transmute::<*mut c_void, Allowed>(allowed)() {

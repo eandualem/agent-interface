@@ -36,7 +36,7 @@ const LIMIT: Duration = Duration::from_secs(90);
 /// own. `vp9` is the folder with the clips made on Linux.
 pub fn every(out: &Path, vp9: Option<&Path>) {
     println!(
-        "Writes its clips first, then measures for about 4 minutes; a measurement that hangs is \
+        "Measures the empty window, writes its clips, then measures for about 4 minutes; a measurement that hangs is \
          ended after {} s. It opens one window after another, which must stay in sight. {} \
          Everything it writes is in the folder given, and the clips are deleted at the end.",
         LIMIT.as_secs(),
@@ -50,6 +50,13 @@ pub fn every(out: &Path, vp9: Option<&Path>) {
         "Times end when the window has painted; the display shows it one turn later or more. \
          The machine is shared, so the processor's numbers hold only beside the empty window's."
     );
+    // The others are compared with this one, so without it none is worth its
+    // time.
+    println!("\n== empty");
+    if let Err(error) = alone(&["empty".to_owned()]) {
+        println!("FAILED: {error}\nThe whole run ends here: nothing can be measured.");
+        return;
+    }
     let clip = Clip {
         size: (1920, 1080),
         rate: RATE,
@@ -103,7 +110,6 @@ pub fn every(out: &Path, vp9: Option<&Path>) {
     let (plain, last) = (at("1080p60.mp4"), at("1080p60-index-last.mp4"));
     let own = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
     let mut runs: Vec<Vec<String>> = vec![
-        own(&["empty"]),
         own(&["play", "matched", &plain]),
         own(&["play", "plain", &plain]),
         own(&["play", "matched", &at("2160p60.mp4")]),
@@ -191,16 +197,37 @@ fn media_type(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Do the one measurement `words` name, on `stage`.
+/// Do the one measurement `words` name, on `stage`, and say whether its
+/// window could be seen: without that no number of it holds.
 pub async fn one(stage: Rc<Stage<Buffer>>, words: Vec<String>) -> Result<(), String> {
+    const INVALID: &str = "INVALID: window not visible";
+    let window = stage.window.get().ok_or("the window is not open")?;
+    let opened = clock();
+    while !shot::visible(window)? {
+        if clock() - opened > 5.0 {
+            return Err(format!("{INVALID} within 5 s of its start"));
+        }
+        stage.sleep(0.05).await;
+    }
+    println!("  window visible at the start: true");
+    let result = measure(&stage, words).await;
+    let visible = shot::visible(window)?;
+    println!("  window visible at the end: {visible}");
+    if !visible {
+        println!("  {INVALID} at the end");
+    }
+    result
+}
+
+async fn measure(stage: &Rc<Stage<Buffer>>, words: Vec<String>) -> Result<(), String> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let at_once = Speed::default();
     match words[..] {
-        ["empty"] => empty(&stage).await,
-        ["play", drawn, file] => play(&stage, drawn, file).await,
-        ["still", file] => still(&stage, file).await,
-        ["colours", file] => colours(&stage, file).await,
-        ["long", file] => long(&stage, file).await,
+        ["empty"] => empty(stage).await,
+        ["play", drawn, file] => play(stage, drawn, file).await,
+        ["still", file] => still(stage, file).await,
+        ["colours", file] => colours(stage, file).await,
+        ["long", file] => long(stage, file).await,
         ["open", file, wait, bits] => {
             let wait = wait.parse().map_err(|_| "the wait is a number")?;
             let bits: u64 = bits.parse().map_err(|_| "the rate is a number")?;
@@ -208,10 +235,10 @@ pub async fn one(stage: Rc<Stage<Buffer>>, words: Vec<String>) -> Result<(), Str
                 wait: Duration::from_millis(wait),
                 rate: (bits > 0).then_some(bits / 8),
             };
-            open(&stage, file, speed).await
+            open(stage, file, speed).await
         }
         ["menu", drawn, file, picture] => {
-            let show = Show::new(&stage, drawn, file, at_once)?;
+            let show = Show::new(stage, drawn, file, at_once)?;
             menu(&show, Path::new(picture)).await
         }
         ["vp9", file] => {
@@ -224,7 +251,7 @@ pub async fn one(stage: Rc<Stage<Buffer>>, words: Vec<String>) -> Result<(), Str
             ] {
                 println!("  the system says it plays {kind}: {}", playable(kind));
             }
-            play(&stage, "matched", file).await
+            play(stage, "matched", file).await
         }
         _ => Err(format!("no such measurement: {words:?}")),
     }
