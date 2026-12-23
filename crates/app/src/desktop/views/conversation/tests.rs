@@ -5099,7 +5099,7 @@ mod view_tests {
             "conversation-note {note:?} or send {send:?} escaped 250 px card {card:?}"
         );
 
-        let _ = visual.update(|_, cx| {
+        visual.update(|_, cx| {
             conv.update(cx, |c, cx| {
                 c.visible.set(false);
                 c.set_active(false, cx);
