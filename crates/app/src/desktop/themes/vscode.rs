@@ -1,10 +1,9 @@
-//! Import a VS Code colour theme: its `colors` map, read onto the app's
-//! tokens. A colour the theme leaves out keeps the built-in Dark or Light
-//! theme's value; tints the app needs and VS Code has no key for are made
-//! from the theme's own colours. Syntax colours (`tokenColors`) have no
-//! place in the app and are left out. A theme file's `include`d parents are
-//! read first, and the theme chosen in VS Code on this machine can be found
-//! without asking for its file.
+//! Import a VS Code colour theme: its `colors` map, and the string and number
+//! colours of its `tokenColors`, read onto the app's tokens. Only what the
+//! theme has is read here; it then resolves like any theme file, so what it
+//! leaves out is made from its own colours (see `made`). A theme file's
+//! `include`d parents are read first, and the theme chosen in VS Code on this
+//! machine can be found without asking for its file.
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +15,7 @@ use super::{
     made::{contrast, luminance},
 };
 use crate::desktop::{
-    components::{mix, over},
+    components::over,
     design::{self, Design},
 };
 
@@ -34,6 +33,7 @@ pub fn import_file(
     name: Option<&str>,
 ) -> Result<(String, String), Error> {
     let mut colors = Map::new();
+    let mut tokens = Vec::new();
     let mut found_light = None;
     let mut found_name = None;
     let mut found_colors = false;
@@ -58,6 +58,10 @@ pub fn import_file(
             found_colors = true;
             colors.extend(own.clone());
         }
+        // A file may instead name a TextMate theme here, which is not read.
+        if let Some(Value::Array(own)) = object.get("tokenColors") {
+            tokens.extend(own.iter().cloned());
+        }
         if let Some(kind) = object.get("type").and_then(Value::as_str) {
             found_light = Some(is_light(kind));
         }
@@ -79,16 +83,22 @@ pub fn import_file(
         })
         .unwrap_or_else(|| "Imported".into());
     let name = name.map(str::to_owned).or(found_name).unwrap_or(stem);
-    Ok(build(&colors, found_light.or(light), &name))
+    build(&colors, &tokens, found_light.or(light), &name)
 }
 
 fn is_light(kind: &str) -> bool {
     matches!(kind, "light" | "vs" | "hc-light")
 }
 
-/// The app's theme file for a VS Code `colors` map. A theme that does not
-/// say whether it is light is judged by its editor background.
-fn build(colors: &Map<String, Value>, light: Option<bool>, name: &str) -> (String, String) {
+/// The app's theme file for a VS Code theme's `colors` and `tokenColors`. A
+/// theme that does not say whether it is light is judged by its editor
+/// background.
+fn build(
+    colors: &Map<String, Value>,
+    tokens: &[Value],
+    light: Option<bool>,
+    name: &str,
+) -> Result<(String, String), Error> {
     let light = light.unwrap_or_else(|| {
         colors
             .get("editor.background")
@@ -98,10 +108,15 @@ fn build(colors: &Map<String, Value>, light: Option<bool>, name: &str) -> (Strin
     });
     let name = name.trim();
     let name = if name.is_empty() { "Imported" } else { name };
-    let mut design = design::builtin(light).clone();
-    design.name = name.to_owned();
-    map(&mut design, colors);
-    (name.to_owned(), super::full_json(&design, name))
+    let (color, terminal) = found(design::builtin(light), colors, tokens);
+    let theme = serde_json::json!({
+        "name": name,
+        "extends": if light { "light" } else { "dark" },
+        "color": color,
+        "terminal": terminal,
+    });
+    let design = super::resolve_text("", &theme.to_string())?;
+    Ok((name.to_owned(), super::full_json(&design, name)))
 }
 
 /// Read one of VS Code's files, bounded, without waiting on a pipe.
@@ -233,142 +248,115 @@ fn colour(text: &str) -> Option<Rgba> {
     design::hex(&format!("#{long}"))
 }
 
-fn alpha(colour: Rgba, a: f32) -> Rgba {
-    Rgba { a, ..colour }
-}
-
-/// The window colour for a theme that does not set one: the ground for a
-/// light theme whose ground stands apart from its panes, otherwise a step
-/// from the surface toward the text.
-pub(super) fn chrome(light: bool, ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
-    if light && contrast(ground, surface) >= 1.1 {
-        ground
-    } else {
-        mix(surface, text, 0.09)
+/// The colour `tokens` give the TextMate scope `scope`: that of the longest
+/// selector naming it or a parent of it, the last of two alike.
+fn token_colour(tokens: &[Value], scope: &str) -> Option<Rgba> {
+    let mut best = (0, None);
+    for token in tokens {
+        let Some(found) = token
+            .pointer("/settings/foreground")
+            .and_then(Value::as_str)
+            .and_then(colour)
+        else {
+            continue;
+        };
+        let selectors: Vec<&str> = match token.get("scope") {
+            Some(Value::String(one)) => one.split(',').collect(),
+            Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect(),
+            _ => continue,
+        };
+        for selector in selectors.iter().map(|selector| selector.trim()) {
+            let names = scope
+                .strip_prefix(selector)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+            if names && !selector.is_empty() && selector.len() >= best.0 {
+                best = (selector.len(), Some(found));
+            }
+        }
     }
+    best.1
 }
 
-/// A menu's ground for a theme that does not set one: lifted off the panes,
-/// toward the text in a dark theme and toward white in a light one.
-pub(super) fn menu(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
-    if light {
-        mix(surface, gpui::rgb(0xffffff), 0.8)
-    } else {
-        mix(surface, text, 0.14)
-    }
-}
-
-/// A menu's edge for a theme that does not set one.
-pub(super) fn menu_line(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
-    mix(surface, text, if light { 0.17 } else { 0.22 })
-}
-
-/// A list's cards and rows for a theme that does not set them: a step off
-/// the pane, toward the text in a dark theme and toward white in a light one.
-pub(super) fn raised(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
-    if light {
-        mix(surface, gpui::rgb(0xffffff), 0.8)
-    } else {
-        mix(surface, text, 0.05)
-    }
-}
-
-/// One of them under the pointer, for a theme that does not set it.
-pub(super) fn raised_hover(light: bool, _ground: Rgba, surface: Rgba, text: Rgba) -> Rgba {
-    mix(surface, text, if light { 0.03 } else { 0.08 })
-}
-
-/// Whichever of `choices` reads best on `fill`.
-fn on(fill: Rgba, choices: &[Rgba]) -> Rgba {
-    choices
-        .iter()
-        .copied()
-        .max_by(|a, b| contrast(*a, fill).total_cmp(&contrast(*b, fill)))
-        .unwrap_or(fill)
-}
-
-/// Read the theme's colours onto `design`.
-fn map(design: &mut Design, colors: &Map<String, Value>) {
+/// The `color` and `terminal` members of a theme file over `base`, with only
+/// the colours the VS Code theme has and the app can use.
+fn found(
+    base: &Design,
+    colors: &Map<String, Value>,
+    tokens: &[Value],
+) -> (Map<String, Value>, Map<String, Value>) {
     let get = |key: &str| colors.get(key).and_then(Value::as_str).and_then(colour);
     let first = |keys: &[&str]| keys.iter().find_map(|key| get(key));
+    let mut color = Map::new();
+    let mut put = |token: &str, found: Option<Rgba>| {
+        if let Some(found) = found {
+            color.insert(token.into(), design::to_hex(found).into());
+        }
+    };
+    let surface = get("editor.background").map(|colour| over(colour, base.colors.surface));
+    put("surface", surface);
+    let surface = surface.unwrap_or(base.colors.surface);
+    let own = |keys: &[&str]| first(keys).map(|colour| over(colour, surface));
+    let reads = |keys: &[&str]| own(keys).filter(|colour| contrast(*colour, surface) >= 3.0);
     // A border or fill only counts when it can be seen.
     let solid = |keys: &[&str]| {
         keys.iter()
             .find_map(|key| get(key).filter(|colour| colour.a >= 0.5))
+            .map(|colour| over(colour, surface))
     };
-    let base = design.colors.clone();
-    let light = design.light;
-    let c = &mut design.colors;
-    let surface = first(&["editor.background"]).map(|colour| over(colour, c.surface));
-    if let Some(surface) = surface {
-        c.surface = surface;
-    }
-    let surface = c.surface;
-    c.panel = first(&["sideBar.background", "editor.background"])
-        .map_or(c.panel, |colour| over(colour, surface));
-    c.ground = first(&[
-        "titleBar.activeBackground",
-        "activityBar.background",
-        "sideBar.background",
-        "editor.background",
-    ])
-    .map_or(c.ground, |colour| over(colour, surface));
-    if let Some(text) = first(&["foreground", "editor.foreground"]) {
-        c.text = over(text, surface);
-    }
-    let text = c.text;
-    // Colours made from the surface and text only when the theme sets them.
-    let restyled = c.surface != base.surface || c.text != base.text;
-    let made = |current: Rgba, made: Rgba| if restyled { made } else { current };
-    c.text_2 = first(&["sideBar.foreground"])
-        .map_or(made(c.text_2, mix(text, surface, 0.15)), |colour| {
-            over(colour, surface)
-        });
-    c.muted = first(&["descriptionForeground"])
-        .map(|colour| over(colour, surface))
-        .filter(|colour| contrast(*colour, surface) >= 3.0)
-        .unwrap_or(made(c.muted, mix(text, surface, 0.4)));
-    c.faint = first(&["editorLineNumber.foreground", "disabledForeground"])
-        .map_or(made(c.faint, mix(text, surface, 0.6)), |colour| {
-            over(colour, surface)
-        });
-    c.field = first(&[
-        "input.background",
-        "dropdown.background",
-        "editorWidget.background",
-    ])
-    .map_or(made(c.field, mix(surface, text, 0.04)), |colour| {
-        over(colour, surface)
-    });
-    c.hover = first(&["list.hoverBackground"])
-        .map_or(made(c.hover, mix(c.panel, text, 0.05)), |colour| {
-            over(colour, c.panel)
-        });
+    let text = own(&["foreground", "editor.foreground"]);
+    put("text", text);
+    let text = text.unwrap_or(base.colors.text);
+    let panel = own(&["sideBar.background"]);
+    put("panel", panel);
+    let panel = panel.unwrap_or(surface);
+    put(
+        "ground",
+        own(&[
+            "titleBar.activeBackground",
+            "activityBar.background",
+            "sideBar.background",
+        ]),
+    );
+    put("text_2", own(&["sideBar.foreground"]));
+    put("muted", reads(&["descriptionForeground"]));
+    put(
+        "faint",
+        own(&["editorLineNumber.foreground", "disabledForeground"]),
+    );
+    put(
+        "field",
+        own(&[
+            "input.background",
+            "dropdown.background",
+            "editorWidget.background",
+        ]),
+    );
+    put(
+        "hover",
+        get("list.hoverBackground").map(|colour| over(colour, panel)),
+    );
     // Some themes fill the active row with the accent; the app keeps its
     // text colour on a selected row, so the quieter selection comes first.
-    c.selected = [
-        "list.inactiveSelectionBackground",
-        "list.activeSelectionBackground",
-    ]
-    .iter()
-    .find_map(|key| get(key))
-    .map(|colour| over(colour, c.panel))
-    .filter(|colour| contrast(text, *colour) >= 4.5)
-    .unwrap_or(made(c.selected, mix(c.panel, text, 0.09)));
-    c.line = solid(&["sideBar.border", "panel.border", "editorGroup.border"])
-        .map(|colour| over(colour, surface))
-        .unwrap_or(made(c.line, mix(surface, text, 0.09)));
-    c.line_strong = solid(&["input.border", "contrastBorder"])
-        .map(|colour| over(colour, surface))
-        .filter(|colour| contrast(*colour, surface) > 1.1)
-        .unwrap_or(made(c.line_strong, mix(surface, text, 0.16)));
-    if restyled || c.ground != base.ground {
-        c.chrome = chrome(light, c.ground, surface, text);
-    }
-    c.menu = made(c.menu, menu(light, c.ground, surface, text));
-    c.menu_line = made(c.menu_line, menu_line(light, c.ground, surface, text));
-    c.raised = made(c.raised, raised(light, c.ground, surface, text));
-    c.raised_hover = made(c.raised_hover, raised_hover(light, c.ground, surface, text));
+    put(
+        "selected",
+        first(&[
+            "list.inactiveSelectionBackground",
+            "list.activeSelectionBackground",
+        ])
+        .map(|colour| over(colour, panel))
+        .filter(|colour| contrast(text, *colour) >= 4.5),
+    );
+    put(
+        "line",
+        solid(&["sideBar.border", "panel.border", "editorGroup.border"]),
+    );
+    let edge = |keys: &[&str]| solid(keys).filter(|colour| contrast(*colour, surface) > 1.1);
+    put("line_strong", edge(&["input.border", "contrastBorder"]));
+    put(
+        "menu",
+        own(&["menu.background"]).filter(|colour| contrast(text, *colour) >= 4.5),
+    );
+    put("menu_line", edge(&["menu.border"]));
     // The accent is the first of the theme's highlights that stands out.
     let accent = [
         "activityBarBadge.background",
@@ -379,72 +367,90 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
         "textLink.foreground",
     ]
     .iter()
-    .filter_map(|key| get(key).filter(|colour| colour.a >= 0.5))
-    .map(|colour| over(colour, surface))
+    .filter_map(|&key| solid(&[key]))
     .find(|colour| contrast(*colour, surface) >= 2.0);
-    if let Some(accent) = accent {
-        c.accent = accent;
-        c.accent_text = first(&["textLink.foreground"])
-            .map(|colour| over(colour, surface))
-            .filter(|colour| contrast(*colour, surface) >= 3.0)
-            .unwrap_or(accent);
-        c.on_accent = on(accent, &[surface, text]);
-        c.accent_soft = alpha(accent, c.accent_soft.a);
-        c.focus = alpha(accent, c.focus.a);
-        c.focus_halo = alpha(accent, c.focus_halo.a);
+    put("accent", accent);
+    if accent.is_some() {
+        put("accent_text", reads(&["textLink.foreground"]));
     }
-    let attention = first(&[
-        "errorForeground",
-        "editorError.foreground",
-        "terminal.ansiRed",
-    ])
-    .map(|colour| over(colour, surface))
-    .filter(|colour| contrast(*colour, surface) >= 3.0);
-    if let Some(attention) = attention {
-        c.attention = attention;
-        c.attention_text = attention;
-        c.on_attention = on(attention, &[surface, text]);
-        c.attention_soft = alpha(attention, c.attention_soft.a);
-    }
-    let readable = |keys: &[&str], slot: &mut Rgba| {
-        if let Some(colour) = first(keys)
-            .map(|colour| over(colour, surface))
-            .filter(|colour| contrast(*colour, surface) >= 3.0)
-        {
-            *slot = colour;
-        }
-    };
-    readable(
-        &[
+    put(
+        "attention",
+        reads(&[
+            "errorForeground",
+            "editorError.foreground",
+            "terminal.ansiRed",
+        ]),
+    );
+    put(
+        "ok",
+        reads(&[
             "gitDecoration.addedResourceForeground",
             "terminal.ansiGreen",
-        ],
-        &mut c.ok,
+        ]),
     );
-    readable(&["editorInfo.foreground", "terminal.ansiBlue"], &mut c.info);
-    readable(&["terminal.ansiMagenta"], &mut c.violet);
-    readable(&["terminal.ansiGreen"], &mut c.green);
-    readable(
-        &["textPreformat.foreground", "terminal.ansiYellow"],
-        &mut c.code,
+    put(
+        "info",
+        reads(&["editorInfo.foreground", "terminal.ansiBlue"]),
     );
-    if let Some(shadow) = first(&["widget.shadow"]).filter(|colour| colour.a > 0.0) {
-        c.shadow = shadow;
+    put("violet", reads(&["terminal.ansiMagenta"]));
+    put("green", reads(&["terminal.ansiGreen"]));
+    put(
+        "code",
+        reads(&["textPreformat.foreground", "terminal.ansiYellow"]),
+    );
+    for (token, scope) in [
+        ("code_string", "string.quoted"),
+        ("code_number", "constant.numeric"),
+    ] {
+        put(
+            token,
+            token_colour(tokens, scope)
+                .map(|colour| over(colour, surface))
+                .filter(|colour| contrast(*colour, surface) >= 3.0),
+        );
     }
+    // The code is drawn on these, so they must let it through.
+    for (token, key) in [
+        ("added_wash", "diffEditor.insertedLineBackground"),
+        ("added_strong", "diffEditor.insertedTextBackground"),
+        ("removed_wash", "diffEditor.removedLineBackground"),
+        ("removed_strong", "diffEditor.removedTextBackground"),
+    ] {
+        put(
+            token,
+            get(key).filter(|colour| {
+                (0.05..1.0).contains(&colour.a) && contrast(text, over(*colour, surface)) >= 4.5
+            }),
+        );
+    }
+    put(
+        "shadow",
+        get("widget.shadow").filter(|colour| colour.a > 0.0),
+    );
 
-    let t = &mut design.terminal;
-    let background = first(&["terminal.background", "editor.background"])
-        .map_or(t.background, |colour| over(colour, surface));
-    t.background = background;
-    t.text = first(&["terminal.foreground", "editor.foreground", "foreground"])
-        .map_or(t.text, |colour| over(colour, background));
-    t.cursor = first(&["terminalCursor.foreground", "editorCursor.foreground"])
-        .map_or(design.colors.accent, |colour| over(colour, background));
-    if let Some(selection) = first(&["terminal.selectionBackground", "editor.selectionBackground"])
-    {
-        t.selection = over(selection, background);
-        t.selection_text = first(&["terminal.selectionForeground"])
-            .map_or(t.text, |colour| over(colour, t.selection));
+    let mut terminal = Map::new();
+    let mut put = |token: &str, found: Option<Rgba>| {
+        if let Some(found) = found {
+            terminal.insert(token.into(), design::to_hex(found).into());
+        }
+    };
+    let background = own(&["terminal.background", "editor.background"]);
+    put("background", background);
+    let background = background.unwrap_or(surface);
+    let own = |keys: &[&str]| first(keys).map(|colour| over(colour, background));
+    let words = own(&["terminal.foreground", "editor.foreground", "foreground"]);
+    put("text", words);
+    put(
+        "cursor",
+        own(&["terminalCursor.foreground", "editorCursor.foreground"]),
+    );
+    if let Some(selection) = own(&["terminal.selectionBackground", "editor.selectionBackground"]) {
+        put("selection", Some(selection));
+        let chosen = get("terminal.selectionForeground").map(|colour| over(colour, selection));
+        put(
+            "selection_text",
+            chosen.or(words).or(Some(base.terminal.text)),
+        );
     }
     const ANSI: [&str; 16] = [
         "terminal.ansiBlack",
@@ -464,11 +470,13 @@ fn map(design: &mut Design, colors: &Map<String, Value>) {
         "terminal.ansiBrightCyan",
         "terminal.ansiBrightWhite",
     ];
-    for (slot, key) in t.palette.iter_mut().zip(ANSI) {
-        if let Some(colour) = get(key) {
-            *slot = over(colour, background);
-        }
-    }
+    let palette = ANSI
+        .iter()
+        .zip(base.terminal.palette)
+        .map(|(&key, base)| design::to_hex(own(&[key]).unwrap_or(base)).into())
+        .collect();
+    terminal.insert("palette".into(), Value::Array(palette));
+    (color, terminal)
 }
 
 #[cfg(test)]
@@ -556,6 +564,57 @@ mod tests {
             bright_val["color"]["chrome"],
             bright_val["color"]["surface"]
         );
+    }
+
+    #[test]
+    fn an_import_takes_its_code_and_menu_colours_and_makes_the_rest_from_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("base.json");
+        let child = dir.path().join("child.json");
+        fs::write(
+            &parent,
+            r##"{
+                "colors": { "editor.background": "#101830", "editor.foreground": "#e0e8ff" },
+                "tokenColors": [
+                    { "scope": ["comment", "string"], "settings": { "foreground": "#ffaa66" } },
+                    { "scope": "constant", "settings": { "foreground": "#66ddff" } },
+                    { "scope": "string.regexp", "settings": { "foreground": "#ff0000" } }
+                ]
+            }"##,
+        )
+        .unwrap();
+        fs::write(
+            &child,
+            r##"{
+                "include": "base.json",
+                "colors": {
+                    "menu.background": "#203060",
+                    "diffEditor.insertedLineBackground": "#00ff0020",
+                    "diffEditor.removedLineBackground": "#ff0000"
+                },
+                "tokenColors": [
+                    { "scope": "keyword, constant.numeric", "settings": { "foreground": "#ddff66" } }
+                ]
+            }"##,
+        )
+        .unwrap();
+        let (_, json) = import_file(&child, None, None).unwrap();
+        let color = &serde_json::from_str::<Value>(&json).unwrap()["color"];
+        assert_eq!(color["menu"], "#203060");
+        assert_eq!(color["code_string"], "#ffaa66");
+        assert_eq!(color["code_number"], "#ddff66");
+        assert_eq!(color["added_wash"], "#00ff0020");
+        // An opaque ground would hide the code's own marks: not taken.
+        let dark = design::builtin(false);
+        assert_eq!(
+            color["removed_wash"],
+            design::to_hex(dark.colors.removed_wash)
+        );
+        // Nothing drawn off the pane is the built-in theme's grey.
+        for token in ["ground", "chrome", "panel", "field", "raised", "line", "well"] {
+            let made = design::hex(color[token].as_str().unwrap()).unwrap();
+            assert!(made.b > made.r + 0.05, "{token}: {}", color[token]);
+        }
     }
 
     #[test]
