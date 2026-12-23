@@ -292,9 +292,11 @@ pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> 
 
 /// Make the `open` colours a theme did not set (`own` holds those it did)
 /// wherever one they are made from changed. Where only what they are drawn on
-/// did, they move if they no longer show there. A terminal's ground and text
-/// are a pair: where a file chose one, the other changes only if it reads with
-/// it, and a pair this theme changed reads in the end unless files chose both.
+/// did, they move if they no longer show there. A label is for its fill alone:
+/// where this theme sets the fill, one a parent chose stays only while it reads
+/// there. A terminal's ground and text are a pair: where a file chose one, the
+/// other changes only if it reads with it, and a pair this theme changed reads
+/// in the end unless files chose both.
 pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
     let light = is_light(table, SURFACE, TEXT);
     let mut changed: HashSet<&str> = own.iter().map(String::as_str).collect();
@@ -322,6 +324,19 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
         {
             put(table, rule.name, made);
             changed.insert(rule.name);
+        }
+    }
+    for rule in RULES {
+        if let How::On(fill) = rule.how
+            && own.contains(fill)
+            && !own.contains(rule.name)
+            && let Some(label) = colour(table, rule.name)
+            && let Some(fill) = colour(table, fill)
+            && let Some(surface) = colour(table, SURFACE)
+            && contrast(label, over(fill, surface)) < READS
+            && let Some(made) = rule.make(table)
+        {
+            put(table, rule.name, made);
         }
     }
     if changed.contains(TERMINAL_GROUND) || changed.contains(TERMINAL_TEXT) {

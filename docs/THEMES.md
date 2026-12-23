@@ -156,7 +156,8 @@ built-in settings that a theme file cannot override.
 A theme that sets a colour and leaves out those that follow from it gets them
 made from its own colours instead of the extended theme's. So `surface`,
 `text`, `accent`, `attention` and `ok` already give a whole theme. A colour a
-parent theme chose is kept; one that is only what this table makes of the
+parent theme chose is kept, `on_accent` and `on_attention` only while they read
+on the fill the theme sets; one that is only what this table makes of the
 parent's own colours is made again. A theme counts as light here when its
 `surface` is lighter than its `text`, whatever its `type`.
 

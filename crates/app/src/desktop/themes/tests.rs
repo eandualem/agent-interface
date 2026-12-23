@@ -319,6 +319,22 @@ fn a_child_theme_remakes_what_its_parent_did_not_choose() {
 }
 
 #[test]
+fn a_label_a_parent_chose_is_made_again_where_it_no_longer_reads() {
+    // Nord's own is dark, for its red. This red is darker.
+    let deep = r##"{ "extends": "nord", "color": { "attention": "#8f3040" } }"##;
+    let child = resolve_text("mine", deep).unwrap().colors;
+    assert!(made::contrast(child.on_attention, child.attention) >= 4.5);
+}
+
+#[test]
+fn a_label_a_parent_chose_stays_where_it_still_reads() {
+    let nord = resolve("nord").unwrap().colors;
+    let pale = r##"{ "extends": "nord", "color": { "attention": "#cf898f" } }"##;
+    let child = resolve_text("mine", pale).unwrap().colors;
+    assert_eq!(child.on_attention, nord.on_attention);
+}
+
+#[test]
 fn theme_files_are_bounded_and_pipes_are_refused_without_waiting() {
     let directory = tempfile::tempdir().unwrap();
     let pipe = directory.path().join("pipe.json");
