@@ -10,14 +10,19 @@ use crate::{
     colour::Language,
     coloured::Coloured,
     diff,
+    motion::{self, Motion},
+    pairs::Pairs,
     place::{Heights, Place},
     rows::{Hunk, Mode, Row, Rows},
+    syntax::Syntax,
     text::{Edited, Selection, Text},
+    undo::{Steps, Typed, Unmade},
 };
 
 /// One open file.
 #[derive(Debug)]
 pub struct Open {
+    language: Option<Language>,
     base: Text,
     text: Text,
     /// Those of the base text are for the lines taken out. `None` in a
@@ -30,6 +35,10 @@ pub struct Open {
     mode: Mode,
     place: Place,
     selection: Selection,
+    /// The column Up and Down keep to, until the person does something else.
+    aimed: Option<usize>,
+    steps: Steps,
+    pairs: Pairs,
     /// The person has put the cursor where it is.
     placed: bool,
     /// Where the person was before a program wrote the file. `None` once
@@ -78,7 +87,9 @@ impl Open {
     /// Show a file from its first row on. Its changes come through
     /// [`Open::compared`], at once or later. Until then every line is shown.
     pub fn new(language: Option<Language>, base: Text, text: Text, mode: Mode) -> Self {
+        let selection = Selection::default().within(&text);
         Self {
+            language,
             base_colours: language.map(|language| Coloured::new(language, &base)),
             colours: language.map(|language| Coloured::new(language, &text)),
             rows: Rows::new(Mode::Whole, Vec::new(), text.lines()),
@@ -86,7 +97,10 @@ impl Open {
             base,
             text,
             place: Place::default(),
-            selection: Selection::default(),
+            selection,
+            aimed: None,
+            steps: Steps::default(),
+            pairs: Pairs::default(),
             placed: false,
             left: None,
             compared: false,
@@ -113,6 +127,11 @@ impl Open {
     /// reading, the background does that, for [`Open::coloured`].
     pub fn colours(&self) -> Option<&Coloured> {
         self.colours.as_ref()
+    }
+
+    /// What the commands ask about the text as it is now.
+    pub fn syntax(&self) -> Syntax<'_> {
+        Syntax::new(self.language, self.colours.as_ref())
     }
 
     /// Take the colours of either text from the background. Returns `false`
@@ -149,6 +168,11 @@ impl Open {
         self.selection
     }
 
+    /// The brackets and quotes that closed themselves around the cursor.
+    pub fn pairs(&self) -> &Pairs {
+        &self.pairs
+    }
+
     /// Whether the changes are known. Until the first comparison there seem to
     /// be none.
     pub fn is_compared(&self) -> bool {
@@ -180,32 +204,66 @@ impl Open {
         true
     }
 
+    /// Make a change of the person, as a step they can take back.
+    pub fn change(&mut self, heights: Heights, typed: &Typed) {
+        if typed.edits.is_empty() {
+            return self.select(heights, typed.selection);
+        }
+        let before = self.selection;
+        let edited = self.edit(heights, &typed.edits, typed.selection);
+        self.steps.record(typed, edited, before);
+        self.pairs.put(typed);
+    }
+
+    /// Take the last step back. What an agent wrote since stays.
+    pub fn undo(&mut self, heights: Heights) -> Result<(), Unmade> {
+        let (edited, selection) = self.steps.undo(&self.text)?;
+        self.take(heights, &edited, selection);
+        Ok(())
+    }
+
+    /// Do the step again that was taken back last.
+    pub fn redo(&mut self, heights: Heights) -> Result<(), Unmade> {
+        let (edited, selection) = self.steps.redo(&self.text)?;
+        self.take(heights, &edited, selection);
+        Ok(())
+    }
+
     /// Edit the text for the person, as [`Text::edit`] does, and put the
-    /// cursor where they are then.
-    pub fn edit(
+    /// cursor where they are then. No step comes of this: what they do goes
+    /// through [`Open::change`].
+    pub fn edit<S: AsRef<str>>(
         &mut self,
         heights: Heights,
-        edits: &[(Range<usize>, &str)],
+        edits: &[(Range<usize>, S)],
         selection: Selection,
     ) -> Edited {
+        let edited = self.text.clone().edit(edits);
+        self.take(heights, &edited, selection);
+        edited
+    }
+
+    /// Show the text after an edit of the one there is.
+    fn take(&mut self, heights: Heights, edited: &Edited, selection: Selection) {
         self.place.settle(&self.rows, heights);
         self.place.hold(&self.rows, heights);
-        let edited = self.text.edit(edits);
+        self.text = edited.after().clone();
         if let Some(colours) = &mut self.colours {
-            colours.follow(&edited);
+            colours.follow(edited);
         }
-        self.place.follow(self.rows.mode(), &edited);
-        self.selection = selection;
+        self.place.follow(self.rows.mode(), edited);
+        self.selection = selection.within(&self.text);
+        self.aimed = None;
+        self.pairs.follow(edited, self.selection.head);
         self.placed = true;
         self.left = None;
         if self.compared {
-            self.settled &= diff::follow(&mut self.rows, &self.base, &edited);
+            self.settled &= diff::follow(&mut self.rows, &self.base, edited);
         } else {
             let longer = self.text.lines() as isize - edited.before().lines() as isize;
             self.rows.replace(0..0, Vec::new(), longer);
         }
         self.keep_in_sight(self.compared);
-        edited
     }
 
     /// The text the person was in when they last moved. A new text from the
@@ -217,11 +275,15 @@ impl Open {
     /// Show a new text from the disk, in the place of one that holds nothing
     /// unsaved. The person stays where they are. Returns `false` if they have
     /// moved to another text since [`Open::left`] was asked.
+    ///
+    /// One with the bytes of that text is the same one again and keeps its
+    /// version, so ask [`Open::text`] for the version that is on the disk.
     pub fn arrived(&mut self, heights: Heights, arrived: Arrived) -> bool {
         let Arrived { edited, changes } = arrived;
         if edited.before().version() != self.left().version() {
             return false;
         }
+        self.steps.arrived(&edited, self.left.is_some());
         let left = self.left.take().unwrap_or_else(|| {
             self.place.settle(&self.rows, heights);
             self.place.hold(&self.rows, heights);
@@ -236,13 +298,14 @@ impl Open {
         let in_sight = left.in_sight;
         self.place = left.place;
         self.place.follow(self.rows.mode(), &edited);
-        self.selection = left.selection.follow(&edited);
+        self.selection = left.selection.follow(&edited).within(edited.after());
         self.colours.clone_from(&left.colours);
         if let Some(colours) = &mut self.colours {
             colours.follow(&edited);
         }
         if !edited.is_nothing() {
             self.left = Some(left);
+            self.pairs = Pairs::default();
         }
         let longer = edited.after().lines() as isize - self.text.lines() as isize;
         self.text = edited.after().clone();
@@ -273,9 +336,23 @@ impl Open {
     /// Select something, or put the cursor somewhere.
     pub fn select(&mut self, heights: Heights, selection: Selection) {
         self.place.settle(&self.rows, heights);
-        self.selection = selection;
+        self.selection = selection.within(&self.text);
+        self.aimed = None;
+        self.pairs.keep_around(self.selection.head);
         self.placed = true;
         self.left = None;
+    }
+
+    /// Move the cursor. With `extend` the selection is drawn along. A fold the
+    /// cursor goes into opens.
+    pub fn go(&mut self, heights: Heights, motion: Motion, extend: bool) {
+        let from = (self.selection, self.aimed);
+        let (selection, aimed) = motion::go(&self.text, &self.rows, motion, from, extend);
+        self.select(heights, selection);
+        self.aimed = aimed;
+        if self.mode == Mode::Changed {
+            self.unfold(self.text.line_of(self.selection.head));
+        }
     }
 
     /// Show the file the other way.

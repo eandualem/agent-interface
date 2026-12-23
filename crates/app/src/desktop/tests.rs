@@ -406,8 +406,8 @@ impl FakeCore {
         .unwrap();
     }
 
-    /// End the open terminal as `agent`'s process exits. Later opens meet the
-    /// routed answer until [`Self::enable_remote_terminal`].
+    /// End the open terminal as `agent`'s process exits. Later opens find no
+    /// session until [`Self::enable_remote_terminal`].
     pub fn stop_remote_terminal(&self, agent: &str) {
         let mut state = self.shared.0.lock().expect("lock fake core state");
         state.remote_terminals.remove(agent);
@@ -807,6 +807,10 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             } else {
                 (Action::Reply(FakeReply::raw(404, "")), true)
             }
+        } else if key.method == "POST" && key.path == "/api/terminals/open" {
+            // As the service answers for an agent without a session.
+            let reply = FakeReply::refused(404, "not_found", "The agent has no running session.");
+            (Action::Reply(reply), false)
         } else {
             (Action::Reply(FakeReply::raw(404, "")), false)
         };

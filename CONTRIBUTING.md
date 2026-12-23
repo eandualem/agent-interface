@@ -140,7 +140,9 @@ The CI workflow (`.github/workflows/ci.yml`) runs `cargo clippy --workspace --al
 Linux (`ubuntu-24.04`, x86-64 and `ubuntu-24.04-arm`, arm64), plus formatting
 and `cargo deny` across the four release targets in a separate `checks` job on
 `ubuntu-24.04`. CI targets five minutes per job. Tests and builds run in
-parallel in `.github/workflows/ci-test.yml`. Once both Linux targets finish,
+parallel in `.github/workflows/ci-test.yml`. On Linux one job compiles the
+tests (`cargo nextest archive`) and two more run half of them each
+(`--partition slice:1/2` and `slice:2/2`). Once both Linux targets finish,
 the graphical checks run in parallel using the debug apps from those builds.
 Each test job compiles without debug information and keeps Cargo's timings as the
 `cargo-timings-test-<runner>` artifact. A new entry of its cache keeps only

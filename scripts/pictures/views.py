@@ -7,8 +7,8 @@ VIEW: activity, interactions, access, skills, policies, plans, usage, team,
 reviews, or all (each in turn in one app session). Shots go to
 OUT/<view>/NN-name.png; every request the app made goes to OUT/requests.json.
 Each view is shot in error, empty and full states, opened, and at 900x800.
-HOME, XDG and tmux are private to this run. The provider is fake and answers
-every write 404, so nothing changes state.
+HOME, XDG and tmux are private to this run. The provider is fake and refuses
+every write, so nothing changes state.
 """
 import hashlib, json, re, sys, tempfile, time
 from datetime import datetime, timedelta, timezone
@@ -108,6 +108,12 @@ SSH = {CORE: [dict(kind="ssh_destination", machine=LOCAL, machine_name=MNAME, ho
 EXTRAS = {k: dict(enabled=e, live=e, control=c, note=None) for k, e, c in
           (("hosted_connectors", False, "enforced"), ("synced_skills", True, "partial"), ("builtin_skills", True, "unsupported"), ("plugin_tools", False, "unverified"))}
 DEV = dict(enabled=True, live=True, available=True, note=None, read_only=["/usr/local/bin", "/home/me/.cargo/bin", "/home/me/.rustup/toolchains"], writable=[])
+# What an agent's swarms begin with: one agent's is set, with a grant of a kind the app does not know.
+SWARM_ACCESS = {CORE: dict(development_access=True, grants=[
+    dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/home/me/ws/handbook", access="read", external_read_only=False),
+    dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/srv/reference", access="read", external_read_only=True),
+    dict(kind="repository", repo="example/handbook", access="read_issues"), dict(kind="calendar", calendar="team")])}
+OUTSIDE = "path '%s' is outside the profile's Dedicated Workspace Root '/home/me/work'; set external_read_only=true for an owner read-only grant"
 
 
 def access(name, role, superior, repo, detail=False):
@@ -123,6 +129,7 @@ def access(name, role, superior, repo, detail=False):
                capabilities={k: (top and k not in ("machines", "docker")) or (coord and k in ("folders", "repos", "agents")) for k in CAPS})
     if detail:
         rec.update(schema_version=2, revision=7, name=name, warning=None, restart_context=None, extras=EXTRAS, development_access=DEV,
+                   swarm_access=SWARM_ACCESS.get(name, dict(development_access=False, grants=[])),
                    consequences={k: f"Can change {k.replace('_', ' ')} for the agents in its target scope." for k in CAPS})
     else:
         rec.update(access_schema_version=2, access_revision=7)
@@ -480,7 +487,7 @@ def answer(path, q, served):
         return 200, dict(status="ok", version="0.5.2")
     if path == "/api/profile":
         return 200, dict(served, display_name="Work", core_version="0.5.2", home=True, machine=dict(id=LOCAL, name=MNAME),
-                         capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1"])
+                         capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1", "swarm_access_v1"])
     if path == "/api/agents":
         return 200, dict(items=[] if empty("team") or empty("access") or empty("activity") else agents())
     if path == "/api/agents/states":
@@ -562,7 +569,18 @@ def answer(path, q, served):
         return 200, dict(revision=1, entries=[])
     if path.startswith("/api/conversations") or path in ("/api/stream", "/api/cleanup-notices"):
         return 404, {}
+    if path == "/api/ssh-identities":
+        keys = [dict(type="ssh-ed25519", fingerprint=f"SHA256:EXAMPLEKEY{n}", label=name) for n, name in ((1, "work-laptop"), (2, "release-key"))]
+        return 200, dict(machine=LOCAL, machine_name=MNAME, platform="linux", client_version="OpenSSH_10.6p1", client_supported=True, agent="ready", identities=keys)
     return 200, dict(items=[], has_more=False, next_cursor=None, next_before=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
+
+
+# The two requests that are answered, since forms only go on after them: what a server is, and a
+# sign-in that is done at once, to an account that is there already.
+SERVER = "me@linux-build-3"
+POSTED = {"/api/ssh-destinations/check": dict(machine=LOCAL, machine_name=MNAME, requested=SERVER, host="linux-build-3", port=22, user="me", known_host="new",
+                                              host_keys=[dict(type="ssh-ed25519", fingerprint="SHA256:EXAMPLEHOSTKEY3")], profile_machine=None),
+          "/api/runtime-accounts/sign-ins": dict(machine=LOCAL, id="sign-in-1", runtime="claude", account_id="cc3", state="signed_in", next_action="none", outcome="added")}
 
 
 with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
@@ -588,6 +606,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
 
         def do_POST(self):  # never change state: every write is refused and logged
             requests.append(f"{self.command} {self.path}")
+            known = POSTED.get(self.path.partition("?")[0])
+            if known:
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                return send_json(self, 200, known)
+            if self.path.endswith("/swarm-access"):  # for the folder just typed, else for a saved one
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                folder = "/srv/notes" if b"/srv/notes" in sent else "/home/me/ws/handbook"
+                return send_json(self, 403, dict(detail=dict(code="outside_workspace_root", message=OUTSIDE % folder)))
             send_json(self, 404, {})
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -658,6 +684,9 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
             def interactions(v):
                 if click(CORE):
                     shot(v, "core")
+                    if click("Anyone", tries=5):
+                        shot(v, "counterparty-menu")
+                        click("Anyone", last=True, tries=3)  # the one chosen already: it only closes the menu
                 if click("Expand", tries=5):
                     shot(v, "burst-expanded")
                 if click("arrive", tries=5):  # the brief to the delivery swarm
@@ -679,6 +708,49 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         shot(v, "folders-open")
                     if click("Docker", tries=3):
                         shot(v, "docker-ssh-open")
+                        # A server looked up, its key compared and one of mine chosen; the sign-in is never given.
+                        if click("server", tries=5) and ui.wait("Enter", min_x=280):
+                            ui.command("xdotool", "type", "--delay", "40", SERVER)
+                            ui.key("Return")
+                            # The keys stand last, maybe below what the pane shows.
+                            ui.poll(lambda: ui.find("release-key", min_x=280) or scroll(2), 40)
+                            if click("release-key", tries=5) and click("compared", tries=5):
+                                shot(v, "ssh-key-form")
+                            click("Cancel", tries=3)
+                    scroll(20)  # the last row of all, below what the pane shows at once
+                    shot(v, "swarms-closed")
+                    if click("swarms", tries=5):  # the row's own label: its heading is in capitals
+                        scroll(20)
+                        shot(v, "swarms-open-end")
+                        ui.scroll(int(ui.size[0] * 0.7), ui.size[1] // 2, up=True, times=3)
+                        shot(v, "swarms-open-top")
+                        ui.resize(900, 800)
+                        scroll(20)
+                        shot(v, "swarms-narrow-end")
+                        ui.scroll(int(ui.size[0] * 0.7), ui.size[1] // 2, up=True, times=3)
+                        shot(v, "swarms-narrow-top")
+                        ui.resize(W, H)
+                        scroll(20)
+                        # The repository's Read, left of the level it has: Read + issues, whose first word is the same.
+                        mark, level = len(requests), ui.find("issues", min_x=280, max_y=ui.size[1] - 40)
+                        if level:
+                            ui.click_at(level["left"] - 85, ui.middle(level)[1])
+                            scroll(20)
+                            shot(v, "swarms-control-refused")
+                        if not any(r.startswith("PUT ") for r in requests[mark:]):
+                            print("missing a refused control")
+                        if click("Add", tries=5):
+                            ui.command("xdotool", "type", "--delay", "40", "/srv/notes")
+                            ui.key("Return")
+                            scroll(20)
+                            shot(v, "swarms-form-refused")
+                            ui.key("Escape")
+                    if click("atlas", tries=5):
+                        scroll(20)
+                        shot(v, "swarms-empty-closed")
+                        if click("swarms", tries=5):
+                            scroll(20)
+                            shot(v, "swarms-empty")
                 if click("Bulk", tries=5):  # opens the form only; Apply is never pressed
                     shot(v, "bulk-edit")
                     click("Close", tries=3)
@@ -764,8 +836,29 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 if "Agents" in at:
                     ui.click_on(at["Agents"])
                     shot(v, "agents")
+                    # The menu of the agent with an account of its own, the pointer on another one.
+                    bottom = ui.size[1] - 40
+                    row = ui.wait(CORE, min_x=280, max_y=bottom)
+                    if row and ui.click("Claude", min_x=row["left"] + row["width"], min_y=row["top"] - 14, max_y=row["top"] + row["height"] + 14):
+                        if ui.hover("Always", last=True, min_x=280, max_y=bottom):
+                            shot(v, "account-menu", rest=False)
+                        ui.key("Escape")
                 if "Accounts" in at:
                     ui.click_on(at["Accounts"])
+                    machine = click("This", tries=5)  # "This machine", over the menu it opens
+                    if machine:
+                        left, foot = machine["left"], machine["top"] + machine["height"]
+                        if ui.hover("mac-mini", min_x=left - 30, max_x=left + 330, min_y=foot + 10, max_y=foot + 300):
+                            shot(v, "machines-menu", rest=False)
+                        ui.key("Escape")
+                    # Who uses an account just added, one agent ticked; nothing is applied.
+                    heading = click("Add", tries=5) and ui.wait("SIGN", last=True, min_x=280)
+                    if heading:
+                        left, foot = heading["left"], heading["top"] + heading["height"]
+                        if click("Claude", min_x=left - 10, max_x=left + 150, min_y=foot) and click("Continue") and click("Assign"):
+                            if click(SITE, tries=5):
+                                shot(v, "sign-in-users")
+                        ui.key("Escape")
 
             def team(v):
                 for seg in ("Tag", "Machine"):
