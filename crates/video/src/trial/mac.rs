@@ -35,7 +35,12 @@ use objc2_core_video::{
     kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 use objc2_foundation::{NSNumber, NSString, NSURL};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::RawWindowHandle;
+
+mod runs;
+mod shot;
+
+pub use runs::{Buffer, every, one};
 
 use super::{Colour, Picture, RATE, sound};
 use crate::mac::{Player, dictionary};
@@ -365,12 +370,12 @@ impl Under {
     /// Show `player` at `x`, `y` from the top left, `width` by `height`, in
     /// the window's points. The window must let it through.
     pub fn new(
-        window: &impl HasWindowHandle,
+        window: RawWindowHandle,
         player: &Player,
         (x, y, width, height): (f64, f64, f64, f64),
     ) -> Option<Self> {
         let main = MainThreadMarker::new()?;
-        let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
+        let RawWindowHandle::AppKit(handle) = window else {
             return None;
         };
         // SAFETY: the handle names a view that lives as long as the window,

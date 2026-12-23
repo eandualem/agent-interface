@@ -10,6 +10,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+raw-window-handle.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The system's own player and decoders (Zlib OR Apache-2.0 OR MIT). All but
 # objc2-av-foundation are the versions GPUI already builds.
@@ -24,7 +27,6 @@ objc2-core-media = { workspace = true, features = ["objc2-core-audio-types", "CM
 objc2-core-video = { workspace = true, features = ["CVPixelBufferPool"] }
 objc2-foundation = { workspace = true, features = ["objc2-core-foundation", "NSData", "NSKeyValueObserving", "NSURL"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "CABase", "CALayer", "CATransaction"] }
-raw-window-handle.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The system's GStreamer, which WebKitGTK already brings (MIT OR Apache-2.0;
