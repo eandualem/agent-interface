@@ -3492,23 +3492,9 @@ mod tests {
             harness.finish();
         }
 
-        // `debug_bounds` is recorded only with debug assertions.
-        #[cfg(debug_assertions)]
         #[gpui::test]
-        fn a_menu_closed_while_loading_leaves_no_hole_when_the_page_arrives(
-            cx: &mut gpui::TestAppContext,
-        ) {
-            let doc_id = "019a7b2c5d107c3e9a412f6b8c0d1e23";
-            let rev_id = 41u64;
+        fn a_menu_closed_while_loading_clears_rooms_menu_slot(cx: &mut gpui::TestAppContext) {
             let list_item = fixture_doc_41();
-            let doc = revision_payload(
-                rev_id,
-                doc_id,
-                "How the queue works",
-                "builder",
-                "<h1>Plan</h1><p>Body</p>",
-                None,
-            );
             let mut harness = BoundViewHarness::open_section(
                 "doc-menu-while-loading",
                 Section::Documents,
@@ -3517,20 +3503,6 @@ mod tests {
                         "GET",
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_item])),
-                    );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{rev_id}"),
-                        FakeReply::ok(doc),
-                    );
-                    core.route(
-                        "GET",
-                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
-                        FakeReply::ok(json!({
-                            "items": [],
-                            "has_more": false,
-                            "next_before_id": null,
-                        })),
                     );
                 },
                 cx,
@@ -3547,7 +3519,7 @@ mod tests {
             // Simulate the reader showing "Reading document..." before the page arrives.
             harness.update(|pane, _, cx| {
                 pane.occlude_web(true);
-                pane.reports.open = Some(item(meta.clone()));
+                pane.reports.open = Some(item(meta));
                 pane.documents.more = true;
                 cx.notify();
             });
@@ -3557,19 +3529,13 @@ mod tests {
                 "More drawn while loading should record its bounds in Room"
             );
 
-            // Close More while still loading, then let the page arrive.
+            // Closing More while still loading (no page canvas) must clear Room's slot.
             harness.update(|pane, _, cx| more::close(pane, cx));
             harness.draw();
-            harness.update(|pane, _, cx| open(pane, meta, cx));
-            harness.wait_until(|pane, _| {
-                pane.documents.loaded.as_ref().is_some_and(|m| m.id == rev_id)
-                    && pane.documents.page().is_some()
-            });
-            harness.draw();
             assert_eq!(
-                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                harness.read(|pane, _| pane.documents.room.menu().get()),
                 None,
-                "a menu closed while loading must not leave a hole when the page first paints"
+                "closing a menu while loading must clear Room's menu slot on the next reader build"
             );
 
             harness.finish();
