@@ -234,6 +234,8 @@ impl State {
         let mut inside = match self.mode() {
             Mode::Text | Mode::Tag => true,
             Mode::Code => false,
+            // The value of an attribute, right in its tag.
+            Mode::Quote if self.brackets() == 0 => false,
             _ => return false,
         };
         let mut frames = self.0 >> FRAMES;
@@ -772,11 +774,15 @@ impl<S: Sink> Lexer<'_, S> {
 
     fn here(&mut self, mut from: usize) {
         let document = self.place.state.argument();
-        let mut line = self.text.trim_ascii_end();
-        if document & TABBED != 0 {
-            line = &line[line.iter().take_while(|byte| **byte == b'\t').count()..];
-        }
-        if self.place.last == 0 && hash(line) == document & WORD {
+        // Only a whole line can end it, so later pieces of one do not look.
+        let ends = self.place.last == 0 && {
+            let mut line = self.text.trim_ascii_end();
+            if document & TABBED != 0 {
+                line = &line[line.iter().take_while(|byte| **byte == b'\t').count()..];
+            }
+            hash(line) == document & WORD
+        };
+        if ends {
             self.stop();
             self.emit(from, Class::String);
             match self.place.state.waiting() {

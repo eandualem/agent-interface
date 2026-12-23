@@ -366,11 +366,19 @@ fn the_text_of_an_element_is_no_code() {
 
 #[test]
 fn a_tag_left_open_ends_at_the_next_statement() {
-    assert_seen(
-        Language::Script,
-        "const a = <p class={b\n\nexport const c = 1;\nd('x');\n",
-        &[(3, "const", 'k'), (3, "1", 'n'), (4, "'x'", 's')],
-    );
+    for tag in ["<p class={b", "<img alt=\"b />", "<p>\n<b id='c>"] {
+        let text = format!("const a = {tag}\n\nexport const c = 1;\nd('x');\n");
+        let line = text.lines().count();
+        assert_seen(
+            Language::Script,
+            &text,
+            &[
+                (line - 1, "const", 'k'),
+                (line - 1, "1", 'n'),
+                (line, "'x'", 's'),
+            ],
+        );
+    }
 }
 
 #[test]
