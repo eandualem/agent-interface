@@ -81,11 +81,23 @@ pub struct Repository {
 }
 
 /// Cheap filesystem stamp of a repository's refs, HEADs and worktree directory.
-/// When unchanged on a later open, no Git command needs to run for repository
-/// metadata.
+///
+/// Take this stamp **before** calling [`read`], never after, so a change that
+/// happens during the read is not missed. When a later stamp matches, callers
+/// must still verify whether each worktree directory exists on disk (see
+/// [`Repository::worktree_dirs_match`]), because removing a worktree with `rm`
+/// changes nothing inside `.git`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RepoStamp {
     entries: BTreeMap<PathBuf, Option<(i64, u32, u64)>>,
+}
+
+impl Repository {
+    /// Whether every worktree's on-disk directory existence still matches its
+    /// recorded `missing` flag (zero Git processes).
+    pub fn worktree_dirs_match(&self) -> bool {
+        self.worktrees.iter().all(|wt| wt.missing != wt.top.is_dir())
+    }
 }
 
 /// Read the filesystem stamp of `place.common` using metadata checks only
@@ -95,10 +107,15 @@ pub fn stamp(place: &Place) -> RepoStamp {
     let common = &place.common;
     record_meta(&mut entries, common.join("HEAD"));
     record_meta(&mut entries, common.join("packed-refs"));
+    record_meta(&mut entries, common.join("reftable/tables.list"));
     record_meta(&mut entries, common.join("refs"));
-    record_dir_tree(&mut entries, &common.join("refs/heads"), 8);
+    record_dir_tree(&mut entries, &common.join("refs/heads"));
     record_meta(&mut entries, common.join("refs/remotes/origin"));
-    record_meta(&mut entries, common.join("refs/remotes/origin/HEAD"));
+    let origin_head = common.join("refs/remotes/origin/HEAD");
+    record_meta(&mut entries, origin_head.clone());
+    if let Some(target) = symref_target(&origin_head) {
+        record_meta(&mut entries, common.join(target));
+    }
     for name in ["main", "master", "trunk", "develop"] {
         record_meta(&mut entries, common.join("refs/remotes/origin").join(name));
     }
@@ -109,9 +126,28 @@ pub fn stamp(place: &Place) -> RepoStamp {
             let path = entry.path();
             record_meta(&mut entries, path.join("HEAD"));
             record_meta(&mut entries, path.join("gitdir"));
+            record_meta(&mut entries, path.join("reftable/tables.list"));
         }
     }
     RepoStamp { entries }
+}
+
+fn symref_target(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let target = text
+        .trim_end_matches(['\r', '\n'])
+        .strip_prefix("ref: ")?;
+    if target.is_empty()
+        || target.starts_with('/')
+        || target.split('/').any(|part| part.is_empty() || part == "..")
+    {
+        return None;
+    }
+    Some(target.to_owned())
 }
 
 fn record_meta(entries: &mut BTreeMap<PathBuf, Option<(i64, u32, u64)>>, path: PathBuf) {
@@ -126,22 +162,16 @@ fn record_meta(entries: &mut BTreeMap<PathBuf, Option<(i64, u32, u64)>>, path: P
     entries.insert(path, val);
 }
 
-fn record_dir_tree(
-    entries: &mut BTreeMap<PathBuf, Option<(i64, u32, u64)>>,
-    dir: &Path,
-    depth: usize,
-) {
+fn record_dir_tree(entries: &mut BTreeMap<PathBuf, Option<(i64, u32, u64)>>, dir: &Path) {
     record_meta(entries, dir.to_path_buf());
-    if depth == 0 {
-        return;
-    }
     let Ok(read) = fs::read_dir(dir) else {
         return;
     };
     for entry in read.flatten() {
         let path = entry.path();
+        // `DirEntry::file_type` does not follow symlinks, so no cycle is possible.
         if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-            record_dir_tree(entries, &path, depth - 1);
+            record_dir_tree(entries, &path);
         } else {
             record_meta(entries, path);
         }
@@ -276,34 +306,42 @@ pub fn read_with_timeout(
         }
     }
 
-    // Derive repository name from the main worktree folder name (canonical).
-    let main_top = raw_worktrees
-        .first()
-        .filter(|wt| !wt.bare)
-        .map(|wt| fs::canonicalize(&wt.top).unwrap_or_else(|_| wt.top.clone()))
-        .unwrap_or_else(|| place.top.clone());
-    let name = main_top
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty())
-        .or_else(|| {
-            place
-                .common
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-        })
-        .unwrap_or("repository")
-        .to_owned();
-
+    // Resolve each worktree's canonical top, handling separate git directories
+    // (including submodules) where `git worktree list` prints the git directory
+    // itself as the first entry.
     let mut worktrees = Vec::with_capacity(raw_worktrees.len());
+    let mut resolved_main_top: Option<PathBuf> = None;
     for (idx, raw) in raw_worktrees.into_iter().enumerate() {
         if raw.bare {
             continue;
         }
-        let canonical_top = fs::canonicalize(&raw.top);
-        let missing = raw.prunable || canonical_top.is_err();
-        let top = canonical_top.unwrap_or(raw.top);
+        let (top, missing) = if idx == 0 {
+            if place.git_dir == place.common {
+                // We opened the main worktree directly: its top is place.top.
+                (place.top.clone(), !place.top.is_dir())
+            } else {
+                // Opened from a linked worktree: accept the listed main top
+                // only when place::find(top) resolves back to the same common
+                // directory (rejecting a separate git dir printed by Git).
+                let listed = fs::canonicalize(&raw.top).ok();
+                let valid_main = listed.as_ref().and_then(|t| {
+                    crate::place::find(t)
+                        .filter(|found| found.common == place.common)
+                        .map(|found| found.top)
+                });
+                let Some(main_top) = valid_main else {
+                    continue;
+                };
+                (main_top, false)
+            }
+        } else {
+            let canonical_top = fs::canonicalize(&raw.top);
+            let missing = raw.prunable || canonical_top.is_err();
+            (canonical_top.unwrap_or(raw.top), missing)
+        };
+        if idx == 0 {
+            resolved_main_top = Some(top.clone());
+        }
         let is_default = raw
             .branch
             .as_deref()
@@ -337,6 +375,22 @@ pub fn read_with_timeout(
             missing,
         });
     }
+
+    // Derive repository name from the resolved main worktree folder name.
+    let name_top = resolved_main_top.as_deref().unwrap_or(&place.top);
+    let name = name_top
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .or_else(|| {
+            place
+                .common
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+        })
+        .unwrap_or("repository")
+        .to_owned();
 
     Ok(Repository {
         common: place.common.clone(),
@@ -394,8 +448,8 @@ fn parse_worktrees(bytes: &[u8]) -> Result<Vec<RawWorktree>, ReadError> {
                 wt.head = Some(oid.to_owned());
             }
         } else if let Some(ref_bytes) = record.strip_prefix(b"branch ") {
-            let full = std::str::from_utf8(ref_bytes).map_err(|_| ReadError::Unchanged)?;
-            let short = full.strip_prefix("refs/heads/").unwrap_or(full);
+            let full = String::from_utf8_lossy(ref_bytes);
+            let short = full.strip_prefix("refs/heads/").unwrap_or(&full);
             wt.branch = Some(short.to_owned());
         } else if record == b"bare" {
             wt.bare = true;
@@ -734,5 +788,143 @@ mod tests {
             "gpg.program must not run during repository::read"
         );
         assert_eq!(repo.worktrees[0].subject, "signed commit");
+    }
+
+    #[test]
+    fn handles_separate_git_dir_from_both_sides_and_submodules() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+
+        // 1. Repository with --separate-git-dir and a linked worktree.
+        let main_wt = root.join("sep-main");
+        let git_store = root.join("sep-store.git");
+        fs::create_dir(&main_wt).unwrap();
+        run_git(
+            &main_wt,
+            &["init", "-q", "--separate-git-dir", git_store.to_str().unwrap()],
+        );
+        fs::write(main_wt.join("a.txt"), "hi\n").unwrap();
+        run_git(&main_wt, &["add", "-A"]);
+        run_git(&main_wt, &["commit", "-qm", "sep init"]);
+
+        let linked_wt = root.join("sep-linked");
+        run_git(
+            &main_wt,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                linked_wt.to_str().unwrap(),
+            ],
+        );
+
+        // Opened from main worktree (place.git_dir == place.common): main top
+        // is main_wt, not git_store.
+        let p_main = place::find(&main_wt).unwrap();
+        assert_eq!(p_main.top, main_wt);
+        assert_eq!(p_main.git_dir, git_store);
+        assert_eq!(p_main.common, git_store);
+        let r_from_main = read(&p_main, &later()).unwrap();
+        assert_eq!(r_from_main.name, "sep-main");
+        assert_eq!(r_from_main.worktrees.len(), 2);
+        assert_eq!(r_from_main.worktrees[0].top, main_wt);
+        assert_eq!(r_from_main.worktrees[1].top, linked_wt);
+
+        // Opened from linked worktree: git_store is NOT accepted as a worktree top.
+        let p_linked = place::find(&linked_wt).unwrap();
+        assert_ne!(p_linked.git_dir, p_linked.common);
+        let r_from_linked = read(&p_linked, &later()).unwrap();
+        assert!(
+            !r_from_linked.worktrees.iter().any(|w| w.top == git_store),
+            "separate git dir must never appear as a worktree"
+        );
+        assert!(r_from_linked.worktrees.iter().any(|w| w.top == linked_wt));
+
+        // 2. Submodule (uses .git file pointing into parent's .git/modules/sub).
+        let sub_src = root.join("sub-src");
+        let parent = root.join("parent");
+        fs::create_dir(&sub_src).unwrap();
+        fs::create_dir(&parent).unwrap();
+        run_git(&sub_src, &["init", "-q"]);
+        fs::write(sub_src.join("s.txt"), "sub\n").unwrap();
+        run_git(&sub_src, &["add", "-A"]);
+        run_git(&sub_src, &["commit", "-qm", "sub init"]);
+
+        run_git(&parent, &["init", "-q"]);
+        run_git(
+            &parent,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                sub_src.to_str().unwrap(),
+                "child-mod",
+            ],
+        );
+        run_git(&parent, &["commit", "-qm", "add sub"]);
+
+        let sub_wt = parent.join("child-mod");
+        let p_sub = place::find(&sub_wt).unwrap();
+        let r_sub = read(&p_sub, &later()).unwrap();
+        assert_eq!(r_sub.name, "child-mod");
+        assert_eq!(r_sub.worktrees.len(), 1);
+        assert_eq!(r_sub.worktrees[0].top, sub_wt);
+    }
+
+    #[test]
+    fn stamp_detects_origin_head_target_and_reftable_changes_and_non_utf8_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let dir = root.join("stamp-repo");
+        fs::create_dir(&dir).unwrap();
+        run_git(&dir, &["init", "-q"]);
+        fs::write(dir.join("a.txt"), "1\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "c1"]);
+        let c1 = run_git(&dir, &["rev-parse", "HEAD"]);
+        fs::write(dir.join("a.txt"), "2\n").unwrap();
+        run_git(&dir, &["commit", "-qam", "c2"]);
+        let c2 = run_git(&dir, &["rev-parse", "HEAD"]);
+
+        run_git(&dir, &["update-ref", "refs/remotes/origin/custom", &c1]);
+        run_git(
+            &dir,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/custom",
+            ],
+        );
+
+        let p = place::find(&dir).unwrap();
+        let s_before = stamp(&p);
+        // Update the target ref pointed to by origin/HEAD (a non-standard name).
+        run_git(&dir, &["update-ref", "refs/remotes/origin/custom", &c2]);
+        // Write a different length so the stamp changes even within one second.
+        let target_ref = p.common.join("refs/remotes/origin/custom");
+        fs::write(&target_ref, format!("{c2}\n\n")).unwrap();
+        let s_after_origin = stamp(&p);
+        assert_ne!(s_before, s_after_origin);
+
+        // Changing reftable/tables.list also changes the stamp.
+        let rt_dir = p.common.join("reftable");
+        fs::create_dir_all(&rt_dir).unwrap();
+        fs::write(rt_dir.join("tables.list"), "0001.ref\n").unwrap();
+        let s_rt1 = stamp(&p);
+        fs::write(rt_dir.join("tables.list"), "0001.ref\n0002.ref\n").unwrap();
+        let s_rt2 = stamp(&p);
+        assert_ne!(s_rt1, s_rt2);
+
+        // Non-UTF-8 branch name in parse_worktrees does not fail the repository.
+        let raw = b"worktree /tmp/wt\x00\
+            HEAD 1111111111111111111111111111111111111111\x00\
+            branch refs/heads/feat-\xff\x00\x00";
+        let parsed = parse_worktrees(raw).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].branch.as_deref().unwrap().starts_with("feat-"));
     }
 }
