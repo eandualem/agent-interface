@@ -468,8 +468,15 @@ impl File {
             (_, Some(line)) => Begin::Line(line),
             (begin, None) => begin,
         };
+        let before = self.shown.as_ref().filter(|view| self.is_open(view));
+        let before = before.map(|view| view.surface.clone());
         view.surface.update(cx, |surface, cx| match begin {
-            Begin::Line(line) => surface.go_to_line(line, cx),
+            Begin::Line(line) => {
+                if let Some(before) = &before {
+                    surface.stand_beside(before.read(cx));
+                }
+                surface.go_to_line(line, cx);
+            }
             Begin::Change(change) => surface.go_to_change(change, cx),
         });
         view.is_blank = view.surface.read(cx).is_blank();

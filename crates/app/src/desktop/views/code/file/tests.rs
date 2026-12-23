@@ -342,6 +342,28 @@ fn the_reader_stays_where_they_are_when_text_or_base_change(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_new_base_leaves_the_reader_far_along_a_long_line(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let text = Text::new(&("x".repeat(500) + "\n" + &whole(&lines("a", many))));
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &lines("a", |_| false)), cx);
+    let first = surface(&file, cx);
+    for _ in 0..20 {
+        key("right", &file, cx);
+    }
+    let across = first.read_with(cx, |surface, _| surface.drawn_across());
+    assert!(across > 0.0);
+
+    let reader = refresh(&file, commit("two"), cx);
+    let base = lines("a", |line| line.is_multiple_of(10));
+    tell(&reader, both(&text, &base), cx);
+    let second = surface(&file, cx);
+    assert_ne!(second, first);
+    let now = second.read_with(cx, |surface, _| surface.drawn_across());
+    assert_eq!(now, across);
+}
+
+#[gpui::test]
 fn only_a_file_that_has_changed_is_shown_by_its_changes(cx: &mut TestAppContext) {
     let (_, file, cx) = pane(cx);
     let (text, base) = (lines("a", many), lines("a", |_| false));

@@ -3203,11 +3203,12 @@ there is no text either. A read belongs to one `Job`. Opening another file
 drops it, which stops the thread, and no answer of it is taken after that. The
 old view can still be seen then, but its steps count for nothing. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
-makes a new view at the same line, and all views of a pane share one focus
-handle, so the keyboard stays in the code. Words stand in place of what cannot
-be shown, and the line is kept until there is a text again. They also stand in
-place of a view without one row (`Surface::is_blank`), as of an emptied file
-under All files: that view stays, and Changed shows the lines taken out again.
+makes a new view at the same line and as far sideways, and all views of a pane
+share one focus handle, so the keyboard stays in the code. Words stand in place
+of what cannot be shown, and the line is kept until there is a text again. They
+also stand in place of a view without one row (`Surface::is_blank`), as of an
+emptied file under All files: that view stays, and Changed shows the lines taken
+out again.
 
 A step past the last change of a file, or back past its first one, goes to the
 file beside it in the rows of Changed, also under All files and where words stand
