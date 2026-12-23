@@ -49,31 +49,58 @@ pub fn find(folder: &Path) -> Option<Place> {
     while let Some(dir) = current {
         let dot_git = dir.join(".git");
         if let Ok(dot_meta) = fs::metadata(&dot_git) {
-            let git_dir = if dot_meta.is_dir() {
-                fs::canonicalize(&dot_git).ok()?
+            if dot_meta.is_dir() {
+                let Some(git_dir) = fs::canonicalize(&dot_git).ok() else {
+                    current = dir.parent();
+                    continue;
+                };
+                if let Some(common) = resolve_common(&git_dir)
+                    && is_valid_git_dir(&git_dir, &common)
+                {
+                    // A folder inside `.git` itself is not inside the working tree.
+                    if canonical_start == git_dir || canonical_start.starts_with(&git_dir) {
+                        return None;
+                    }
+                    let top = fs::canonicalize(dir).ok()?;
+                    return Some(Place {
+                        top,
+                        git_dir,
+                        common,
+                    });
+                }
+                // An invalid `.git` directory does not stop Git from walking up
+                // to an enclosing repository.
+                current = dir.parent();
+                continue;
             } else if dot_meta.is_file() {
-                parse_gitdir_file(dir, &dot_git)?
+                let git_dir = parse_gitdir_file(dir, &dot_git)?;
+                let common = resolve_common(&git_dir)?;
+                if !is_valid_git_dir(&git_dir, &common) {
+                    return None;
+                }
+                if canonical_start == git_dir || canonical_start.starts_with(&git_dir) {
+                    return None;
+                }
+                let top = fs::canonicalize(dir).ok()?;
+                return Some(Place {
+                    top,
+                    git_dir,
+                    common,
+                });
             } else {
                 return None;
-            };
-            if !git_dir.is_dir() || !git_dir.join("HEAD").exists() {
-                return None;
             }
-            // A folder inside `.git` itself is not inside the working tree.
-            if canonical_start == git_dir || canonical_start.starts_with(&git_dir) {
-                return None;
-            }
-            let top = fs::canonicalize(dir).ok()?;
-            let common = resolve_common(&git_dir)?;
-            return Some(Place {
-                top,
-                git_dir,
-                common,
-            });
         }
         current = dir.parent();
     }
     None
+}
+
+fn is_valid_git_dir(git_dir: &Path, common: &Path) -> bool {
+    git_dir.is_dir()
+        && git_dir.join("HEAD").exists()
+        && common.join("objects").is_dir()
+        && common.join("refs").is_dir()
 }
 
 /// Resolve all `folders` into unique repositories (one [`Place`] per canonical
@@ -127,7 +154,7 @@ fn read_pointer_line(path: &Path) -> Option<String> {
 
 fn parse_gitdir_file(dir: &Path, dot_git: &Path) -> Option<PathBuf> {
     let line = read_pointer_line(dot_git)?;
-    let raw = line.strip_prefix("gitdir:")?.trim();
+    let raw = line.strip_prefix("gitdir: ")?;
     if raw.is_empty() {
         return None;
     }
@@ -144,11 +171,10 @@ fn resolve_common(git_dir: &Path) -> Option<PathBuf> {
     let commondir = git_dir.join("commondir");
     if commondir.is_file() {
         let raw = read_pointer_line(&commondir)?;
-        let raw = raw.trim();
         if raw.is_empty() {
             return None;
         }
-        let target = Path::new(raw);
+        let target = Path::new(&raw);
         let resolved = if target.is_absolute() {
             target.to_path_buf()
         } else {
@@ -243,28 +269,51 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
 
-        // Relative gitdir pointer (as created by `git worktree add --relative-paths` or submodules).
-        let bare = root.join("store.git");
-        fs::create_dir(&bare).unwrap();
+        // Relative gitdir pointer with trailing spaces in the directory name.
+        let bare = root.join("store.git ");
+        fs::create_dir_all(bare.join("objects")).unwrap();
+        fs::create_dir_all(bare.join("refs")).unwrap();
         fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        let wt_git = bare.join("worktrees/rel");
+        let wt_git = bare.join("worktrees/rel ");
         fs::create_dir_all(&wt_git).unwrap();
         fs::write(wt_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(wt_git.join("commondir"), "../..\n").unwrap();
         let wt_dir = root.join("rel-wt");
         fs::create_dir(&wt_dir).unwrap();
-        fs::write(wt_dir.join(".git"), "gitdir: ../store.git/worktrees/rel\n").unwrap();
+        fs::write(wt_dir.join(".git"), "gitdir: ../store.git /worktrees/rel \n").unwrap();
 
-        let place = find(&wt_dir).expect("relative gitdir resolved");
+        let place = find(&wt_dir).expect("relative gitdir with trailing spaces resolved");
         assert_eq!(place.top, wt_dir);
         assert_eq!(place.git_dir, wt_git);
         assert_eq!(place.common, bare);
+
+        // A fake .git directory lacking objects/refs is skipped so discovery
+        // continues up to an enclosing real repository.
+        let outer = root.join("outer");
+        let inner = outer.join("inner");
+        fs::create_dir_all(outer.join(".git/objects")).unwrap();
+        fs::create_dir_all(outer.join(".git/refs")).unwrap();
+        fs::write(outer.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(inner.join(".git")).unwrap();
+        fs::write(inner.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let from_inner = find(&inner).expect("walks past bogus .git dir to outer repo");
+        assert_eq!(from_inner.top, outer);
+        // Empty leftover .git directory inside an outer repo also walks up.
+        let empty_dot_git = outer.join("leftover");
+        fs::create_dir_all(empty_dot_git.join(".git")).unwrap();
+        assert_eq!(find(&empty_dot_git).unwrap().top, outer);
+        // Standalone bogus .git dir with only HEAD is rejected.
+        let bogus = root.join("bogus");
+        fs::create_dir_all(bogus.join(".git")).unwrap();
+        fs::write(bogus.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(find(&bogus), None);
 
         // 80 distinct repositories (exceeding code_figures' old cap of 64) all discovered.
         let mut folders = Vec::with_capacity(80);
         for i in 0..80 {
             let dir = root.join(format!("repo-{i:03}"));
-            fs::create_dir_all(dir.join(".git")).unwrap();
+            fs::create_dir_all(dir.join(".git/objects")).unwrap();
+            fs::create_dir_all(dir.join(".git/refs")).unwrap();
             fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
             folders.push(dir);
         }

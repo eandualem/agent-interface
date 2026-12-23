@@ -5,6 +5,7 @@
 
 pub mod git;
 pub mod place;
+pub mod repository;
 pub mod until;
 
 pub use until::Until;

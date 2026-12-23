@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -169,6 +169,29 @@ fn run_with_options(
     until: &Until,
     reader_name: &str,
 ) -> Result<CommandOutput, ReadError> {
+    run_with_options_full(
+        dir,
+        args,
+        stdin_bytes,
+        options,
+        true,
+        &[],
+        until,
+        reader_name,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_options_full(
+    dir: &Path,
+    args: &[&str],
+    stdin_bytes: Option<Vec<u8>>,
+    options: &RunOptions<'_>,
+    isolate_config: bool,
+    extra_env: &[(&str, &std::ffi::OsStr)],
+    until: &Until,
+    reader_name: &str,
+) -> Result<CommandOutput, ReadError> {
     if until.is_cancelled() {
         return Err(ReadError::Unchanged);
     }
@@ -185,12 +208,12 @@ fn run_with_options(
     if until.passed() {
         return Err(ReadError::TimedOut);
     }
-    let mut cmd = command_with_options(dir, args, options);
+    let mut cmd = command_with_options(dir, args, options, isolate_config, extra_env);
     if stdin_bytes.is_some() {
         cmd.stdin(Stdio::piped());
     }
-    SPAWNED.fetch_add(1, Ordering::Relaxed);
     let mut child = cmd.spawn().map_err(|_| ReadError::Unchanged)?;
+    SPAWNED.fetch_add(1, Ordering::Relaxed);
     let stop = |child: &mut std::process::Child| {
         let _ = child.kill();
         let _ = child.wait();
@@ -414,17 +437,21 @@ fn shim_runs(git: Option<&Path>, tools: &[Option<std::path::PathBuf>]) -> bool {
             .any(|dir| dir.join("usr/bin/git").is_file())
 }
 
-/// `git -C dir args…` as every read runs it: no inherited Git environment,
-/// and no system or user configuration or attribute files.
-fn command(dir: &Path, args: &[&str]) -> Command {
-    command_with_options(dir, args, &RunOptions::default())
-}
-
-pub(crate) fn command_with_options(dir: &Path, args: &[&str], options: &RunOptions<'_>) -> Command {
+/// Build `git -C dir args…` with the requested isolation and config overrides.
+pub(crate) fn command_with_options(
+    dir: &Path,
+    args: &[&str],
+    options: &RunOptions<'_>,
+    isolate_config: bool,
+    extra_env: &[(&str, &std::ffi::OsStr)],
+) -> Command {
     let mut command = git_alone();
+    if isolate_config {
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
     command
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -434,6 +461,9 @@ pub(crate) fn command_with_options(dir: &Path, args: &[&str], options: &RunOptio
         .env("GIT_ALLOW_PROTOCOL", "")
         // A commit ID names that commit, not a local replacement.
         .env("GIT_NO_REPLACE_OBJECTS", "1");
+    for (k, v) in extra_env {
+        command.env(k, v);
+    }
     if let Some(work_tree) = options.work_tree {
         // Explicit working tree so `core.worktree` in repository config cannot
         // redirect reads outside `top`. Never sets `GIT_DIR` so Git keeps its
@@ -463,43 +493,70 @@ pub(crate) fn command_with_options(dir: &Path, args: &[&str], options: &RunOptio
     command
 }
 
-/// The user's global `core.excludesFile` path, read once per session.
+/// The user's global `core.excludesFile` path, cached once definitively
+/// observed (exit 0 or exit 1). Timeouts or cancellations are never cached
+/// as absent.
 ///
 /// Ordinary reads set `GIT_CONFIG_GLOBAL=/dev/null` so user config cannot run
-/// hooks or alter diffs; reading this single path once keeps personal ignores
-/// such as `.DS_Store` or editor folders out of untracked listings.
-pub fn global_excludes_file() -> Option<&'static Path> {
-    static EXCLUDES: OnceLock<Option<PathBuf>> = OnceLock::new();
-    EXCLUDES
-        .get_or_init(|| {
-            if !runs_git() {
-                return None;
-            }
-            let mut cmd = git_alone();
-            cmd.env("GIT_OPTIONAL_LOCKS", "0")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_NO_LAZY_FETCH", "1")
-                .env("GIT_ALLOW_PROTOCOL", "")
-                .args([
-                    "config",
-                    "--global",
-                    "--includes",
-                    "--type=path",
-                    "--get",
-                    "core.excludesFile",
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            let out = cmd.output().ok()?;
-            if !out.status.success() {
-                return None;
-            }
-            let text = String::from_utf8(out.stdout).ok()?;
-            let trimmed = text.trim();
-            (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
-        })
-        .as_deref()
+/// hooks or alter diffs; reading this single path once without `--global` from
+/// outside any repository finds `core.excludesFile` across both
+/// `~/.config/git/config` and `~/.gitconfig`.
+pub fn global_excludes_file(until: &Until) -> Option<PathBuf> {
+    static EXCLUDES: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+    {
+        let guard = EXCLUDES.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            return cached.clone();
+        }
+    }
+    match read_global_excludes_in(None, None, until) {
+        Ok(found) => {
+            let mut guard = EXCLUDES.lock().unwrap_or_else(|poison| poison.into_inner());
+            *guard = Some(found.clone());
+            found
+        }
+        Err(_) => None,
+    }
+}
+
+fn read_global_excludes_in(
+    home: Option<&Path>,
+    xdg_config_home: Option<&Path>,
+    until: &Until,
+) -> Result<Option<PathBuf>, ReadError> {
+    let options = RunOptions {
+        limit: Some(64 * 1024),
+        timeout: TIMEOUT,
+        work_tree: None,
+        config: &[],
+    };
+    let mut env_pairs: Vec<(&str, &std::ffi::OsStr)> = Vec::new();
+    if let Some(h) = home {
+        env_pairs.push(("HOME", h.as_os_str()));
+    }
+    if let Some(x) = xdg_config_home {
+        env_pairs.push(("XDG_CONFIG_HOME", x.as_os_str()));
+    }
+    let output = run_with_options_full(
+        Path::new("/"),
+        &["config", "--includes", "--type=path", "--get", "core.excludesFile"],
+        None,
+        &options,
+        false,
+        &env_pairs,
+        until,
+        "git excludes",
+    )?;
+    match output.status {
+        Some(0) => {
+            let text = std::str::from_utf8(&output.stdout).map_err(|_| ReadError::Unchanged)?;
+            let path = text.trim_end_matches(['\r', '\n']);
+            Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+        }
+        // Exit 1 means core.excludesFile is not configured.
+        Some(1) => Ok(None),
+        _ => Err(ReadError::Unchanged),
+    }
 }
 
 /// Read all configured `filter.*` driver names as Git sees them for the
@@ -1148,7 +1205,13 @@ mod tests {
     #[test]
     fn every_read_leaves_out_outside_configuration_and_the_network() {
         use std::ffi::OsStr;
-        let command = command(Path::new("/"), &["status"]);
+        let command = command_with_options(
+            Path::new("/"),
+            &["status"],
+            &RunOptions::default(),
+            true,
+            &[],
+        );
         let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
         for (name, value) in [
             ("GIT_CONFIG_GLOBAL", "/dev/null"),
@@ -1218,6 +1281,36 @@ mod tests {
         assert_eq!(
             run_checked(&PathBuf::from("/nonexistent"), &args, 64, &later()),
             Err(ReadError::Unchanged)
+        );
+    }
+
+    #[test]
+    fn global_excludes_finds_xdg_config_even_when_gitconfig_also_exists() {
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path().canonicalize().unwrap();
+        let xdg = home_path.join(".config");
+        fs::create_dir_all(xdg.join("git")).unwrap();
+        let ignore_file = home_path.join("my-global-ignore");
+        fs::write(&ignore_file, "*.tmp\n").unwrap();
+        fs::write(
+            xdg.join("git/config"),
+            format!("[core]\n\texcludesFile = {}\n", ignore_file.display()),
+        )
+        .unwrap();
+        // Also create ~/.gitconfig (with an unrelated key) which makes
+        // `git config --global` miss ~/.config/git/config.
+        fs::write(home_path.join(".gitconfig"), "[user]\n\tname = Test\n").unwrap();
+
+        let before = spawned_count();
+        let found = read_global_excludes_in(Some(&home_path), Some(&xdg), &later()).unwrap();
+        assert_eq!(spawned_count() - before, 1);
+        assert_eq!(found, Some(ignore_file));
+
+        // Expired deadline returns Err(TimedOut), never Ok(None).
+        let expired = Until::new(Instant::now());
+        assert_eq!(
+            read_global_excludes_in(Some(&home_path), Some(&xdg), &expired),
+            Err(ReadError::TimedOut)
         );
     }
 }
