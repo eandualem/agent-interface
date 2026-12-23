@@ -385,6 +385,11 @@ impl State {
         self.versions.is_some() || self.more || self.outline
     }
 
+    #[cfg(test)]
+    pub(super) fn open_more_for_test(&mut self) {
+        self.more = true;
+    }
+
     pub fn clear(&mut self) {
         self.figures = None;
         self.surface.borrow_mut().clear();
@@ -1836,6 +1841,9 @@ fn write_file(page: &Page, path: &Path) -> Result<(), &'static str> {
 }
 
 pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
+    // Drop any rectangle left by a menu drawn while no page canvas ran
+    // (still loading, error, or too large), before this frame's prepaint.
+    pane.documents.room.menu().set(None);
     let (t, c) = (tokens(), colors());
     let selected_meta = selected(pane).expect("selected document reader");
     let metadata = pane.documents.loaded.as_ref().unwrap_or(selected_meta);
@@ -1851,8 +1859,6 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             share.set_room(&pane.documents.room);
         });
     }
-    // A bar menu dropped with the revision it was over shows the page again.
-    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     let next = next_revision(metadata, pane.documents.newest);
     // Only a newest revision that is known, straight to it: the arrows
     // step one at a time.
@@ -1930,6 +1936,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     } else if let Some(page) = pane.documents.page() {
         super::artifact_web::canvas(
             pane.documents.surface.clone(),
+            pane.documents.room.menu(),
             page.clone(),
             content_policy(metadata),
             pane.documents.figure_script(),
@@ -2595,7 +2602,7 @@ mod tests {
                 let folder = checkout.path().to_owned();
                 harness.update(|pane, _, cx| {
                     pane.folders = std::rc::Rc::new(move |_| vec![folder.clone()]);
-                    pane.occlude_web(true, cx);
+                    pane.occlude_web(true);
                     let is_streamed = streamed(pane);
                     select(
                         &mut pane.documents,
@@ -2734,7 +2741,7 @@ mod tests {
             });
             harness.update(|pane, _, cx| {
                 // Keep native webview occluded in headless test windows so no OS WebView is spawned.
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 open(pane, meta.clone(), cx);
             });
             harness.drive_until_request(since, "GET", &format!("/api/documents/{rev_id}"));
@@ -2812,7 +2819,7 @@ mod tests {
                 _ => panic!("expected reports"),
             });
             harness.update(|pane, _, cx| {
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 open(pane, meta42, cx);
             });
             harness.wait_until(|pane, _| {
@@ -2868,7 +2875,7 @@ mod tests {
             let hidden_task = Arc::clone(&hidden_stopped);
 
             let (current_gen, cancel_before) = harness.update(|pane, _, cx| {
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 pane.documents.surface.borrow_mut().clear();
                 let current_gen = pane.documents.surface.borrow().page_generation();
                 let mut figures = Figures::new(Arc::clone(&prepared), Vec::new());
@@ -2972,7 +2979,7 @@ mod tests {
                 _ => panic!("expected reports"),
             });
             harness.update(|pane, _, cx| {
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 open(pane, meta, cx);
             });
             harness.wait_until(|pane, _| pane.documents.loaded.is_some());
@@ -3067,7 +3074,7 @@ mod tests {
                 pane.reports
                     .previous
                     .push(ReportQuery::Documents(None, Some(author_id.clone())));
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 open(pane, meta, cx);
             });
             harness.wait_until(|pane, _| {
@@ -3247,7 +3254,7 @@ mod tests {
                     );
                 },
                 |pane, window, cx| {
-                    pane.occlude_web(true, cx);
+                    pane.occlude_web(true);
                     pane.open_on(
                         Opening::Link(Link {
                             title: "How the queue works".into(),
@@ -3289,6 +3296,264 @@ mod tests {
                         || req.path.starts_with("/api/documents?")
                 }),
                 "a newly linked Documents pane must read neither decisions nor the documents list: {requests:?}"
+            );
+
+            harness.finish();
+        }
+
+        // `debug_bounds` is recorded only with debug assertions.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn bar_menus_cut_page_keep_bounds_on_scroll_and_release_focus(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let doc_id = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+            let rev_id = 41u64;
+            let mut html = String::from("<h1>Plan</h1>");
+            for i in 1..=30 {
+                html.push_str(&format!("<h2>Section {i}</h2><p>Body {i}</p>"));
+            }
+            let list_item = fixture_doc_41();
+            let doc = revision_payload(rev_id, doc_id, "How the queue works", None, None, &html);
+            let revisions_1 = json!({
+                "items": [{
+                    "revision_id": rev_id.to_string(),
+                    "created_at": "2026-11-10T10:00:00Z",
+                    "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                    "author_name": "builder",
+                    "agent_name": "builder",
+                }],
+                "has_more": false,
+                "next_before_id": null,
+            });
+            let revisions_50 = revisions_1.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-bar-menus-cut",
+                Section::Documents,
+                move |core| {
+                    core.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_item])),
+                    );
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{rev_id}"),
+                        FakeReply::ok(doc),
+                    );
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(revisions_1),
+                    );
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=50"),
+                        FakeReply::ok(revisions_50),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+            let meta = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(true);
+                open(pane, meta, cx);
+            });
+            harness.wait_until(|pane, _| {
+                pane.documents
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|m| m.id == rev_id)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+
+            let escape = gpui::Keystroke::parse("escape").unwrap();
+            let check_menu = |harness: &mut BoundViewHarness,
+                              name: &str,
+                              open_fn: fn(&mut ViewPane, &mut Context<ViewPane>),
+                              menu_selector: &'static str,
+                              scroll_check: bool| {
+                harness.update(|pane, _, cx| {
+                    pane.documents.surface.borrow().set_focused_for_test(true);
+                    open_fn(pane, cx);
+                    // Unoccluded, opening the bar menu must keep the page shown.
+                    pane.occlude_web(false);
+                    assert!(
+                        pane.page_shown(),
+                        "{name}: opening bar menu must cut rather than occlude page"
+                    );
+                    // Keep native webview occluded during headless draw so no OS WebView spawns.
+                    pane.occlude_web(true);
+                });
+                harness.draw();
+
+                let drawn = harness
+                    .visual
+                    .debug_bounds(menu_selector)
+                    .unwrap_or_else(|| panic!("{name}: missing debug bounds for {menu_selector}"));
+                let (recorded, focused) = harness.read(|pane, _| {
+                    let s = pane.documents.surface.borrow();
+                    (s.menu(), s.is_focused_for_test())
+                });
+                assert_eq!(
+                    recorded,
+                    Some(drawn),
+                    "{name}: Surface::menu should equal outer bounds of {menu_selector}"
+                );
+                assert!(
+                    !focused,
+                    "{name}: opening bar menu must release native page focus"
+                );
+
+                if scroll_check {
+                    let row_before = harness
+                        .visual
+                        .debug_bounds("document-heading-1")
+                        .expect("Headings: missing first heading row bounds");
+                    harness.visual.simulate_event(gpui::ScrollWheelEvent {
+                        position: drawn.center(),
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-240.))),
+                        ..Default::default()
+                    });
+                    harness.draw();
+                    let row_after = harness
+                        .visual
+                        .debug_bounds("document-heading-1")
+                        .expect("Headings: missing first heading row bounds after scroll");
+                    assert!(
+                        row_after.origin.y < row_before.origin.y,
+                        "{name}: Headings list did not scroll: before={row_before:?} after={row_after:?}"
+                    );
+                    let after = harness.read(|pane, _| pane.documents.surface.borrow().menu());
+                    assert_eq!(
+                        after,
+                        Some(drawn),
+                        "{name}: scrolling Headings list must not move its cut rectangle"
+                    );
+                }
+
+                // Escape closes the menu and the next frame clears Surface::menu.
+                let handled = harness.update(|pane, window, cx| pane.key(&escape, window, cx));
+                assert!(handled, "{name}: Escape should close open bar menu");
+                harness.draw();
+                assert_eq!(
+                    harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                    None,
+                    "{name}: closing bar menu must clear Surface::menu in the same frame"
+                );
+            };
+
+            check_menu(
+                &mut harness,
+                "More",
+                |pane, cx| {
+                    pane.documents.more = true;
+                    cx.notify();
+                },
+                "document-more-menu",
+                false,
+            );
+            check_menu(
+                &mut harness,
+                "Headings",
+                |pane, cx| {
+                    pane.documents.outline = true;
+                    cx.notify();
+                },
+                "document-outline-menu",
+                true,
+            );
+            check_menu(
+                &mut harness,
+                "Versions",
+                versions::toggle,
+                "document-versions-menu",
+                false,
+            );
+            check_menu(
+                &mut harness,
+                "Share",
+                |pane, cx| {
+                    if let Some(share) = pane.share.clone() {
+                        share.update(cx, |share, cx| share.reopen_for_test(cx));
+                    }
+                },
+                "share-popover",
+                false,
+            );
+
+            // Page focus closes Share too, through close_bar_menu.
+            harness.update(|pane, _, cx| {
+                if let Some(share) = pane.share.clone() {
+                    share.update(cx, |share, cx| share.reopen_for_test(cx));
+                }
+            });
+            harness.draw();
+            assert!(harness.read(|pane, cx| pane.has_bar_menu_open_for_test(cx)));
+            assert!(harness.update(|pane, _, cx| pane.close_bar_menu(cx)));
+            assert!(!harness.read(|pane, cx| pane.has_bar_menu_open_for_test(cx)));
+            harness.draw();
+            assert_eq!(
+                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                None,
+                "close_bar_menu must close Share and clear Surface::menu"
+            );
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn a_menu_closed_while_loading_clears_rooms_menu_slot(cx: &mut gpui::TestAppContext) {
+            let list_item = fixture_doc_41();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-menu-while-loading",
+                Section::Documents,
+                move |core| {
+                    core.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_item])),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+            let meta = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+
+            // Simulate the reader showing "Reading document..." before the page arrives.
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(true);
+                pane.reports.open = Some(item(meta));
+                pane.documents.more = true;
+                cx.notify();
+            });
+            harness.draw();
+            assert!(
+                harness.read(|pane, _| pane.documents.room.menu().get().is_some()),
+                "More drawn while loading should record its bounds in Room"
+            );
+
+            // Closing More while still loading (no page canvas) must clear Room's slot.
+            harness.update(|pane, _, cx| more::close(pane, cx));
+            harness.draw();
+            assert_eq!(
+                harness.read(|pane, _| pane.documents.room.menu().get()),
+                None,
+                "closing a menu while loading must clear Room's menu slot on the next reader build"
             );
 
             harness.finish();

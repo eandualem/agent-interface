@@ -1385,7 +1385,7 @@ fn computer_identity() -> (String, String) {
     let path = onboarding::probe::login_path();
     // Apple's /usr/bin/git without the developer tools would open their
     // installer here; first run offers it instead.
-    if !crate::code_figures::git::runs_on(path.as_ref()) {
+    if !agent_interface_code::git::runs_on(path.as_ref()) {
         return Default::default();
     }
     let read = |key| global_value(git(&path), key).unwrap_or_default();
@@ -1443,7 +1443,7 @@ fn fill_computer_identity(typed: (String, String)) {
     let path = onboarding::probe::login_path();
     // Apple's /usr/bin/git without the developer tools would open their
     // installer instead.
-    if !crate::code_figures::git::runs_on(path.as_ref()) {
+    if !agent_interface_code::git::runs_on(path.as_ref()) {
         tracing::warn!(
             event = "computer_git_identity_failed",
             "Git identity not set: Git is not installed"

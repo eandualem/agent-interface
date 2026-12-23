@@ -1381,3 +1381,51 @@ impl BrowserHarness {
         drop(self.dir);
     }
 }
+
+#[gpui::test]
+fn page_focus_event_closes_open_bar_menu(cx: &mut gpui::TestAppContext) {
+    let (harness, mut vcx) = BrowserHarness::start(
+        Some("bar-menu-page-focus"),
+        true,
+        agent_interface_roster::Snapshot::default(),
+        cx,
+    );
+    let leaf = harness.reload_model().pane().unwrap().id.clone();
+    harness
+        .window
+        .update(&mut vcx, |browser, window, cx| {
+            let view = View {
+                feed: Some(views::Section::Documents),
+                ..View::of(agent_interface_model::ViewKind::Reports)
+            };
+            assert!(browser.open_view(&leaf, view, window, cx));
+        })
+        .unwrap();
+    harness.wait_until(&mut vcx, |browser| browser.views.contains_key(&leaf));
+    let view = harness
+        .window
+        .read_with(&vcx, |browser, _| browser.views[&leaf].0.clone())
+        .unwrap();
+
+    vcx.update(|_, cx| {
+        view.update(cx, |pane, cx| {
+            pane.occlude_web(false);
+            pane.open_bar_menu_for_test(cx);
+        });
+    });
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx)),
+        "More should be open before page focus"
+    );
+    vcx.update(|_, cx| {
+        view.update(cx, |_, cx| cx.emit(views::ViewEvent::Focus));
+    });
+    vcx.run_until_parked();
+    assert!(
+        !view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx)),
+        "More should close when a shown page reports ViewEvent::Focus"
+    );
+
+    harness.close(&mut vcx);
+}

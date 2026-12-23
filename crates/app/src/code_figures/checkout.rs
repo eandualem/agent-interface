@@ -199,7 +199,7 @@ pub fn is_remote(url: &str, repo: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code_figures::git::tests::{git, repository};
+    use agent_interface_code::git::fixtures::{git, repository};
     use std::time::{Duration, Instant};
 
     #[test]

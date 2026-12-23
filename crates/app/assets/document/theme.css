@@ -11,7 +11,8 @@ body * { -webkit-user-select: text !important; user-select: text !important; }
    document centres its text in, which the script marks, gives way to it;
    one that paints nothing of its own keeps no side padding either. */
 body {
-  box-sizing: content-box !important; max-width: var(--ai-column) !important;
+  box-sizing: border-box !important;
+  max-width: calc(var(--ai-column) + 2 * var(--ai-column-margin)) !important;
   margin-left: auto !important; margin-right: auto !important;
   padding-left: var(--ai-column-margin) !important; padding-right: var(--ai-column-margin) !important;
 }
@@ -45,6 +46,19 @@ table > :first-child > tr:first-child > :first-child { border-top-left-radius: 5
 table > :first-child > tr:first-child > :last-child { border-top-right-radius: 5px; }
 table > :last-child > tr:last-child > :first-child { border-bottom-left-radius: 5px; }
 table > :last-child > tr:last-child > :last-child { border-bottom-right-radius: 5px; }
+/* Layout and spacing defaults sit in a layer so any unlayered rule of the
+   document, including a universal reset such as `* { padding: 0 }`, wins. */
+@layer ai-defaults {
+  :where(code, kbd, samp) { padding: 1px 4px; }
+  :where(pre) { box-sizing: border-box; overflow-x: auto; padding: 12px 14px; }
+  :where(pre) :where(code, kbd, samp) { padding: 0; }
+  :where(img, video) { max-width: 100%; }
+  :where(img) { object-fit: contain; }
+  :where(img[width][height], video[width][height]) { height: auto; }
+  :where(table:not([cellpadding], [role="presentation"], [role="none"]) > * > tr > :is(th, td)) {
+    padding: 6px 10px;
+  }
+}
 blockquote { border-left: 2px solid var(--ai-line-strong) !important; }
 :where(blockquote) { margin-left: 0; padding-left: 12px; }
 :where(blockquote:not([data-ai-own])) { color: var(--ai-muted); }

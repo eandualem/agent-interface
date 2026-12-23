@@ -572,7 +572,8 @@ impl Videos {
 
     /// A video's card: its still with its length, its title with a dot while
     /// it is new, then who made it and when. A title too long for it is
-    /// whole in its tip.
+    /// whole in its tip. Only the still has a shape: the pointer strengthens
+    /// its edge, and the keyboard's card has the ring of a selected one.
     fn card(
         &mut self,
         place: usize,
@@ -593,8 +594,16 @@ impl Videos {
         } else {
             stills::Still::Awaited
         };
-        // The still's corners are rounded as the card's inside its border.
-        let corner = px(t.radius.card - t.size.hairline);
+        let card = SharedString::from(format!("video-card-{}", entry.key));
+        let corner = px(t.radius.card);
+        // Laid over the still, so it takes no room from the picture.
+        let edge = div()
+            .absolute()
+            .inset_0()
+            .rounded(corner)
+            .border(px(t.size.hairline))
+            .border_color(ui::rule())
+            .group_hover(card.clone(), |el| el.border_color(ui::rule_strong()));
         let picture = div()
             .relative()
             .flex_1()
@@ -603,12 +612,12 @@ impl Videos {
             .items_center()
             .justify_center()
             .bg(listing::page_ground())
-            .rounded_t(corner)
+            .rounded(corner)
             .map(|el| match still {
                 stills::Still::Shown(image) => el.child(
                     gpui::img(image)
                         .size_full()
-                        .rounded_t(corner)
+                        .rounded(corner)
                         .object_fit(gpui::ObjectFit::Contain),
                 ),
                 stills::Still::Awaited => el,
@@ -630,7 +639,9 @@ impl Videos {
                     &t.text.meta,
                 )
                 .child(length(record.duration_ms)),
-            );
+            )
+            .child(edge)
+            .children(focused.then(|| ui::selection_ring(t.radius.card, 0.0)));
         self.selection
             .borrow_mut()
             .resume(self.first_word + 2 * place);
@@ -646,19 +657,14 @@ impl Videos {
         )
         .child(selection::row_text(self, &entry.title, cx));
         let dot = entry.tag.map_or(0.0, |_| t.size.dot + t.space.s8);
-        let room = width - 2.0 * (t.size.hairline + t.space.s14) - dot;
-        let whole = (title_width(&entry.title, window) > room)
+        let whole = (title_width(&entry.title, window) > width - dot)
             .then(|| SharedString::from(entry.title.clone()));
         let words = div()
             .flex_shrink_0()
             .h(px(t.size.list_video_words))
             .flex()
             .flex_col()
-            .justify_center()
-            .gap(px(t.space.s4))
-            .px(px(t.space.s14))
-            .border_t(px(t.size.hairline))
-            .border_color(ui::rule())
+            .pt(px(t.space.s6))
             .child(
                 div()
                     .flex()
@@ -674,14 +680,40 @@ impl Videos {
                         })
                     })),
             )
-            .child(listing::footer(self, entry, listing::today(), false, cx));
-        listing::card(
-            SharedString::from(format!("video-card-{}", entry.key)),
-            focused,
-        )
-        .children(focused.then(|| self.reveal.mark()))
-        .child(picture)
-        .child(words)
+            .child(
+                ui::text(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .whitespace_nowrap()
+                        .text_color(c.muted),
+                    &t.text.status,
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(selection::row_text(self, &entry.who, cx)),
+                )
+                .child(
+                    ui::text(listing::time(entry, listing::today()), &t.text.status)
+                        .font_family(t.font.ui.clone())
+                        .ml_auto(),
+                ),
+            );
+        div()
+            .id(card.clone())
+            .group(card)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .cursor_pointer()
+            .children(focused.then(|| self.reveal.mark()))
+            .child(picture)
+            .child(words)
     }
 
     /// All videos, then who made them, the latest first.
@@ -772,12 +804,9 @@ fn list(view: &mut Videos) -> &mut Filter {
     &mut view.list
 }
 
-/// A card's height at its width: a still of 16 to 9 inside its border, over
-/// its words.
+/// A card's height at its width: a still of 16 to 9 over its words.
 fn card_height(width: f32) -> f32 {
-    let t = tokens();
-    let border = 2.0 * t.size.hairline;
-    ((width - border) * 9.0 / 16.0).round() + t.size.list_video_words + border
+    (width * 9.0 / 16.0).round() + tokens().size.list_video_words
 }
 
 /// How wide `title` is on a card, whole.
@@ -820,8 +849,10 @@ fn entry(record: &Record, new: bool) -> Entry {
         title: record.title.clone(),
         who: record.author().to_owned(),
         author: record.author_id.clone(),
+        others: Vec::new(),
         at: published(record),
         tag: new.then_some("new"),
+        active: false,
         pinned: false,
         archived: false,
         rows: None,

@@ -1532,7 +1532,7 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
     // Apple's /usr/bin/git without the developer tools only offers them.
     if !probe
         .path("git")
-        .is_some_and(|git| crate::code_figures::git::is_git(git))
+        .is_some_and(|git| agent_interface_code::git::is_git(git))
     {
         names.push("git");
     }

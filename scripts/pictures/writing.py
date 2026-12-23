@@ -116,9 +116,15 @@ PICTURE_ID = "att-path-sketch"
 
 # --- Documents. --------------------------------------------------------------
 
-DOC1, DOC2 = uid("document sandboxed tools"), uid("document january homepage")
+DOC1, DOC2, DOC3 = (
+    uid("document sandboxed tools"),
+    uid("document january homepage"),
+    uid("document menu overlay verification"),
+)
 DOC1_TITLE = "How sandboxed agents use the tools their owner has signed into"
 DOC2_TITLE = "January homepage: two directions"
+DOC3_TITLE = "Menu overlay verification"
+MENUS_MODE = len(sys.argv) > 3 and sys.argv[3] == "menus"
 STYLE = """<style>
 body { font: 16px/1.6 sans-serif; max-width: 760px; margin: 40px auto; padding: 0 24px; }
 h1 { font-size: 34px; line-height: 1.2; } h2 { margin-top: 40px; }
@@ -178,10 +184,60 @@ DOC2_HTML = f"""<!doctype html><html><head><meta charset="utf-8">{STYLE}</head><
 <h2>B. The sentence first</h2><p>Every agent you run, in one window. The picture follows below the fold.</p>
 </body></html>"""
 
+MENU_SECTIONS = [
+    "Alpha", "Beacon", "Canyon", "Delta", "Ember", "Fjord",
+    "Glacier", "Harbor", "Indigo", "Juniper", "Kestrel", "Lagoon",
+    "Meadow", "Nimbus", "Orchard", "Pebble", "Quartz", "Lantern",
+    "Summit", "Timber", "Umbra", "Valley", "Willow", "Zenith",
+]
+
+
+def doc3_html(revision):
+    sections = "".join(
+        f"<h2>Section {i:02d} {name}</h2>"
+        f"<p>Paragraph for {name} (revision {revision}). Long enough to scroll past the first heading "
+        "and keep distinct landmarks visible while bar menus open, scroll, and close over the page.</p>"
+        "<p>Second paragraph for spacing so choosing a later heading visibly jumps the viewport.</p>"
+        for i, name in enumerate(MENU_SECTIONS, start=1)
+    )
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+body {{ font: 16px/1.6 sans-serif; background: #ffffff; color: #111827; margin: 0; padding: 24px 36px 80px; }}
+h1 {{ font-size: 30px; margin: 0 0 16px; }}
+h2 {{ margin: 36px 0 8px; font-size: 20px; }}
+p {{ max-width: 560px; margin: 8px 0; }}
+.opposite-band {{
+  position: fixed; right: 10px; top: 16px; width: 380px; height: 460px;
+  background: #000000; color: #ffffff; padding: 16px; border-radius: 10px;
+  box-sizing: border-box; pointer-events: none; z-index: 0;
+}}
+main {{ position: relative; z-index: 1; }}
+#counter {{
+  position: fixed; left: 20px; bottom: 20px; z-index: 2;
+  background: #000000; color: #ffffff; padding: 6px 12px; border-radius: 6px;
+  font: 600 14px/1.2 monospace;
+}}
+</style></head><body>
+<div class="opposite-band"><b>Opposite lightness</b><p>Menu lower corners land over this filled block in both dark and light themes.</p></div>
+<div id="counter">tick 1</div>
+<main>
+<h1>{DOC3_TITLE}</h1>
+<p>Opening lead above the first section heading. Scroll below this before opening the bar menus.</p>
+{sections}
+</main>
+<script>
+let n = 1;
+const el = document.getElementById('counter');
+setInterval(() => {{ n += 1; el.textContent = 'tick ' + n; }}, 1000);
+</script>
+</body></html>"""
+
+
 REVISIONS = {}  # revision id -> (document id, title, html, created_at)
 for rev, when in ((1, on_day(4, 16, 10)), (2, on_day(3, 20, 30)), (3, ago(24))):
     REVISIONS[rev] = (DOC1, DOC1_TITLE, doc1_html(rev), when)
 REVISIONS[4] = (DOC2, DOC2_TITLE, DOC2_HTML, on_day(1, 9, 40))
+for rev, when in ((5, on_day(3, 11, 15)), (6, on_day(1, 14, 20)), (7, ago(12))):
+    REVISIONS[rev] = (DOC3, DOC3_TITLE, doc3_html(rev), when)
 
 
 def doc_metadata(rev):
@@ -297,6 +353,7 @@ SHEET_ENTRIES = [
 CONVERSATIONS = {
     ("document", DOC1): dict(agent=DOCS_AGENT, title=DOC1_TITLE, latest="3", read_through=5, entries=DOC1_ENTRIES),
     ("document", DOC2): dict(agent=RESEARCH_AGENT, title=DOC2_TITLE, latest="4", read_through=None, entries=[]),
+    ("document", DOC3): dict(agent=DOCS_AGENT, title=DOC3_TITLE, latest="7", read_through=None, entries=[]),
     ("sheet", SHEET): dict(agent=SHEET_AGENT, title="Release verification", latest=SHEET_REV, read_through=3,
                            entries=SHEET_ENTRIES),
 }
@@ -487,7 +544,12 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                          for a in (DOCS_AGENT, SHEET_AGENT, RESEARCH_AGENT)]
                 body = dict(items=items, agents=items)
             elif path == "/api/documents":
-                items = [] if "before_id" in query else [doc_metadata(latest(DOC2)), doc_metadata(latest(DOC1))]
+                if "before_id" in query:
+                    items = []
+                elif MENUS_MODE:
+                    items = [doc_metadata(latest(DOC3)), doc_metadata(latest(DOC2)), doc_metadata(latest(DOC1))]
+                else:
+                    items = [doc_metadata(latest(DOC2)), doc_metadata(latest(DOC1))]
                 body = dict(items=items, has_more=False, next_before_id=None)
             elif len(parts) == 3 and parts[:2] == ["api", "documents"] and parts[2].isdigit():
                 rev = int(parts[2])
@@ -868,6 +930,91 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                  first=leaf("000000000003", "sheets"),
                  second=leaf("000000000005", "documents"))
 
+    # --- Run F: document bar menus cut out over a scrolled opposite-lightness page. ---
+
+    def menus_run(ui):
+        ui.feed("/api/documents?", "Documents")
+        if not ui.open_record("verification", "/api/documents/7", exact=True):
+            return
+        chat = ui.poll(lambda: ui.find("Chat", max_y=110), 10)
+        if not chat:
+            print("missing Chat button in reader bar")
+            return
+        bar_y = chat["top"] + chat["height"] // 2
+        more_x = chat["left"] - 48
+        share_word = ui.find("Share", max_y=110) if W >= 900 else None
+        if share_word:
+            share_x = share_word["left"] + share_word["width"] // 2
+            headings_x = share_word["left"] - 47
+        else:
+            share_x = chat["left"] - 79
+            headings_x = chat["left"] - 110
+        versions_word = (
+            (ui.find("Today", max_y=110) or ui.find("Yesterday", max_y=110))
+            if W >= 900
+            else None
+        )
+
+        # Scroll below the first heading and let the counter advance past tick 1.
+        ui.scroll(W // 3, H // 2, up=False, times=10)
+        time.sleep(2.2)
+        ui.shot("30-menus-before")
+
+        # 1. Headings open, then scrolled.
+        ui.click_at(headings_x, bar_y)
+        ui.shot("31-menu-headings")
+        ui.scroll(max(80, headings_x - 40), bar_y + 180, up=False, times=10)
+        ui.shot("31b-menu-headings-scrolled")
+        ui.key("Escape")
+
+        # 2. Versions open (on the bar when wide, under More when narrow).
+        if versions_word:
+            ui.click_on(versions_word)
+        elif W >= 900:
+            ui.click_at(headings_x - 50, bar_y)
+        else:
+            ui.click_at(more_x, bar_y)
+            ui.click("Versions", max_y=H - 48, tries=5)
+        ui.shot("32-menu-versions")
+        ui.key("Escape")
+
+        # 3. More open.
+        ui.click_at(more_x, bar_y)
+        ui.shot("33-menu-more")
+        ui.key("Escape")
+
+        # 4. Share open.
+        ui.click_at(share_x, bar_y)
+        ui.shot("34-menu-share")
+        ui.key("Escape")
+        ui.shot("35-menus-after-close")
+
+        # 5. Menu closed by a real press on the visible page (which also gives the page focus).
+        ui.click_at(more_x, bar_y)
+        ui.click_at(max(60, W // 4), H // 2)
+        ui.shot("36-menu-closed-by-page-click")
+
+        # 6. Menu closed by Escape after the page held focus from the click above.
+        ui.click_at(more_x, bar_y)
+        ui.key("Escape")
+        ui.shot("37-menu-closed-by-escape-after-page-focus")
+
+        # 7. Choosing a heading from the scrolled Headings menu jumps to it.
+        ui.click_at(headings_x, bar_y)
+        ui.scroll(max(80, headings_x - 40), bar_y + 180, up=False, times=10)
+        if not ui.click("Lantern", min_y=bar_y + 20, max_y=H - 20, tries=5):
+            ui.key("Escape")
+        else:
+            time.sleep(1.5)
+        ui.shot("38-menu-heading-chosen")
+
+        # 8. Settings open over the page together with an open bar menu.
+        ui.click_at(more_x, bar_y)
+        ui.key("ctrl+comma")
+        ui.shot("39-menu-with-settings")
+        ui.key("Escape")
+        ui.key("Escape")
+
     try:
         with window_manager(env, OUT):
             session("documents", layout(leaf("000000000003", "documents"), "000000000003"), documents_run)
@@ -876,6 +1023,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
             session("short", layout(short, "000000000005"), short_run)
             if len(sys.argv) > 3 and sys.argv[3] == "empty":
                 session("empty", layout(leaf("000000000005", "documents"), "000000000005"), empty_run)
+            if MENUS_MODE:
+                session("menus", layout(leaf("000000000003", "documents"), "000000000003"), menus_run)
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
         server.shutdown()
