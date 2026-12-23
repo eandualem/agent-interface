@@ -108,6 +108,12 @@ SSH = {CORE: [dict(kind="ssh_destination", machine=LOCAL, machine_name=MNAME, ho
 EXTRAS = {k: dict(enabled=e, live=e, control=c, note=None) for k, e, c in
           (("hosted_connectors", False, "enforced"), ("synced_skills", True, "partial"), ("builtin_skills", True, "unsupported"), ("plugin_tools", False, "unverified"))}
 DEV = dict(enabled=True, live=True, available=True, note=None, read_only=["/usr/local/bin", "/home/me/.cargo/bin", "/home/me/.rustup/toolchains"], writable=[])
+# What an agent's swarms begin with: one agent's is set, with a grant of a kind the app does not know.
+SWARM_ACCESS = {CORE: dict(development_access=True, grants=[
+    dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/home/me/ws/handbook", access="read", external_read_only=False),
+    dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/srv/reference", access="read", external_read_only=True),
+    dict(kind="repository", repo="example/handbook", access="read_issues"), dict(kind="calendar", calendar="team")])}
+OUTSIDE = "path '%s' is outside the profile's Dedicated Workspace Root '/home/me/work'; set external_read_only=true for an owner read-only grant"
 
 
 def access(name, role, superior, repo, detail=False):
@@ -123,6 +129,7 @@ def access(name, role, superior, repo, detail=False):
                capabilities={k: (top and k not in ("machines", "docker")) or (coord and k in ("folders", "repos", "agents")) for k in CAPS})
     if detail:
         rec.update(schema_version=2, revision=7, name=name, warning=None, restart_context=None, extras=EXTRAS, development_access=DEV,
+                   swarm_access=SWARM_ACCESS.get(name, dict(development_access=False, grants=[])),
                    consequences={k: f"Can change {k.replace('_', ' ')} for the agents in its target scope." for k in CAPS})
     else:
         rec.update(access_schema_version=2, access_revision=7)
@@ -480,7 +487,7 @@ def answer(path, q, served):
         return 200, dict(status="ok", version="0.5.2")
     if path == "/api/profile":
         return 200, dict(served, display_name="Work", core_version="0.5.2", home=True, machine=dict(id=LOCAL, name=MNAME),
-                         capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1"])
+                         capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1", "swarm_access_v1"])
     if path == "/api/agents":
         return 200, dict(items=[] if empty("team") or empty("access") or empty("activity") else agents())
     if path == "/api/agents/states":
@@ -603,6 +610,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
             if known:
                 self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 return send_json(self, 200, known)
+            if self.path.endswith("/swarm-access"):  # for the folder just typed, else for a saved one
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                folder = "/srv/notes" if b"/srv/notes" in sent else "/home/me/ws/handbook"
+                return send_json(self, 403, dict(detail=dict(code="outside_workspace_root", message=OUTSIDE % folder)))
             send_json(self, 404, {})
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -706,6 +717,40 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                             if click("release-key", tries=5) and click("compared", tries=5):
                                 shot(v, "ssh-key-form")
                             click("Cancel", tries=3)
+                    scroll(20)  # the last row of all, below what the pane shows at once
+                    shot(v, "swarms-closed")
+                    if click("swarms", tries=5):  # the row's own label: its heading is in capitals
+                        scroll(20)
+                        shot(v, "swarms-open-end")
+                        ui.scroll(int(ui.size[0] * 0.7), ui.size[1] // 2, up=True, times=3)
+                        shot(v, "swarms-open-top")
+                        ui.resize(900, 800)
+                        scroll(20)
+                        shot(v, "swarms-narrow-end")
+                        ui.scroll(int(ui.size[0] * 0.7), ui.size[1] // 2, up=True, times=3)
+                        shot(v, "swarms-narrow-top")
+                        ui.resize(W, H)
+                        scroll(20)
+                        # The repository's Read, left of the level it has: Read + issues, whose first word is the same.
+                        mark, level = len(requests), ui.find("issues", min_x=280, max_y=ui.size[1] - 40)
+                        if level:
+                            ui.click_at(level["left"] - 85, ui.middle(level)[1])
+                            scroll(20)
+                            shot(v, "swarms-control-refused")
+                        if not any(r.startswith("PUT ") for r in requests[mark:]):
+                            print("missing a refused control")
+                        if click("Add", tries=5):
+                            ui.command("xdotool", "type", "--delay", "40", "/srv/notes")
+                            ui.key("Return")
+                            scroll(20)
+                            shot(v, "swarms-form-refused")
+                            ui.key("Escape")
+                    if click("atlas", tries=5):
+                        scroll(20)
+                        shot(v, "swarms-empty-closed")
+                        if click("swarms", tries=5):
+                            scroll(20)
+                            shot(v, "swarms-empty")
                 if click("Bulk", tries=5):  # opens the form only; Apply is never pressed
                     shot(v, "bulk-edit")
                     click("Close", tries=3)

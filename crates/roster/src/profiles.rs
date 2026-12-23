@@ -428,6 +428,11 @@ impl Connection {
         self.local_machine.development_access_listed
     }
 
+    /// Whether Core advertised [`access::SwarmAccess`] on connection.
+    pub fn swarm_access_listed(&self) -> bool {
+        self.local_machine.swarm_access_listed
+    }
+
     pub(crate) fn runtime_skills_listed(&self) -> bool {
         self.local_machine.runtime_skills_listed
     }

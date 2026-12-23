@@ -7,6 +7,7 @@
 use std::{ops::Range, time::Instant};
 
 use agent_interface_code_text::{
+    columns::TAB,
     open::Open,
     rows::{Hunk, Row},
     text::Selection,
@@ -19,9 +20,12 @@ use gpui::{
 use super::{
     Frame, Heights, Surface,
     element::{Placed, in_sight},
-    fold::is_drag,
+    fold::{Button, is_drag},
     lines::{Side, text, width},
 };
+
+/// How many columns a key scrolls sideways.
+const ASIDE: usize = 2 * TAB;
 
 /// Some bytes of one of the texts. Empty, it is a place.
 type Part = (Side, Range<usize>);
@@ -42,9 +46,9 @@ pub(super) struct Drag {
     by: By,
     /// Where the pointer is.
     at: Point<Pixels>,
-    /// The fold that was pressed, as long as this can be the click that opens
-    /// it. Nothing is selected until then.
-    pub(super) fold: Option<Range<usize>>,
+    /// What was pressed, as long as this can be a click on it. Nothing is
+    /// selected until then.
+    pub(super) button: Option<Button>,
 }
 
 /// What two parts and all between them select.
@@ -186,11 +190,16 @@ impl Surface {
             2 => By::Word,
             _ => By::Line,
         };
+        let button = self.button_at(event.position);
+        if button == Some(Button::Next) && event.click_count > 1 {
+            // The first click of these has asked for the next file, and this
+            // may be the row in that one.
+            return;
+        }
         (self.drag, self.wanted) = (None, None);
-        let fold = self.fold_at(event.position);
         if let Some(from) = self.part_at(event.position, by, window) {
             let mut pressed = from.clone();
-            if fold.is_some() {
+            if button.is_some() {
                 pressed.1.end = pressed.1.start;
             }
             self.select(between(&self.open, &pressed, &pressed), cx);
@@ -198,7 +207,7 @@ impl Surface {
                 from,
                 by,
                 at: event.position,
-                fold,
+                button,
             });
         }
     }
@@ -209,10 +218,10 @@ impl Surface {
             self.drag = None;
         }
         if let Some(drag) = &mut self.drag {
-            if drag.fold.is_some() && !is_drag(drag.at, event.position) {
+            if drag.button.is_some() && !is_drag(drag.at, event.position) {
                 return;
             }
-            drag.fold = None;
+            drag.button = None;
             drag.at = event.position;
             self.reach(window, cx);
             self.go_on_past_edge(window, cx);
@@ -225,7 +234,7 @@ impl Surface {
             from,
             by,
             at,
-            fold: None,
+            button: None,
         }) = self.drag.clone()
         else {
             return;
@@ -368,7 +377,7 @@ impl Surface {
     }
 
     /// Whether the key does something here.
-    pub(super) fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+    pub(in super::super) fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         let mods = key.modifiers;
         let command = if cfg!(target_os = "macos") {
             mods.platform && !mods.control
@@ -396,6 +405,12 @@ impl Surface {
         }
         if mods.shift && key.key != "space" {
             return false;
+        }
+        if let "left" | "right" = key.key.as_str() {
+            let advance = self.lines.as_ref().map(|lines| width(lines.advance));
+            let by = ASIDE as f64 * advance.unwrap_or(0.0);
+            self.scroll_across(if key.key == "left" { -by } else { by }, cx);
+            return true;
         }
         let (row, view) = (self.heights().row, self.heights().view);
         // One row of the page before stays in sight.

@@ -26,8 +26,9 @@ use agent_interface_code_text::{
     stops::Stops,
     text::Text,
 };
-use gpui::{Font, Pixels, Rgba, ShapedLine, SharedString, TextRun, Window, px};
+use gpui::{Font, FontWeight, Pixels, Rgba, ShapedLine, SharedString, TextRun, Window, px};
 
+use super::next::Next;
 use crate::{
     desktop::{
         design::{Colors, Design, TextStyle, colors, tokens},
@@ -69,6 +70,8 @@ pub(super) struct Lines {
     pub(super) digit: Pixels,
     /// The width of a character that is thought to take two columns.
     wide: Pixels,
+    /// A letter of the text, which says where all that is on its row stands.
+    pub(super) letter: ShapedLine,
     /// Where the line that goes on furthest ends, of all that were in sight.
     /// It gets less only when the whole text was measured again, or the text
     /// would move sideways on the way down.
@@ -108,6 +111,8 @@ impl Lines {
         };
         let wide = run("界".len(), &font, colors().text_2);
         let wide = text.shape_line("界".into(), design.text.code.size(), &[wide], None);
+        let letter = run("M".len(), &font, colors().text_2);
+        let letter = text.shape_line("M".into(), design.text.code.size(), &[letter], None);
         Self {
             advance: advance(&design.text.code),
             digit: advance(&design.text.clock),
@@ -115,6 +120,7 @@ impl Lines {
             colours: colors(),
             font,
             wide: wide.width,
+            letter,
             longest: 0.0,
             measured: false,
             lines: Kept::new(),
@@ -307,24 +313,59 @@ impl Lines {
         window: &Window,
     ) -> Vec<ShapedLine> {
         let t = &self.design.text;
-        let shape = |words: String, font: &Font, style: &TextStyle| {
-            let run = run(words.len(), font, colour);
-            let text = window.text_system();
-            text.shape_line(words.into(), style.size(), &[run], None)
-        };
-        let mut font = gpui::font(self.design.font.ui.clone());
-        font.weight = t.status.weight();
+        let font = self.plain(t.status.weight());
         let hidden = format!("{} hidden lines", format_count(hidden as u64));
-        let mut words = vec![shape(hidden, &font, &t.status)];
+        let mut words = vec![shape(hidden, &font, &t.status, colour, window)];
         if let Some(name) = name {
-            words.push(shape(
-                name.chars().take(NAME).collect(),
-                &self.font,
-                &t.meta,
-            ));
+            let name = name.chars().take(NAME).collect();
+            words.push(shape(name, &self.font, &t.meta, colour, window));
         }
         words
     }
+
+    /// The words on the row that leads to the next file, as those of a fold.
+    pub(super) fn next(&self, next: &Next, window: &Window) -> [ShapedLine; 2] {
+        let (c, style) = (self.colours, &self.design.text.status);
+        let (plain, strong) = (style.weight(), self.design.text.row_selected.weight());
+        // A name can hold any character, and only a line without a break is shaped.
+        let name = next.name.chars().take(NAME);
+        let name = name.map(|c| if c.is_control() { ' ' } else { c }).collect();
+        [
+            shape("Next".into(), &self.plain(plain), style, c.muted, window),
+            shape(name, &self.plain(strong), style, c.text, window),
+        ]
+    }
+
+    /// The lines added and removed in the next file, as its row in the list of
+    /// files shows them.
+    pub(super) fn counts(&self, next: &Next, window: &Window) -> Vec<ShapedLine> {
+        let (c, style) = (self.colours, &self.design.text.label);
+        let mut font = self.font.clone();
+        font.weight = style.weight();
+        let counts = next.counts().into_iter().zip([c.ok, c.attention_text]);
+        counts
+            .filter_map(|(count, colour)| Some(shape(count?, &font, style, colour, window)))
+            .collect()
+    }
+
+    /// The font of the app, not that of the code.
+    fn plain(&self, weight: FontWeight) -> Font {
+        let mut font = gpui::font(self.design.font.ui.clone());
+        font.weight = weight;
+        font
+    }
+}
+
+fn shape(
+    words: String,
+    font: &Font,
+    style: &TextStyle,
+    colour: Rgba,
+    window: &Window,
+) -> ShapedLine {
+    let run = run(words.len(), font, colour);
+    let text = window.text_system();
+    text.shape_line(words.into(), style.size(), &[run], None)
 }
 
 /// The longest name that is shown, in characters: a heading can be a paragraph.
