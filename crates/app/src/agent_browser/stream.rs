@@ -13,8 +13,10 @@
 //! replaced, so a view that is not painting pauses Chrome after a few frames
 //! instead of decoding a full-rate stream. A frame that cannot be decoded is
 //! acknowledged at once. Frames come at the page's own pixel
-//! size, with its size in CSS pixels, and are decoded on the client's own
-//! thread into one slot that the newest frame replaces, so nothing queues.
+//! size, with its size in CSS pixels, and are decoded off the UI thread into
+//! one slot that the newest frame replaces, so nothing queues: a JPEG on the
+//! client's own thread, a PNG, which takes longer, on one of its own, so that
+//! input never waits for it.
 //! To the page, the client sends seven methods only: `Page.startScreencast`,
 //! `Page.screencastFrameAck`, `Page.stopScreencast` and, for a hidden page,
 //! `Page.captureScreenshot`, and for what the person does in the view,
@@ -404,6 +406,12 @@ struct Latest {
     hidden: bool,
     /// Consecutive unusable captures since the view last took a picture.
     shot_failures: u8,
+    /// How many frames have come, and which of them was shown last: one that
+    /// came before it is outdated.
+    arrived: u64,
+    shown: u64,
+    /// Changes when a connection begins or ends.
+    connection: u64,
 }
 
 impl Latest {
@@ -414,6 +422,9 @@ impl Latest {
         self.limit.filter(|_| self.scale.is_some())
     }
 }
+
+/// Tells the view that something new can be taken.
+type Wake = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct Shared {
@@ -492,7 +503,7 @@ impl Stream {
     /// Watch the page `target` of the Chrome that the agent-browser daemon
     /// `daemon` started. `wake` is called from the client's thread whenever
     /// something new can be taken.
-    pub fn open(daemon: u32, target: String, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn open(daemon: u32, target: String, wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self::open_on(
             Source::Port {
                 // Once that Chrome has gone, another can take its port: never
@@ -517,7 +528,7 @@ impl Stream {
         endpoint: String,
         target: Option<String>,
         strict: bool,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let source = Source::Endpoint {
             endpoint,
@@ -528,9 +539,10 @@ impl Stream {
     }
 
     /// Watch the page `source` leads to, found again before each connection.
-    fn open_on(source: Source, wake: impl Fn() + Send + 'static) -> Self {
+    fn open_on(source: Source, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let shared = Arc::new(Shared::default());
         let worker = shared.clone();
+        let wake: Wake = Arc::new(wake);
         let started = thread::Builder::new()
             .name("agent-browser-stream".into())
             .spawn(move || run(&source, &worker, &wake));
@@ -707,7 +719,7 @@ impl Source {
     }
 }
 
-fn run(source: &Source, shared: &Shared, wake: &dyn Fn()) {
+fn run(source: &Source, shared: &Arc<Shared>, wake: &Wake) {
     while !shared.stop.load(Ordering::Relaxed) {
         match source.connect() {
             Found::Connected(connected) => {
@@ -769,6 +781,8 @@ fn restart(shared: &Shared) {
 fn hide(latest: &mut Latest) {
     latest.still = true;
     latest.hidden = true;
+    // Nor one still being decoded.
+    latest.shown = latest.arrived;
     latest
         .input
         .retain(|input| matches!(input, Input::Released(_)));
@@ -790,6 +804,7 @@ struct Shots {
 /// button pressed across the client's connections until it hears one.
 fn reset(latest: &mut Latest, state: State) {
     latest.state = state;
+    latest.connection += 1;
     latest.acks.clear();
     latest.replaced.clear();
     latest
@@ -844,8 +859,8 @@ fn watch(
     socket: &mut WebSocket<TcpStream>,
     over: &Over,
     target: &str,
-    shared: &Shared,
-    wake: &dyn Fn(),
+    shared: &Arc<Shared>,
+    wake: &Wake,
 ) -> Ended {
     let session = match over {
         Over::Page { .. } => None,
@@ -992,6 +1007,21 @@ fn watch(
                         restarting = false;
                         wake();
                     }
+                    Received::Png(frame) => {
+                        restarting = false;
+                        let (id, shared, wake) = (frame.id, shared.clone(), wake.clone());
+                        let undrawn = shared.clone();
+                        let decoding = thread::Builder::new()
+                            .name("agent-browser-png".into())
+                            .spawn(move || {
+                                if frame.show(&shared) {
+                                    wake();
+                                }
+                            });
+                        if decoding.is_err() {
+                            lock(&undrawn).acks.push(id);
+                        }
+                    }
                     Received::Shot | Received::Stale => wake(),
                     Received::Shown(true) => {
                         hidden = None;
@@ -1036,7 +1066,7 @@ fn show_page(
     title: Option<String>,
     refresh: &mut Refresh,
     shared: &Shared,
-    wake: &dyn Fn(),
+    wake: &Wake,
 ) {
     refresh.listed(address.as_deref(), Instant::now());
     let mut latest = lock(shared);
@@ -1166,10 +1196,12 @@ impl Inputs {
 }
 
 /// What one message from Chrome did.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Received {
     /// A screencast frame came.
     Frame,
+    /// One came as PNG, which is decoded on a thread of its own.
+    Png(Arrived),
     /// The screenshot asked for came, to show while the page is hidden.
     Shot,
     /// Repeated failures mean the picture can no longer be trusted.
@@ -1186,7 +1218,7 @@ enum Received {
 /// answer to the screenshot awaited is shown while Chrome still says the
 /// page is hidden.
 fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) -> Received {
-    let Ok(message) = serde_json::from_str::<Value>(text) else {
+    let Ok(mut message) = serde_json::from_str::<Value>(text) else {
         return Received::Nothing;
     };
     let id = message.get("id").and_then(Value::as_u64);
@@ -1250,34 +1282,77 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
     let Some(id) = params.get("sessionId").and_then(Value::as_i64) else {
         return Received::Nothing;
     };
-    let frame = params
-        .get("data")
-        .and_then(Value::as_str)
-        .and_then(|data| decode(Some(id), data, &params["metadata"]));
-    let mut latest = lock(shared);
-    latest.state = State::Live;
-    let frame = frame.map(|frame| Frame {
-        scale: *latest.scale.get_or_insert(frame.scale),
-        ..frame
-    });
-    if latest.hidden {
-        // Sent before Chrome hid the page: it may be the last one to show.
-        latest.acks.push(id);
-        return Received::Nothing;
-    }
-    match frame {
-        // A newer frame replaces one that was never drawn. Its
-        // acknowledgement waits for the view to take a frame, so Chrome
-        // pauses while the view is not painting.
-        Some(frame) => {
-            if let Some(replaced) = latest.frame.replace(frame).and_then(|frame| frame.id) {
-                latest.replaced.push(replaced);
-            }
+    let mut params = message["params"].take();
+    let frame = {
+        let mut latest = lock(shared);
+        latest.arrived += 1;
+        Arrived {
+            id,
+            data: match params["data"].take() {
+                Value::String(data) => data,
+                _ => String::new(),
+            },
+            metadata: params["metadata"].take(),
+            turn: latest.arrived,
+            connection: latest.connection,
         }
-        // A frame that cannot be drawn is acknowledged at once.
-        None => latest.acks.push(id),
+    };
+    if frame.png() {
+        Received::Png(frame)
+    } else if frame.show(shared) {
+        Received::Frame
+    } else {
+        Received::Nothing
     }
-    Received::Frame
+}
+
+/// A screencast frame as it came.
+#[derive(Debug, PartialEq)]
+struct Arrived {
+    id: i64,
+    data: String,
+    metadata: Value,
+    /// Its place among the frames that came.
+    turn: u64,
+    connection: u64,
+}
+
+impl Arrived {
+    /// Whether it is a PNG, by the first bytes of one in base64.
+    fn png(&self) -> bool {
+        self.data.starts_with("iVBOR")
+    }
+
+    /// Decode it and hand it to the view, unless a newer frame was handed
+    /// over meanwhile. Whether the view has something new to take or say.
+    fn show(self, shared: &Shared) -> bool {
+        let frame = decode(Some(self.id), &self.data, &self.metadata);
+        let mut latest = lock(shared);
+        if latest.connection != self.connection {
+            return false;
+        }
+        latest.state = State::Live;
+        let frame = frame.map(|frame| Frame {
+            scale: *latest.scale.get_or_insert(frame.scale),
+            ..frame
+        });
+        match frame {
+            // One that comes while the page is hidden was sent before Chrome
+            // hid it: it may be the last one to show.
+            Some(frame) if !latest.hidden && self.turn > latest.shown => {
+                latest.shown = self.turn;
+                // A newer frame replaces one that was never drawn. Its
+                // acknowledgement waits for the view to take a frame, so
+                // Chrome pauses while the view is not painting.
+                if let Some(replaced) = latest.frame.replace(frame).and_then(|frame| frame.id) {
+                    latest.replaced.push(replaced);
+                }
+            }
+            // A frame that is not drawn is acknowledged at once.
+            _ => latest.acks.push(self.id),
+        }
+        !latest.hidden
+    }
 }
 
 /// A frame's JPEG or PNG, decoded into the BGRA pixels the renderer draws,
@@ -1434,12 +1509,13 @@ mod tests {
     }
 
     fn sized(width: u32, height: u32) -> String {
+        picture(width, height, image::ImageFormat::Jpeg)
+    }
+
+    fn picture(width: u32, height: u32, format: image::ImageFormat) -> String {
         let mut bytes = Vec::new();
         image::RgbImage::new(width, height)
-            .write_to(
-                &mut std::io::Cursor::new(&mut bytes),
-                image::ImageFormat::Jpeg,
-            )
+            .write_to(&mut std::io::Cursor::new(&mut bytes), format)
             .unwrap();
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
@@ -1683,6 +1759,47 @@ mod tests {
         assert_eq!(heard(&frame(2, &sized(2, 1)), None), ((2., 1.), 2.));
         hide(&mut lock(&stream.shared));
         assert_eq!(heard(&shot, awaited), ((2., 1.), 2.));
+    }
+
+    #[test]
+    fn a_png_decoded_too_late_is_never_drawn() {
+        let stream = Stream {
+            shared: Arc::new(Shared::default()),
+        };
+        let heard = |id, data: &str| {
+            receive(
+                &frame(id, data),
+                &stream.shared,
+                &mut Inputs::default(),
+                &mut Shots::default(),
+            )
+        };
+        let png = |id| match heard(id, &picture(4, 2, image::ImageFormat::Png)) {
+            Received::Png(png) => png,
+            other => panic!("{other:?}"),
+        };
+        let drawn = || stream.take_frame().and_then(|frame| frame.id);
+        let acks = || std::mem::take(&mut lock(&stream.shared).acks);
+        assert!(png(1).show(&stream.shared));
+        assert_eq!((drawn(), acks()), (Some(1), vec![1]));
+        // A newer frame came while it was decoded.
+        let late = png(2);
+        assert_eq!(heard(3, &jpeg()), Received::Frame);
+        late.show(&stream.shared);
+        assert_eq!((drawn(), acks()), (Some(3), vec![2, 3]));
+        // The page was hidden, and shows again.
+        let late = png(4);
+        hide(&mut lock(&stream.shared));
+        lock(&stream.shared).hidden = false;
+        late.show(&stream.shared);
+        assert!(drawn().is_none() && stream.still());
+        assert_eq!(acks(), [4]);
+        // Its connection ended: its number means nothing on the next.
+        let late = png(5);
+        restart(&stream.shared);
+        assert!(!late.show(&stream.shared));
+        assert_eq!((drawn(), acks()), (None, vec![]));
+        assert_eq!(stream.state(), State::Connecting);
     }
 
     #[test]

@@ -3432,8 +3432,10 @@ and `Input.insertText` for what the person does in the view. No script,
 page or emulation method reaches the page, so the agent's screenshots and
 commands are unchanged by it, and agent-browser's own stream keeps working
 beside it. Chrome keeps a few frames in flight and sends
-more only after they are acknowledged. The client's thread decodes each JPEG
-frame into one slot that a newer frame replaces, and acknowledges frames only
+more only after they are acknowledged. Each frame is decoded into one slot that
+a newer one replaces: a JPEG on the client's thread, a PNG, which takes up to
+33 ms at 2880x1800, on a thread of its own, so that input never waits for it.
+One overtaken while it was decoded is dropped. The client acknowledges frames only
 when the view takes one to paint, together with those it replaced; a frame
 that cannot be decoded is acknowledged at once. Frames
 never queue, and a view that is not painting pauses Chrome after a few frames
