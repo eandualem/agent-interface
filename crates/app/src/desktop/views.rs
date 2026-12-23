@@ -1033,7 +1033,7 @@ impl ViewPane {
                 });
             }
         } else {
-            self.documents.more = true;
+            self.documents.open_more_for_test();
             cx.notify();
         }
     }

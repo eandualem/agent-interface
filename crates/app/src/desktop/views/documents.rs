@@ -385,6 +385,11 @@ impl State {
         self.versions.is_some() || self.more || self.outline
     }
 
+    #[cfg(test)]
+    pub(super) fn open_more_for_test(&mut self) {
+        self.more = true;
+    }
+
     pub fn clear(&mut self) {
         self.figures = None;
         self.surface.borrow_mut().clear();
@@ -3309,14 +3314,7 @@ mod tests {
                 html.push_str(&format!("<h2>Section {i}</h2><p>Body {i}</p>"));
             }
             let list_item = fixture_doc_41();
-            let doc = revision_payload(
-                rev_id,
-                doc_id,
-                "How the queue works",
-                "builder",
-                &html,
-                None,
-            );
+            let doc = revision_payload(rev_id, doc_id, "How the queue works", None, None, &html);
             let revisions_1 = json!({
                 "items": [{
                     "revision_id": rev_id.to_string(),
@@ -3369,7 +3367,10 @@ mod tests {
                 open(pane, meta, cx);
             });
             harness.wait_until(|pane, _| {
-                pane.documents.loaded.as_ref().is_some_and(|m| m.id == rev_id)
+                pane.documents
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|m| m.id == rev_id)
                     && pane.documents.page().is_some()
             });
             harness.draw();

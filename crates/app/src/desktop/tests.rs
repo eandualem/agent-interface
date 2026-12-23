@@ -1417,8 +1417,7 @@ fn page_focus_event_closes_open_bar_menu_and_share(cx: &mut gpui::TestAppContext
         });
         vcx.run_until_parked();
         assert!(
-            view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx))
-                .unwrap(),
+            view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx)),
             "{label} should be open before page focus"
         );
         vcx.update(|_, cx| {
@@ -1426,9 +1425,7 @@ fn page_focus_event_closes_open_bar_menu_and_share(cx: &mut gpui::TestAppContext
         });
         vcx.run_until_parked();
         assert!(
-            !view
-                .read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx))
-                .unwrap(),
+            !view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx)),
             "{label} should close when a shown page reports ViewEvent::Focus"
         );
     }
