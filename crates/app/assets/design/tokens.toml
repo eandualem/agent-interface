@@ -179,8 +179,11 @@ weight = 400
 [text.label]                # uppercase section labels (AGENTS, CONNECTIONS)
 size = 11.0
 weight = 500
-[text.clock]                # the clock and the counts in Activity, in the mono font
+[text.clock]                # the clock and the counts in Activity, line numbers in the code view, in the mono font
 size = 11.0
+weight = 400
+[text.code]                 # the code view's text, in the mono font
+size = 12.5
 weight = 400
 [text.key]                  # keycaps and tab numbers, in the mono font
 size = 10.5
@@ -511,6 +514,16 @@ plan_segment = 13.0         # one part of a plan's progress line
 plan_row = 52.0             # the least an agent's row in Plans is tall
 plan_name = 188.0           # the agent's name on that line
 plan_track = 200.0          # its work along the line, around Now
+
+# The code view.
+code_row = 20.0             # a line of code
+code_fold = 28.0            # the row that stands for hidden lines
+code_gutter = 16.0          # between the line numbers and the text: +, − or the bar
+code_bar = 2.5              # the bar beside a changed line of a whole file, and the mark where lines were taken out
+code_past = 40.0            # how far the text scrolls past the end of its longest line
+code_foot = 60.0            # the room under the last of the changes
+code_foot_whole = 40.0      # the least room under a whole file
+code_foot_share = 0.4       # the share of the view that room takes otherwise
 
 # Interactions: row-aligned timeline and message reader.
 interaction_rail = 84.0

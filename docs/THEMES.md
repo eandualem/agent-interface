@@ -175,6 +175,7 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `doc_title`, `doc_heading`, `doc_body` | A document's title, section heading and text in a reading view |
 | `quote` | The question a person asked, atop an answer |
 | `view_title` | A view's title in its header, as a quick view's |
+| `code` | The text of the code view, in the mono font |
 | `card_title`, `step_mark` | A card's title, such as an account's in Usage; the `!` in a waiting mark |
 | `scene_title`, `scene_line` | The app's name and tagline in the opening scene. Setup screens reuse the tagline style for their subtitles. |
 | `setup_title` | Titles on first-run and New profile screens |
