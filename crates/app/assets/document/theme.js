@@ -729,7 +729,11 @@
   const apply = (mode) => {
     if (!document.documentElement) return;
     const all = declarations();
-    if (same(all, mode)) return;
+    // Text or margins can qualify a column wrapper later with no rule changed.
+    if (same(all, mode)) {
+      column();
+      return;
+    }
     S.observer?.disconnect();
     S.busy = true;
     try {
