@@ -2133,16 +2133,21 @@ impl Render for SettingsWindow {
             .when(editing, |el| el.flex_1().flex().flex_col())
             .when(!editing, |el| el.flex_initial())
             .scrolls_when(!editing)
-            .child(content)
-            .when_some(self.error.clone(), |el, error| {
-                el.child(
-                    ui::text(
-                        div().pt(px(t.space.s12)).text_color(c.attention_text),
-                        &t.text.status,
-                    )
-                    .child(error),
-                )
-            });
+            .child(content);
+        // Below the page and not on it: a long one would scroll it away.
+        let error = self.error.clone().map(|error| {
+            ui::text(
+                div()
+                    .flex_shrink_0()
+                    .px(px(t.space.s20))
+                    .pt(px(t.space.s12))
+                    .pb(px(t.space.s20))
+                    .text_color(c.attention_text),
+                &t.text.status,
+            )
+            .debug_selector(|| "settings-error".into())
+            .child(error)
+        });
         ui::text(
             div()
                 .size_full()
@@ -2199,7 +2204,8 @@ impl Render for SettingsWindow {
                 .flex()
                 .flex_col()
                 .child(header)
-                .child(body),
+                .child(body)
+                .children(error),
         )
     }
 }
@@ -2321,6 +2327,22 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         (view, cx)
+    }
+
+    /// A change at the top of a long page says there that it was not saved.
+    #[gpui::test]
+    fn what_was_not_saved_is_said_in_sight_of_a_long_page(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_settings(cx);
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        view.update(cx, |view, cx| {
+            view.page = Page::Shortcuts;
+            view.error = Some("Not saved: Ctrl+J for Next pane".into());
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let said = cx.debug_bounds("settings-error").expect("it is drawn");
+        assert!(said.bottom() <= px(500.), "{said:?}");
     }
 
     #[gpui::test]

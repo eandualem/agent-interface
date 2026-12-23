@@ -684,13 +684,24 @@ global settings.
 A save writes where a settings symlink leads, so the link stays, and creates
 the target when it is missing; a target whose folder is missing, a target
 that is not a file, or a chain of links the system refuses to follow fails
-the save. A save that replaces a settings file the settings in memory were
-not read from, as a returning symlink target, a mended file or a link, or
-a folder on its path, pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`.
-The file is compared by its device, inode, modification time and size as well
-as its path, so a file another tool replaced at the same path, or rewrote in
-place, is kept too. Where no file was, it publishes without replacing one that
-appears meanwhile, then keeps that one; on a filesystem that cannot rename
+the save. A save changes only what this copy of the app changed since it last
+read or saved the file, setting by setting, on top of the file as it is now
+(`Settings::bring_changes`; what only makes sense together, as a window's width
+and height, is brought together): the
+app can be open twice, and a save of everything in memory took back what the
+other copy had saved. A shortcut whose key the file gives to another command
+is not saved, and the person is told: with one key for two commands in it, the
+next read of the file would put these and others back to their defaults. Of two
+acceptances of the terms the one of the newer version counts, and of the same
+version the later one, as this copy's may be the older one from the earlier
+folders. What this version of the app does not know in the file, as a newer one
+or another tool writes, stays in it; comments do not. The same holds for what a person or another tool wrote
+there, for a returning symlink target, a mended file and a link pointed
+elsewhere. Where the file is gone, all settings in memory are written. A running copy does not take up what
+another one saves; two saves in the same instant are not serialized, so the
+later one can miss the earlier one's change. Where no file was, a save
+publishes without replacing one that appears meanwhile, then saves on top of
+that one; on a filesystem that cannot rename
 without replacing, it links the new file into place, which never replaces
 either, and where it cannot link, the save fails. A save that replaces a settings file it cannot
 read, or that is not valid TOML, keeps it as

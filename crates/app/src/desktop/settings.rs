@@ -139,6 +139,47 @@ impl StatusRow {
         }
     }
 
+    /// Bring what changed from `before` to this row into `file`: the order
+    /// within each group, and each view, the presence and each fold on its own.
+    fn bring_changes(&self, before: &Self, file: &mut Self) {
+        let shows = |row: &Self, kind| row.shown().any(|shown| shown == kind);
+        for group in Group::ALL {
+            let order = |row: &Self| {
+                row.in_group(group)
+                    .map(|(kind, _)| kind)
+                    .collect::<Vec<_>>()
+            };
+            let ours = order(self);
+            if ours != order(before) {
+                // The group's places in the row stay; its views change places.
+                let ours: Vec<_> = ours
+                    .into_iter()
+                    .map(|kind| (kind, shows(file, kind)))
+                    .collect();
+                let places = file
+                    .views
+                    .iter_mut()
+                    .filter(|(kind, _)| kind.group() == group);
+                for (place, view) in places.zip(ours) {
+                    *place = view;
+                }
+            }
+        }
+        for (kind, on) in &self.views {
+            if *on != shows(before, *kind) {
+                file.set_view(*kind, *on);
+            }
+        }
+        if self.presence != before.presence {
+            file.presence = self.presence;
+        }
+        for group in Group::ALL {
+            if self.is_folded(group) != before.is_folded(group) {
+                file.set_folded(group, self.is_folded(group));
+            }
+        }
+    }
+
     /// `order` lists the views by name, `off` what is switched off, `fold`
     /// the folded groups. A view the file does not name keeps its place after
     /// those it does, and shows; a name it no longer knows is passed over.
@@ -526,6 +567,86 @@ impl Settings {
         text
     }
 
+    /// Bring what changed from `before` to these settings into `file`, the
+    /// settings another copy of the app or the person may have changed since.
+    /// What only makes sense together, as a window's width and height, a
+    /// profile being set up and its Git identity, or the terms' version and
+    /// when they were accepted, is brought together. Answers the commands
+    /// whose new shortcut `file` gives to another one, which keeps it.
+    fn bring_changes(&self, before: &Self, file: &mut Self) -> Vec<super::shortcuts::Command> {
+        fn bring<T: PartialEq + Clone>(ours: &T, before: &T, file: &mut T) {
+            if ours != before {
+                file.clone_from(ours);
+            }
+        }
+        // Every setting is named, so a new one can't be forgotten here.
+        let Self {
+            logging,
+            theme,
+            font_size,
+            interface_size,
+            shortcuts,
+            sidebar_width,
+            sidebar_collapsed,
+            conversation_width,
+            window_size,
+            window_maximized,
+            pane_headers,
+            status_row,
+            intro_seen,
+            setup_done,
+            setup_core,
+            setup_profile,
+            setup_identity,
+            terms,
+        } = self;
+        bring(logging, &before.logging, &mut file.logging);
+        bring(theme, &before.theme, &mut file.theme);
+        bring(font_size, &before.font_size, &mut file.font_size);
+        bring(
+            interface_size,
+            &before.interface_size,
+            &mut file.interface_size,
+        );
+        let refused = shortcuts.bring_changes(&before.shortcuts, &mut file.shortcuts);
+        bring(
+            sidebar_width,
+            &before.sidebar_width,
+            &mut file.sidebar_width,
+        );
+        bring(
+            sidebar_collapsed,
+            &before.sidebar_collapsed,
+            &mut file.sidebar_collapsed,
+        );
+        bring(
+            conversation_width,
+            &before.conversation_width,
+            &mut file.conversation_width,
+        );
+        bring(window_size, &before.window_size, &mut file.window_size);
+        bring(
+            window_maximized,
+            &before.window_maximized,
+            &mut file.window_maximized,
+        );
+        bring(pane_headers, &before.pane_headers, &mut file.pane_headers);
+        status_row.bring_changes(&before.status_row, &mut file.status_row);
+        bring(intro_seen, &before.intro_seen, &mut file.intro_seen);
+        bring(setup_done, &before.setup_done, &mut file.setup_done);
+        bring(setup_core, &before.setup_core, &mut file.setup_core);
+        if (setup_profile, setup_identity) != (&before.setup_profile, &before.setup_identity) {
+            file.setup_profile.clone_from(setup_profile);
+            file.setup_identity.clone_from(setup_identity);
+        }
+        // The newest terms count, and of those the last acceptance: this
+        // copy's may be the older one that came with the earlier folders.
+        if *terms > file.terms {
+            file.terms.clone_from(terms);
+        }
+        refused
+    }
+
     /// Make these the settings every window draws with.
     pub fn apply(&self) {
         crate::diagnostics::set_level(self.logging);
@@ -720,15 +841,8 @@ pub fn load() -> Settings {
 }
 
 pub(super) fn load_preferences(path: &Path) -> Settings {
-    let loaded = load_from(path);
-    set_source(
-        path,
-        loaded
-            .is_ok()
-            .then(|| identity(path, &std::fs::metadata(path).ok()?))
-            .flatten(),
-    );
-    let mut settings = loaded.unwrap_or_default();
+    let mut settings = load_from(path).unwrap_or_default();
+    set_known(path, &settings);
     if !super::terms::accepted(&settings)
         && let Some(receipt) = super::earlier_folders::acceptance(path)
         && receipt.0 == super::terms::VERSION
@@ -740,53 +854,26 @@ pub(super) fn load_preferences(path: &Path) -> Settings {
 
 const MAX_SETTINGS_BYTES: usize = 64 * 1024;
 
-/// For each settings path loaded, the file its settings in memory came
-/// from, at the last load or save, or `None` when the last load read no
-/// settings (no file was there, as a settings symlink whose target is
-/// missing gives, or it could not be read), so they are the defaults.
-static SOURCES: std::sync::Mutex<Vec<(PathBuf, Option<Identity>)>> =
-    std::sync::Mutex::new(Vec::new());
+/// For each settings path, the settings this copy of the app last read from
+/// it or saved there, or the defaults when the last load could read none.
+/// What differs from them now was changed in this copy.
+static KNOWN: std::sync::Mutex<Vec<(PathBuf, Settings)>> = std::sync::Mutex::new(Vec::new());
 
-/// A settings file as `info` describes it: its canonical path, every
-/// symlink in it resolved, its device and inode, its modification time and
-/// its size. Another tool that replaces the file, even at the same path, or
-/// rewrites it in place, changes it.
-type Identity = (PathBuf, u64, u64, i64, i64, u64);
-
-fn identity(path: &Path, info: &std::fs::Metadata) -> Option<Identity> {
-    use std::os::unix::fs::MetadataExt;
-    let path = std::fs::canonicalize(path).ok()?;
-    Some((
-        path,
-        info.dev(),
-        info.ino(),
-        info.mtime(),
-        info.mtime_nsec(),
-        info.size(),
-    ))
+fn set_known(path: &Path, settings: &Settings) {
+    let mut known = KNOWN.lock().unwrap_or_else(|error| error.into_inner());
+    known.retain(|(other, _)| other != path);
+    known.push((path.to_owned(), settings.clone()));
 }
 
-fn set_source(path: &Path, source: Option<Identity>) {
-    let mut sources = SOURCES.lock().unwrap_or_else(|error| error.into_inner());
-    sources.retain(|(known, _)| known != path);
-    sources.push((path.to_owned(), source));
-}
-
-/// Whether the settings in memory for `path` were loaded, but not from the
-/// file at `destination`.
-fn not_loaded_from(path: &Path, destination: &Path) -> bool {
-    SOURCES
+/// The settings this copy last read from or saved at `path`.
+fn known(path: &Path) -> Settings {
+    KNOWN
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .iter()
         .find(|(known, _)| known == path)
-        .is_some_and(|(_, source)| {
-            source.is_none()
-                || *source
-                    != std::fs::metadata(destination)
-                        .ok()
-                        .and_then(|info| identity(destination, &info))
-        })
+        .map(|(_, settings)| settings.clone())
+        .unwrap_or_default()
 }
 
 /// Why reading a bounded regular text file failed.
@@ -820,6 +907,11 @@ pub(super) fn read_regular_text(path: &Path, limit: u64) -> Result<String, Regul
 }
 
 fn load_from(path: &Path) -> io::Result<Settings> {
+    load_text(path).map(|text| Settings::parse(&text))
+}
+
+/// The settings file's text, if it is TOML.
+fn load_text(path: &Path) -> io::Result<String> {
     let text = read_regular_text(path, MAX_SETTINGS_BYTES as u64).map_err(|error| match error {
         RegularFileError::Io(error) => error,
         RegularFileError::NotRegular => io::Error::other("settings is not a regular file"),
@@ -833,7 +925,7 @@ fn load_from(path: &Path) -> io::Result<Settings> {
             "settings is not valid TOML",
         ));
     }
-    Ok(Settings::parse(&text))
+    Ok(text)
 }
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -873,7 +965,13 @@ fn spawn_save(
         if result.is_ok() {
             *written = generation;
             tracing::debug!(event = "settings_saved", generation, "Settings saved");
-        } else if let Err(error) = &result {
+        }
+        // All but these shortcuts is saved, and the person is told.
+        let result = result.and_then(|refused| match refused {
+            Some(refused) => Err(io::Error::other(refused)),
+            None => Ok(()),
+        });
+        if let Err(error) = &result {
             tracing::warn!(event = "settings_save_failed", generation, error_kind = ?error.kind(), os_error = error.raw_os_error(), "Settings save failed");
         }
         done(result);
@@ -903,7 +1001,10 @@ pub fn finish_saves(limit: std::time::Duration) {
 
 /// Serialize `settings` to TOML and refuse anything `load_from` would reject.
 fn encode(settings: &Settings) -> io::Result<String> {
-    let text = settings.to_toml();
+    bounded(settings.to_toml())
+}
+
+fn bounded(text: String) -> io::Result<String> {
     if text.len() > MAX_SETTINGS_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -911,6 +1012,64 @@ fn encode(settings: &Settings) -> io::Result<String> {
         ));
     }
     Ok(text)
+}
+
+/// As [`encode`], with what `saved`, the file these settings replace, holds
+/// that this version of the app does not know: settings of a newer one, or of
+/// another tool. `read` is that file as this version reads and writes it.
+fn encode_over(settings: &Settings, saved: &str, read: &str) -> io::Result<String> {
+    let content = encode(settings)?;
+    let table = |text: &str| text.parse::<toml::Table>().unwrap_or_default();
+    let mut saved = table(saved);
+    // A shortcut left out of a command that is known has a key it can't have,
+    // or one of another command, and would take others down with it again.
+    if let Some(toml::Value::Table(shortcuts)) = saved.get_mut("shortcuts") {
+        shortcuts.retain(|id, _| !super::shortcuts::is_command(id));
+    }
+    let rest = unknown(saved, &table(read));
+    if rest.is_empty() {
+        return Ok(content);
+    }
+    let mut all = table(&content);
+    add(rest, &mut all);
+    bounded(toml::to_string(&all).map_err(io::Error::other)?)
+}
+
+/// What is in `saved` and not in `read`, at any depth.
+fn unknown(saved: toml::Table, read: &toml::Table) -> toml::Table {
+    let mut rest = toml::Table::new();
+    for (key, value) in saved {
+        let value = match (value, read.get(&key)) {
+            (toml::Value::Table(saved), Some(toml::Value::Table(read))) => {
+                toml::Value::Table(unknown(saved, read))
+            }
+            (_, Some(_)) => continue,
+            (value, None) => value,
+        };
+        if value.as_table().is_none_or(|table| !table.is_empty()) {
+            rest.insert(key, value);
+        }
+    }
+    rest
+}
+
+/// Add `rest` to a table, which keeps what it has.
+fn add(rest: toml::Table, to: &mut toml::Table) {
+    use toml::map::Entry;
+    for (key, value) in rest {
+        match to.entry(key) {
+            Entry::Vacant(place) => {
+                place.insert(value);
+            }
+            Entry::Occupied(mut held) => {
+                if let (toml::Value::Table(held), toml::Value::Table(rest)) =
+                    (held.get_mut(), value)
+                {
+                    add(rest, held);
+                }
+            }
+        }
+    }
 }
 
 /// Whether saving `Settings::current()` with this typed setup identity and a
@@ -922,24 +1081,32 @@ pub(super) fn setup_identity_fits(name: &str, email: &str) -> bool {
     encode(&settings).is_ok()
 }
 
-/// Save atomically: write a sibling file, then rename it over the old one.
-pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
+/// Save what changed in this copy of the app since it last read or saved the
+/// file, on top of the file as it is now: another copy, or the person, may
+/// have changed other settings there. Atomic: write a sibling file, then
+/// rename it over the old one. Answers what to tell the person when the file
+/// gives another command a shortcut chosen here: that one is not saved.
+pub fn save(settings: &Settings, path: &Path) -> io::Result<Option<String>> {
     save_with(settings, path, &|_| {})
 }
 
 /// As [`save`], calling `before_publish` with the file to be replaced once
 /// it has been checked.
-fn save_with(settings: &Settings, path: &Path, before_publish: &dyn Fn(&Path)) -> io::Result<()> {
-    let content = encode(settings)?;
-    match save_once(content.as_bytes(), path, before_publish) {
-        // A file appeared where none was while this save ran: it was never
-        // loaded, so the next attempt keeps it.
+fn save_with(
+    settings: &Settings,
+    path: &Path,
+    before_publish: &dyn Fn(&Path),
+) -> io::Result<Option<String>> {
+    let refused = match save_once(settings, path, before_publish) {
+        // A file appeared where none was while this save ran: the next
+        // attempt saves on top of it.
         Err(error) if error.get_ref().is_some_and(|inner| inner.is::<Appeared>()) => {
-            set_source(path, None);
-            save_once(content.as_bytes(), path, before_publish)
+            save_once(settings, path, before_publish)?
         }
-        saved => saved,
-    }
+        saved => saved?,
+    };
+    set_known(path, settings);
+    Ok(refused)
 }
 
 /// A file appeared where a save found none.
@@ -954,7 +1121,12 @@ impl std::fmt::Display for Appeared {
 
 impl std::error::Error for Appeared {}
 
-fn save_once(content: &[u8], path: &Path, before_publish: &dyn Fn(&Path)) -> io::Result<()> {
+fn save_once(
+    settings: &Settings,
+    path: &Path,
+    before_publish: &dyn Fn(&Path),
+) -> io::Result<Option<String>> {
+    let own = encode(settings)?;
     let original = path;
     let directory = path
         .parent()
@@ -983,39 +1155,49 @@ fn save_once(content: &[u8], path: &Path, before_publish: &dyn Fn(&Path)) -> io:
     static SAVES: AtomicU32 = AtomicU32::new(0);
     let save = SAVES.fetch_add(1, Ordering::Relaxed);
     let temporary = directory.join(format!(".settings.toml.{}.{save}.new", std::process::id()));
-    // A file that is there but can't be read was never loaded: the settings
-    // being saved are the defaults, not the person's. Keep it under another
-    // name as well; a directory there is left alone, and the save fails.
-    let kept_as = |why: &str| {
-        let seconds = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
-        Some(directory.join(format!(
-            "settings.toml.{why}-{seconds}-{}-{save}",
-            std::process::id()
-        )))
-    };
-    let found = load_from(path);
+    let found = load_text(path);
     let missing = matches!(&found, Err(error) if error.kind() == io::ErrorKind::NotFound);
-    let kept = match found {
-        Err(error)
-            if error.kind() != io::ErrorKind::NotFound
-                && !path.symlink_metadata().is_ok_and(|info| info.is_dir()) =>
-        {
-            kept_as("unreadable")
+    let mut refused = None;
+    let (content, kept) = match found {
+        Ok(text) => {
+            // A panel width that only another theme takes stays as it is,
+            // and a theme may take any.
+            let mut file = Settings::parse_with_theme_size(&text, |_| super::design::Size {
+                panel_min: 0.,
+                panel_max: f32::MAX,
+                conversation_width: 0.,
+                ..super::design::builtin(false).size.clone()
+            });
+            let read = file.to_toml();
+            let commands = settings.bring_changes(&known(original), &mut file);
+            refused = settings.shortcuts.refusal(&commands);
+            (encode_over(&file, &text, &read)?, None)
         }
-        // A file the settings in memory were not read from, as when a
-        // missing symlink target returns, a broken file is mended or the
-        // link is pointed elsewhere, was never loaded either.
-        Ok(_) if not_loaded_from(original, path) => kept_as("unloaded"),
-        _ => None,
+        // A file that is there but can't be read was never loaded: the
+        // settings being saved are the defaults, not the person's. Keep it
+        // under another name as well; a directory there is left alone, and
+        // the save fails.
+        Err(_) if !missing && !path.symlink_metadata().is_ok_and(|info| info.is_dir()) => {
+            let seconds = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs());
+            let kept = directory.join(format!(
+                "settings.toml.unreadable-{seconds}-{}-{save}",
+                std::process::id()
+            ));
+            (own, Some(kept))
+        }
+        Err(_) => (own, None),
     };
     before_publish(path);
-    // The saved file is the temporary, as it was written: a file another
-    // tool puts there after the rename is not taken for it.
-    let saved = save_to_temporary(content, path, &temporary, kept.as_deref(), !missing)?;
-    set_source(original, identity(path, &saved));
-    Ok(())
+    save_to_temporary(
+        content.as_bytes(),
+        path,
+        &temporary,
+        kept.as_deref(),
+        !missing,
+    )?;
+    Ok(refused)
 }
 
 /// The path a chain of symlinks at `path` leads to, whether or not anything
@@ -1044,15 +1226,14 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
 
 /// Write `temporary`, link the file at `path` as `kept` when it is to be
 /// kept, then rename `temporary` over `path`: the file at `path` stays in
-/// place until its replacement is ready. Answers the written file's
-/// metadata.
+/// place until its replacement is ready.
 fn save_to_temporary(
     content: &[u8],
     path: &Path,
     temporary: &Path,
     kept: Option<&Path>,
     replace: bool,
-) -> io::Result<std::fs::Metadata> {
+) -> io::Result<()> {
     // Owner-only: it can hold a Git name and email typed during setup.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -1062,14 +1243,10 @@ fn save_to_temporary(
     let written = file
         .write_all(content)
         .and_then(|()| file.sync_all())
-        .and_then(|()| file.metadata())
-        .and_then(|info| {
-            match kept {
-                None if replace => std::fs::rename(temporary, path),
-                None => publish_new(temporary, path),
-                Some(kept) => replace_keeping(path, temporary, kept),
-            }
-            .map(|()| info)
+        .and_then(|()| match kept {
+            None if replace => std::fs::rename(temporary, path),
+            None => publish_new(temporary, path),
+            Some(kept) => replace_keeping(path, temporary, kept),
         });
     if written.is_err() {
         let _ = std::fs::remove_file(temporary);
@@ -1191,6 +1368,58 @@ mod tests {
     }
 
     #[test]
+    fn a_save_leaves_what_another_copy_of_the_app_changed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let shared = Settings {
+            interface_size: 75,
+            sidebar_collapsed: true,
+            ..Settings::default()
+        };
+        std::fs::write(&path, shared.to_toml()).unwrap();
+        // This copy starts, then another one changes the interface size, a
+        // shortcut and the panel, and saves.
+        let mut ours = load_preferences(&path);
+        assert_eq!(ours, shared);
+        let shortcut = |entry| super::super::shortcuts::Bindings::from_entries([entry]);
+        let others = Settings {
+            interface_size: 125,
+            sidebar_collapsed: false,
+            shortcuts: shortcut(("new-tab", "cmd-shift-t")),
+            ..shared
+        };
+        std::fs::write(&path, others.to_toml()).unwrap();
+        // This copy's window is resized, which saves too.
+        ours.window_size = Some((1400, 900));
+        save(&ours, &path).unwrap();
+        let expected = Settings {
+            window_size: Some((1400, 900)),
+            ..others
+        };
+        assert_eq!(load_from(&path).unwrap(), expected);
+        // The next save does not take the other copy's changes back either.
+        ours.pane_headers = PaneHeaders::Hover;
+        save(&ours, &path).unwrap();
+        let expected = Settings {
+            pane_headers: PaneHeaders::Hover,
+            ..expected
+        };
+        assert_eq!(load_from(&path).unwrap(), expected);
+        // What this copy does change wins, back to its default too.
+        ours.interface_size = 100;
+        save(&ours, &path).unwrap();
+        assert_eq!(
+            load_from(&path).unwrap(),
+            Settings {
+                interface_size: 100,
+                ..expected
+            }
+        );
+        // Nothing was lost, so nothing is kept beside the file.
+        assert_eq!(names(directory.path()), ["settings.toml"]);
+    }
+
+    #[test]
     fn save_keeps_a_settings_file_that_is_not_toml() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.toml");
@@ -1210,107 +1439,306 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "theme = [");
     }
 
+    /// The names in `directory`, in order.
+    fn names(directory: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
     #[test]
-    fn save_keeps_a_settings_file_it_did_not_load() {
+    fn a_save_adds_its_change_to_a_settings_file_it_did_not_load() {
         let directory = tempfile::tempdir().unwrap();
         let dotfiles = directory.path().join("dotfiles");
         let target = dotfiles.join("target.toml");
         let path = directory.path().join("settings.toml");
         std::os::unix::fs::symlink(&target, &path).unwrap();
+        let changed = Settings {
+            interface_size: 125,
+            ..Settings::default()
+        };
+        let expected = Settings {
+            theme: "light".into(),
+            ..changed.clone()
+        };
         // Loaded while the link's target was missing, so these are defaults.
         assert_eq!(load_preferences(&path), Settings::default());
-        // A save that fails meanwhile leaves that so.
-        assert!(save(&Settings::default(), &path).is_err());
+        // A save that fails meanwhile leaves the change to the next one.
+        assert!(save(&changed, &path).is_err());
         std::fs::create_dir(&dotfiles).unwrap();
         std::fs::write(&target, "theme = 'light'\n").unwrap();
-        save(&Settings::default(), &path).unwrap();
+        save(&changed, &path).unwrap();
         assert!(path.symlink_metadata().unwrap().is_symlink());
-        assert_eq!(load_from(&target).unwrap(), Settings::default());
-        let kept: Vec<_> = std::fs::read_dir(&dotfiles)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|entry| entry != &target)
-            .collect();
-        assert_eq!(kept.len(), 1);
-        let name = kept[0].file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("settings.toml.unloaded-"), "{name}");
-        assert_eq!(
-            std::fs::read_to_string(&kept[0]).unwrap(),
-            "theme = 'light'\n"
-        );
-        // Once saved, the file is the app's own and is replaced as before.
-        save(&Settings::default(), &path).unwrap();
-        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 2);
-        // A file that was not TOML at load and is mended before the save is
-        // kept too.
+        assert_eq!(load_from(&target).unwrap(), expected);
+        assert_eq!(names(&dotfiles), ["target.toml"]);
+        // So does a file that was not TOML at load and is mended before the
+        // save, and one that appears while a save finds none.
         let broken = directory.path().join("broken.toml");
         std::fs::write(&broken, "theme = [").unwrap();
         assert_eq!(load_preferences(&broken), Settings::default());
         std::fs::write(&broken, "theme = 'light'\n").unwrap();
-        save(&Settings::default(), &broken).unwrap();
-        assert!(std::fs::read_dir(directory.path()).unwrap().any(|entry| {
-            let entry = entry.unwrap();
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("settings.toml.unloaded-")
-                && std::fs::read_to_string(entry.path()).unwrap() == "theme = 'light'\n"
-        }));
-    }
-
-    #[test]
-    fn save_keeps_a_settings_file_another_tool_replaced_at_the_same_path() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("settings.toml");
-        std::fs::write(&path, "theme = 'light'\n").unwrap();
-        let loaded = load_preferences(&path);
-        // A dotfile manager replaces it in one step while the app runs.
-        let replacement = directory.path().join("replacement.toml");
-        std::fs::write(&replacement, "theme = 'dark'\n").unwrap();
-        std::fs::rename(&replacement, &path).unwrap();
-        save(&loaded, &path).unwrap();
-        let kept: Vec<_> = std::fs::read_dir(directory.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|entry| entry != &path)
-            .collect();
-        assert_eq!(kept.len(), 1);
-        let name = kept[0].file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("settings.toml.unloaded-"), "{name}");
+        save(&changed, &broken).unwrap();
+        assert_eq!(load_from(&broken).unwrap(), expected);
+        let late = directory.path().join("late.toml");
+        assert_eq!(load_preferences(&late), Settings::default());
+        save_with(&changed, &late, &|path| {
+            std::fs::write(path, "theme = 'light'\n").unwrap();
+        })
+        .unwrap();
+        assert_eq!(load_from(&late).unwrap(), expected);
         assert_eq!(
-            std::fs::read_to_string(&kept[0]).unwrap(),
-            "theme = 'dark'\n"
+            names(directory.path()),
+            ["broken.toml", "dotfiles", "late.toml", "settings.toml"]
         );
     }
 
     #[test]
-    fn save_keeps_the_file_a_retargeted_link_leads_to() {
+    fn a_save_adds_its_change_to_a_file_replaced_or_linked_elsewhere_since() {
         let directory = tempfile::tempdir().unwrap();
         let (first, second) = (directory.path().join("a"), directory.path().join("b"));
         std::fs::create_dir(&first).unwrap();
         std::fs::create_dir(&second).unwrap();
         std::fs::write(first.join("settings.toml"), "theme = 'light'\n").unwrap();
-        std::fs::write(second.join("settings.toml"), "theme = 'dark'\n").unwrap();
+        let other = "theme = 'dark'\nsidebar_width = 900\n";
+        std::fs::write(second.join("settings.toml"), other).unwrap();
         let path = directory.path().join("settings.toml");
         std::os::unix::fs::symlink(first.join("settings.toml"), &path).unwrap();
-        let loaded = load_preferences(&path);
+        let mut settings = load_preferences(&path);
         // The link is pointed at another file while the app runs.
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(second.join("settings.toml"), &path).unwrap();
-        save(&loaded, &path).unwrap();
-        let kept: Vec<_> = std::fs::read_dir(&second)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|entry| !entry.ends_with("settings.toml"))
-            .collect();
-        assert_eq!(kept.len(), 1);
+        settings.interface_size = 125;
+        save(&settings, &path).unwrap();
+        let text = std::fs::read_to_string(second.join("settings.toml")).unwrap();
+        let read = Settings::parse(&text);
+        assert_eq!((read.theme.as_str(), read.interface_size), ("dark", 125));
+        // So does a width only another theme takes.
+        assert!(text.contains("sidebar_width = 900"), "{text}");
+        assert_eq!(names(&second), ["settings.toml"]);
+        // A dotfile manager replaces the file in one step.
+        let replacement = second.join("replacement.toml");
+        std::fs::write(&replacement, "font_size = 15\n").unwrap();
+        std::fs::rename(&replacement, second.join("settings.toml")).unwrap();
+        settings.window_maximized = true;
+        save(&settings, &path).unwrap();
         assert_eq!(
-            std::fs::read_to_string(&kept[0]).unwrap(),
-            "theme = 'dark'\n"
+            load_from(&path).unwrap(),
+            Settings {
+                font_size: 15.0,
+                window_maximized: true,
+                ..Settings::default()
+            }
         );
-        // That file is the app's own once saved.
-        save(&loaded, &path).unwrap();
-        assert_eq!(std::fs::read_dir(&second).unwrap().count(), 2);
+        assert_eq!(names(&second), ["settings.toml"]);
+    }
+
+    #[test]
+    fn a_change_in_a_section_leaves_the_rest_of_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let shortcuts = |entries: &[(&'static str, &'static str)]| {
+            super::super::shortcuts::Bindings::from_entries(entries.iter().copied())
+        };
+        // Both copies start on a fresh install, where no section is written.
+        std::fs::write(&path, "").unwrap();
+        let mut ours = load_preferences(&path);
+        let mut both = Settings {
+            setup_done: true,
+            shortcuts: shortcuts(&[("new-tab", "cmd-shift-t")]),
+            ..Settings::default()
+        };
+        both.status_row.move_view(Quick::Team, Quick::Plans);
+        std::fs::write(&path, both.to_toml()).unwrap();
+        ours.intro_seen = true;
+        ours.shortcuts = shortcuts(&[("close-tab", "cmd-shift-x")]);
+        ours.status_row.set_folded(Group::Setup, true);
+        save(&ours, &path).unwrap();
+        both.intro_seen = true;
+        both.shortcuts = shortcuts(&[("new-tab", "cmd-shift-t"), ("close-tab", "cmd-shift-x")]);
+        both.status_row.set_folded(Group::Setup, true);
+        assert_eq!(load_from(&path).unwrap(), both);
+    }
+
+    #[test]
+    fn what_belongs_together_is_brought_together() {
+        let mut before = Settings {
+            window_size: Some((1200, 800)),
+            ..Settings::default()
+        };
+        before.status_row.set_view(Quick::Usage, false);
+        let mut ours = before.clone();
+        ours.window_size = Some((1200, 900));
+        ours.setup_profile = Some("b".into());
+        ours.status_row.move_view(Quick::Team, Quick::Usage);
+        // Another copy set profile A up with a Git identity, and shows Usage.
+        let mut file = Settings {
+            setup_profile: Some("a".into()),
+            setup_identity: Some(("Sam".into(), "sam@example.com".into())),
+            ..Settings::default()
+        };
+        ours.bring_changes(&before, &mut file);
+        // The height alone changed, and the file had no size.
+        assert_eq!(file.window_size, Some((1200, 900)));
+        // Profile B does not take A's identity.
+        assert_eq!(file.setup_profile.as_deref(), Some("b"));
+        assert_eq!(file.setup_identity, None);
+        // Moving a hidden view neither hides Usage again nor shows Team.
+        let views = |row: &StatusRow| -> Vec<_> {
+            row.in_group(Group::Fleet).map(|(kind, _)| kind).collect()
+        };
+        assert_eq!(views(&file.status_row), views(&ours.status_row));
+        assert!(file.status_row.shown().any(|kind| kind == Quick::Usage));
+        assert!(!file.status_row.shown().any(|kind| kind == Quick::Team));
+    }
+
+    #[test]
+    fn a_group_reordered_here_leaves_the_order_of_the_others() {
+        let before = StatusRow::default();
+        let (mut ours, mut file) = (before.clone(), before.clone());
+        file.move_view(Quick::Notes, Quick::Decisions);
+        ours.move_view(Quick::Usage, Quick::Plans);
+        let mut both = file.clone();
+        both.move_view(Quick::Usage, Quick::Plans);
+        ours.bring_changes(&before, &mut file);
+        for group in Group::ALL {
+            assert!(file.in_group(group).eq(both.in_group(group)), "{file:?}");
+        }
+    }
+
+    #[test]
+    fn a_shortcut_another_copy_took_is_refused_and_the_rest_is_saved() {
+        use super::super::shortcuts::{Bindings, Command};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        std::fs::write(&path, "").unwrap();
+        let mut ours = load_preferences(&path);
+        // Another copy gives New tab a new key, and its old one to Split right.
+        let old = Bindings::default()
+            .chord(Command::NewTab)
+            .unwrap()
+            .to_text();
+        let others =
+            Bindings::from_entries([("new-tab", "ctrl-alt-j"), ("split-right", old.as_str())]);
+        let mut expected = Settings {
+            shortcuts: others,
+            ..Settings::default()
+        };
+        std::fs::write(&path, expected.to_toml()).unwrap();
+        // This one still has that key free.
+        let next_pane = |chord| Bindings::from_entries([("next-pane", chord)]);
+        ours.shortcuts = next_pane("ctrl-alt-j");
+        ours.interface_size = 125;
+        let refused = save(&ours, &path).unwrap().unwrap();
+        assert!(refused.contains("Next pane"), "{refused}");
+        expected.interface_size = 125;
+        assert_eq!(load_from(&path).unwrap(), expected);
+        // Another key for it is saved beside the other copy's.
+        ours.shortcuts = next_pane("ctrl-alt-p");
+        assert_eq!(save(&ours, &path).unwrap(), None);
+        expected.shortcuts = Bindings::from_entries([
+            ("new-tab", "ctrl-alt-j"),
+            ("split-right", old.as_str()),
+            ("next-pane", "ctrl-alt-p"),
+        ]);
+        assert_eq!(load_from(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_save_keeps_a_panel_wider_than_a_conversation_may_be() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        std::fs::write(&path, "sidebar_width = 4200\n").unwrap();
+        let mut settings = load_preferences(&path);
+        settings.interface_size = 125;
+        save(&settings, &path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("sidebar_width = 4200"), "{text}");
+    }
+
+    #[test]
+    fn a_save_keeps_what_this_version_does_not_know() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        std::fs::write(&path, "theme = \"dark\"\n").unwrap();
+        let mut settings = load_preferences(&path);
+        // A newer version of the app wrote settings and a command of its own.
+        let newer = "theme = \"dark\"\nspelling = true\n\n\
+             [shortcuts]\ndictate = \"ctrl-alt-9\"\nnew-tab = \"no key\"\n\n\
+             [setup]\ndone = true\ntour = 3\n\n\
+             [speech]\nvoices = [\"a\", \"b\"]\n";
+        std::fs::write(&path, newer).unwrap();
+        let saved = |settings: &Settings| -> toml::Table {
+            assert_eq!(save(settings, &path).unwrap(), None);
+            let text = std::fs::read_to_string(&path).unwrap();
+            text.parse().unwrap()
+        };
+        let is_kept = |saved: &toml::Table| {
+            assert_eq!(saved["spelling"].as_bool(), Some(true));
+            assert_eq!(saved["shortcuts"]["dictate"].as_str(), Some("ctrl-alt-9"));
+            assert_eq!(saved["setup"]["tour"].as_integer(), Some(3));
+            assert_eq!(saved["setup"]["done"].as_bool(), Some(true));
+            assert_eq!(saved["speech"]["voices"].as_array().unwrap().len(), 2);
+            // A key no command can have would only be in the way.
+            assert!(saved["shortcuts"].get("new-tab").is_none());
+        };
+        settings.interface_size = 125;
+        let first = saved(&settings);
+        is_kept(&first);
+        assert_eq!(first["interface_size"].as_integer(), Some(125));
+        // Back at its default, a setting of this version goes from the file.
+        settings.interface_size = 100;
+        let second = saved(&settings);
+        is_kept(&second);
+        assert!(!second.contains_key("interface_size"));
+    }
+
+    #[test]
+    fn terms_of_an_earlier_version_in_the_file_do_not_hold_a_new_acceptance_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let mut ours = load_preferences(&path);
+        let earlier = Settings {
+            terms: Some(("2025-01-01".into(), "2026-12-02T00:00:00Z".into())),
+            ..Settings::default()
+        };
+        std::fs::write(&path, earlier.to_toml()).unwrap();
+        ours.terms = Some((
+            super::super::terms::VERSION.to_owned(),
+            "2026-12-01T00:00:00Z".into(),
+        ));
+        save(&ours, &path).unwrap();
+        assert_eq!(load_from(&path).unwrap().terms, ours.terms);
+    }
+
+    #[test]
+    fn an_acceptance_from_the_earlier_folders_never_replaces_a_saved_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let accepted = |at: &str| Some((super::super::terms::VERSION.to_owned(), at.to_owned()));
+        let receipt = serde_json::json!({ "terms": accepted("2026-10-01T00:00:00Z") });
+        let beside = directory.path().join("earlier-folder-acceptance.json");
+        std::fs::write(beside, receipt.to_string()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        let mut settings = load_preferences(&path);
+        assert_eq!(settings.terms, accepted("2026-10-01T00:00:00Z"));
+        // The first save copies it into the settings.
+        settings.interface_size = 125;
+        save(&settings, &path).unwrap();
+        assert_eq!(load_from(&path).unwrap().terms, settings.terms);
+        // Started again without one there, a newer one is saved meanwhile.
+        std::fs::write(&path, "").unwrap();
+        let mut settings = load_preferences(&path);
+        let newer = Settings {
+            terms: accepted("2026-12-01T00:00:00Z"),
+            ..Settings::default()
+        };
+        std::fs::write(&path, newer.to_toml()).unwrap();
+        settings.interface_size = 125;
+        save(&settings, &path).unwrap();
+        assert_eq!(load_from(&path).unwrap().terms, newer.terms);
     }
 
     #[test]
