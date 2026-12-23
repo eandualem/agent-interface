@@ -1,6 +1,6 @@
 //! The two threads that read an open worktree: one its changes, and its
-//! repository first if that has moved on, the other its tree. They only read,
-//! and send what they found to the pane that began them.
+//! repository first if that has moved on, the other its tree. A third has it
+//! watched. They only read, and send what they found to the pane that began them.
 
 #[cfg(test)]
 use std::path::Path;
@@ -20,6 +20,7 @@ use agent_interface_code::{
     place,
     repository::{self, RepoStamp, Repository},
     tree::{self, FileTree},
+    watch::{Touched, Watch},
 };
 use futures::channel::mpsc;
 
@@ -74,6 +75,16 @@ pub(super) enum TreeAnswer {
 pub(super) enum OpenEvent {
     Read(ReadAnswer),
     Tree(TreeAnswer),
+    Watching {
+        token: u64,
+        watch: Watch,
+    },
+    /// The watch told of a change, at this time.
+    Touched {
+        token: u64,
+        touched: Touched,
+        at: Instant,
+    },
 }
 
 #[cfg(test)]
@@ -81,6 +92,7 @@ pub(super) type ReadGate = Arc<dyn Fn(&Path) + Send + Sync>;
 #[cfg(test)]
 pub(super) type TreeHook = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 
+/// Says whether the thread is there. If not, no answer comes.
 pub(super) fn spawn_read_worker(
     token: u64,
     common: PathBuf,
@@ -89,8 +101,8 @@ pub(super) fn spawn_read_worker(
     cancel: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<OpenEvent>,
     #[cfg(test)] gate: Option<ReadGate>,
-) {
-    let _ = std::thread::Builder::new()
+) -> bool {
+    let thread = std::thread::Builder::new()
         .name(format!("code-read-{token}"))
         .spawn(move || {
             if cancel.load(Ordering::Acquire) {
@@ -217,6 +229,30 @@ pub(super) fn spawn_read_worker(
                     }));
                 }
             }
+        });
+    thread.is_ok()
+}
+
+/// Have a worktree watched. Finding it touches the disk, so that takes a thread.
+pub(super) fn spawn_watch_worker(
+    token: u64,
+    common: PathBuf,
+    top: PathBuf,
+    tx: mpsc::UnboundedSender<OpenEvent>,
+) {
+    let _ = std::thread::Builder::new()
+        .name(format!("code-watch-{token}"))
+        .spawn(move || {
+            let Some(place) = place::find(&top).filter(|p| p.common == common && p.top == top)
+            else {
+                return;
+            };
+            let tell = tx.clone();
+            let watch = Watch::start(&place, move |touched| {
+                let at = Instant::now();
+                let _ = tell.unbounded_send(OpenEvent::Touched { token, touched, at });
+            });
+            let _ = tx.unbounded_send(OpenEvent::Watching { token, watch });
         });
 }
 

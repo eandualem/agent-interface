@@ -32,6 +32,7 @@ mod repositories;
 mod surface;
 #[cfg(test)]
 mod test_support;
+mod watch;
 mod workers;
 
 use file::{File, Step};
@@ -69,6 +70,9 @@ pub(super) struct Code {
     read_gate: Option<ReadGate>,
     #[cfg(test)]
     tree_hook: Option<TreeHook>,
+    /// Have what is opened watched, as outside of tests.
+    #[cfg(test)]
+    watches: bool,
     _open_pump: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -122,6 +126,10 @@ impl Code {
                 let res = this.update(cx, |code, cx| match event {
                     OpenEvent::Read(answer) => code.apply_read_answer(answer, cx),
                     OpenEvent::Tree(answer) => code.apply_tree_answer(answer, cx),
+                    OpenEvent::Watching { token, watch } => code.watch_started(token, watch),
+                    OpenEvent::Touched { token, touched, at } => {
+                        code.touched(token, touched, at, cx);
+                    }
                 });
                 if res.is_err() {
                     break;
@@ -149,6 +157,8 @@ impl Code {
             read_gate: None,
             #[cfg(test)]
             tree_hook: None,
+            #[cfg(test)]
+            watches: false,
             _open_pump: open_pump,
             _subscriptions: vec![searched, observed, observed_file, stepped],
         }
@@ -211,13 +221,15 @@ impl Code {
         false
     }
 
-    /// Pane was shown or woken: retry a failed tree job, reread the open
-    /// worktree if its last read is older than [`WORKTREE_FRESH`], and sync
-    /// with the store while keeping file, scrolls, and open folders.
+    /// Pane was shown or woken: retry a failed tree job, go on watching the
+    /// open worktree, reread it if it has changed or, where not every change is
+    /// told, if its last read is older than [`WORKTREE_FRESH`], and sync with
+    /// the store while keeping file, scrolls, and open folders.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.open.as_mut() {
             open.failed_tree_of = None;
         }
+        self.go_on_watching(cx);
         self.start_read_if_stale(cx);
         self.sync_from_repos(cx);
         cx.notify();

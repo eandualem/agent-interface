@@ -3268,7 +3268,7 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `workers`, `files`, `file`, `next_file`, `reading`, and
+`list`, `open`, `workers`, `watch`, `files`, `file`, `next_file`, `reading`, and
 `surface`) is state of the pane, with a memory per repository (the worktree last
 open) and per worktree (mode, file, line, open folders). The pane shows what
 `Repositories` holds: only the store decides which answer is newer, by one number
@@ -3284,6 +3284,22 @@ when the store has moved on. The first tree applied settles which file is
 chosen. Both file-column lists draw only the rows in sight, inside `scrolls_y`
 rather than `uniform_list`, so that `row_text` registers before
 `Selection::finish`; a selection goes when its rows scroll away.
+
+What is written in the open worktree is followed by `desktop::views::code::watch`.
+A thread finds the worktree and has it watched (`watch::Watch`). Each call comes
+through the channel of the pane with the time of the call and a token of this
+opening, and is dropped once another worktree is open. Whatever it names, the
+changes are to be read again. The open file is read at once if it is named and
+among the changes already; if not, it waits for them, since what it is compared
+with is only known then and its view would be replaced twice. `Code::changes_due`
+alone says whether the changes are read, and from when on. If something changed
+that no read has seen, `turn::Turn` says when: one read at a time, with a pause
+after each. A read of another pane or of a scan counts as well. If nothing
+changed, a good read stays for as long as the watch is complete, however old it
+is, and where it is not, for 30 s. A read that fails while something is written
+changes nothing on screen, and the next one decides; a second failure in a row is
+shown. A pane that nobody can see reads nothing: the first call pauses its watch,
+and what was told is kept until it is shown again.
 
 `desktop::views::code::reading` reads the open file and its base on a thread of
 its own, and writes nothing. The file comes from the disk alone, after a check

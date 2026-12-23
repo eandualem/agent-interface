@@ -1100,6 +1100,11 @@ impl Repositories {
         })
     }
 
+    /// When the last good read of this worktree began.
+    pub(super) fn worktree_read_at(&self, common: &Path, top: &Path) -> Option<Instant> {
+        self.repos.get(common)?.worktree_read_at.get(top).copied()
+    }
+
     pub(super) fn worktree_error(&self, common: &Path, top: &Path) -> Option<&str> {
         self.repos
             .get(common)?

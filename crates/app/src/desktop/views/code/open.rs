@@ -22,6 +22,7 @@ use gpui::{App, Context, ScrollHandle, point, px};
 use super::{
     file::{Begin, Target},
     reading::Base,
+    watch::Watched,
     *,
 };
 
@@ -134,6 +135,8 @@ pub(super) struct Opened {
     pub(super) failed_tree_of: Option<Arc<WorktreeRead>>,
     /// Active read job (repository if needed + worktree changes).
     read_job: Option<ReadJob>,
+    /// What tells of changes, and when they are to be read.
+    pub(super) watched: Watched,
     /// Active tree job (`ls-files` + tree build).
     tree_job: Option<TreeJob>,
     /// Tree's own error; cleared when a tree arrives.
@@ -344,7 +347,7 @@ impl Code {
             .worktree_memory
             .get(&(common.clone(), top.clone()))
             .cloned();
-        let (store_read, store_fresh, store_error, known_clean) = {
+        let (store_read, store_error, known_clean) = {
             let repos = self.repos.read(cx);
             let known_clean = repos
                 .repo_state(&common)
@@ -352,7 +355,6 @@ impl Code {
                 .is_some_and(|wt| wt.counts_known && wt.changed_files == 0);
             (
                 repos.worktree_read(&common, &top),
-                repos.worktree_is_fresh(&common, &top),
                 repos.open_worktree_error(&common, &top).map(str::to_owned),
                 known_clean,
             )
@@ -398,6 +400,7 @@ impl Code {
         }
 
         self.last_worktree.insert(common.clone(), top.clone());
+        let watched = Watched::new(self.alloc_token());
         self.open = Some(Opened {
             common,
             top,
@@ -414,6 +417,7 @@ impl Code {
             tree: None,
             failed_tree_of: None,
             read_job: None,
+            watched,
             tree_job: None,
             error: None,
             store_error,
@@ -426,7 +430,8 @@ impl Code {
             scroll_open_worktree: Rc::new(Cell::new(true)),
             worktree_order,
         });
-        if !store_fresh {
+        self.start_watch();
+        if self.changes_due(cx).is_some() {
             self.start_read_job(cx);
         }
         self.sync_from_repos(cx);
@@ -486,7 +491,7 @@ impl Code {
     /// Synchronize [`File`] with the currently opened worktree, file, and
     /// error/empty states without disturbing unrelated worktree reads. A file
     /// that is open already is only read again if it may have `changed`.
-    fn sync_file(&mut self, changed: Option<Instant>, cx: &mut Context<Self>) {
+    pub(super) fn sync_file(&mut self, changed: Option<Instant>, cx: &mut Context<Self>) {
         self.capture_open_line(cx);
         let Some(open) = self.open.as_ref() else {
             self.file.update(cx, File::clear);
@@ -638,22 +643,25 @@ impl Code {
     }
 
     /// Start a dedicated Read job (repository if needed + worktree changes) for
-    /// the currently open worktree when the pane is shown/visible, the store's
-    /// read is not fresh, and no read job is already running.
+    /// the currently open worktree when the pane is shown/visible, the changes
+    /// are due, and no read job is already running. If they are due later, ask
+    /// again then.
     pub(super) fn start_read_if_stale(&mut self, cx: &mut Context<Self>) {
         if !self.shown || !self.visible.get() {
             return;
         }
-        let Some((common, top)) = self.open.as_ref().and_then(|open| {
-            open.read_job
-                .is_none()
-                .then(|| (open.common.clone(), open.top.clone()))
-        }) else {
+        let is_reading = self.open.as_ref().is_some_and(|o| o.read_job.is_some());
+        let Some(due) = self.changes_due(cx).filter(|_| !is_reading) else {
             return;
         };
-        let fresh = self.repos.read(cx).worktree_is_fresh(&common, &top);
-        if !fresh {
+        let wait = due.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
             self.start_read_job(cx);
+        } else if let Some(open) = self.open.as_mut() {
+            open.watched._next_read = Some(cx.spawn(async move |code, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = code.update(cx, Self::start_read_if_stale);
+            }));
         }
     }
 
@@ -668,7 +676,9 @@ impl Code {
         let ctx = self.repos.read(cx).open_read_context(&common);
         let token = self.alloc_token();
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        spawn_read_worker(
+        // Before the thread looks at anything, so that no later change is missed.
+        let began = Instant::now();
+        let is_started = spawn_read_worker(
             token,
             common,
             top,
@@ -678,7 +688,11 @@ impl Code {
             #[cfg(test)]
             self.read_gate.clone(),
         );
-        if let Some(open) = self.open.as_mut() {
+        // Without a thread the next change or the next look tries again.
+        if let Some(open) = self.open.as_mut()
+            && is_started
+            && open.watched.turn.begin(began)
+        {
             open.read_job = Some(ReadJob {
                 token,
                 _cancel: CancelOnDrop(cancel_flag),
@@ -697,11 +711,22 @@ impl Code {
         }) else {
             return;
         };
-        if let Some(open) = self.open.as_mut() {
-            open.read_job = None;
-        }
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        open.read_job = None;
+        open.watched.turn.end(Instant::now());
+        let is_behind = open.watched.turn.is_behind();
+        let failed = matches!(
+            answer.outcome,
+            ReadOutcome::RepoError { .. } | ReadOutcome::WorktreeError { .. }
+        );
+        // What was written meanwhile may be why it failed. Then the next read
+        // decides, unless that fails as well.
+        let failed_before = std::mem::replace(&mut open.watched.read_failed, failed);
+        let is_kept_back = failed && is_behind && !failed_before;
 
-        let (accepted, listed, fresh, has_error) = self.repos.update(cx, |repos, cx| {
+        let (accepted, listed, has_error) = self.repos.update(cx, |repos, cx| {
             let (changed, accepted) = match answer.outcome {
                 ReadOutcome::FolderGone { read_seq, repo } => {
                     let ok = repos.apply_worktree_error(
@@ -714,6 +739,7 @@ impl Code {
                     );
                     (ok, ok)
                 }
+                ReadOutcome::RepoError { .. } if is_kept_back => (false, true),
                 ReadOutcome::RepoError {
                     repo_seq,
                     name,
@@ -768,16 +794,17 @@ impl Code {
                     if let Some((repo_seq, r, stamp)) = repo_update {
                         changed |= repos.apply_repo_read(None, repo_seq, r, stamp);
                     }
-                    let ok = repos.apply_worktree_error(
-                        None,
-                        read_seq,
-                        &common,
-                        top.clone(),
-                        Some(&repo),
-                        error,
-                    );
+                    let ok = !is_kept_back
+                        && repos.apply_worktree_error(
+                            None,
+                            read_seq,
+                            &common,
+                            top.clone(),
+                            Some(&repo),
+                            error,
+                        );
                     changed |= ok;
-                    (changed, ok)
+                    (changed, ok || is_kept_back)
                 }
             };
             if changed {
@@ -785,20 +812,17 @@ impl Code {
                 cx.notify();
             }
             let listed = repos.has_worktree(&common, &top);
-            let fresh = repos.worktree_is_fresh(&common, &top);
             let has_error = repos.open_worktree_error(&common, &top).is_some();
-            (accepted, listed, fresh, has_error)
+            (accepted, listed, has_error)
         });
 
-        if !accepted {
-            if !listed {
-                if let Some(open) = self.open.as_mut() {
-                    open.worktree_gone = true;
-                    open.tree_job = None;
-                }
-            } else if !fresh && !has_error && self.shown && self.visible.get() {
-                self.start_read_job(cx);
+        if !accepted && !listed {
+            if let Some(open) = self.open.as_mut() {
+                open.worktree_gone = true;
+                open.tree_job = None;
             }
+        } else if is_behind || (!accepted && !has_error) {
+            self.start_read_if_stale(cx);
         }
         self.sync_from_repos(cx);
         cx.notify();
