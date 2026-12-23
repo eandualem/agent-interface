@@ -180,6 +180,7 @@ impl Open {
             return false;
         }
         let left = self.left.take().unwrap_or_else(|| {
+            self.place.settle(&self.rows, heights);
             self.place.hold(&self.rows, heights);
             Left {
                 text: self.text.clone(),
@@ -399,19 +400,26 @@ mod tests {
     }
 
     /// A line taken out is not shown in the whole file: the line in its place
-    /// is what the person sees when they click.
+    /// is what the person sees when they click or a program writes the file.
     #[test]
-    fn a_click_where_a_line_was_taken_out_keeps_the_line_in_sight() {
+    fn the_line_in_sight_where_one_was_taken_out_stays_there() {
         let text = numbered(1..100);
-        let mut open = open(&numbered(0..100), &text, Mode::Changed);
-        open.scroll_to(HEIGHTS, 0.0);
-        assert_eq!(top(&open).0, "line 0;");
-        open.set_mode(Mode::Whole);
-        let before = top(&open);
-        assert_eq!(before.0, "line 1;");
-        open.select(HEIGHTS, Selection::default());
-        arrive(&mut open, &("a\nb\n".to_owned() + &text));
-        assert_eq!(top(&open), before);
+        for clicks in [true, false] {
+            let mut open = open(&numbered(0..100), &text, Mode::Changed);
+            open.scroll_to(HEIGHTS, 0.0);
+            // A look at the whole file and back changes nothing.
+            for _ in 0..2 {
+                open.set_mode(Mode::Changed);
+                assert_eq!(top(&open).0, "line 0;");
+                open.set_mode(Mode::Whole);
+                assert_eq!(top(&open), ("line 1;".to_owned(), 0.0));
+            }
+            if clicks {
+                open.select(HEIGHTS, Selection::default());
+            }
+            arrive(&mut open, &("a\nb\n".to_owned() + &text));
+            assert_eq!(top(&open), ("line 1;".to_owned(), 0.0));
+        }
     }
 
     #[test]
