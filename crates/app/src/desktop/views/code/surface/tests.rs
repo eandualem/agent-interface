@@ -196,11 +196,11 @@ fn the_end_of_a_line_that_an_edit_made_long_can_be_reached(cx: &mut TestAppConte
 }
 
 /// The stand-in for a font draws each part of a joined character by itself, so
-/// this line is longer than its columns say. It is no longer than what is always
-/// shaped, or an edit would leave the rest of it to an estimate.
+/// this line is longer than its columns say. Most of it is past what is always
+/// shaped.
 #[gpui::test]
 fn measuring_the_text_again_does_not_move_someone_at_the_end_of_a_line(cx: &mut TestAppContext) {
-    let text = Text::new(&("👩‍💻".repeat(90) + "\nuse one;\n"));
+    let text = Text::new(&("👩‍💻".repeat(300) + "\nuse one;\n"));
     let open = compared(text.clone(), text, Mode::Whole);
     let (surface, cx) = shown(open, cx);
     for _ in 0..5 {
@@ -223,8 +223,7 @@ fn measuring_the_text_again_does_not_move_someone_at_the_end_of_a_line(cx: &mut 
     });
     surface.update(cx, |surface, cx| {
         surface.change(cx, |open, heights| {
-            let end = open.text().end();
-            open.edit(heights, &[(end..end, "use two;\n")], Selection::default());
+            open.edit(heights, &[(0..0, "use two;\n")], Selection::default());
         });
     });
     cx.run_until_parked();

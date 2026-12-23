@@ -3066,7 +3066,8 @@ and asks for a frame only when something moved.
 
 Shaped text is kept between frames, by line and piece of a line (at most a few
 frames' worth), and under it by what it shows: its text and colours. So an edit
-has the lines in sight read again but shapes only those that look different.
+has the lines in sight read again but shapes only those that look different, and
+a line with the same text keeps the widths its pieces were found to have.
 Long lines are cut into pieces. In plain ASCII the column says where a piece
 stands, so only those in sight are shaped. In other text the shaped pieces
 before it say so, for the first 8 of a line, and an estimate past those.

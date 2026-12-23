@@ -7,7 +7,8 @@
 //!
 //! In plain ASCII every character stands in its column. In other text the font
 //! says how wide it is, so there a piece starts where the shaped pieces before
-//! it end, and only far into a long line at an estimate.
+//! it end, and only far into a long line at an estimate. A line that a change
+//! leaves as it is keeps those widths, so nobody who reads it is moved.
 
 use std::{
     cell::RefCell,
@@ -76,6 +77,8 @@ pub(super) struct Lines {
     /// counts only the lines in that one.
     pub(super) measured: bool,
     lines: Kept<(Side, usize), Rc<Line>>,
+    /// The same lines by their text.
+    same: HashMap<Box<str>, Rc<Line>>,
     /// By text, line and piece of the line.
     pieces: Kept<(Side, usize, usize), Rc<Piece>>,
     labels: Kept<Label, Rc<ShapedLine>>,
@@ -112,6 +115,7 @@ impl Lines {
             longest: 0.0,
             measured: false,
             lines: Kept::new(),
+            same: HashMap::new(),
             pieces: Kept::new(),
             labels: Kept::new(),
             changed: Kept::new(),
@@ -147,7 +151,11 @@ impl Lines {
         self.pieces.end_frame();
         self.labels.end_frame();
         self.changed.end_frame();
-        // Each piece holds one of these, so more of them are not in use.
+        // Each line and each piece holds one of these, so more of them are not
+        // in use.
+        if self.same.len() > self.lines.found.len() {
+            self.same.retain(|_, line| Rc::strong_count(line) > 1);
+        }
         if self.shaped.len() > self.pieces.found.len() {
             self.shaped.retain(|_, line| Rc::strong_count(line) > 1);
         }
@@ -156,8 +164,14 @@ impl Lines {
     pub(super) fn line(&mut self, open: &Open, side: Side, line: usize) -> Rc<Line> {
         self.lines.get(&(side, line), || {
             let text = text(open, side);
-            let columns = Columns::of(&text.slice(text.line(line)));
-            Rc::new(Line::new(columns, width(self.advance), width(self.wide)))
+            let words = text.slice(text.line(line));
+            if let Some(same) = self.same.get(&*words) {
+                return same.clone();
+            }
+            let columns = Columns::of(&words);
+            let line = Rc::new(Line::new(columns, width(self.advance), width(self.wide)));
+            self.same.insert(words.into(), line.clone());
+            line
         })
     }
 
