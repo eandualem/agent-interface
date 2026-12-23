@@ -444,3 +444,91 @@ fn the_order_menu_takes_a_click_on_each_order_and_on_the_one_in_use(cx: &mut gpu
         });
     }
 }
+
+/// The list to look at, alone in a window, with invented videos.
+#[cfg(target_os = "macos")]
+mod pictures {
+    use super::*;
+    use crate::desktop::scenarios::pictures::draw;
+
+    fn still(ground: [u8; 3]) -> Vec<u8> {
+        let picture = image::RgbImage::from_fn(640, 360, |x, y| {
+            let disc = x.abs_diff(430).pow(2) + y.abs_diff(150).pow(2) < 80 * 80;
+            image::Rgb(if disc { [222, 118, 84] } else { ground })
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    /// Videos of today, yesterday and some days ago, the newest first; the
+    /// fifth has no still.
+    fn videos() -> Vec<Record> {
+        const TITLES: [&str; 5] = [
+            "Folding a paper boat",
+            "Sorting pebbles",
+            "Three ways across the river",
+            "What the lighthouse sees in an hour, and why its lamp turns the way it does",
+            "A kite, from sketch to sky",
+        ];
+        let now = chrono::Utc::now();
+        let made = (0..14).map(|place: usize| {
+            let days = chrono::Duration::days([0, 1, 5][place / 5]);
+            let at = now - days - chrono::Duration::minutes(4 + 11 * (place as i64 % 5));
+            let by = ["harbour", "mapmaker", "tinker"][place % 3];
+            let at = at.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            Record {
+                author_id: by.into(),
+                author_name: by.into(),
+                title: TITLES[place % 5].into(),
+                duration_ms: 9_000 + 47_000 * place as u64,
+                ..record(14 - place as u64, &format!("video-{place}"), &at)
+            }
+        });
+        let mut records = with_stills(made.collect());
+        records[4].still = None;
+        records
+    }
+
+    /// Draw the list in a window `size`, the keyboard on the card at `ring`:
+    /// the second has a dark still, the third one nearly white.
+    fn shown(name: &str, size: (f32, f32), ring: usize) {
+        let stills = [
+            [250, 250, 247],
+            [13, 15, 19],
+            [52, 108, 102],
+            [178, 124, 78],
+        ]
+        .map(still);
+        let source = Arc::new(api::Fake::new(videos(), move |record| {
+            Some(stills[record.id as usize % 4].clone())
+        }));
+        draw(
+            name,
+            size,
+            |window, cx| trial::Stage(cx.new(|cx| Videos::new(source, window, cx))),
+            |stage: &mut trial::Stage, _, cx| {
+                stage.0.update(cx, |view, _| {
+                    let held = view.held.records.iter();
+                    let ids: Vec<String> = held.map(|record| record.video_id.clone()).collect();
+                    view.list.cursor = ids.get(ring).cloned();
+                    view.new = ids.into_iter().take(4).collect();
+                })
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn wide() {
+        shown("videos-wide", (1430., 900.), 2);
+    }
+
+    #[test]
+    #[ignore = "draws a picture to look at; checks nothing"]
+    fn slim() {
+        shown("videos-slim", (800., 900.), 1);
+    }
+}

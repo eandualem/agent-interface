@@ -79,7 +79,7 @@ pub enum Step {
     End,
 }
 
-struct Stage(Entity<Videos>);
+pub(super) struct Stage(pub(super) Entity<Videos>);
 
 impl Render for Stage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
