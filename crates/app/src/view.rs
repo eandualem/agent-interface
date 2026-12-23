@@ -616,6 +616,20 @@ impl TerminalView {
         }
     }
 
+    /// The message painted over the terminal, if any.
+    pub(crate) fn message(&self) -> Option<String> {
+        painted(
+            self.input_rejection
+                .as_deref()
+                .or(self.transferring.then_some("Sending files to the agent…")),
+            self.input_error.as_deref(),
+            self.quiet_end,
+            || self.panes().is_finished(),
+            || self.panes().closed(),
+            || self.panes().failure(),
+        )
+    }
+
     /// Take the place of the `lost` view of the same pane: the keys stay in it,
     /// and it goes on saying what the lost one said of input that was not
     /// sent, or only in part, until the terminal is clicked.
@@ -1475,16 +1489,7 @@ impl Render for TerminalView {
         };
         let embedded = self.embedded;
         let panes = self.panes.clone();
-        let message = painted(
-            self.input_rejection
-                .as_deref()
-                .or(self.transferring.then_some("Sending files to the agent…")),
-            self.input_error.as_deref(),
-            self.quiet_end,
-            || self.panes().is_finished(),
-            || self.panes().closed(),
-            || self.panes().failure(),
-        );
+        let message = self.message();
         // Above a card over the last output, as the screen is.
         let foot = self.grid.borrow().clear_foot;
         div()
