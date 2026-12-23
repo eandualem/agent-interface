@@ -13,7 +13,7 @@ use agent_interface_code_text::{
 };
 use gpui::{
     ClipboardItem, Context, DispatchPhase, Entity, Hitbox, KeyDownEvent, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
 };
 
 use super::{
