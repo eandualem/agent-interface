@@ -406,6 +406,15 @@ impl FakeCore {
         .unwrap();
     }
 
+    /// End the open terminal as `agent`'s process exits. Later opens meet the
+    /// routed answer until [`Self::enable_remote_terminal`].
+    pub fn stop_remote_terminal(&self, agent: &str) {
+        let mut state = self.shared.0.lock().expect("lock fake core state");
+        state.remote_terminals.remove(agent);
+        drop(state);
+        self.end_remote_terminal("process_exited");
+    }
+
     /// Tell the open terminal that output was lost, with no repaint after it.
     pub fn drop_remote_output_without_repaint(&self) {
         use std::io::Write;

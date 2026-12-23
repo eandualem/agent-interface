@@ -26,6 +26,7 @@ mod components;
 mod connections;
 mod design;
 mod earlier_folders;
+mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;
 mod icons;
@@ -668,8 +669,9 @@ struct Browser {
     pending_save: Option<(Document, Layout)>,
     /// Workspace panes whose feed changed in this window and is not saved yet.
     unsaved_feeds: std::collections::HashSet<String>,
-    /// Whether the save under way is only `unsaved_feeds`.
-    feeds_saving: bool,
+    /// Whether the save under way is one the person did not ask for; see
+    /// [`Browser::save_in_background`].
+    background_saving: bool,
     pending_creation: Option<layout_edit::Creation>,
     creation_from: Option<Selection>,
     /// Agents folded in the navigation panel; every other agent lists its

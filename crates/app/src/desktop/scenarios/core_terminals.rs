@@ -1004,10 +1004,11 @@ fn swarm_on_another_machine_streams_every_pane_then_auto_closes(cx: &mut TestApp
     close_browser(window, &mut vcx);
 }
 
-/// Clicking a swarm whose saved tab holds its remote agents as local sessions
-/// repairs those panes in place, and leaves a pane the person added alone.
+/// A saved swarm tab that holds its remote agents as local sessions is put
+/// right in place by the roster, with no click, and choosing the swarm then
+/// shows that tab.
 #[gpui::test]
-fn choosing_a_swarm_repairs_its_saved_tabs_local_panes(cx: &mut TestAppContext) {
+fn a_saved_swarm_tabs_local_panes_follow_their_remote_agents(cx: &mut TestAppContext) {
     let core = FakeCore::start("bt-swarm-repair");
     route_default_core(&core);
     route_research_swarm(
@@ -1059,6 +1060,15 @@ fn choosing_a_swarm_repairs_its_saved_tabs_local_panes(cx: &mut TestAppContext) 
     };
     let focused = focus(&vcx);
 
+    wait_until(&mut vcx, window, |browser, _| {
+        let space = browser.layout.as_ref().unwrap().model().workspace();
+        let mut leaves = space.unwrap().tabs.iter().flat_map(|tab| tab.tree.leaves());
+        !browser.saving
+            && leaves.all(|leaf| {
+                let saved = leaf.attachment.as_ref();
+                saved.is_none_or(|saved| saved.remote_profile.is_some())
+            })
+    });
     choose_swarm(window, &mut vcx, "research");
 
     let tabs = saved_research_tabs(dir.path());
@@ -1073,15 +1083,9 @@ fn choosing_a_swarm_repairs_its_saved_tabs_local_panes(cx: &mut TestAppContext) 
     };
     let mut expected = panes(&before);
     for (_, attachment) in &mut expected {
-        if attachment.session != "worker" {
-            *attachment = remote_attachment(&attachment.session, &core);
-        }
+        *attachment = remote_attachment(&attachment.session, &core);
     }
-    assert_eq!(
-        panes(&tabs[0]),
-        expected,
-        "the swarm's panes are repaired in place and the added one is kept"
-    );
+    assert_eq!(panes(&tabs[0]), expected, "each pane keeps its place");
     assert_eq!(focus(&vcx), focused);
     window
         .read_with(&vcx, |browser, _| {

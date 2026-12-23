@@ -825,10 +825,11 @@ impl Browser {
                 Some(cx.observe_global::<agent_status::Sources>(|browser, cx| {
                     browser.follow_restarts(cx);
                     browser.follow_agent_stop();
+                    let moved = browser.follow_moved_agents(cx);
                     let closed = browser.close_finished_swarm_tabs(cx);
                     let changed = browser.drawn_rosters != browser.roster_revisions();
-                    // A hidden window draws both when it shows.
-                    if (changed || closed) && !browser.window_hidden {
+                    // A hidden window draws them when it shows.
+                    if (changed || moved || closed) && !browser.window_hidden {
                         cx.notify();
                     }
                 }));

@@ -7,7 +7,9 @@
 # views:usage, writing:sheets. Without any, all are drawn. Each part, theme and
 # size is a run of its own, on its own display, in OUT/PART-THEME-SIZE/ with its
 # words in run.txt. Settings: THEMES="dark light", SIZES="1710x1076", JOBS=4
-# (runs at once). Exits 1 when a run fails or draws nothing.
+# (runs at once). A theme is dark, light or the id of a bundled one, a file name
+# in crates/app/assets/themes without .json: THEMES="nord github-light".
+# Exits 1 when a run fails or draws nothing.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -27,6 +29,11 @@ if [ "${1:-}" = --one ]; then
 fi
 
 [ $# -gt 0 ] || { sed -n '2,/^set/s/^# \{0,1\}//p' "$0" | sed '$d'; exit 2; }
+for theme in ${THEMES:=dark light}; do
+  # The app itself draws Dark for a theme it does not know.
+  case $theme in dark | light) continue ;; esac
+  [ -f "$root/crates/app/assets/themes/$theme.json" ] || { echo "no bundled theme $theme" >&2; exit 2; }
+done
 mkdir -p "$1" && out=$(cd "$1" && pwd) && shift
 if [ $# = 0 ]; then
   set -- shell library code
@@ -34,6 +41,6 @@ if [ $# = 0 ]; then
   for view in documents sheets beside short; do set -- "$@" "writing:$view"; done
   for view in 1x 2x; do set -- "$@" "browser:$view"; done
 fi
-for part in "$@"; do for size in ${SIZES:-1710x1076}; do for theme in ${THEMES:-dark light}; do
+for part in "$@"; do for size in ${SIZES:-1710x1076}; do for theme in $THEMES; do
   echo "$part $theme $size"
 done; done; done | xargs -P "${JOBS:-4}" -I{} bash -c 'exec "$0" --one $1 "$2"' "$here/draw.sh" {} "$out"

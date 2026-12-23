@@ -18,6 +18,12 @@ impl Sink for Drawn {
             Class::Punctuation => b'.',
             Class::String => b's',
             Class::Number => b'n',
+            Class::Heading => b'h',
+            Class::Strong => b'b',
+            Class::Emphasis => b'i',
+            Class::StrongEmphasis => b'e',
+            Class::Literal => b'l',
+            Class::Link => b'a',
         };
         assert!(range.start < range.end, "an empty span");
         assert!(
@@ -518,41 +524,461 @@ fn a_json_key_may_have_its_colon_below() {
     );
 }
 
+#[test]
+fn a_fence_is_coloured_in_the_language_it_names() {
+    // Four blanks more than the margin, and it closes nothing.
+    assert_drawn(
+        Language::Markdown,
+        r#"
+A const, "and" (more)|
+|
+  ~~~js title=x|
+  ...tt|
+    ~~~ 'a'|
+    ... sss|
+const b = 1|
+kkkkk   . n|
+  ~~~|
+  ...|
+const, "after"|
+|
+"#,
+    );
+    let named = [
+        ("rs", 'k'),
+        ("Rust,ignore", 'k'),
+        ("{.rust .numbers}", 'k'),
+        ("rust{1,3}", 'k'),
+        ("rust:src/a.rs", 'k'),
+        ("typescript", 'k'),
+        ("", ' '),
+        ("what", ' '),
+    ];
+    for (info, class) in named {
+        let text = format!("``` {info}\nconst A: B = \"c\";\n");
+        assert_seen(Language::Markdown, &text, &[(2, "const", class)]);
+    }
+    assert_seen(
+        Language::Markdown,
+        "```python3\ndef\n```\n```sh\nif\n",
+        &[(2, "def", 'k'), (5, "if", 'k')],
+    );
+    let text = "```rust\nfn a() {}\n```\n";
+    assert_names(Language::Markdown, text, &[]);
+}
+
+#[test]
+fn only_its_own_sign_as_often_and_alone_closes_a_fence() {
+    let text = "~~~~js\n~~~\n````\n~~~~ js\nlet\n~~~~~\nlet\n```js let``` or\nlet\n";
+    assert_seen(
+        Language::Markdown,
+        text,
+        &[
+            (5, "let", 'k'),
+            (6, "~~~~~", '.'),
+            (7, "let", ' '),
+            (8, "```js let```", 'l'),
+            (9, "let", ' '),
+        ],
+    );
+}
+
+#[test]
+fn a_fence_in_a_list_or_quote_ends_with_it() {
+    assert_seen(
+        Language::Markdown,
+        "- ~~~js\n  let a\n\n  let b\n- let c\n\n  1. ~~~sh\n     cat <<END\n     if\n     END\n     if\n  let d\n",
+        &[
+            (1, "-", 'n'),
+            (1, "~~~", '.'),
+            (2, "let", 'k'),
+            (4, "let", 'k'),
+            (5, "let c", ' '),
+            (7, "1.", 'n'),
+            (9, "if", 's'),
+            (11, "if", 'k'),
+            (12, "let d", ' '),
+        ],
+    );
+    assert_seen(
+        Language::Markdown,
+        "> > ~~~sh\n> > cat <<END\n> > if\n> > END\n>> if\n> if\n> ~~~sh\n> if\n\nif\n",
+        &[
+            (3, ">", '.'),
+            (3, "if", 's'),
+            (4, "END", 's'),
+            (5, "if", 'k'),
+            (6, "if", ' '),
+            (8, "if", 'k'),
+            (10, "if", ' '),
+        ],
+    );
+    // A list item goes on after a quote in it, and its fence stands as far in.
+    assert_seen(
+        Language::Markdown,
+        "1. a\n\n    > b\n\n    ```sh\n    if # c\n    ```\n2. d\n",
+        &[
+            (3, ">", '.'),
+            (6, "if", 'k'),
+            (6, "# c", 'c'),
+            (7, "```", '.'),
+            (8, "2.", 'n'),
+            (8, "d", ' '),
+        ],
+    );
+    assert_seen(
+        Language::Markdown,
+        "- a\n  - b\n\n    > c\n    ~~~sh\n    if\n  - if\n",
+        &[(6, "if", 'k'), (7, "-", 'n'), (7, "if", ' ')],
+    );
+    // Its text can stand less far in than the fence.
+    assert_seen(
+        Language::Markdown,
+        "1. a\n\n   > b\n\n    ~~~js\n   let a\n   ~~~\n   ## let b\n",
+        &[(6, "let", 'k'), (7, "~~~", '.'), (8, "let b", 'h')],
+    );
+    assert_seen(
+        Language::Markdown,
+        "> - a\n>\n>   > b\n>\n>    ~~~js\n>   let a\n>   ~~~\n>   let b\n",
+        &[(6, "let", 'k'), (7, "~~~", '.'), (8, "let b", ' ')],
+    );
+    // Outside a list, what stands as far in after a quote is code.
+    assert_seen(
+        Language::Markdown,
+        "- a\n\n> b\n\n    # c\n\n  D\n===\n",
+        &[(5, "# c", ' '), (7, "D", 'h')],
+    );
+    // The margin of a list in a quote outlasts a fence in it.
+    assert_seen(
+        Language::Markdown,
+        "> 10. a\n>     ~~~js\n>     let\n>     ~~~\n>     ~~~js\n>     let\n",
+        &[(3, "let", 'k'), (6, "let", 'k')],
+    );
+}
+
+#[test]
+fn markdown_can_hold_markdown_with_a_fence() {
+    assert_seen(
+        Language::Markdown,
+        "> ~~~~md\n> - ```js\n>   let a = `\n>   ```\n>   let\n> ~~~~\nlet\n",
+        &[
+            (3, "let", 'k'),
+            (3, "`", 's'),
+            (4, "```", '.'),
+            (5, "let", ' '),
+            (6, "~~~~", '.'),
+            (7, "let", ' '),
+        ],
+    );
+}
+
+#[test]
+fn a_heading_has_a_level_and_a_name_without_its_marks() {
+    let text = "# One two ##\n##Three\n> - ### C#\n#######  x\n#\n## ##\n~~~sh\n# a\n~~~\n";
+    assert_seen(
+        Language::Markdown,
+        text,
+        &[
+            (1, "#", '.'),
+            (1, "One two", 'h'),
+            (2, "##Three", ' '),
+            (3, "###", '.'),
+            (3, "C#", 'h'),
+            (4, "#######", ' '),
+            (5, "#", '.'),
+            (8, "# a", 'c'),
+        ],
+    );
+    let (_, names) = draw(Language::Markdown, text);
+    let names: Vec<_> = names.iter().map(|(n, k, i)| (n.as_str(), *k, *i)).collect();
+    assert_eq!(
+        names,
+        [("One two", Kind::Heading, 1), ("C#", Kind::Heading, 3)]
+    );
+}
+
+#[test]
+fn what_stands_out_in_a_line_ends_in_it() {
+    assert_drawn(
+        Language::Markdown,
+        r#"
+A **bold *both*** and _it_ `code *x*`|
+  ..bbbbb.eeee...     .ii. llllllllll|
+"#,
+    );
+    assert_seen(
+        Language::Markdown,
+        "Dereference *ptr\nand see *other* here.\na ` alone\nsee *ptr and *next* here\n\
+         *yes* \\*not\\* snake_case_name 2 * 3 * 4\n~~gone~~ `` a ` b ``\n***a** b* **c\nd**\n",
+        &[
+            (1, "*ptr", ' '),
+            (2, "other", 'i'),
+            (3, "` alone", ' '),
+            (4, "*ptr and", ' '),
+            (4, "next", 'i'),
+            (5, "yes", 'i'),
+            (5, "not", ' '),
+            (5, "snake_case_name 2 * 3 * 4", ' '),
+            (6, "gone", 'c'),
+            (6, "`` a ` b ``", 'l'),
+            (7, "a", 'e'),
+            (7, "b", 'i'),
+            (7, "**c", ' '),
+            (8, "d**", ' '),
+        ],
+    );
+}
+
+#[test]
+fn a_link_shows_its_text_and_where_it_goes() {
+    assert_seen(
+        Language::Markdown,
+        "See [the *docs*](https://a.b/c_(d) \"Title\").\n[![Build](b.svg)](https://a.b) x\n\
+         [text][ref] and [x] or [y](no address here\n\
+         <https://a.b> <me@a.b> <br> https://a.b/c_d_e. End\n[ref]: <a b> 'c'\n[^1]: A *note*.\n",
+        &[
+            (1, "See", ' '),
+            (1, "the", 'a'),
+            (1, "docs", 'a'),
+            (1, "](", '.'),
+            (1, "https://a.b/c_(d) \"Title\"", 's'),
+            (2, "Build", 'a'),
+            (2, "b.svg", 's'),
+            (2, "https://a.b", 's'),
+            (2, "x", ' '),
+            (3, "text", 'a'),
+            (3, "ref", 's'),
+            (3, "and [x] or [y](no address here", ' '),
+            (4, "<https://a.b> <me@a.b>", 's'),
+            (4, "<br>", ' '),
+            (4, "https://a.b/c_d_e", 's'),
+            (4, ". End", ' '),
+            (5, "ref", 'a'),
+            (5, "<a b> 'c'", 's'),
+            (6, "[^1]:", '.'),
+            (6, "note", 'i'),
+        ],
+    );
+}
+
+#[test]
+fn a_line_is_told_by_the_marks_it_starts_with() {
+    let text = "- [x] done\n- - -\n* [a](b)\n\n| a | `b` |\n|---|:-:|\na | b\nTitle\n===\n\
+                below\n***\n";
+    assert_seen(
+        Language::Markdown,
+        text,
+        &[
+            (1, "- [x]", 'n'),
+            (1, "done", ' '),
+            (2, "- - -", '.'),
+            (3, "*", 'n'),
+            (3, "a", 'a'),
+            (5, "|", '.'),
+            (5, "a", ' '),
+            (5, "`b`", 'l'),
+            (6, "|---|:-:|", '.'),
+            (7, "a | b", ' '),
+            (8, "Title", 'h'),
+            (9, "===", '.'),
+            (10, "below", ' '),
+            (11, "***", '.'),
+        ],
+    );
+    assert_names(Language::Markdown, text, &[("Title", Kind::Heading)]);
+}
+
+#[test]
+fn only_a_comment_that_starts_a_line_goes_on_below() {
+    assert_seen(
+        Language::Markdown,
+        "<!-- a\n# b -->  *c*\n# D <!-- e --> f\ng <!-- h\ni\n",
+        &[
+            (1, "<!-- a", 'c'),
+            (2, "# b -->", 'c'),
+            (2, "c", 'i'),
+            (3, "D", 'h'),
+            (3, "<!-- e -->", 'c'),
+            (3, "f", 'h'),
+            (4, "g <!-- h", ' '),
+            (5, "i", ' '),
+        ],
+    );
+}
+
+#[test]
+fn yaml_keys_values_and_blocks_of_text() {
+    assert_drawn(
+        Language::Yaml,
+        r#"
+# note|
+cccccc|
+on: [push, "a: b", 3]|
+kk. .ssss. ssssss. n.|
+jobs:|
+kkkk.|
+  - &a name: It's <fine>|
+  . tt kkkk. sssssssssss|
+    run: | # why|
+    kkk. . ccccc|
+      if x|
+ssssssssss|
+|
+|
+      fi: 'y|
+ssssssssssss|
+    "v w": !t true|
+    kkkkk. tt kkkk|
+    c: foo | bar|
+    k. sssssssss|
+"#,
+    );
+}
+
+#[test]
+fn what_is_left_open_in_yaml_ends_where_a_line_stands_too_far_left() {
+    assert_seen(
+        Language::Yaml,
+        "a: 'b\nc: 1\nd:\n  - \"e\n    f\n  - g: [h,\ni: j, 'k\nl: \"m\n\n  n\" # o\n",
+        &[
+            (2, "c", 'k'),
+            (2, "1", 'n'),
+            (5, "f", 's'),
+            (6, "g", 'k'),
+            (7, "j, 'k", 's'),
+            (8, "l", 'k'),
+            (10, "n\"", 's'),
+            (10, "# o", 'c'),
+        ],
+    );
+    // Its columns are those of the fence.
+    assert_seen(
+        Language::Markdown,
+        "> ~~~yaml\n> a: |\n>   b\n> c: 1\n",
+        &[(3, "b", 's'), (4, "c", 'k')],
+    );
+}
+
+#[test]
+fn only_the_first_line_of_markdown_starts_yaml() {
+    let text = "---\ntitle: It's *fine*\n---\n*a*\n\n---\nb: c\n";
+    assert_seen(
+        Language::Markdown,
+        text,
+        &[
+            (1, "---", '.'),
+            (2, "title", 'k'),
+            (2, "It's *fine*", 's'),
+            (3, "---", '.'),
+            (4, "a", 'i'),
+            (6, "---", '.'),
+            (7, "b: c", ' '),
+        ],
+    );
+    assert_names(Language::Markdown, text, &[]);
+    assert_seen(
+        Language::Markdown,
+        "~~~md\n---\na: b\n---\n~~~\n---\nc: d\n",
+        &[(3, "a", 'k'), (7, "c: d", ' ')],
+    );
+    // Here it is a rule.
+    assert_seen(
+        Language::Markdown,
+        "---\n\nA *b*.\nc: d\n",
+        &[(3, "b", 'i'), (4, "c: d", ' ')],
+    );
+    assert_seen(Language::Markdown, "...\n*a*\n", &[(2, "a", 'i')]);
+    let text = "---\n\n# Changelog\n\n## v2\n- Fixed\n";
+    let headings = [("Changelog", Kind::Heading), ("v2", Kind::Heading)];
+    assert_names(Language::Markdown, text, &headings);
+    // Comments can stand before the first key, and are none.
+    assert_seen(
+        Language::Markdown,
+        "---\n# a: b\nc: d\n\ne: 1\n---\n*f*\n",
+        &[
+            (2, "# a: b", 'c'),
+            (3, "c", 'k'),
+            (5, "e", 'k'),
+            (6, "---", '.'),
+            (7, "f", 'i'),
+        ],
+    );
+    assert_seen(
+        Language::Markdown,
+        "---\n# a: b\n\n# c\n",
+        &[(2, "# a: b", 'c'), (4, "c", 'h')],
+    );
+}
+
 /// The view colours a long line in pieces, as they come into sight.
 #[test]
 fn a_line_in_pieces_is_coloured_as_the_whole() {
+    let quoted = "> ~~~~md\n> 1. ~~~js\n>    a = `\n";
     let cases = [
         (
             Language::Script,
+            "",
             r#"const a=`x${b({c:`y${d}`})}z`/2,r=/[/"]+/g;f('it\'s',"é\\",1.5e-3)/*c*/;g()// end"#,
         ),
         (
             Language::Rust,
+            "",
             r###"  impl<T> A for B<T> { fn f<'a>() { r##"a"#b"## 'é' b'\'' /* a /* b */ c */ "x\"y" } }"###,
         ),
         (
             Language::Shell,
+            "",
             r#"a="$(cat <<END | tr "a" 'b')" b#c ${d} "e" # f"#,
         ),
         (
             Language::Script,
+            "",
             r#"a=<p b="c'">d'e `f{g.map(h=><I j={`k${l}`}/>)}</p>;m("n")"#,
         ),
-        (Language::Json, r#"{"a":"b\"c","d":[1,true,null]}"#),
+        (Language::Json, "", r#"{"a":"b\"c","d":[1,true,null]}"#),
+        (Language::Markdown, "", "> > - ~~~{.js} title"),
+        (Language::Markdown, quoted, ">    b ${c}`; let d = /[/]/"),
+        (Language::Markdown, quoted, ">    ~~~"),
+        (Language::Markdown, quoted, "> 2. ~~~sh"),
+        (Language::Markdown, quoted, "2. ~~~sh"),
+        (Language::Markdown, "", "> ## A  b ##"),
+        (
+            Language::Markdown,
+            "",
+            r#"# a **b *c* `d`** [e *f*](g "h")~~i~~"#,
+        ),
+        (
+            Language::Markdown,
+            "",
+            r"| \| ***a** b* ![c](d) [![e](f)](g) |",
+        ),
+        (
+            Language::Markdown,
+            "",
+            "- [ ] http://a.b/_c_. <d@e> _f_g_ <!--h-->",
+        ),
+        (Language::Markdown, "<!--\n", "a --> *b* `c` <!-- d"),
+        (Language::Markdown, "---\n", "a: 'b' # c"),
+        (Language::Yaml, "a: |\n", "  b: 'c"),
+        (Language::Yaml, "", "- &a b: [c d, 1, 'e''f', *g] # h"),
         (
             Language::Python,
+            "",
             r#"@a.b def f(x): return f'''a'b{c("d"):>{e}}''' + "c\"d" # e"#,
         ),
     ];
-    for (language, text) in cases {
+    for (language, above, text) in cases {
         draw(language, text);
+        let start = above.lines().fold(State::default(), |state, line| {
+            language.line(state, line.as_bytes(), b"", &mut guests::Unseen)
+        });
         let mut whole = Drawn {
             line: vec![b' '; text.len()],
             ..Drawn::default()
         };
-        let end = language.line(State::default(), text.as_bytes(), b"", &mut whole);
+        let end = language.line(start, text.as_bytes(), b"", &mut whole);
         for length in 1..text.len() {
-            let mut place = Place::start(State::default());
+            let mut place = Place::start(start);
             let mut pieces = Drawn {
                 line: vec![b' '; text.len()],
                 ..Drawn::default()
@@ -603,5 +1029,6 @@ fn a_file_is_known_by_its_name_or_its_first_line() {
         Some(Language::Python)
     );
     assert_eq!(of("run", "#!/bin/sh"), Some(Language::Shell));
+    assert_eq!(of("README.md", ""), Some(Language::Markdown));
     assert_eq!(of("LICENSE", "MIT"), None);
 }

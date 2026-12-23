@@ -6,7 +6,8 @@ Usage: xvfb-run -a -s "-screen 0 1710x1076x24" dbus-run-session \
 
 ROOT is a checkout with a built target/debug/agent-interface-desktop; OUT
 receives the PNGs, each run's app log and every request the app made. THEME is
-"dark" (default) or "light"; WIDTH HEIGHT default to 1710 1076.
+"dark" (default), "light" or a bundled theme's id; WIDTH HEIGHT default to
+1710 1076.
 
 Everything (HOME, XDG, tmux, the Core provider) is private to this run; the
 provider is a fake served on a unix socket and all sample data is invented.

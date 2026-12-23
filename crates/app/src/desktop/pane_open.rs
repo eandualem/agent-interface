@@ -859,19 +859,23 @@ pub(super) fn attached_agent(
     agents: &agent_status::LiveAgents,
 ) -> Option<(String, agent_status::LiveAgents)> {
     let attachment = leaf.attachment.as_ref()?;
-    if attachment
-        .remote_profile
-        .as_deref()
-        .is_some_and(|profile| profile != connection.identity().profile_id)
-        || attachment.remote_profile.is_none()
-            && attachment
-                .source_socket
-                .as_deref()
-                .is_some_and(|path| std::path::Path::new(path) != connection.tmux_socket())
-    {
-        return None;
+    in_profile(attachment, connection).then(|| (attachment.session.clone(), agents.clone()))
+}
+
+/// Whether `attachment` is a session of `connection`'s profile: one on its
+/// tmux server, as one saved without a server is, or one reached through it on
+/// another machine.
+pub(super) fn in_profile(
+    attachment: &Attachment,
+    connection: &agent_interface_roster::profiles::Connection,
+) -> bool {
+    match attachment.remote_profile.as_deref() {
+        Some(profile) => profile == connection.identity().profile_id,
+        None => attachment
+            .source_socket
+            .as_deref()
+            .is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket()),
     }
-    Some((attachment.session.clone(), agents.clone()))
 }
 
 /// The saved change that shows `name` in `profile_id`'s workspace, or `None` when
