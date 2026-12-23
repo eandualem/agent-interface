@@ -17,6 +17,13 @@
 //! one slot that the newest frame replaces, so nothing queues: a JPEG on the
 //! client's own thread, a PNG, which takes longer, on one of its own, so that
 //! input never waits for it.
+//!
+//! Frames are JPEG while the page moves or takes input, and PNG once it has
+//! rested for `REST`, since JPEG dulls coloured text at any quality. The same
+//! screencast restarts in the other format ([`Cast`]): as PNG when the rest
+//! begins, and as JPEG right ahead of the input that ends it, or once frames
+//! come fast.
+//!
 //! To the page, the client sends seven methods only: `Page.startScreencast`,
 //! `Page.screencastFrameAck`, `Page.stopScreencast` and, for a hidden page,
 //! `Page.captureScreenshot`, and for what the person does in the view,
@@ -69,8 +76,9 @@ pub fn watchable(endpoint: &str) -> bool {
     endpoint::parse(endpoint).is_some()
 }
 
-/// JPEG quality of the frames and screenshots. 80 leaves marks around letters;
-/// 95 looks the same on text but slows a moving page (ARCHITECTURE.md).
+/// JPEG quality of a moving page's frames and of the screenshots. 80 leaves
+/// marks around letters; 95 looks the same on text but slows a moving page
+/// (ARCHITECTURE.md).
 const QUALITY: u32 = 90;
 /// The largest WebSocket frame the client reads, as large as a whole message
 /// may be. tungstenite's own 16 MiB would end the connection at the PNG of a
@@ -87,6 +95,11 @@ const IDLE: Duration = Duration::from_millis(100);
 /// long enough that a view left focused does not wake the client 200 times a
 /// second.
 const FOCUSED: Duration = Duration::from_millis(20);
+/// How long a page has neither input nor a new frame before it rests.
+const REST: Duration = Duration::from_millis(400);
+/// Two frames closer than this, in seconds of Chrome's clock, are motion. A
+/// caret blinks every half second, so it leaves the page at rest.
+const MOTION: f64 = 0.25;
 /// How long a waiting frame keeps reads short. A view that has not taken it
 /// by then is not painting, so the client looks less often.
 const EAGER: Duration = Duration::from_secs(1);
@@ -412,6 +425,8 @@ struct Latest {
     shown: u64,
     /// Changes when a connection begins or ends.
     connection: u64,
+    /// Whether the screencast was last started as PNG.
+    png: bool,
 }
 
 impl Latest {
@@ -438,8 +453,9 @@ struct Shared {
 
 /// Every message the client sends.
 enum Outgoing {
-    /// Start the screencast, with frames no larger than the limit.
-    Start(Option<(u32, u32)>),
+    /// Start the screencast, with frames no larger than the limit, as PNG or
+    /// else JPEG.
+    Start(Option<(u32, u32)>, bool),
     /// Take a screenshot of the page.
     Shot,
     /// A frame drawn or replaced.
@@ -467,9 +483,12 @@ impl Outgoing {
         let (method, params) = match self {
             Self::Listing(_) => unreachable!("answered above"),
             Self::Input(input) => input.message(),
-            Self::Start(limit) => {
-                let mut params =
-                    serde_json::json!({"format": "jpeg", "quality": QUALITY, "everyNthFrame": 1});
+            Self::Start(limit, png) => {
+                let mut params = if *png {
+                    serde_json::json!({"format": "png", "everyNthFrame": 1})
+                } else {
+                    serde_json::json!({"format": "jpeg", "quality": QUALITY, "everyNthFrame": 1})
+                };
                 if let Some((width, height)) = limit {
                     params["maxWidth"] = (*width).into();
                     params["maxHeight"] = (*height).into();
@@ -772,6 +791,7 @@ fn restart(shared: &Shared) {
     let mut latest = lock(shared);
     latest.frame = None;
     latest.hidden = false;
+    latest.png = false;
     reset(&mut latest, State::Connecting);
 }
 
@@ -855,6 +875,92 @@ enum Ended {
     Lost,
 }
 
+/// The screencast of one connection: JPEG while the page moves or takes
+/// input, PNG while it rests.
+struct Cast {
+    limit: Option<(u32, u32)>,
+    /// Whether it was last started as PNG.
+    png: bool,
+    /// Whether the page rests, so that it should be PNG.
+    rests: bool,
+    /// When the last input was sent or the last frame came.
+    moved: Instant,
+    /// Chrome's time of the last frame, but for the first after a start: that
+    /// one is sent for the start, not because the page changed.
+    drawn: Option<f64>,
+    /// Whether no frame has come since the last start.
+    waiting: bool,
+    /// Whether the last start was a restart.
+    restarted: bool,
+}
+
+impl Cast {
+    /// Just started, as JPEG.
+    fn new(limit: Option<(u32, u32)>, now: Instant) -> Self {
+        Self {
+            limit,
+            png: false,
+            rests: false,
+            moved: now,
+            drawn: None,
+            waiting: true,
+            restarted: false,
+        }
+    }
+
+    /// Let the page rest once nothing has happened for `REST`.
+    fn settle(&mut self, now: Instant) {
+        self.rests |= !self.waiting && now.duration_since(self.moved) >= REST;
+    }
+
+    /// `input` is about to be sent. A move with no button held is no reason
+    /// to expect a change.
+    fn touched(&mut self, input: &Input, now: Instant) {
+        if !matches!(input, Input::Moved(pointer) if pointer.buttons == 0) {
+            self.rests = false;
+            self.moved = now;
+        }
+    }
+
+    /// A frame came in the format asked for, sent `at` by Chrome's clock.
+    fn came(&mut self, at: f64, now: Instant) {
+        self.moved = now;
+        if std::mem::take(&mut self.waiting) {
+            return;
+        }
+        if self
+            .drawn
+            .replace(at)
+            .is_some_and(|last| at - last < MOTION)
+        {
+            self.rests = false;
+        }
+    }
+
+    /// Whether the page began or ended a rest since the last start.
+    fn outdated(&self) -> bool {
+        self.rests != self.png
+    }
+
+    /// Stop and start the screencast with `limit`, in the format the page
+    /// needs now. Whether both could be sent.
+    fn restart(
+        &mut self,
+        limit: Option<(u32, u32)>,
+        shared: &Shared,
+        mut send: impl FnMut(Outgoing) -> Option<u64>,
+    ) -> bool {
+        *self = Self {
+            png: self.rests,
+            rests: self.rests,
+            restarted: true,
+            ..Self::new(limit, self.moved)
+        };
+        lock(shared).png = self.png;
+        send(Outgoing::Stop).is_some() && send(Outgoing::Start(limit, self.png)).is_some()
+    }
+}
+
 fn watch(
     socket: &mut WebSocket<TcpStream>,
     over: &Over,
@@ -878,10 +984,12 @@ fn watch(
     // endpoint.
     let mut listing: Option<u64> = None;
     // A view that went while this connected asks for nothing.
-    let mut limit = lock(shared).asked();
-    if shared.stop.load(Ordering::Relaxed) || send(socket, Outgoing::Start(limit)).is_none() {
+    let limit = lock(shared).asked();
+    if shared.stop.load(Ordering::Relaxed) || send(socket, Outgoing::Start(limit, false)).is_none()
+    {
         return Ended::Lost;
     }
+    let mut cast = Cast::new(limit, Instant::now());
     // While Chrome says the page is hidden, when its next screenshot is due.
     let mut hidden: Option<Instant> = None;
     let mut shots = Shots::default();
@@ -890,8 +998,6 @@ fn watch(
     let mut listed: Option<Instant> = None;
     let mut waiting_since: Option<Instant> = None;
     let mut refresh = Refresh::default();
-    // Whether a restart was sent and no frame has come since.
-    let mut restarting = false;
     loop {
         if shared.stop.load(Ordering::Relaxed) {
             send(socket, Outgoing::Stop);
@@ -902,14 +1008,14 @@ fn watch(
             (latest.asked(), latest.frame.is_none())
         };
         let now = Instant::now();
-        if refresh.due(now) || wanted != limit {
-            limit = wanted;
-            if send(socket, Outgoing::Stop).is_none()
-                || send(socket, Outgoing::Start(limit)).is_none()
-            {
-                return Ended::Lost;
-            }
-            restarting = true;
+        // Neither a hidden page nor a view that is not painting needs a PNG.
+        if idle && hidden.is_none() {
+            cast.settle(now);
+        }
+        if (refresh.due(now) || wanted != cast.limit || cast.outdated())
+            && !cast.restart(wanted, shared, |message| send(socket, message))
+        {
+            return Ended::Lost;
         }
         // A page that does not answer its screenshot is connected to anew,
         // so unanswered requests never pile up.
@@ -990,7 +1096,17 @@ fn watch(
                 Input::Wheel { .. } => Some(Pending::Wheel),
                 _ => None,
             };
-            let Some(id) = send(socket, Outgoing::Input(input.clone())) else {
+            // The input that ends a rest goes right behind the switch to
+            // JPEG, so what it changes comes as JPEG already.
+            cast.touched(&input, now);
+            let ready = !cast.outdated()
+                || cast.restart(cast.limit, shared, |message| send(socket, message));
+            let sent = if ready {
+                send(socket, Outgoing::Input(input.clone()))
+            } else {
+                None
+            };
+            let Some(id) = sent else {
                 // A release that could not be sent waits for the next
                 // connection, which keeps it.
                 if matches!(input, Input::Released(_)) {
@@ -1003,12 +1119,12 @@ fn watch(
         match socket.read() {
             Ok(Message::Text(text)) => match endpoint::route(&text, session, target, listing) {
                 endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shots) {
-                    Received::Frame => {
-                        restarting = false;
+                    Received::Frame(at) => {
+                        cast.came(at, Instant::now());
                         wake();
                     }
                     Received::Png(frame) => {
-                        restarting = false;
+                        cast.came(frame.at(), Instant::now());
                         let (id, shared, wake) = (frame.id, shared.clone(), wake.clone());
                         let undrawn = shared.clone();
                         let decoding = thread::Builder::new()
@@ -1022,18 +1138,21 @@ fn watch(
                             lock(&undrawn).acks.push(id);
                         }
                     }
-                    Received::Shot | Received::Stale => wake(),
+                    Received::Late | Received::Shot | Received::Stale => wake(),
                     Received::Shown(true) => {
                         hidden = None;
                         lock(shared).hidden = false;
                     }
                     Received::Shown(false) => {
                         hidden.get_or_insert_with(Instant::now);
+                        cast.rests = false;
                         hide(&mut lock(shared));
                         wake();
                     }
                     Received::Nothing => {}
-                    Received::Refused if restarting => return Ended::RestartRefused,
+                    Received::Refused if cast.restarted && cast.waiting => {
+                        return Ended::RestartRefused;
+                    }
                     Received::Refused => return Ended::Lost,
                 },
                 endpoint::Routed::Listed(address, title) => {
@@ -1198,10 +1317,12 @@ impl Inputs {
 /// What one message from Chrome did.
 #[derive(Debug, PartialEq)]
 enum Received {
-    /// A screencast frame came.
-    Frame,
+    /// A screencast frame came, sent at this time of Chrome's clock.
+    Frame(f64),
     /// One came as PNG, which is decoded on a thread of its own.
     Png(Arrived),
+    /// A JPEG frame came that Chrome sent before it was asked for PNG.
+    Late,
     /// The screenshot asked for came, to show while the page is hidden.
     Shot,
     /// Repeated failures mean the picture can no longer be trusted.
@@ -1283,10 +1404,10 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
         return Received::Nothing;
     };
     let mut params = message["params"].take();
-    let frame = {
+    let (frame, png) = {
         let mut latest = lock(shared);
         latest.arrived += 1;
-        Arrived {
+        let frame = Arrived {
             id,
             data: match params["data"].take() {
                 Value::String(data) => data,
@@ -1295,14 +1416,21 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
             metadata: params["metadata"].take(),
             turn: latest.arrived,
             connection: latest.connection,
-        }
+        };
+        (frame, latest.png)
     };
-    if frame.png() {
-        Received::Png(frame)
-    } else if frame.show(shared) {
-        Received::Frame
-    } else {
-        Received::Nothing
+    let at = frame.at();
+    match (frame.png(), png) {
+        (true, true) => Received::Png(frame),
+        // Sent before Chrome was asked for JPEG again: a newer picture is on
+        // its way, so this one is not worth decoding.
+        (true, false) => {
+            lock(shared).acks.push(id);
+            Received::Nothing
+        }
+        (false, _) if !frame.show(shared) => Received::Nothing,
+        (false, true) => Received::Late,
+        (false, false) => Received::Frame(at),
     }
 }
 
@@ -1321,6 +1449,11 @@ impl Arrived {
     /// Whether it is a PNG, by the first bytes of one in base64.
     fn png(&self) -> bool {
         self.data.starts_with("iVBOR")
+    }
+
+    /// When Chrome sent it, in seconds; 0 when it does not say.
+    fn at(&self) -> f64 {
+        self.metadata["timestamp"].as_f64().unwrap_or_default()
     }
 
     /// Decode it and hand it to the view, unless a newer frame was handed
@@ -1780,11 +1913,12 @@ mod tests {
         };
         let drawn = || stream.take_frame().and_then(|frame| frame.id);
         let acks = || std::mem::take(&mut lock(&stream.shared).acks);
+        lock(&stream.shared).png = true;
         assert!(png(1).show(&stream.shared));
         assert_eq!((drawn(), acks()), (Some(1), vec![1]));
         // A newer frame came while it was decoded.
         let late = png(2);
-        assert_eq!(heard(3, &jpeg()), Received::Frame);
+        assert_eq!(heard(3, &jpeg()), Received::Late);
         late.show(&stream.shared);
         assert_eq!((drawn(), acks()), (Some(3), vec![2, 3]));
         // The page was hidden, and shows again.
@@ -1800,6 +1934,123 @@ mod tests {
         assert!(!late.show(&stream.shared));
         assert_eq!((drawn(), acks()), (None, vec![]));
         assert_eq!(stream.state(), State::Connecting);
+        // One that comes once JPEG is asked for is not even decoded.
+        let png = picture(4, 2, image::ImageFormat::Png);
+        assert_eq!(heard(6, &png), Received::Nothing);
+        assert_eq!((drawn(), acks()), (None, vec![6]));
+    }
+
+    #[test]
+    fn a_page_rests_between_blinks_of_a_caret_and_moves_with_input_or_fast_frames() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let shared = Shared::default();
+        let mut cast = Cast::new(None, start);
+        let frame = |cast: &mut Cast, ms: u64| cast.came(ms as f64 / 1000., at(ms));
+        let restart = |cast: &mut Cast| assert!(cast.restart(None, &shared, |_| Some(1)));
+        // No rest before the first frame, nor sooner than 400 ms after it.
+        cast.settle(at(900));
+        assert!(!cast.rests);
+        frame(&mut cast, 1000);
+        cast.settle(at(1399));
+        assert!(!cast.rests);
+        cast.settle(at(1400));
+        assert!(cast.outdated());
+        restart(&mut cast);
+        assert!(cast.png && !cast.outdated());
+        // The frame the start brings comes just before a blink of the caret.
+        for ms in [1450, 1500, 2000, 2500] {
+            frame(&mut cast, ms);
+            assert!(cast.rests, "{ms}");
+        }
+        // Only a move with no button held leaves it at rest.
+        let mut bare = pointer(5.);
+        bare.buttons = 0;
+        cast.touched(&Input::Moved(bare), at(2600));
+        assert!(cast.rests);
+        cast.touched(&Input::Moved(pointer(5.)), at(2600));
+        assert!(cast.outdated());
+        restart(&mut cast);
+        assert!(!cast.png);
+        frame(&mut cast, 2650);
+        cast.settle(at(3050));
+        restart(&mut cast);
+        // Frames that come fast end the rest without input.
+        for ms in [3100, 3500, 3700] {
+            assert!(cast.rests, "{ms}");
+            frame(&mut cast, ms);
+        }
+        assert!(cast.outdated());
+    }
+
+    #[test]
+    fn the_first_input_after_a_rest_goes_right_behind_the_switch_to_jpeg() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent, received) = mpsc::channel();
+        thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            let mut frames = 0;
+            while let Ok(Message::Text(text)) = socket.read() {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                let method = message["method"].as_str().unwrap().to_owned();
+                let format = message["params"]["format"].as_str().map(str::to_owned);
+                if let Some(format) = &format {
+                    frames += 1;
+                    let format = match format.as_str() {
+                        "png" => image::ImageFormat::Png,
+                        _ => image::ImageFormat::Jpeg,
+                    };
+                    let data = picture(4, 2, format);
+                    let _ = socket.send(Message::text(frame(frames, &data)));
+                }
+                if method != "Page.screencastFrameAck" {
+                    let _ = sent.send((method, format));
+                }
+            }
+        });
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            || {},
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut heard = Vec::new();
+        let mut typed = false;
+        while heard
+            .last()
+            .is_none_or(|(method, _)| method != "Input.insertText")
+        {
+            assert!(Instant::now() < deadline, "{heard:?}");
+            stream.take_frame();
+            heard.extend(received.try_iter());
+            if !typed
+                && heard
+                    .last()
+                    .is_some_and(|(_, format)| format.as_deref() == Some("png"))
+            {
+                stream.send(Input::Text("x".into()));
+                typed = true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let heard: Vec<_> = heard
+            .iter()
+            .map(|(method, format)| (method.as_str(), format.as_deref()))
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                ("Page.startScreencast", Some("jpeg")),
+                ("Page.stopScreencast", None),
+                ("Page.startScreencast", Some("png")),
+                ("Page.stopScreencast", None),
+                ("Page.startScreencast", Some("jpeg")),
+                ("Input.insertText", None),
+            ]
+        );
     }
 
     #[test]

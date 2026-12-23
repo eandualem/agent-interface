@@ -3483,8 +3483,8 @@ Core gives each page no window of its own. Chrome says so with
 `Page.screencastVisibilityChanged`, both when the screencast starts and
 within milliseconds of the agent switching pages (measured with Chrome 158
 headless). While it says the page is hidden, and the view has taken the
-picture before, the client sends `Page.captureScreenshot` (JPEG, same
-quality) once a second, one at a time, waiting up to five seconds for each.
+picture before, the client sends `Page.captureScreenshot` (JPEG 90)
+once a second, one at a time, waiting up to five seconds for each.
 Three consecutive unusable captures or one timeout mark the picture stale
 until the view takes a new screenshot or live frame. Screenshots are never
 acknowledged. From the moment the page is hidden the
@@ -3508,7 +3508,33 @@ room the page leaves free restarts nothing. While the screencast restarts, the v
 and the page keeps taking input. If Chrome refuses the restart, the picture
 stays, but input is dropped until the first frame of the new connection.
 
-Frames and screenshots are JPEG 90. At one frame pixel per device pixel, 80
+A page at rest is shown as PNG, a moving one as JPEG. Chrome's JPEG frames
+halve the colour resolution (4:2:0) at every quality, so coloured text is
+duller in them than on the page; a PNG holds the page's own pixels, but takes
+longer to encode, send and decode. One screencast serves both: the client
+stops it and starts it in the other format, with the same limit, so the
+picture keeps its size and place, and the view keeps the last frame until the
+next comes. A page rests once it has had neither input nor a new frame for
+400 ms, the view has taken the last frame, and the page is not hidden. The
+rest ends with any input but a mouse move with no button held, or with two
+frames less than 250 ms apart by Chrome's own times. The first frame after a
+start does not count for that: it is sent for the start. So a caret blinking
+every half second leaves the page in PNG, and a page that changes about three
+times a second keeps the format it has. The input that ends a rest is sent right
+behind the stop and the start as JPEG and waits for no answer. A PNG that
+still comes after that is acknowledged and dropped undecoded; a JPEG that
+comes after the start as PNG is drawn. Every new connection starts as JPEG.
+
+The switch costs the first input nothing. Measured on 23 Dec 2026 with Chrome
+159 on a Mac, for a key and a wheel turn after a rest, on a text page and a
+photo, at 2026x1266 and 2880x1800, 20 times each, up to the arrival of the
+frame that shows the input, without the app's decoding and painting: the
+median was 5 to 14 ms shorter with the switch than with JPEG 90 throughout.
+With PNG throughout, a key on the photo at 2880x1800 took 152 ms, against 42
+with the switch. The PNG came 26 to 47 ms after the stop for text, and up to
+153 ms for the photo.
+
+Moving frames and all screenshots are JPEG 90. At one frame pixel per device pixel, 80
 leaves marks around letters and smooths fine grain in photos. On 2880x1800
 frames (23 Dec 2026, Chrome 159 on a Mac, one run each), 95 looks the same as
 90 on text and code but sends 27 to 28% more bytes there and 82% more for a
