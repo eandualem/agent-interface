@@ -3079,7 +3079,9 @@ the text with its base and then looks for its longest line, and beside that
 reads the colours, of the text before those of the base.
 Each of the two does one job at a time. An answer carries the version of its
 text and is dropped when that has changed: a comparison cannot be stopped, so
-the next one waits for it, while colours stop at once.
+the next one waits for it, while colours stop at once. The first frame waits up
+to 30 ms for the changes and the colours of both texts, so most files come up once
+and as they stay, and a long one shows its text first.
 
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and

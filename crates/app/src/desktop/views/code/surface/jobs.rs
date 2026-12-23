@@ -5,9 +5,12 @@
 //! the colours. Each does one job at a time, and an answer for a text that has
 //! changed meanwhile is dropped.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use agent_interface_code_text::{columns::widest, diff, open::Arrived, rows::Hunk, text::Text};
@@ -15,8 +18,14 @@ use gpui::{Context, Task};
 
 use super::{Surface, seen::Seen};
 
+/// How long the first frame waits for the background: less than an eye sees,
+/// and enough for most files.
+const FIRST_FRAME: Duration = Duration::from_millis(30);
+
 #[derive(Default)]
 pub(super) struct Jobs {
+    /// Runs while nothing is drawn yet.
+    first_frame: Option<Task<()>>,
     /// The newest text from the disk, until it is shown.
     arriving: Option<Text>,
     /// Takes, compares or measures a text. A comparison cannot be stopped, so there
@@ -44,6 +53,37 @@ impl Drop for Reading {
 }
 
 impl Surface {
+    /// Draw nothing until the changes and the colours of both texts are known, so
+    /// that a file comes up at once as it stays. One that takes longer shows
+    /// its text first.
+    pub(super) fn hold_first_frame(&mut self, cx: &mut Context<Self>) {
+        if self.is_ready() {
+            return;
+        }
+        self.jobs.first_frame = Some(cx.spawn(async move |surface, cx| {
+            cx.background_executor().timer(FIRST_FRAME).await;
+            let _ = surface.update(cx, |surface, cx| {
+                surface.jobs.first_frame = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Whether the first frame still waits.
+    pub(super) fn holds_first_frame(&mut self) -> bool {
+        if self.is_ready() {
+            self.jobs.first_frame = None;
+        }
+        self.jobs.first_frame.is_some()
+    }
+
+    fn is_ready(&self) -> bool {
+        let mut colours = [self.open.colours(), self.open.base_colours()]
+            .into_iter()
+            .flatten();
+        self.open.is_compared() && !colours.any(|colours| colours.wants_reading())
+    }
+
     /// Begin what is to be done for the text there is now, unless that waits
     /// for something that still runs. Then it begins after that.
     pub(super) fn work(&mut self, cx: &mut Context<Self>) {

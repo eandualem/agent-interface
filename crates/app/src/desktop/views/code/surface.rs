@@ -127,6 +127,7 @@ impl Surface {
             focus: cx.focus_handle(),
         };
         surface.work(cx);
+        surface.hold_first_frame(cx);
         surface
     }
 
@@ -223,6 +224,9 @@ impl Render for Surface {
                     move |bounds, hitbox, window, cx| {
                         let pointer = hitbox.is_hovered(window).then(|| window.mouse_position());
                         let pointed = surface.update(cx, |surface, cx| {
+                            if surface.holds_first_frame() {
+                                return None;
+                            }
                             surface.draw(bounds, pointer, window, cx);
                             surface.tell_change(cx);
                             surface.tell_seen(cx);

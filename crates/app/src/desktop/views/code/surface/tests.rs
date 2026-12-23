@@ -872,6 +872,29 @@ fn the_background_finds_out_what_nobody_knew_of_a_file(cx: &mut TestAppContext) 
     is_settled(&surface, cx);
 }
 
+#[gpui::test]
+fn the_first_frame_waits_for_the_changes_and_colours_but_not_long(cx: &mut TestAppContext) {
+    let (known, cx) = shown(file(300, Mode::Changed), cx);
+    let once = shapes(&known, cx);
+    let (surface, cx) = shown(unread(300), cx);
+    assert_eq!(shapes(&surface, cx), once, "nothing was drawn in between");
+
+    // As if the background took long: it is not asked for anything.
+    surface.update(cx, |surface, cx| {
+        (surface.open, surface.lines) = (unread(300), None);
+        surface.hold_first_frame(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let is_drawn =
+        |cx: &mut VisualTestContext| surface.read_with(cx, |surface, _| surface.lines.is_some());
+    assert!(!is_drawn(cx));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(30));
+    cx.run_until_parked();
+    assert!(is_drawn(cx));
+}
+
 #[gpui::test(iterations = 20)]
 fn an_answer_for_a_text_that_has_changed_is_dropped(cx: &mut TestAppContext) {
     let (surface, cx) = shown(unread(300), cx);
