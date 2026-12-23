@@ -72,7 +72,7 @@ fn refuse_remote_terminal(core: &FakeCore, agent: &str) -> &'static str {
 }
 
 /// Let a minute pass: longer than a shown pane waits between two tries.
-fn pass_a_minute(vcx: &mut VisualTestContext) {
+pub(super) fn pass_a_minute(vcx: &mut VisualTestContext) {
     for _ in 0..30 {
         vcx.executor()
             .advance_clock(std::time::Duration::from_secs(2));
@@ -81,7 +81,7 @@ fn pass_a_minute(vcx: &mut VisualTestContext) {
 }
 
 /// Why `pane` does not show its session, if it says so.
-fn pane_error(
+pub(super) fn pane_error(
     window: WindowHandle<Browser>,
     vcx: &VisualTestContext,
     pane: &str,
@@ -176,7 +176,7 @@ fn remote_run_rechecks_retained_output_on_each_reconnect_and_stops_when_core_ref
 }
 
 /// How often `core` was asked to open a terminal.
-fn terminal_opens(core: &FakeCore) -> usize {
+pub(super) fn terminal_opens(core: &FakeCore) -> usize {
     let asked = core.requests();
     let opens = asked.iter().filter(|r| r.path == "/api/terminals/open");
     opens.count()
@@ -184,7 +184,7 @@ fn terminal_opens(core: &FakeCore) -> usize {
 
 /// A window at the service of a machine that joined the profile, whose home is
 /// another one, and its pane with `worker`'s first screen.
-fn worker_away_from_the_home(
+pub(super) fn worker_away_from_the_home(
     core: &FakeCore,
     cx: &mut TestAppContext,
 ) -> (
@@ -206,7 +206,7 @@ fn worker_away_from_the_home(
     (dir, window, vcx, pane)
 }
 
-fn press_open_again(vcx: &mut VisualTestContext) {
+pub(super) fn press_open_again(vcx: &mut VisualTestContext) {
     vcx.refresh().unwrap();
     let again = vcx.debug_bounds("reopen-remote").expect("Open again");
     vcx.simulate_click(again.center(), Modifiers::none());
