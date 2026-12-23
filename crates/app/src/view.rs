@@ -228,6 +228,9 @@ pub struct TerminalView {
 
 pub(crate) struct Disconnected(pub Option<String>);
 
+/// How long after a click a second one still makes it a double click.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Apply a published pane update to `grid`. Screen-cache pruning and selection
 /// clearing run only when `update.layout` differs from `grid.layout`; every
 /// incoming screen still validates selection bounds and recycles its displaced
@@ -853,7 +856,7 @@ impl TerminalView {
             && grid
                 .asked_back
                 .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1))
-            && grid.selection.as_ref().is_none_or(Selection::is_empty)
+            && !grid.selecting()
             && grid
                 .requested
                 .is_some_and(|size| size != grid.session_size())
@@ -864,12 +867,23 @@ impl TerminalView {
         }
     }
 
+    /// As [`Self::take_size_back`], once a click is no longer the first half of
+    /// a double click, whose word the new size would clear.
+    fn take_size_back_after_click(&self, cx: &mut Context<Self>) {
+        let wait = cx.background_executor().timer(DOUBLE_CLICK);
+        cx.spawn(async move |view, cx| {
+            wait.await;
+            let _ = view.update(cx, |view, cx| view.take_size_back(cx));
+        })
+        .detach();
+    }
+
     /// The window has come to the front with the keys here. While it was
     /// hidden no new layout arrived, so the size held for the session may be
     /// an old one: declare this view's without going by it.
     fn declare_size_again(&self, cx: &mut Context<Self>) {
         let mut grid = self.grid.borrow_mut();
-        if grid.contributes_size && grid.requested.take().is_some() {
+        if grid.contributes_size && !grid.selecting() && grid.requested.take().is_some() {
             grid.asked_back = Some(std::time::Instant::now());
             cx.notify();
         }
@@ -1518,8 +1532,7 @@ impl Render for TerminalView {
                     })
             })
             .on_key_down(cx.listener(Self::key_down))
-            // As the button is let go: pressed, it may begin to select text.
-            .capture_any_mouse_up(cx.listener(|view, _, _, cx| view.take_size_back(cx)))
+            .capture_any_mouse_up(cx.listener(|view, _, _, cx| view.take_size_back_after_click(cx)))
             .on_action(cx.listener(|view, _: &crate::desktop::Copy, _, cx| view.copy(cx)))
             .on_drop(cx.listener(Self::drop_files))
             .on_mouse_move(cx.listener(Self::hover_mouse))
@@ -2049,6 +2062,14 @@ impl Grid {
             count(bounds.size.width, self.original_cell.width),
             count(bounds.size.height, self.original_cell.height),
         )
+    }
+
+    /// Whether text is selected, or a press may be about to select some: a
+    /// new size clears it.
+    fn selecting(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|selection| selection.dragging || !selection.is_empty())
     }
 
     /// The size of the session's window, in cells, as its panes cover it.
@@ -3317,6 +3338,12 @@ mod tests {
             // where that changes nothing the next one leaves it.
             given((20, 5), vcx);
             assert_eq!(used(vcx), [own]);
+            view.update(vcx, |view, _| {
+                let mut grid = view.grid.borrow_mut();
+                assert!(grid.asked_back.is_some());
+                // However long this test took to get here.
+                grid.asked_back = Some(Instant::now());
+            });
             assert_eq!(used(vcx), []);
             // Later it asks again: the other client may have taken the size
             // back before this view heard that it had it.

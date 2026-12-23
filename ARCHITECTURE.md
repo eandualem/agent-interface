@@ -76,7 +76,8 @@ client's size nor its keys as use, only a change of session: so a declaration fi
 switches the client to the session it is already in, with `-E`, as without it tmux
 takes the variables this client lacks out of the session's environment. A view whose
 session another client has sized since, in another window or on another machine,
-declares its size again when it is used: a key, a paste, a click or the wheel
+declares its size again when it is used: a key, a paste, the wheel or a click that
+half a second later has not become a double click
 (`TerminalView::take_size_back`), or its window coming to the front while the view has
 the keys (`declare_size_again`). Use asks at most once a second while the session
 keeps a size, and not while text is selected, which a new size clears. tmux counts the
