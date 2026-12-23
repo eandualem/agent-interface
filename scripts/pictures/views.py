@@ -688,15 +688,28 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         shot(v, "folders-open")
                     if click("Docker", tries=3):
                         shot(v, "docker-ssh-open")
+                    scroll(20)  # the last row of all, below what the pane shows at once
+                    shot(v, "swarms-closed")
                     if click("swarms", tries=5):  # the row's own label: its heading is in capitals
+                        scroll(20)
                         shot(v, "swarms-open")
+                        ui.resize(900, 800)
+                        scroll(20)
+                        shot(v, "swarms-narrow")
+                        ui.resize(W, H)
+                        scroll(20)
                         if click("Add", tries=5):
                             ui.command("xdotool", "type", "--delay", "40", "/srv/notes")
                             ui.key("Return")
+                            scroll(20)
                             shot(v, "swarms-refused")
                             ui.key("Escape")
-                    if click("atlas", tries=5) and click("swarms", tries=5):
-                        shot(v, "swarms-empty")
+                    if click("atlas", tries=5):
+                        scroll(20)
+                        shot(v, "swarms-empty-closed")
+                        if click("swarms", tries=5):
+                            scroll(20)
+                            shot(v, "swarms-empty")
                 if click("Bulk", tries=5):  # opens the form only; Apply is never pressed
                     shot(v, "bulk-edit")
                     click("Close", tries=3)
