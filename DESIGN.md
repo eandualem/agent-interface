@@ -13,7 +13,9 @@ token: where a drawing and a principle disagree, the principle wins.
 1. **A view earns its place.** Each view answers a question someone opens it
    to ask, and shows the information and data that answer it. If nothing in a
    view would change what a person does next, the view, or that part of it,
-   goes.
+   goes. Code is there to be read quickly and asked about, and a video to be
+   watched: neither view grows into a full editor or a player for every
+   format.
 2. **The interface says little.** Nobody wants to read what a program put
    together. Words the app composes itself (captions, summaries, sentences
    built from counts, lists assembled from events) are cut to the minimum, and
@@ -440,7 +442,7 @@ is chosen (`desktop/draft.rs`): its pane, like a saved empty pane, has the
 `surface` ground, a dashed `line_strong` edge and the header **New tab** or
 **New pane** with no folder, and the panel's tab list
 ends with a dashed **New tab** row noting `choosing`, with no other tab
-selected. A workspace without tabs says "<name> has no tabs" over the prompt.
+selected. A workspace without tabs says "Choose what to open first in <name>" over the prompt.
 Without a profile the listing is the terminal and the tmux sessions; with a
 verified profile connection it is the terminal, documents and sheets, the
 agents that need the person or work (in the tree's order) and three of the

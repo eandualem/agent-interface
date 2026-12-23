@@ -1657,7 +1657,7 @@ fn make(
                                 "This profile needs a workspace root: type a full folder path for its work, then try again."
                             }
                             Some(lifecycle::OTHER_ROOT_REQUIRED) => {
-                                "Another profile on this computer has no workspace root, which each needs before the computer takes another. Open it in Settings \u{203a} Profiles and set one under Terminals, then try again."
+                                "Another profile on this computer has no folder of its own yet, which each needs before the computer takes another. Open it in Settings \u{203a} Profiles and set one under Folder for this profile\u{2019}s work, then try again."
                             }
                             Some(lifecycle::ROOT_INVALID) => {
                                 "That folder can\u{2019}t be the workspace root: it may overlap another profile\u{2019}s folder. Type another, then try again."

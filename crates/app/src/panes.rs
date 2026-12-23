@@ -1036,21 +1036,29 @@ impl Panes {
 
     /// Declares this client's size, as an ordinary tmux client in a terminal
     /// of `cols` by `rows` would. tmux then sizes the session's windows by its
-    /// `window-size` option, counting this client from now on.
+    /// `window-size` option, counting this client from now on. By default the
+    /// client used last decides, and of what a control client does tmux counts
+    /// only a change of session as use, neither its size nor its keys. So this
+    /// one switches to the session it is in, then says its size: the other way
+    /// round, the windows would take it only at the next change of size. `-E`
+    /// keeps the session's environment, from which tmux would take what this
+    /// client lacks. Only the session's current window counts it as used.
     pub fn set_size(&self, cols: u16, rows: u16) -> io::Result<()> {
         let mut state = self.shared.lock();
         // A shown tile reflows at its own width; only the release on hide or
         // close keeps an agent at least as wide as its session default.
         let size = (cols.max(1), rows.max(1));
-        let command = format!("refresh-client -f '!ignore-size' -C {}x{}", size.0, size.1);
-        let (line, owner) = match (state.agent_default, self.source) {
-            (Some(_), Some((session, _))) => (
-                format!("if-shell -F '#{{==:#{{session_id}},${session}}}' {{ {command} }}\n"),
-                ReplyOwner::GuardedSize,
-            ),
-            _ => (format!("{command}\n"), ReplyOwner::Size),
+        let command = format!(
+            "switch-client -E ; refresh-client -f '!ignore-size' -C {}x{}",
+            size.0, size.1
+        );
+        let line = match (state.agent_default, self.source) {
+            (Some(_), Some((session, _))) => {
+                format!("if-shell -F '#{{==:#{{session_id}},${session}}}' {{ {command} }}\n")
+            }
+            _ => format!("{command}\n"),
         };
-        self.control.send(&line, owner)?;
+        self.control.send(&line, ReplyOwner::GuardedSize)?;
         state.declared_size = Some(size);
         Ok(())
     }
@@ -2411,6 +2419,78 @@ mod tests {
     }
 
     #[test]
+    fn the_client_that_says_its_size_last_sizes_the_session() {
+        let server = TmuxServer::start().unwrap();
+        let layout = layout(&server);
+        let (here, _) = start_panes(&server, &layout);
+        let (elsewhere, _) = start_panes(&server, &layout);
+        let size = || {
+            let format = "#{window_width}x#{window_height}";
+            server
+                .run(&["display-message", "-p", "-t", TmuxServer::SESSION, format])
+                .unwrap()
+        };
+        let takes = |panes: &Panes, (cols, rows): (u16, u16)| {
+            panes.set_size(cols, rows).unwrap();
+            let wanted = format!("{cols}x{rows}");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while size().trim() != wanted {
+                assert!(Instant::now() < deadline, "{} for {wanted}", size());
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        takes(&here, (120, 40));
+        takes(&elsewhere, (80, 24));
+        // Back at the first one, whose own size has not changed.
+        takes(&here, (120, 40));
+        takes(&elsewhere, (80, 24));
+        assert_eq!(here.failure(), None);
+    }
+
+    #[test]
+    fn an_agents_session_takes_its_size_and_keeps_its_environment() {
+        let server = TmuxServer::start().unwrap();
+        let session = TmuxServer::SESSION;
+        let shown = |format| {
+            server
+                .run(&["display-message", "-p", "-t", session, format])
+                .unwrap()
+        };
+        // What a pane opened in the session later is given.
+        server
+            .run(&["set-environment", "-t", session, "SSH_AUTH_SOCK", "/kept"])
+            .unwrap();
+        let (panes, _woken) = start_panes_in(
+            &server,
+            &layout(&server),
+            Some(shown("#{session_id}").trim()[1..].parse().unwrap()),
+        );
+        let (elsewhere, _) = start_panes(&server, &layout(&server));
+        // Its size is said on the condition that this is still its session.
+        panes.set_agent_default(Some((100, 30)));
+        for (panes, (cols, rows)) in [
+            (&panes, (120, 40)),
+            (&elsewhere, (80, 24)),
+            (&panes, (120, 40)),
+        ] {
+            panes.set_size(cols, rows).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while shown("#{window_width}x#{window_height}").trim() != format!("{cols}x{rows}") {
+                assert!(Instant::now() < deadline, "not {cols}x{rows}");
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(panes.failure(), None);
+        }
+        assert_eq!(
+            server
+                .run(&["show-environment", "-t", session, "SSH_AUTH_SOCK"])
+                .unwrap()
+                .trim(),
+            "SSH_AUTH_SOCK=/kept"
+        );
+    }
+
+    #[test]
     fn live_geometry_recovers_resize_split_zoom_and_removed_panes() {
         let server = TmuxServer::start().unwrap();
         let signal = server.shell_command(&["wait-for", "-S", "first-ready"]);
@@ -3044,9 +3124,19 @@ mod tests {
     /// Attaches a control-mode client to [`TmuxServer::SESSION`] and starts
     /// [`Panes`] with a wake channel.
     fn start_panes(server: &TmuxServer, initial: &layout::Change) -> (Panes, mpsc::Receiver<()>) {
+        start_panes_in(server, initial, None)
+    }
+
+    /// As [`start_panes`], checked to be in the session with the ID `session`.
+    fn start_panes_in(
+        server: &TmuxServer,
+        initial: &layout::Change,
+        session: Option<u32>,
+    ) -> (Panes, mpsc::Receiver<()>) {
         let client = server
             .control(&[
                 "attach-session",
+                "-E",
                 "-f",
                 "no-output,ignore-size,new-layouts",
                 "-t",
@@ -3054,7 +3144,8 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &server.socket().unwrap(), initial, 100, move || {
+        let socket = server.socket().unwrap();
+        let panes = Panes::start_checked(client, &socket, initial, session, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();

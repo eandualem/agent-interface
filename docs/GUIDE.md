@@ -321,6 +321,8 @@ the terminal text size (9 to 24 pt), whether panes show headers (**Always**, **O
 changes apply to every window at once and are saved in
 `$XDG_CONFIG_HOME/agent-interface/settings.toml`, or
 `~/.config/agent-interface/settings.toml` when that variable is unset.
+With the app open twice, each copy saves only what you changed in it; the other
+one shows the change when it is started again.
 Settings reopens on the page you last used while the app keeps running, and the
 main window opens at its last size, maximized if it was maximized when it closed.
 
@@ -329,14 +331,17 @@ application menu) to create a profile, or open a profile to manage it. Every
 profile after a computer's first keeps its work in a folder of its own: type
 its full path under **Workspace root**. Agent Interface Core says when one is
 needed, when the folder can't be used, or when another profile on the computer
-still lacks one, which you set on that profile's page under **Terminals**. A
-profile's page shows its **Connection identity** (when supported), **CLI accounts**
-(**Open Usage** for accounts or **Assign accounts** for agents), **Open shell**, **Terminals** (the profile's workspace
-root on this machine: **Set a root** or **Change** takes a folder, **Check** asks
+still lacks one, which you set on that profile's page under **Folder for this
+profile's work**. A profile's page begins with its **Machines**, where **Get a join
+code** adds another computer, and ends with **Connect with another profile**, its
+ID for connection requests (when supported), which is not a join code. Between them it shows **CLI accounts**
+(**Open Usage** for accounts or **Assign accounts** for agents), **Open shell**, **Folder for this profile's work** (the profile's workspace
+root on each of its machines, this one and any other that is connected; machines
+of the same name also show the start of their IDs, here and under **Machines**: **Set the folder** or **Change** takes a folder, **Check** asks
 Agent Interface Core whether the folder exists or can be made, which other
 profile's root it overlaps, and which agents, grants and settings it would
 leave outside, each with a choice of **Forget**, **Keep read-only** or
-**Leave out** as Core offers them, and **Set root** appears once each has an
+**Leave out** as Core offers them, and **Set folder** appears once each has an
 answer; typing another folder and checking again is always a way out. While
 no machine of the profile must have a root, **Use Flexible** takes the profile
 back to having none, once you confirm it. A Dedicated profile's new terminals
@@ -1021,7 +1026,9 @@ remove its tab, open another library, or close its native window. The source’s
 session-lifetime policy still applies to an explicit detach. Connections preserve
 the session environment. A displayed
 terminal sizes its session to the pane under tmux's `window-size` option; text
-scales to fit when the shared grid is larger. The last output of an ended session
+scales to fit when the shared grid is larger. With one session open in two places,
+as on two computers, it has the size of the pane used last: click in the other one,
+type in it or bring its window to the front, and the session takes that pane's size. The last output of an ended session
 stays readable in a smaller pane: it scales down a little, then its lines are cut
 at the pane's edge until the pane is wider again. An agent tile reflows at its own width like any other. Hiding or closing an agent tile releases its size and lets tmux use other attached clients or the session’s default dimensions, at least 80 columns, so its prompt stays usable in the background.
 
@@ -1126,17 +1133,20 @@ a failure it shows the reason with **Open again** and **Detach**.
 
 ### Join a profile from this machine
 
-To add this machine to a profile another machine is home to, first open that
-profile for joining on one of its machines: in **Settings → Profiles**, choose
-the profile, then **Open for joining** under **Machines**. It stays open for 15
-minutes. Then, on this machine, choose **Settings → Profiles → Join a profile**.
-It lists the profiles open for joining on the local network; **Look again**
-searches again.
+To add this machine to a profile another machine is home to, get a join code
+first: on a machine of the profile, open **Settings → Profiles**, choose the
+profile, then **Get a join code** under **Machines**, and copy the code. It works
+once, for 15 minutes, from any network. Then, on this machine, choose
+**Settings → Profiles → Join a profile**, paste the code and choose **Join**. The
+code approves the join, so there is nothing to compare or approve.
 
-Choose the profile. This machine then shows its fingerprint, which starts with
-`SHA256:`, and waits for approval. On a machine of the profile, check that the
-request shows the same fingerprint before approving it. Nothing joins until it
-is approved there.
+Each machine keeps a profile's work in a folder of its own, and the profile's
+agents work inside it. The page suggests one in `agent-interface` in your home
+folder, named after the profile; type another or pick one with **Choose…**.
+
+Once this machine has joined, **Open** with the profile's name shows the profile's
+workspace, and makes one if there is none yet: choose there which of its agents, or
+which terminal or view, to open first.
 
 The page follows the join and says how it ended: joined, not approved, lapsed,
 cancelled, or why it couldn't join. **Cancel**, or leaving the page with
@@ -1146,13 +1156,12 @@ join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
 a profile already needs Pro to join another, and the page shows the Pro card;
-the join goes on once you are signed in. Each machine keeps a profile's work in
-a folder of its own: type its full path before joining, or leave it empty and,
-when Agent Interface Core asks for one, type it then and choose **Join with this
-folder**. To join with a code from the command line, run
-`agent-interface profile join CODE --root DIR`. When a profile lacks a workspace
-root on a machine, the page names the profile and the machine; set one there
-under **Terminals**, then choose **Check again**. Opening a profile for joining,
+the join goes on once you are signed in. When Agent Interface Core refuses the
+folder, as one that overlaps another profile's, choose another and then **Join
+with this folder**. To join with a code from the command line, run
+`agent-interface profile join CODE --root DIR`. When a profile lacks a folder on
+one of its machines, the page names the profile and the machine; set one there
+under **Folder for this profile's work**, then choose **Check again**. Opening a profile for joining,
 or getting a join code, names the machines of the profile that still lack one.
 A join code you used is kept.
 
@@ -1173,12 +1182,10 @@ the owner and the profile's agents, and only the owner or an agent with the
 Machines capability may answer them. If it refuses this app the list, Waiting
 on You says so instead.
 
-On another network, use a join code instead. On a machine of the profile,
-choose **Get a join code** under **Machines** and copy the code; it works once,
-for 15 minutes, and also opens the profile for joining on that machine's
-network for as long. On this machine, choose **Join with a code** on the **Join
-a profile** page, enter the code and choose **Join**. The code approves the
-join, so there is no fingerprint to compare. The **Machines** section also lists
+A server without a screen can ask to join over SSH instead: choose **Open for
+joining** under **Machines**, which lasts 15 minutes, start the join on the server
+and approve it here once the fingerprints match. A join code needs no approval.
+The **Machines** section also lists
 the profile's machines, which is home, whether each is online and each
 machine's Agent Interface Core version when reported;
 **Refresh** reads them again.
@@ -2890,7 +2897,12 @@ keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
 scroll, the left and right arrows along a long line, and Cmd+A and Cmd+C (Ctrl
 on Linux) select all of it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
-when new changes arrive or you click the open file again. Empty, deleted,
+when new changes arrive or you click the open file again. On Linux it follows the
+open worktree by itself: while an agent writes, the open file, its marks, the
+changed files with their counts and the tree under **All files** stay up to date.
+The rows you look at in the files column stay where they are when files come and
+go above them; at the very top of the column you see new ones come in.
+Empty, deleted,
 missing, binary, oversized, submodule, and symlinked files, and those that are
 not UTF-8 text, show a clear notice instead of a blank page (Code never follows symlinks
 and never writes to your repositories). Returning to the list keeps your

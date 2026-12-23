@@ -453,6 +453,86 @@ impl Bindings {
         self.0.get(&command)
     }
 
+    /// Bring each command whose chord changed from `before` to these into
+    /// `file`, but for one whose chord another command has there: both keep
+    /// what `file` gave them, and the command is answered. Two with one chord
+    /// would lose it, and more with it, as the file is next read.
+    pub(super) fn bring_changes(&self, before: &Self, file: &mut Self) -> Vec<Command> {
+        let saved = file.clone();
+        let mut changed: Vec<Command> = COMMANDS
+            .iter()
+            .map(|(command, ..)| *command)
+            .filter(|command| self.0.get(command) != before.0.get(command))
+            .collect();
+        for command in &changed {
+            file.take_from(self, *command);
+        }
+        // The saved ones never clash, so each clash has a change in it, and
+        // taking that back can make another one clash.
+        let mut refused = Vec::new();
+        while let Some(at) = changed.iter().position(|command| file.clashes(*command)) {
+            let command = changed.remove(at);
+            file.take_from(&saved, command);
+            refused.push(command);
+        }
+        refused
+    }
+
+    /// Give `command` the chord it has in `other`, or none.
+    fn take_from(&mut self, other: &Self, command: Command) {
+        match other.0.get(&command) {
+            Some(chord) => self.0.insert(command, chord.clone()),
+            None => self.0.remove(&command),
+        };
+    }
+
+    /// Give each of `commands` the chord it had `before`.
+    pub(super) fn take_back(&mut self, commands: &[Command], before: &Self) {
+        for command in commands {
+            self.take_from(before, *command);
+        }
+    }
+
+    /// Whether the settings file may keep `text` for the command `id`: it
+    /// says what these bindings have, or this version has no such command.
+    pub(super) fn holds(&self, id: &str, text: Option<&str>) -> bool {
+        let Some((command, ..)) = COMMANDS.iter().find(|(_, known, ..)| *known == id) else {
+            return true;
+        };
+        match (self.0.get(command), text) {
+            (Some(chord), Some(text)) => Chord::parse(text).as_ref() == Some(chord),
+            (None, text) => text == Some(""),
+            (Some(_), None) => false,
+        }
+    }
+
+    /// Whether another command has the chord of `command` too.
+    fn clashes(&self, command: Command) -> bool {
+        self.0.get(&command).is_some_and(|chord| {
+            self.0
+                .iter()
+                .any(|(other, bound)| *other != command && bound == chord)
+        })
+    }
+
+    /// What to say of the `commands` that [`Self::bring_changes`] refused.
+    pub(super) fn refusal(&self, commands: &[Command]) -> Option<String> {
+        let names: Vec<String> = COMMANDS
+            .iter()
+            .filter(|(command, ..)| commands.contains(command))
+            .map(|(command, _, label, ..)| match self.0.get(command) {
+                Some(chord) => format!("{} for {label}", chord.label()),
+                None => (*label).to_owned(),
+            })
+            .collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "{}, as another open copy of the app uses the key",
+                names.join(", ")
+            )
+        })
+    }
+
     /// The command a key press runs.
     pub fn command_for(&self, keystroke: &gpui::Keystroke) -> Option<Command> {
         let chord = Chord::from_keystroke(keystroke)?;
