@@ -127,6 +127,11 @@ fn all_lines_of_a_selection_move_as_far_as_the_first() {
         ),
         ("a:\n\t|b\n\tc¦\n", "a:\n\t\t|b\n\t\tc¦\n", "a:\n|b\nc¦\n"),
         ("¦    a|\n", "¦        a|\n", "¦a|\n"),
+        (
+            "\u{feff}¦a();|\n",
+            "\u{feff}¦    a();|\n",
+            "\u{feff}¦a();|\n",
+        ),
     ] {
         assert_eq!(tabbed(before), deeper, "{before}");
         assert_eq!(tabbed_back(before), back, "{before}");

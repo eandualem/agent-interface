@@ -143,7 +143,7 @@ pub fn enter(text: &Text, syntax: Syntax<'_>, selection: Selection) -> Typed {
 pub fn tab(text: &Text, syntax: Syntax<'_>, selection: Selection) -> Typed {
     let bytes = selection.bytes();
     let line = text.line_of(bytes.start);
-    let all = text.line(line);
+    let all = text.start_of(line).max(text.first())..text.line(line).end;
     let indent = Indent::of(text);
     if bytes.end > all.end || !bytes.is_empty() && bytes == all {
         let lines = selection.lines(text).filter(|line| text.has_words(*line));
