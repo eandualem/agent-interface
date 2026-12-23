@@ -3441,12 +3441,12 @@ Measured on 23 Dec 2026 on Linux against a stand-in browser that sent 2880x1800
 JPEG frames, at most 60 a second, one run each: with JPEG decoded on the client's
 thread a key left after a median of 9.9 ms (90% within 19.1) and 51 frames a
 second were taken; on a thread of its own, 2.8 ms (5.1) and 60.
-The client acknowledges frames only
-when the view takes one to paint, together with those it replaced; a frame
-that cannot be decoded is acknowledged at once. Frames
+Frames put in the view's slot are acknowledged when the view takes one to
+paint, together with those it replaced. Dropped frames, and those that cannot
+be decoded, are acknowledged at once. Frames
 never queue, and a view that is not painting pauses Chrome after a few frames
 instead of decoding a full-rate stream. Chrome drops what the page draws
-meanwhile, so the client asks it to keep the newest frame and send it at the
+meanwhile, so the client asks Chrome to keep the newest frame and send it at the
 next acknowledgement (`sendLastFrame`). Otherwise a page that changed while
 the view did not paint and then stood still would keep showing an old
 picture. Chrome before 154 ignores the field, so there the last change can
