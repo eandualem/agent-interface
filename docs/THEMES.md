@@ -147,7 +147,7 @@ built-in settings that a theme file cannot override.
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
 | `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
-| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel and the closed Chat toggle; for its selection, keycaps, the status row's hover, a menu's row under the pointer or chosen, and the Chat toggle open or hovered |
+| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel and the closed Chat toggle; for its selection, keycaps, the status row's hover, a menu's row under the pointer or chosen, a bordered button under the pointer, and the Chat toggle open or hovered |
 | `well` | The shaded block the pinned tabs sit in |
 | `layout_agent`, `layout_pane` | Opacity of the text colour for an agent's pane, and for any other pane, in a tab's picture of its layout |
 
@@ -156,7 +156,8 @@ built-in settings that a theme file cannot override.
 A theme that sets a colour and leaves out those that follow from it gets them
 made from its own colours instead of the extended theme's. So `surface`,
 `text`, `accent`, `attention` and `ok` already give a whole theme. A colour a
-parent theme chose is kept; one that is only what this table makes of the
+parent theme chose is kept, `on_accent` and `on_attention` only while they read
+on the fill the theme sets; one that is only what this table makes of the
 parent's own colours is made again. A theme counts as light here when its
 `surface` is lighter than its `text`, whatever its `type`.
 
@@ -183,8 +184,10 @@ parent's own colours is made again. A theme counts as light here when its
 | `terminal.palette` | `terminal.background`, `terminal.text` | Dark's 16 colours when the ground is darker than the text, otherwise Light's |
 
 "Made to read" keeps the hue and makes the colour only as much lighter (darker
-in a light theme) as gives a contrast of 4.5:1 on `surface`, and for the code
-colours on the changed lines' washes too.
+in a light theme) as gives a contrast of 4.5:1 on `surface`, for the code
+colours on the changed lines' washes too, and for `accent_text` on
+`accent_soft` over `surface`, `raised` and `panel`. A `panel` far from
+`surface`, with a contrast of more than 1.3:1 to it, does not count there.
 
 ### Terminal colours (`terminal`)
 
