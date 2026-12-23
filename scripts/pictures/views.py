@@ -776,8 +776,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         ui.key("Escape")
                 if "Accounts" in at:
                     ui.click_on(at["Accounts"])
-                    if click(MNAME, tries=5):
-                        if ui.hover("mac-mini", min_x=280, max_y=ui.size[1] - 40):
+                    machine = click("This", tries=5)  # "This machine", over the menu it opens
+                    if machine:
+                        left, foot = machine["left"], machine["top"] + machine["height"]
+                        if ui.hover("mac-mini", min_x=left - 30, max_x=left + 330, min_y=foot + 10, max_y=foot + 300):
                             shot(v, "machines-menu", rest=False)
                         ui.key("Escape")
 
