@@ -298,7 +298,9 @@ fn a_saved_pane_follows_an_agent_that_moved_while_the_app_was_closed(cx: &mut Te
 }
 
 /// A session still shown is never taken away, and another agent registered
-/// under the name since is not this pane's.
+/// under the name since is not this pane's until a person opens it.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn a_pane_stays_with_a_live_session_and_leaves_another_agent_of_its_name(cx: &mut TestAppContext) {
     let tmux = TmuxServer::start().expect("start tmux server");
@@ -350,6 +352,9 @@ fn a_pane_stays_with_a_live_session_and_leaves_another_agent_of_its_name(cx: &mu
         "another agent's is not followed"
     );
     assert!(!terminal_screen_text(window, &vcx, &pane).contains("SOMEONE_ELSE"));
+    let again = vcx.debug_bounds("reopen-remote").expect("Open again");
+    vcx.simulate_click(again.center(), gpui::Modifiers::none());
+    wait_for_terminal_text(window, &mut vcx, &pane, "SOMEONE_ELSE");
     close_browser(window, &mut vcx);
 }
 

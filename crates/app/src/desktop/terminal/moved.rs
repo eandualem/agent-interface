@@ -52,6 +52,23 @@ impl LiveTerminal {
         (!self.is_own(agents, name)).then_some(name)
     }
 
+    /// The registration a person opens or starts under the pane's name: the one
+    /// listed now, else the one the pane knows.
+    pub(super) fn listed_registration(&self) -> Option<String> {
+        let name = &self.target.leaf.attachment.as_ref()?.session;
+        let listed = self.roster.as_ref()?.registration_id(name);
+        listed.or_else(|| self.registration.clone())
+    }
+
+    /// An open by the name brought another agent's session, which is dropped.
+    /// The pane says so under what it said of its own agent's end.
+    pub(super) fn refuse_another(&mut self, cx: &mut Context<Self>) {
+        self.error
+            .get_or_insert_with(|| crate::view::remote::PROCESS_EXITED.into());
+        self.restarts.attach_failed();
+        self.sync_reconnect_task(cx);
+    }
+
     /// Whether the pane may go where the roster places its agent `name` now. A
     /// session it still shows is never taken away; the first roster read after
     /// its end decides. An open under way holds none yet.

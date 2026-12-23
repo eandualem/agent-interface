@@ -682,10 +682,7 @@ impl LiveTerminal {
         self.launch_result_agent = None;
         self.restarts.launched();
         // Whichever agent has the name now is the one a person starts here.
-        let started = self
-            .roster
-            .as_ref()
-            .and_then(|agents| agents.registration_id(&agent));
+        let started = self.listed_registration();
         let name = agent.clone();
         let (resume, runtime) = match &launch {
             Launch::Resume => (true, None),
@@ -1096,6 +1093,7 @@ impl LiveTerminal {
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
         use agent_interface_roster::lifecycle::Outcome;
         cx.emit(Starting);
+        self.registration = self.listed_registration();
         // An earlier refusal is not this open's answer.
         if matches!(
             self.launch_result,
@@ -1241,6 +1239,7 @@ impl LiveTerminal {
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
+                    Ok(_) if terminal.another_agent().is_some() => terminal.refuse_another(cx),
                     Ok((remote, size, access, updates)) => {
                         terminal.error = None;
                         terminal.error_is_end = false;
@@ -1404,6 +1403,9 @@ impl LiveTerminal {
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
+                    Ok(_) if !switching && terminal.another_agent().is_some() => {
+                        terminal.refuse_another(cx);
+                    }
                     Ok(mut ready) => {
                         terminal.retry = Retry::default();
                         terminal.error = None;
@@ -1647,10 +1649,13 @@ impl Render for LiveTerminal {
             self.error.as_deref() == Some(SIGN_IN_ENDED),
         );
         let renamed = another.is_some();
-        if agent.is_none()
-            && let (Some(name), Some(ended)) = (another, &mut drawn.ended)
-        {
-            ended.message = format!("Another agent is registered as {name} now.");
+        if let (Some(name), Some(ended)) = (another, &mut drawn.ended) {
+            let said = format!("Another agent is registered as {name} now.");
+            if agent.is_some() {
+                ended.reason = Some(said);
+            } else {
+                ended.message = said;
+            }
         }
         let card = self.stopped_card(drawn.ended.as_ref(), agent, window, cx);
         // A stopped agent's ended session is no error either.
