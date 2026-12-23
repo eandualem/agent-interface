@@ -713,7 +713,8 @@ merged over the TOML table of the theme it extends, so one checked reader
 path, which the JSON lexer turns into a line and column. A colour the theme
 leaves out is then made from the theme's own (`themes/made.rs`, one table of
 rules) when one it follows from changed; one that a theme in the chain chose
-is kept. Dark and Light never pass through the rules. The theme in use is
+is kept. A colour written see-through counts there as it is seen on what it
+lies on. Dark and Light never pass through the rules. The theme in use is
 an interned `&'static` design behind a lock read once per lookup: views keep
 calling `tokens()` and `colors()` as before, and a theme switch repaints every
 window. The cost is that each distinct theme applied stays in memory until

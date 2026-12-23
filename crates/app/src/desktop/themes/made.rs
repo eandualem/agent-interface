@@ -213,12 +213,12 @@ impl Rule {
                 Toward::White(by) => mix(surface, gpui::rgb(0xffffff), by),
             },
             How::Like(dark, bright) => Rgba {
-                a: colour(design::base(light), self.name)?.a,
+                a: written(design::base(light), self.name)?.a,
                 ..colour(table, if light { bright } else { dark })?
             },
             How::Between(one, other) => mix(colour(table, one)?, colour(table, other)?, 0.5),
             How::On(fill) => {
-                let fill = over(colour(table, fill)?, surface);
+                let fill = colour(table, fill)?;
                 let better = |one: Rgba, other: Rgba| {
                     if contrast(one, fill) >= contrast(other, fill) {
                         one
@@ -253,15 +253,12 @@ impl Rule {
         if self.on.is_empty() {
             return Some(words);
         }
-        let surface = Rgba {
-            a: 1.0,
-            ..colour(table, SURFACE)?
+        let surface = colour(table, SURFACE)?;
+        let tinted = |under| {
+            let tint = written(table, "color.accent_soft")?;
+            Some(over(tint, colour(table, under)?))
         };
-        // A theme may set a see-through panel or card: words stand on what is
-        // seen of it on the pane.
-        let seen = |name| Some(over(colour(table, name)?, surface));
-        let tinted = |under| Some(over(colour(table, "color.accent_soft")?, seen(under)?));
-        let near = contrast(seen("color.panel")?, surface) <= FAR;
+        let near = contrast(colour(table, "color.panel")?, surface) <= FAR;
         let grounds: Vec<(Rgba, f32)> = self
             .on
             .iter()
@@ -271,7 +268,7 @@ impl Rule {
                     FOOT => foot(table)?,
                     TINTED_CARD => tinted("color.raised")?,
                     TINTED_GROUP => tinted("color.panel")?,
-                    ground => seen(ground)?,
+                    ground => colour(table, ground)?,
                 };
                 Some((ground, least))
             })
@@ -309,7 +306,7 @@ pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> 
     RULES
         .iter()
         .filter(|rule| {
-            let hex = |name| colour(parent, name).map(design::to_hex);
+            let hex = |name| written(parent, name).map(design::to_hex);
             let now = hex(rule.name);
             !set.contains(rule.name)
                 || rule.make(parent).map(design::to_hex) == now
@@ -358,10 +355,9 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
         if let How::On(fill) = rule.how
             && own.contains(fill)
             && !own.contains(rule.name)
-            && let Some(label) = colour(table, rule.name)
+            && let Some(label) = written(table, rule.name)
             && let Some(fill) = colour(table, fill)
-            && let Some(surface) = colour(table, SURFACE)
-            && contrast(label, over(fill, surface)) < READS
+            && contrast(over(label, fill), fill) < READS
             && let Some(made) = rule.make(table)
         {
             put(table, rule.name, made);
@@ -433,7 +429,8 @@ fn is_light(table: &Table, ground: &str, text: &str) -> bool {
     }
 }
 
-/// The window's colour at its foot, as `components::window_at` draws it.
+/// The window's colour at its foot, as `components::window_at` draws it: from
+/// both colours without their alpha.
 fn foot(table: &Table) -> Option<Rgba> {
     let fade = table.get("color")?.get("chrome_fade")?;
     let fade = fade
@@ -441,8 +438,8 @@ fn foot(table: &Table) -> Option<Rgba> {
         .or(fade.as_integer().map(|fade| fade as f64))?;
     let (chrome, accent) = ("color.chrome", "color.accent");
     Some(mix(
-        colour(table, chrome)?,
-        colour(table, accent)?,
+        written(table, chrome)?,
+        written(table, accent)?,
         fade as f32,
     ))
 }
@@ -455,8 +452,22 @@ fn put(table: &mut Table, name: &str, colour: Rgba) {
     }
 }
 
-/// The colour a theme's table holds at a dotted name.
+/// The colour at a dotted name as it is seen, which is what is measured and
+/// what others are made from: a theme may write any of them see-through. It
+/// lies on the pane, the terminal's text on the terminal's ground; the pane
+/// and the window are always drawn opaque.
 fn colour(table: &Table, name: &str) -> Option<Rgba> {
+    let top = written(table, name)?;
+    let under = match name {
+        SURFACE | "color.chrome" => return Some(Rgba { a: 1.0, ..top }),
+        TERMINAL_TEXT => TERMINAL_GROUND,
+        _ => SURFACE,
+    };
+    Some(over(top, colour(table, under)?))
+}
+
+/// The colour a theme's table holds at a dotted name, with its alpha.
+fn written(table: &Table, name: &str) -> Option<Rgba> {
     let (group, name) = name.split_once('.')?;
     table.get(group)?.get(name)?.as_str().and_then(design::hex)
 }
@@ -572,11 +583,26 @@ mod tests {
     }
 
     #[test]
+    fn a_see_through_label_a_parent_chose_counts_as_it_lies_on_its_fill() {
+        const FILL: &str = "color.accent";
+        const LABEL: &str = "color.on_accent";
+        let set = |name: &str| HashSet::from([name.to_owned()]);
+        let mut table = design::base(false).clone();
+        put(&mut table, LABEL, design::hex("#00000080").unwrap());
+        let open = open(&table, &set(LABEL));
+        put(&mut table, FILL, design::hex("#f0c040").unwrap());
+        fill(&mut table, &open, &set(FILL));
+        let ground = colour(&table, FILL).unwrap();
+        let label = over(written(&table, LABEL).unwrap(), ground);
+        assert!(contrast(label, ground) >= READS);
+    }
+
+    #[test]
     fn the_rules_make_the_built_in_themes_from_themselves() {
         for light in [false, true] {
             let base = design::base(light);
             for rule in RULES {
-                let own = colour(base, rule.name).expect(rule.name);
+                let own = written(base, rule.name).expect(rule.name);
                 let made = rule.make(base).expect(rule.name);
                 // The built-in themes' words and dots are picked by eye.
                 let near = match rule.how {

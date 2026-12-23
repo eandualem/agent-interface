@@ -376,6 +376,37 @@ fn words_are_read_on_a_see_through_card_as_it_is_seen() {
 }
 
 #[test]
+fn see_through_colours_count_as_they_are_seen() {
+    use crate::desktop::components::{mix, over};
+    let own = |text: &str| resolve_text("mine", text).unwrap().colors;
+    let foot = |c: &design::Colors| mix(c.chrome, c.accent, c.chrome_fade);
+    let on_pane = |c: &design::Colors, words| made::contrast(over(words, c.surface), c.surface);
+
+    // A shade laid over Light's pane is no black window.
+    let c = own(r##"{ "extends": "light", "color": { "ground": "#00000010" } }"##);
+    for ground in [c.chrome, foot(&c)] {
+        assert!(made::contrast(c.text, ground) >= 4.5);
+    }
+    // The foot takes the accent without its alpha.
+    let c = own(r##"{ "extends": "light", "color": { "accent": "#00000080" } }"##);
+    assert!(made::contrast(c.faint, foot(&c)) >= 2.4);
+    // The label is the text's colour, then the pane's.
+    for text in [
+        r##"{ "color": { "text": "#ffffffcc", "accent": "#707070" } }"##,
+        r##"{ "color": { "surface": "#18191d20" } }"##,
+    ] {
+        let c = own(text);
+        let label = over(c.on_accent, c.accent);
+        assert!(made::contrast(label, c.accent) >= 4.5, "{text}");
+    }
+    let c = own(r##"{ "color": { "text": "#ffffffcc" } }"##);
+    assert!(on_pane(&c, c.text_2) < on_pane(&c, c.text));
+    let c = own(r##"{ "color": { "muted": "#ffffff50" } }"##);
+    let muted = over(c.muted, c.surface);
+    assert_eq!(design::to_hex(c.faint), design::to_hex(muted));
+}
+
+#[test]
 fn a_button_on_a_see_through_field_is_washed_as_it_is_seen() {
     use crate::desktop::components::over;
     let own = r##"{ "color": { "field": "#ffffff10" } }"##;
