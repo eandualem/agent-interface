@@ -28,23 +28,17 @@ body {
 /* Where the document gives such an element no colour of its own. */
 :where([data-ai-own="ink"]) { color: var(--ai-text); }
 :where([data-ai-own="page"]) { color: var(--ai-background); }
-:where(code, kbd, samp) { padding: 1px 4px; }
 :where(:is(code, kbd, samp):not([data-ai-own-fill])) { background-color: var(--ai-code-fill); }
 :where(:is(code, kbd, samp):not([data-ai-own])) { color: var(--ai-code); }
 :is(code, kbd, samp) { border-color: var(--ai-line) !important; border-radius: 4px; }
-:where(pre) { overflow-x: auto; padding: 12px 14px; }
 :where(pre:not([data-ai-own-fill])) { background-color: var(--ai-block); }
 pre { border: 1px solid var(--ai-line) !important; border-radius: 6px; }
-:where(pre) :where(code, kbd, samp) { background-color: transparent; color: inherit; padding: 0; }
-:where(img, video) { max-width: 100%; }
-:where(img) { object-fit: contain; }
-:where(img[width][height], video[width][height]) { height: auto; }
+:where(pre) :where(code, kbd, samp) { background-color: transparent; color: inherit; }
 table {
   border-collapse: separate !important; border-spacing: 0 !important;
   border: 1px solid var(--ai-line) !important; border-radius: 6px;
 }
 :is(th, td) { border: 0 !important; border-bottom: 1px solid var(--ai-line) !important; }
-:where(table:not([cellpadding]) > * > tr > :is(th, td)) { padding: 6px 10px; }
 :where(th) { font-weight: 600; }
 :where(th:not([data-ai-own-fill])) { background-color: var(--ai-table-head); }
 table > :last-child > tr:last-child > :is(th, td) { border-bottom: 0 !important; }
@@ -52,6 +46,19 @@ table > :first-child > tr:first-child > :first-child { border-top-left-radius: 5
 table > :first-child > tr:first-child > :last-child { border-top-right-radius: 5px; }
 table > :last-child > tr:last-child > :first-child { border-bottom-left-radius: 5px; }
 table > :last-child > tr:last-child > :last-child { border-bottom-right-radius: 5px; }
+/* Layout and spacing defaults sit in a layer so any unlayered rule of the
+   document, including a universal reset such as `* { padding: 0 }`, wins. */
+@layer ai-defaults {
+  :where(code, kbd, samp) { padding: 1px 4px; }
+  :where(pre) { box-sizing: border-box; overflow-x: auto; padding: 12px 14px; }
+  :where(pre) :where(code, kbd, samp) { padding: 0; }
+  :where(img, video) { max-width: 100%; }
+  :where(img) { object-fit: contain; }
+  :where(img[width][height], video[width][height]) { height: auto; }
+  :where(table:not([cellpadding], [role="presentation"], [role="none"]) > * > tr > :is(th, td)) {
+    padding: 6px 10px;
+  }
+}
 blockquote { border-left: 2px solid var(--ai-line-strong) !important; }
 :where(blockquote) { margin-left: 0; padding-left: 12px; }
 :where(blockquote:not([data-ai-own])) { color: var(--ai-muted); }
