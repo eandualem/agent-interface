@@ -94,9 +94,14 @@ impl Edited {
         let next = touched(at);
         // Lines that this step makes of one come back around another that reads
         // like it, a blank one in a function, and that is taken for the one here.
+        // The lines right beside them can have been changed as well.
         let is_among = added.as_ref().is_some_and(|added| !added.old.is_empty())
-            && last.as_ref().and_then(Touched::last_place) == Some(own.lines.start)
-            && next.as_ref().and_then(Touched::first_place) == Some(own.lines.end);
+            && last
+                .as_ref()
+                .is_some_and(|last| last.is_longer && last.lines.end == own.lines.start)
+            && next
+                .as_ref()
+                .is_some_and(|next| next.is_longer && next.lines.start == own.lines.end);
         let is_apart = last.is_none_or(|other| other.is_above(&own, text))
             && next.is_none_or(|other| own.is_above(&other, text));
         if is_among || !is_apart {
@@ -134,6 +139,7 @@ impl Edited {
         let touched = Touched {
             bytes: change.before.clone(),
             lines: old,
+            is_longer: added.is_some(),
             places: added.as_ref().and_then(|added| self.places(added)),
         };
         (touched, added)
@@ -268,6 +274,8 @@ struct Added {
 struct Touched {
     bytes: Range<usize>,
     lines: Range<usize>,
+    /// It puts in more lines than it takes out.
+    is_longer: bool,
     /// Where it puts in whole lines, if it does only that.
     places: Option<Places>,
 }
@@ -287,14 +295,6 @@ impl Touched {
     fn is_above(&self, other: &Self, text: &Text) -> bool {
         let is_one_end = self.bytes == other.bytes && other.bytes.start == text.end();
         self.lines.end <= other.lines.start && !is_one_end
-    }
-
-    fn first_place(&self) -> Option<usize> {
-        self.places.as_ref().map(|places| places.first)
-    }
-
-    fn last_place(&self) -> Option<usize> {
-        self.places.as_ref().map(|places| places.last)
     }
 
     /// Whether lines this step puts in and those `other` does can belong to one

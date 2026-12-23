@@ -116,6 +116,8 @@ fn what_the_disk_has_put_back_is_not_put_back_again() {
     let functions = "fn a() {\n}\n\nfn b() {\n}\n\nfn c() {\n}\n";
     let inner = "fn a() {\n}\n\nfn b() {\n    x();\n\n    y();\n}\n\nfn c() {\n}\n";
     let renamed = inner.replace("fn b", "fn new");
+    let above = "fn a() {\n}\nfn b() {\n    x();\n\n    y();\n}\n// old\nfn c() {\n}\n";
+    let both = above.replace("fn b", "fn new").replace("old", "new");
     let found: Vec<_> = [
         // The one in the middle, with the blank line above it or below it.
         (functions, 10..22, functions),
@@ -127,6 +129,8 @@ fn what_the_disk_has_put_back_is_not_put_back_again() {
         // A function with a blank line in it, up to its last bracket. It has
         // another name now.
         (inner, 12..41, renamed.as_str()),
+        // And so has the line right below it.
+        (above, 11..40, both.as_str()),
         // The line beside them was changed as well, or taken out.
         ("a\nb\nc\n", 2..4, "A\nb\nc\n"),
         ("\na\n", 1..3, "a\n"),
