@@ -2,7 +2,7 @@
 //! access, one section per kind, each with its changes.
 use super::super::selection;
 use super::{
-    Adding, Change, Menu, Pane, Placing, Shown, Switching, fold_card, fold_note, line, model,
+    Adding, Change, Menu, Pane, Placing, Shown, Slot, Switching, fold_card, fold_note, line, model,
 };
 use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
@@ -1503,16 +1503,10 @@ impl Pane {
 
     /// A card's last line: "Add a …", or while adding, the field, the access
     /// it will have, the Add button, and any inline refusal below it.
-    fn add_line(&self, first: bool, repository: bool, cx: &mut Context<Self>) -> Div {
+    fn add_line(&self, first: bool, slot: Slot, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let (label, hint, id) = if repository {
-            ("Add a repository", "owner/name", "access-add-repo")
-        } else {
-            ("Add a folder", "/absolute/path", "access-add-folder")
-        };
-        let adding = self
-            .adding
-            .filter(|adding| matches!(adding, Adding::Repository(_)) == repository);
+        let (label, hint, id) = slot.words();
+        let adding = self.adding.filter(|adding| adding.slot() == slot);
         let line = ui::text(
             div()
                 .id(SharedString::from(id))
@@ -1539,13 +1533,7 @@ impl Pane {
                 .cursor_pointer()
                 .hover(|el| el.bg(colors().hover))
                 .on_click(cx.listener(move |pane, _, window, cx| {
-                    // Read + issues is what collaborating on a repository needs.
-                    let adding = if repository {
-                        Adding::Repository(RepositoryAccess::ReadIssues)
-                    } else {
-                        Adding::Folder(Access::Read)
-                    };
-                    pane.start_add(adding, window, cx);
+                    pane.start_add(slot.first(), window, cx);
                 })),
             Some(adding) => {
                 let segment = |choice: Adding, label: &'static str| {
@@ -1558,23 +1546,9 @@ impl Pane {
                         pane.start_add(choice, window, cx);
                     }))
                 };
-                let segments = if repository {
-                    ui::segments()
-                        .child(segment(Adding::Repository(RepositoryAccess::Read), "Read"))
-                        .child(segment(
-                            Adding::Repository(RepositoryAccess::ReadIssues),
-                            "Read + issues",
-                        ))
-                        .child(segment(
-                            Adding::Repository(RepositoryAccess::Write),
-                            "Write",
-                        ))
-                } else {
-                    ui::segments()
-                        .child(segment(Adding::Folder(Access::Read), "Read"))
-                        .child(segment(Adding::Folder(Access::Write), "Write"))
-                        .child(segment(Adding::ExternalFolder, "External, read-only"))
-                };
+                let choices = slot.choices().iter();
+                let segments = ui::segments()
+                    .children(choices.map(|&(choice, label)| segment(choice, label)));
                 line.child(
                     ui::field_frame(true)
                         .flex_1()
@@ -1584,7 +1558,7 @@ impl Pane {
                         .child(hinted(&self.add_field, hint, cx)),
                 )
                 .child(segments)
-                .when(repository, |el| {
+                .when(slot == Slot::Repository, |el| {
                     el.child(
                         ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
                             .child("Recommended for collaboration"),
@@ -1727,7 +1701,7 @@ impl Pane {
         if reach_unknown {
             card
         } else {
-            card.child(self.add_line(!has_rows, true, cx))
+            card.child(self.add_line(!has_rows, Slot::Repository, cx))
         }
     }
 
@@ -2006,8 +1980,8 @@ impl Pane {
             card = card.children(self.confirm_revoke(key, agent, entry, cx));
             first = false;
         }
-        if agent.access.writable() {
-            card.child(self.add_line(first, false, cx))
+        if offers_add(agent, Slot::Folder) {
+            card.child(self.add_line(first, Slot::Folder, cx))
         } else {
             card
         }
@@ -2419,6 +2393,14 @@ fn mode_label(mode: Mode) -> &'static str {
     }
 }
 
+/// Whether the form `slot` is offered for `agent`.
+pub(super) fn offers_add(agent: &Agent, slot: Slot) -> bool {
+    match slot {
+        Slot::Repository => offers_add_repo(agent),
+        Slot::Folder => agent.access.writable(),
+    }
+}
+
 /// Whether the GitHub card offers "Add a repository" for `agent`.
 pub(super) fn offers_add_repo(agent: &Agent) -> bool {
     agent.access.execution_access.reach != Reach::Unknown && agent.access.writable()
@@ -2507,9 +2489,9 @@ impl Fold {
 
     /// The row an add form for `adding` sits in.
     pub(super) fn of(adding: Adding) -> Self {
-        match adding {
-            Adding::Repository(_) => Self::GitHub,
-            Adding::Folder(_) | Adding::ExternalFolder => Self::Folders,
+        match adding.slot() {
+            Slot::Repository => Self::GitHub,
+            Slot::Folder => Self::Folders,
         }
     }
 }

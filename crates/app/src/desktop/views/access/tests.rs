@@ -10,6 +10,7 @@ use crate::desktop::views::test_core::{
     FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request, open_window,
     wait_until,
 };
+use agent_interface_roster::profiles::access::{Access, RepositoryAccess};
 use gpui::{Keystroke, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
@@ -942,7 +943,7 @@ fn cancelling_add_form_with_escape_discards_saved_folder_draft(cx: &mut gpui::Te
     h.window
         .read_with(&h.visual, |pane, _| {
             assert!(pane.adding.is_none());
-            assert!(!pane.add_drafts.contains_key(&("worker".into(), false)));
+            assert!(!pane.add_drafts.contains_key(&("worker".into(), Slot::Folder)));
         })
         .unwrap();
 
@@ -1043,7 +1044,7 @@ fn successful_grant_add_closes_form_with_updated_grants(cx: &mut gpui::TestAppCo
     h.window
         .read_with(&h.visual, |pane, cx| {
             assert!(pane.add_field.read(cx).value().is_empty());
-            assert!(!pane.add_drafts.contains_key(&("worker".into(), true)));
+            assert!(!pane.add_drafts.contains_key(&("worker".into(), Slot::Repository)));
             assert!(pane.add_error.is_none());
             assert!(pane.notice.is_none());
             let worker = pane

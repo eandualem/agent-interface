@@ -9,10 +9,9 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         access::{
-            Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
-            CleanupNotice, Entry, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed,
-            Preflight, Refusal, RepositoryAccess, Revocation, RevocationStatus, Role, RoleDefaults,
-            ScopeKind,
+            AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
+            CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed, Preflight,
+            Refusal, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind,
         },
         browsers::{
             self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
@@ -30,6 +29,7 @@ use std::{
     time::Duration,
 };
 
+mod adding;
 mod agents;
 mod browsers;
 mod bulk;
@@ -43,6 +43,8 @@ mod scope;
 mod ssh;
 #[cfg(test)]
 mod tests;
+
+use adding::{Adding, Slot};
 
 /// How often the pane reads Core again, as the other live views do.
 const EVERY: Duration = Duration::from_secs(3);
@@ -98,15 +100,6 @@ struct LaunchSigns {
     /// Whether its mode waits for a restart, and its machine's ID, from a
     /// Core whose records carry machine-dependent settings.
     settings: Option<(Option<bool>, Option<String>)>,
-}
-
-/// A thing being added to the chosen agent, with the access chosen for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Adding {
-    Repository(RepositoryAccess),
-    Folder(Access),
-    /// A folder outside the workspace root, which is read-only.
-    ExternalFolder,
 }
 
 /// A change sent to Core.
@@ -282,16 +275,16 @@ pub(super) struct Pane {
     add_field: Entity<NameField>,
     /// Inline refusal for the open add-repository/folder form.
     add_error: Option<String>,
-    /// Saved add-repository/folder drafts keyed by `(agent_name, is_repo)`.
-    add_drafts: HashMap<(String, bool), AddDraft>,
+    /// Saved add drafts, by agent and form.
+    add_drafts: HashMap<(String, Slot), AddDraft>,
     /// The in-flight add change.
     add_pending: Option<AddPending>,
     /// Monotonic counter distinguishing add submissions and explicit cancels.
     add_generation: u64,
     /// Generation of the currently open add-repository/folder draft (0 when closed).
     pub(super) active_add_gen: u64,
-    /// Last explicit cancel generation per `(agent_name, is_repo)` slot.
-    add_cancelled_gen: HashMap<(String, bool), u64>,
+    /// Last explicit cancel generation, by agent and form.
+    add_cancelled_gen: HashMap<(String, Slot), u64>,
     /// The control whose change is under way; one change at a time.
     sending: Option<String>,
     switching: Option<Switching>,
@@ -477,7 +470,7 @@ impl Pane {
     #[cfg(test)]
     pub(super) fn start_add_repo_for_test(
         &mut self,
-        access: RepositoryAccess,
+        access: agent_interface_roster::profiles::access::RepositoryAccess,
         value: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1974,10 +1967,10 @@ impl Pane {
                                 ..
                             }) = pending
                             {
-                                let is_repo = matches!(sent_adding, Adding::Repository(_));
+                                let slot = sent_adding.slot();
                                 let cancelled = pane
                                     .add_cancelled_gen
-                                    .get(&(agent.clone(), is_repo))
+                                    .get(&(agent.clone(), slot))
                                     .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
                                 if !cancelled {
                                     let active_matches = pane.selected.as_deref()
@@ -1990,17 +1983,17 @@ impl Pane {
                                         pane.active_add_gen = 0;
                                         pane.add_field.update(cx, |field, cx| field.clear(cx));
                                         pane.add_error = None;
-                                        pane.add_drafts.remove(&(agent, is_repo));
+                                        pane.add_drafts.remove(&(agent, slot));
                                     } else if pane
                                         .add_drafts
-                                        .get(&(agent.clone(), is_repo))
+                                        .get(&(agent.clone(), slot))
                                         .is_some_and(|draft| {
                                             draft.generation == submit_gen
                                                 && draft.adding == sent_adding
                                                 && draft.text.trim() == sent_value
                                         })
                                     {
-                                        pane.add_drafts.remove(&(agent, is_repo));
+                                        pane.add_drafts.remove(&(agent, slot));
                                     }
                                 }
                             }
@@ -2028,10 +2021,10 @@ impl Pane {
                                 submit_gen,
                             }) = pending
                             {
-                                let is_repo = matches!(sent_adding, Adding::Repository(_));
+                                let slot = sent_adding.slot();
                                 let cancelled = pane
                                     .add_cancelled_gen
-                                    .get(&(agent.clone(), is_repo))
+                                    .get(&(agent.clone(), slot))
                                     .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
                                 // Its form is drawn only for an agent still
                                 // written, which the failure may have changed.
@@ -2039,20 +2032,12 @@ impl Pane {
                                     .model
                                     .as_ref()
                                     .and_then(|model| model.agent(&agent))
-                                    .is_some_and(|agent| {
-                                        if is_repo {
-                                            agents::offers_add_repo(agent)
-                                        } else {
-                                            agent.access.writable()
-                                        }
-                                    });
+                                    .is_some_and(|agent| agents::offers_add(agent, slot));
                                 let active_same_slot = pane.shown == Shown::Agents
                                     && pane.bulk.is_none()
                                     && offered
                                     && pane.selected.as_deref() == Some(agent.as_str())
-                                    && pane.adding.is_some_and(|a| {
-                                        matches!(a, Adding::Repository(_)) == is_repo
-                                    });
+                                    && pane.adding.is_some_and(|open| open.slot() == slot);
                                 if cancelled {
                                     pane.notice = Some(Notice {
                                         text: message,
@@ -2066,7 +2051,7 @@ impl Pane {
                                     {
                                         pane.add_error = Some(message.clone());
                                         pane.add_drafts.insert(
-                                            (agent, is_repo),
+                                            (agent, slot),
                                             AddDraft {
                                                 adding: sent_adding,
                                                 text: current_text,
@@ -2087,7 +2072,7 @@ impl Pane {
                                     }
                                 } else {
                                     let preserved =
-                                        match pane.add_drafts.get(&(agent.clone(), is_repo)) {
+                                        match pane.add_drafts.get(&(agent.clone(), slot)) {
                                             None => Some(raw_value),
                                             Some(draft)
                                                 if draft.generation == submit_gen
@@ -2100,7 +2085,7 @@ impl Pane {
                                         };
                                     if let Some(kept_raw) = preserved {
                                         pane.add_drafts.insert(
-                                            (agent, is_repo),
+                                            (agent, slot),
                                             AddDraft {
                                                 adding: sent_adding,
                                                 text: kept_raw,
@@ -2389,19 +2374,19 @@ impl Pane {
             .update(cx, |field, cx| field.set_value(text, cx));
     }
 
-    /// Save the currently open add-repository/folder draft under `(agent, is_repo)`.
+    /// Save the currently open add draft under its agent and form.
     fn save_add_draft(&mut self, cx: &gpui::App) {
         let (Some(adding), Some(agent)) = (self.adding, self.selected.clone()) else {
             return;
         };
-        let is_repo = matches!(adding, Adding::Repository(_));
+        let slot = adding.slot();
         let text = self.add_field.read(cx).value().to_owned();
         if !text.is_empty() || self.add_error.is_some() {
             if self.active_add_gen == 0 {
                 self.active_add_gen = self.next_add_generation();
             }
             self.add_drafts.insert(
-                (agent, is_repo),
+                (agent, slot),
                 AddDraft {
                     adding,
                     text,
@@ -2410,32 +2395,23 @@ impl Pane {
                 },
             );
         } else {
-            self.add_drafts.remove(&(agent, is_repo));
+            self.add_drafts.remove(&(agent, slot));
         }
     }
 
-    /// Restore any saved add-repository/folder draft for the selected agent,
+    /// Restore any saved add draft for the selected agent,
     /// preferring a draft with an inline error so failed submissions reappear
     /// immediately on return.
     fn restore_add_draft_for_agent(&mut self, cx: &mut Context<Self>) {
         let Some(agent) = self.selected.clone() else {
             return;
         };
-        let repo = self.add_drafts.get(&(agent.clone(), true)).cloned();
-        let folder = self.add_drafts.get(&(agent, false)).cloned();
-        let chosen = match (repo, folder) {
-            (Some(r), Some(f)) => {
-                if f.error.is_some() && r.error.is_none() {
-                    Some((false, f))
-                } else {
-                    Some((true, r))
-                }
-            }
-            (Some(r), None) => Some((true, r)),
-            (None, Some(f)) => Some((false, f)),
-            (None, None) => None,
-        };
-        if let Some((_, draft)) = chosen {
+        let kept: Vec<&AddDraft> = Slot::ALL
+            .into_iter()
+            .filter_map(|slot| self.add_drafts.get(&(agent.clone(), slot)))
+            .collect();
+        let refused = kept.iter().find(|draft| draft.error.is_some());
+        if let Some(draft) = refused.or(kept.first()).copied().cloned() {
             self.adding = Some(draft.adding);
             self.active_add_gen = draft.generation;
             self.set_add_field(&draft.text, cx);
@@ -2451,11 +2427,11 @@ impl Pane {
     /// Explicitly drop the currently open add-repository/folder draft.
     fn cancel_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(adding), Some(agent)) = (self.adding.take(), self.selected.clone()) {
-            let is_repo = matches!(adding, Adding::Repository(_));
+            let slot = adding.slot();
             let cancel_gen = self.next_add_generation();
             self.add_cancelled_gen
-                .insert((agent.clone(), is_repo), cancel_gen);
-            self.add_drafts.remove(&(agent, is_repo));
+                .insert((agent.clone(), slot), cancel_gen);
+            self.add_drafts.remove(&(agent, slot));
         }
         self.active_add_gen = 0;
         self.add_error = None;
@@ -2484,7 +2460,7 @@ impl Pane {
             let local_error: Option<&'static str> = if !agent.access.writable() {
                 Some("This version can't change this.")
             } else {
-                model.add_held(agent, matches!(adding, Adding::Repository(_)), &value)
+                model.add_held(agent, adding.slot() == Slot::Repository, &value)
             };
             if let Some(message) = local_error {
                 self.add_error = Some(message.into());
@@ -2493,28 +2469,7 @@ impl Pane {
                 return false;
             }
         }
-        let grant = match adding {
-            Adding::Repository(access) => Grant::Repository {
-                repo: value.clone(),
-                access,
-            },
-            Adding::Folder(access) => Grant::Folder {
-                entry: Entry::Folder,
-                machine: None,
-                machine_name: None,
-                path: value.clone(),
-                access,
-                external_read_only: false,
-            },
-            Adding::ExternalFolder => Grant::Folder {
-                entry: Entry::Folder,
-                machine: None,
-                machine_name: None,
-                path: value.clone(),
-                access: Access::Read,
-                external_read_only: true,
-            },
-        };
+        let grant = adding.grant(value.clone());
         self.add_error = None;
         let submit_gen = self.next_add_generation();
         self.active_add_gen = submit_gen;
@@ -2534,11 +2489,8 @@ impl Pane {
     fn start_add(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
         // The form is drawn in its row, open while it is.
         self.fold = Some(agents::Fold::of(adding));
-        let is_repo = matches!(adding, Adding::Repository(_));
-        let same_kind = self
-            .adding
-            .is_some_and(|open| matches!(open, Adding::Repository(_)) == is_repo);
-        if same_kind {
+        let slot = adding.slot();
+        if self.adding.is_some_and(|open| open.slot() == slot) {
             self.add_error = None;
             self.adding = Some(adding);
             if self.active_add_gen == 0 {
@@ -2548,7 +2500,7 @@ impl Pane {
         } else {
             self.save_add_draft(cx);
             if let Some(agent) = self.selected.clone()
-                && let Some(draft) = self.add_drafts.get(&(agent, is_repo)).cloned()
+                && let Some(draft) = self.add_drafts.get(&(agent, slot)).cloned()
             {
                 self.adding = Some(draft.adding);
                 self.active_add_gen = draft.generation;
