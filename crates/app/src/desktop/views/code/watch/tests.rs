@@ -644,10 +644,7 @@ fn a_file_that_was_there_only_for_the_tree_loses_its_row(cx: &mut TestAppContext
     let tree = pane.trees.hold();
     pane.tell_git();
     tree.wait_entered(cx);
-    let read = pane.hold();
     pane.write("c.rs", "new\n");
-    pane.tell(&["c.rs"]);
-    read.wait_entered(cx);
     tree.release();
     wait_code(cx, &pane.window, |code| {
         let standing = code.open.as_ref().unwrap().tree.as_ref().unwrap();
@@ -656,9 +653,22 @@ fn a_file_that_was_there_only_for_the_tree_loses_its_row(cx: &mut TestAppContext
 
     fs::remove_file(pane.top.join("c.rs")).unwrap();
     pane.tell(&["c.rs"]);
-    read.release();
     pane.settle(cx);
     assert_eq!(pane.rows(), ["a.rs Modified +1", "b.rs", "README.md"]);
+}
+
+/// Nobody knows whether that tree has the file, which is gone by now.
+#[gpui::test]
+fn a_file_told_while_the_tree_is_read_asks_for_one_more(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let before = pane.trees.passed();
+    let tree = pane.trees.hold();
+    pane.tell_git();
+    tree.wait_entered(cx);
+    pane.tell(&["c.rs"]);
+    tree.release();
+    pane.settle(cx);
+    assert_eq!(pane.trees.passed(), before + 2);
 }
 
 #[gpui::test]
