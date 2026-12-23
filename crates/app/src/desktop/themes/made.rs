@@ -184,27 +184,34 @@ impl Rule {
                 }
             }
         };
+        self.read(table, made)
+    }
+
+    /// `words` as they read on everything they stand on: the first step
+    /// that does, toward the text or lighter or darker (see `on`).
+    fn read(&self, table: &Table, words: Rgba) -> Option<Rgba> {
         // A tint is no word's colour, and `mix` would take its alpha away.
         if self.on.is_empty() {
-            return Some(made);
+            return Some(words);
         }
+        let surface = colour(table, SURFACE)?;
         let grounds: Vec<Rgba> = self
             .on
             .iter()
             .map(|ground| Some(over(colour(table, ground)?, surface)))
             .collect::<Option<_>>()?;
         let end = match self.how {
-            How::Step(..) => text,
-            _ if light => gpui::rgb(0x000000),
+            How::Step(..) => colour(table, TEXT)?,
+            _ if is_light(table, SURFACE, TEXT) => gpui::rgb(0x000000),
             _ => gpui::rgb(0xffffff),
         };
         // Checked as the theme gets them: in whole bytes, as `to_hex` writes.
         (0..=100u8)
-            .map(|percent| design::byte_exact(mix(made, end, f32::from(percent) / 100.0)))
-            .find(|colour| {
+            .map(|percent| design::byte_exact(mix(words, end, f32::from(percent) / 100.0)))
+            .find(|step| {
                 grounds
                     .iter()
-                    .all(|ground| contrast(*colour, *ground) >= READS)
+                    .all(|ground| contrast(*step, *ground) >= READS)
             })
             .or(Some(end))
     }
@@ -244,11 +251,19 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
         .and_then(|half| colour(table, half));
         if let Some(made) = rule.make(table)
             && chosen.is_none_or(|half| contrast(made, half) >= READS)
-            && let Some((group, name)) = rule.name.split_once('.')
-            && let Some(Value::Table(group)) = table.get_mut(group)
         {
-            group.insert(name.into(), Value::String(design::to_hex(made)));
+            put(table, rule.name, made);
             changed.insert(rule.name);
+        }
+    }
+}
+
+/// Make the code colours an import found read on the pane and on changed
+/// lines, whose grounds may be made here and unknown to the theme's author.
+pub(super) fn read_code(table: &mut Table) {
+    for rule in RULES.iter().filter(|rule| rule.on == CODE) {
+        if let Some(words) = colour(table, rule.name).and_then(|words| rule.read(table, words)) {
+            put(table, rule.name, words);
         }
     }
 }
@@ -270,6 +285,14 @@ fn is_light(table: &Table, ground: &str, text: &str) -> bool {
     match (colour(table, ground), colour(table, text)) {
         (Some(ground), Some(text)) => luminance(ground) > luminance(text),
         _ => false,
+    }
+}
+
+fn put(table: &mut Table, name: &str, colour: Rgba) {
+    if let Some((group, name)) = name.split_once('.')
+        && let Some(Value::Table(group)) = table.get_mut(group)
+    {
+        group.insert(name.into(), Value::String(design::to_hex(colour)));
     }
 }
 

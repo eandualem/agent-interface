@@ -86,16 +86,18 @@ bar badge, progress bar, button, focus border, badge and link becomes the
 accent, error colours become `attention`, the diff editor's line and text
 backgrounds become the washes behind changed code when code can be read on
 them, and `terminal.*` keys set the terminal colours. Of the syntax colours
-(`tokenColors`) it reads those of strings and numbers. What the theme leaves
-out is [made from its own colours](#colours-made-from-others). A theme file's
-`include`d parents are read first, and whether a theme is light comes from its
-own `type` or the nearest included parent's, then, for **Import from VS
-Code**, its extension's listing, then its editor background, and is Dark
-otherwise. Settings also offers the theme chosen in VS Code directly: it reads
-`workbench.colorTheme` from VS Code's user settings and finds that theme among
-the installed and built-in extensions. The result is a full theme file to
-adjust in the editor. Each VS Code theme, settings or manifest file read
-during import is limited to 1 MiB, and `include` chains to 8 parent files.
+(`tokenColors`) it reads those of strings and numbers; where one would not
+read on the pane or on a changed line, it is made lighter or darker, its hue
+kept, until it reaches 4.5:1. What the theme leaves out is [made from its own
+colours](#colours-made-from-others). A theme file's `include`d parents are
+read first, and whether a theme is light comes from its own `type` or the
+nearest included parent's, then, for **Import from VS Code**, its extension's
+listing, then its editor background, and is Dark otherwise. Settings also
+offers the theme chosen in VS Code directly: it reads `workbench.colorTheme`
+from VS Code's user settings and finds that theme among the installed and
+built-in extensions. The result is a full theme file to adjust in the editor.
+Each VS Code theme, settings or manifest file read during import is limited to
+1 MiB, and `include` chains to 8 parent files.
 
 The bundled themes were made the same way, from each project's own VS Code
 theme or published palette (Dracula, One Dark Pro, Tokyo Night, Catppuccin

@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 use super::{
     Error, jsonc,
-    made::{contrast, luminance},
+    made::{self, contrast, luminance},
 };
 use crate::desktop::{
     components::over,
@@ -115,7 +115,10 @@ fn build(
         "color": color,
         "terminal": terminal,
     });
-    let design = super::resolve_text("", &theme.to_string())?;
+    let mut theme = super::overlay(&theme.to_string(), "", &mut Vec::new())?;
+    made::read_code(&mut theme.table);
+    let design = Design::from_table(&theme.table, name, light)
+        .map_err(|error| Error::new(error.to_string()))?;
     Ok((name.to_owned(), super::full_json(&design, name)))
 }
 
@@ -619,6 +622,31 @@ mod tests {
             let made = design::hex(color[token].as_str().unwrap()).unwrap();
             assert!(made.b > made.r + 0.05, "{token}: {}", color[token]);
         }
+    }
+
+    #[test]
+    fn imported_code_colours_read_on_changed_lines_the_theme_does_not_colour() {
+        // Solarized Dark's own: its numbers read on neither made ground.
+        let theme = r##"{
+            "colors": { "editor.background": "#002b36" },
+            "tokenColors": [
+                { "scope": "string", "settings": { "foreground": "#2aa198" } },
+                { "scope": "constant.numeric", "settings": { "foreground": "#d33682" } }
+            ]
+        }"##;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), theme).unwrap();
+        let (_, json) = import_file(file.path(), None, None).unwrap();
+        let c = super::super::resolve_text("mine", &json).unwrap().colors;
+        for ground in [c.surface, c.added_wash, c.removed_wash] {
+            for words in [c.code_string, c.code_number] {
+                assert!(contrast(words, over(ground, c.surface)) >= 4.5);
+            }
+        }
+        // Only lighter: still a cyan and a magenta.
+        let (string, number) = (c.code_string, c.code_number);
+        assert!(string.g > string.b && string.b > string.r + 0.2);
+        assert!(number.r > number.b && number.b > number.g + 0.1);
     }
 
     #[test]
