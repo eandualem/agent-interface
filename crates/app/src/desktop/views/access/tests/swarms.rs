@@ -18,7 +18,9 @@ fn record() -> Value {
 fn serve(h: &mut AccessHarness, record: &Value) {
     let row = &mut h.agents_json["items"][0];
     list_as(row, record);
-    row["execution_access"] = record["execution_access"].clone();
+    for part in ["execution_access", "target_scope", "capabilities"] {
+        row[part] = record[part].clone();
+    }
     h.core.route("GET", RECORD, FakeReply::ok(record));
     h.core
         .route("GET", "/api/agents", FakeReply::ok(&h.agents_json));
