@@ -213,13 +213,9 @@ const NOT_YET: &str = "
     solarized-light text_2: selected 4.36, tab well 4.41, status row 4.14, tab well hover 4.16
     solarized-light text_2: added word 3.56, removed word 3.64
     tokyo-night accent: menu 2.84
-    tokyo-night muted: surface 4.42, lifted surface 3.92, quick surface 4.07, lifted selected 3.22
-    tokyo-night muted: quick selected 3.34, tint in status row 3.45, menu 3.37, menu row 2.83
-    tokyo-night muted: added line 3.67, removed line 3.88
+    tokyo-night muted: menu 4.14
     tokyo-night ok: lifted surface 4.49
-    tokyo-night text_2: lifted hover 4.13, quick hover 4.29, lifted selected 3.70
-    tokyo-night text_2: quick selected 3.84, menu 4.14, menu row 3.48, window hover 4.33
-    tokyo-night text_2: added word 3.70, removed word 4.11
+    tokyo-night text_2: menu row 4.30
 ";
 
 /// A token's colour, or a ground made of several, as it is seen.
