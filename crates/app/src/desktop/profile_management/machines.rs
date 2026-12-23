@@ -1335,6 +1335,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_warning_goes_with_the_folders_shown_and_with_the_share(cx: &mut gpui::TestAppContext) {
+        let server = FakeCore::start("both");
+        let dir = tempfile::tempdir().unwrap();
+        let (section, cx) = page_with_a_code(&server, &dir.path().canonicalize().unwrap(), cx);
+        section.update(cx, |section, _| {
+            let until = section.window.replace("2020-01-01T00:00:00Z".into());
+            assert_eq!(section.rootless_note(), None, "nothing is open any more");
+            section.window = until;
+            assert!(section.rootless_note().is_some());
+        });
+        // The folder was set elsewhere, and one of the two reads of a refresh
+        // fails: what the other one found holds for both.
+        server.enqueue(
+            "GET",
+            "/api/profile/workspace-roots",
+            FakeReply::json(500, json!({})),
+        );
+        the_profile_is_on(&server, 2, &[("machine-both", "laptop", Some("/ws/team"))]);
+        section.update(cx, |section, cx| section.reload(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            section.read_with(cx, |section, _| section.rootless_note()),
+            None
+        );
+    }
+
+    #[gpui::test]
     fn a_read_begun_before_a_folder_was_set_does_not_bring_the_warning_back(
         cx: &mut gpui::TestAppContext,
     ) {
