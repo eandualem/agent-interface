@@ -170,6 +170,33 @@ fn the_wheel_goes_down_and_back_and_never_past_an_end(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_rows_end_above_the_thumb_that_goes_sideways(cx: &mut TestAppContext) {
+    let view = |surface: &Entity<Surface>, cx: &mut VisualTestContext| {
+        surface.read_with(cx, |surface, _| surface.heights().view)
+    };
+    let below = 400.0 - f64::from(tokens().size.scroll_thumb);
+    // Twice as wide in the stand-in for a font as their columns say, or more.
+    // So only the frame that draws them finds that they do not fit.
+    let advance = cx
+        .add_empty_window()
+        .update(|window, _| width(Lines::new(window).advance));
+    let family = "👨‍👩‍👧‍👦".repeat((150.0 / advance) as usize);
+    let text = Text::new(&family);
+    let (surface, cx) = shown(compared(text.clone(), text, Mode::Whole), cx);
+    surface.read_with(cx, |surface, _| {
+        let columns = surface.widest as f64 * advance;
+        assert!(columns > 0.0 && columns < 400.0, "{columns}");
+    });
+    assert!(view(&surface, cx) < below);
+
+    let (surface, cx) = shown(file(100, Mode::Whole), cx);
+    assert_eq!(view(&surface, cx), 400.0, "every line fits");
+    cx.simulate_resize(size(px(200.0), px(400.0)));
+    cx.run_until_parked();
+    assert!(view(&surface, cx) < below);
+}
+
+#[gpui::test]
 fn the_end_of_a_line_that_an_edit_made_long_can_be_reached(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(10, Mode::Whole), cx);
     surface.update(cx, |surface, cx| {

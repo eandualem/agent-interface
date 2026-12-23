@@ -88,7 +88,7 @@ impl Surface {
         let numbers = bounds.left() + lines.digit * digits as f32 + px(t.space.s12);
         let gutter = px(whole(width(numbers)) as f32);
         let left = px(whole(width(gutter + px(t.size.code_gutter))) as f32);
-        let text = Bounds::from_corners(
+        let mut text = Bounds::from_corners(
             point(left.min(bounds.right()), bounds.top()),
             bounds.bottom_right(),
         );
@@ -100,6 +100,15 @@ impl Surface {
         let furthest = |longest: f64| (longest + past - shown).max(0.0);
         let mut ends = self.widest as f64 * width(lines.advance);
         lines.longest = lines.longest.max(ends);
+        // The thumb that goes sideways has a strip of its own, or it would lie
+        // on the last row.
+        let (pane, mut bounds) = (text, bounds);
+        let has_strip = furthest(lines.longest) > 0.0;
+        if has_strip {
+            let strip = px(t.size.scroll_thumb + t.space.s4).min(bounds.size.height);
+            bounds.size.height -= strip;
+            text.size.height -= strip;
+        }
         self.last = Frame {
             text,
             numbers: gutter,
@@ -268,7 +277,8 @@ impl Surface {
             lines.longest.max(ends)
         };
         self.last.across = furthest(lines.longest);
-        if across != self.across.min(self.last.across) {
+        let needs_strip = self.last.across > 0.0;
+        if across != self.across.min(self.last.across) || has_strip != needs_strip {
             // Now that the end is known, the text belongs elsewhere. A frame
             // cannot ask for another one before it is done.
             let surface = cx.entity_id();
@@ -283,7 +293,7 @@ impl Surface {
         let (top, most) = open.place().scrolled(rows, heights);
         let pixels = |x: f64, y: f64| point(px(x as f32), px(y as f32));
         let (at, most) = (pixels(across, top), pixels(self.last.across, most));
-        paint_thumbs(text, at, most, window);
+        paint_thumbs(pane, at, most, window);
 
         lines.end_frame();
         self.lines = Some(lines);
