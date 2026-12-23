@@ -645,13 +645,13 @@ exit 2
 /// Shared two-profile helper. One Browser with Workspace A (`Profile A + TmuxServer A`)
 /// and Workspace B (`Profile B + TmuxServer B`), both having agent `"worker"`:
 /// switching workspaces isolates sidebar rosters and routes terminal I/O only to
-/// that profile's tmux server; then Profile A restarts with a new `instance_id`
-/// on `GET /api/profile` (keeping `/api/agents` at 200) and reconciles ->
+/// that profile's tmux server; then another machine's service answers
+/// `GET /api/profile` for Profile A (keeping `/api/agents` at 200) and reconciles ->
 /// Workspace A becomes `Route::Unavailable` (`profile_content_unavailable() == true`)
 /// with its terminal pane retired, while Workspace B stays `Route::Bound` with its
 /// original `connection_key` unchanged and its roster + live tmux terminal keep working.
 #[gpui::test]
-fn two_profiles_in_one_window_isolate_rosters_terminals_and_instance_restart(
+fn two_profiles_in_one_window_isolate_rosters_terminals_and_a_changed_machine(
     cx: &mut TestAppContext,
 ) {
     let mut two = TwoProfileBrowser::start(
@@ -691,13 +691,13 @@ fn two_profiles_in_one_window_isolate_rosters_terminals_and_instance_restart(
     );
 
     // Install a fake `agent-interface profiles show --json -- <id>` CLI client that reports
-    // Profile A's original `instance_id` so reconciling against a restarted `/api/profile`
+    // Profile A's own machine, so reconciling against another machine's `/api/profile`
     // fails handshake with `BindingMismatch`.
     let cli_dir = tempfile::tempdir().expect("fake profile cli dir");
     let show_a_path = cli_dir
         .path()
         .join(format!("{}.json", two.core_a.profile_id()));
-    let mut show_a = json!({
+    let show_a = json!({
         "state": "serving",
         "protocol_version": 2,
         "profile_id": two.core_a.profile_id(),
@@ -843,17 +843,17 @@ exit 9
     assert!(cap_a.contains("ONLY_IN_PROFILE_A_111") && !cap_a.contains("ONLY_IN_PROFILE_B_222"));
     assert!(cap_b.contains("ONLY_IN_PROFILE_B_222") && !cap_b.contains("ONLY_IN_PROFILE_A_111"));
 
-    // Profile A restarts: derive `/api/profile` directly from baseline identity
-    // overriding ONLY `instance_id`, while keeping `/api/agents` returning 200.
-    let mut restarted_identity = two.core_a.identity_json();
-    restarted_identity["instance_id"] = json!("instance-iso-a-restarted");
+    // Another machine answers for Profile A: derive `/api/profile` directly from baseline
+    // identity overriding ONLY the machine, while keeping `/api/agents` returning 200.
+    let mut elsewhere = two.core_a.identity_json();
+    elsewhere["machine"]["id"] = json!("machine-elsewhere");
     let profile_cursor = two.core_a.request_cursor();
     two.core_a
-        .route("GET", "/api/profile", FakeReply::ok(&restarted_identity));
+        .route("GET", "/api/profile", FakeReply::ok(&elsewhere));
 
     // Switch to Workspace A and open a remote-machine agent on Profile A.
-    // Opening a remote terminal runs `Connection::open_terminal` -> `handshake(Some(instance))`
-    // against `/api/profile`, detects the changed `instance_id` as `BindingMismatch` ->
+    // Opening a remote terminal runs `Connection::open_terminal`, which verifies the binding
+    // against `/api/profile`, detects the changed machine as `BindingMismatch` ->
     // `AddrNotAvailable`, and emits `RefreshProfile` naturally through `LiveTerminal` ->
     // `expire_connection` -> `reconcile` -> `Route::Unavailable` & `retire_profile_panes`.
     two.select_workspace(&ws_a);
@@ -868,7 +868,7 @@ exit 9
             );
             browser.go_to_agent_target(&target, window, cx);
         })
-        .expect("open remote-probe in Workspace A to detect instance restart");
+        .expect("open remote-probe in Workspace A to detect the changed machine");
     wait_for_save(two.window, &mut two.vcx);
 
     wait_for_request(
@@ -934,12 +934,11 @@ exit 9
     wait_for_terminal_text(two.window, &mut two.vcx, &pane_b, "STILL_ALIVE_B_333");
     assert!(terminal_screen_text(two.window, &two.vcx, &pane_b).contains("STILL_ALIVE_B_333"));
 
-    // Update the fake `agent-interface profiles show` CLI to report the restarted instance_id,
-    // click Retry connection (`retry_profile`) on Workspace A, and verify Workspace A
-    // rebinds to `Route::Bound` with a NEW `connection_key` while Workspace B still
-    // keeps its original `conn_b_key` unchanged.
-    show_a["instance_id"] = json!("instance-iso-a-restarted");
-    std::fs::write(&show_a_path, show_a.to_string()).unwrap();
+    // Let Profile A's own service answer again, click Retry connection (`retry_profile`)
+    // on Workspace A, and verify Workspace A rebinds to `Route::Bound` with a NEW
+    // `connection_key` while Workspace B still keeps its original `conn_b_key` unchanged.
+    let own = two.core_a.identity_json();
+    two.core_a.route("GET", "/api/profile", FakeReply::ok(own));
 
     two.select_workspace(&ws_a);
     let retry_cursor = two.core_a.request_cursor();
