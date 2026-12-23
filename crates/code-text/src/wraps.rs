@@ -96,17 +96,31 @@ pub enum Side {
 /// The screen line above is at its start and [`Side::Before`], the one below
 /// at its end and [`Side::After`], as long as those are in the same line.
 pub fn screen_line(text: &Text, room: Option<&Room>, byte: usize, side: Side) -> Range<usize> {
+    let lines = screen_lines(text, room, byte, side);
+    let holds = |line: &&Range<usize>| byte < line.end || byte == line.end && side == Side::Before;
+    let line = lines.iter().find(holds).or(lines.last());
+    line.cloned().unwrap_or_default()
+}
+
+/// That screen line and some of the same line around it, at least one: all
+/// that are found by looking at the text once.
+pub(crate) fn screen_lines(
+    text: &Text,
+    room: Option<&Room>,
+    byte: usize,
+    side: Side,
+) -> Vec<Range<usize>> {
     let line = text.line(text.line_of(byte));
     let Some(room) = room else {
-        return line;
+        return vec![line];
     };
-    let byte = byte.min(line.end);
-    let stretch = stretch(text, &line, byte, side);
-    let ends_here = side == Side::Before || byte == line.end;
+    let stretch = stretch(text, &line, byte.min(line.end), side);
+    if stretch.is_empty() {
+        return vec![stretch];
+    }
     broken(&text.slice(stretch.clone()), room)
         .map(|part| stretch.start + part.start..stretch.start + part.end)
-        .find(|part| byte < part.end || byte == part.end && ends_here)
-        .unwrap_or(stretch)
+        .collect()
 }
 
 /// How many screen lines stand above each line of a text.
