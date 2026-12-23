@@ -119,27 +119,40 @@ pub fn move_up(text: &Text, selection: Selection) -> Typed {
 
 /// Put a copy of the lines above them, and stay in that one.
 pub fn copy_up(text: &Text, selection: Selection) -> Typed {
-    copy(text, selection, |byte, _| byte)
+    copy(text, selection, false)
 }
 
 /// Put a copy of the lines below them, and go on in that one.
 pub fn copy_down(text: &Text, selection: Selection) -> Typed {
-    copy(text, selection, |byte, longer| byte + longer)
+    copy(text, selection, true)
 }
 
-fn copy(text: &Text, selection: Selection, after: impl Fn(usize, usize) -> usize) -> Typed {
+/// The copy is what Undo takes out again, so it is put in where the person has
+/// asked for it, though the text would read the same the other way round.
+fn copy(text: &Text, selection: Selection, is_below: bool) -> Typed {
     let lines = selection.lines(text);
     if lines.start >= text.lines() {
         return nothing(selection);
     }
-    let start = start_of(text, lines.start);
     let last = lines.end - 1;
-    let copy = text.slice(start..text.line(last).end) + ending(text, last);
-    let selection = Selection {
-        anchor: after(selection.anchor, copy.len()),
-        head: after(selection.head, copy.len()),
+    let (start, end) = (start_of(text, lines.start), text.line(last).end);
+    let (copy, ending) = (text.slice(start..end), ending(text, last));
+    if !is_below {
+        return command(selection, [(start..start, copy.into_owned() + ending)]);
+    }
+    let longer = copy.len() + ending.len();
+    let next = text.start_of(lines.end);
+    let put = if next > end {
+        copy.into_owned() + ending
+    } else {
+        // The last line has no ending, and the copy is to have none.
+        ending.to_owned() + &copy
     };
-    command(selection, [(start..start, copy.into_owned())])
+    let selection = Selection {
+        anchor: selection.anchor + longer,
+        head: selection.head + longer,
+    };
+    command(selection, [(next..next, put)])
 }
 
 /// Delete the lines. The cursor keeps its column in the one that follows.

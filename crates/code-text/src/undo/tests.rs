@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    diff,
+    diff, lines,
     marked::write,
     open::{Arrived, Open},
     place::Heights,
@@ -220,6 +220,23 @@ fn lines_changed_on_the_disk_are_told_once_and_then_passed() {
     type_at(&mut open, 1, "y");
     open.undo(HEIGHTS).unwrap();
     assert_eq!(open.undo(HEIGHTS), Err(Unmade::Touched));
+}
+
+/// The person goes on in the lower one, and that is the copy.
+#[test]
+fn a_copy_below_is_taken_out_and_never_the_line_it_was_made_of() {
+    for (disk, undone, left) in [
+        ("a\nb\n", Err(Unmade::Touched), "a\nb\n"),
+        ("b\na\n", Ok(()), "b\n"),
+    ] {
+        let mut open = open("a\n");
+        let copied = lines::copy_down(open.text(), open.selection());
+        open.change(HEIGHTS, &copied);
+        assert_eq!(now(&open), "a\n|a\n");
+        arrive(&mut open, disk);
+        let result = open.undo(HEIGHTS);
+        assert_eq!((result, all(&open).as_str()), (undone, left));
+    }
 }
 
 #[test]
