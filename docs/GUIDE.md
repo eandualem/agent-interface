@@ -2460,7 +2460,9 @@ are disabled. Native terminal rendering is unchanged.
 
 Documents follow the app’s active light or dark theme. The reader supplies text,
 surface, link and control colours. Translucent backgrounds keep their opacity
-when the theme changes, including over photos and charts. Authored layout, images, SVG and canvas remain
+when the theme changes, including over photos and charts. Coloured text that would be hard to read on its
+background is made lighter or darker until it reads. Pictures and code blocks stay within the page's width, and
+code and table cells get some space around their text unless the document sets its own. Authored layout, images, SVG and canvas remain
 intact; graphics should provide readable contrast in both themes. Stored HTML is unchanged. For themed graphics and standalone exports,
 consume these host CSS variables with fallback colours:
 `--ai-background`, `--ai-surface`, `--ai-text`, `--ai-muted`, `--ai-accent` and

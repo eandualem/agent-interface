@@ -94,6 +94,31 @@
       ? `rgb(${part(r)}, ${part(g)}, ${part(b)})`
       : `rgba(${part(r)}, ${part(g)}, ${part(b)}, ${+alpha.toFixed(3)})`;
   };
+  const BLACK = { r: 0, g: 0, b: 0 };
+  const WHITE = { r: 1, g: 1, b: 1 };
+  // Move `fg` towards white or black until it reads at 4.5:1 on every fill in
+  // `fills`, taking the smaller move; null if already readable or neither works.
+  const readableOn = (fg, fills) => {
+    const byte = (v) => Math.round(Math.min(1, Math.max(0, v)) * 255) / 255;
+    const reads = (cand) =>
+      fills.every((bg) => contrast(fg.a < 1 ? mix(bg, cand, fg.a) : cand, bg) >= 4.5);
+    if (reads(fg)) return null;
+    let best = null;
+    for (const pole of [WHITE, BLACK]) {
+      if (!reads(pole)) continue;
+      let lo = 0;
+      let hi = 1;
+      let hit = pole;
+      for (let i = 0; i < 12; i += 1) {
+        const mid = (lo + hi) / 2;
+        const m = mix(fg, pole, mid);
+        const cand = { r: byte(m.r), g: byte(m.g), b: byte(m.b) };
+        if (reads(cand)) { hit = cand; hi = mid; } else lo = mid;
+      }
+      if (!best || hi < best.at) best = { at: hi, color: hit };
+    }
+    return best ? css(best.color, fg.a) : null;
+  };
 
   const theme = Object.fromEntries(
     Object.entries(T.ramp || {}).map(([name, value]) => [name, parse(value)]),
@@ -400,8 +425,14 @@
   let selecting = false;
   // Whether any rule or sheet depends on viewport or container size.
   let responsive = false;
+  // Whether any rule or inline style may animate a late colour write, or an
+  // unreadable sheet could hold one.
+  let fades = false;
+  // Whether the document declares or uses any CSS cascade layer.
+  let layered = false;
   // Walked style sheets with their active and media state for skip checks.
   let sheets = [];
+  const ownStyle = (node) => Boolean(node && (node === S.style || node === S.layer));
 
   // Every style declaration the document wrote: rules, nested rules, inline.
   const declarations = () => {
@@ -409,12 +440,24 @@
     interactive = false;
     selecting = false;
     responsive = false;
+    fades = false;
+    layered = false;
     sheets = [];
     const walk = (rules) => {
       for (const rule of rules) {
         if (rule.type === CSSRule.KEYFRAMES_RULE || rule.type === CSSRule.FONT_FACE_RULE) continue;
         if ('containerQuery' in rule || rule.media?.length > 0) responsive = true;
-        if (rule.style) out.push([rule.style, rule.selectorText ? rule : null]);
+        if (
+          (typeof CSSLayerBlockRule === 'function' && rule instanceof CSSLayerBlockRule) ||
+          (typeof CSSLayerStatementRule === 'function' && rule instanceof CSSLayerStatementRule) ||
+          rule.layerName != null
+        ) {
+          layered = true;
+        }
+        if (rule.style) {
+          if (rule.style.cssText.includes('transition')) fades = true;
+          out.push([rule.style, rule.selectorText ? rule : null]);
+        }
         if (STATES.test(rule.selectorText || '')) interactive = true;
         if ((rule.selectorText || '').includes('::selection')) selecting = true;
         if (rule.cssRules) walk(rule.cssRules);
@@ -429,25 +472,28 @@
           try {
             walk(rule.styleSheet.cssRules);
           } catch {
-            // One it may not read keeps its colours, and may hold size rules.
+            // One it may not read keeps its colours, and may hold size or transition rules.
             responsive = true;
+            fades = true;
           }
         }
       }
     };
     for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets || [])]) {
-      if (sheet.ownerNode === S.style) continue;
+      if (ownStyle(sheet.ownerNode)) continue;
       if (sheet.media?.length > 0) responsive = true;
       sheets.push([sheet, sheet.disabled, sheet.media?.mediaText || '']);
       try {
         walk(sheet.cssRules);
       } catch {
-        // A sheet the document may not read keeps its colours, and may hold size rules.
+        // A sheet the document may not read keeps its colours, and may hold size or transition rules.
         responsive = true;
+        fades = true;
       }
     }
     for (const element of document.querySelectorAll('[style]')) {
-      if (!element.closest('svg')) out.push([element.style, null]);
+      if (element.style.cssText.includes('transition')) fades = true;
+      if (!element.closest('svg')) out.push([element.style, null, element]);
     }
     return out;
   };
@@ -477,6 +523,11 @@
   const host = () => {
     const style = S.style || (S.style = document.createElement('style'));
     const parent = document.head || document.documentElement;
+    if (layered) {
+      const layer = S.layer || (S.layer = document.createElement('style'));
+      if (!layer.textContent) layer.textContent = '@layer ai-defaults;';
+      if (parent.firstElementChild !== layer) parent.prepend(layer);
+    }
     if (parent.lastElementChild !== style) parent.append(style);
     return style;
   };
@@ -630,7 +681,6 @@
   // Selected text keeps its own colour over a translucent accent, as in
   // native readers; a document that styles its selection keeps that, mapped.
   const SELECTION = '::selection{background:var(--ai-selection)!important;}';
-  const settle = () => getComputedStyle(document.documentElement).color;
 
   // SVG keeps its authored colours, including those it takes from custom
   // properties set outside it: each outermost graphic whose values the
@@ -672,6 +722,99 @@
       });
       return css;
     };
+  };
+
+  // Keep mapped chromatic text readable against its backdrops by correcting
+  // the colour in its declaration; reads all declarations and backdrops first.
+  const recontrast = (all, scoped) => {
+    const kept = new Set(S.kept || []);
+    const cache = new Map();
+    const results = new Map();
+    const writes = [];
+    let top = false;
+    const rootStyle = getComputedStyle(document.body || document.documentElement);
+    const strip = (selector) => selector.replace(ONLY, '').replace(STATE, '');
+    const match = (rule, element) => {
+      if (element) return [element];
+      if (!rule?.selectorText) return [];
+      try { return document.querySelectorAll(strip(rule.selectorText)); }
+      catch { return []; }
+    };
+    const topOnly = (rule, element) =>
+      element
+        ? element === document.documentElement || element === document.body
+        : Array.from(match(rule, null)).every(
+            (el) => el === document.documentElement || el === document.body,
+          );
+    const nonTop = new Set(scoped || []);
+    for (const [style, rule, element] of all) {
+      const defined = [...names(style)].filter((n) => n.startsWith('--') && !n.startsWith('--ai-'));
+      if (defined.length && !topOnly(rule, element)) {
+        for (const n of defined) nonTop.add(n);
+      }
+    }
+    if (!scoped) S.scoped = nonTop;
+    for (const [style, rule, element] of all) {
+      if ((rule && kept.has(rule)) || element?.closest('svg, .ai-git, .ai-json')) continue;
+      const raw = style.getPropertyValue('color');
+      if (!raw || KEEP.has(raw.trim().toLowerCase())) continue;
+      let fg = parse(raw);
+      if (!fg) {
+        const ref = /^\s*var\(\s*(--[\w-]+)\s*(?:,\s*(?:[^()]|\([^()]*\))*)?\)\s*$/.exec(raw);
+        if (!ref || ref[1].startsWith('--ai-') || nonTop.has(ref[1])) continue;
+        fg = parse(rootStyle.getPropertyValue(ref[1]));
+      }
+      if (!fg || fg.a <= 0 || oklch(fg).c < 0.045) continue;
+      const matched = match(rule, element);
+      if (rule && matched.length && Array.from(matched).every((el) => el.closest('svg'))) continue;
+      const bgImg = style.getPropertyValue('background-image');
+      const ownBg = !bgImg || bgImg === 'none' ? parse(style.getPropertyValue('background-color')) : null;
+      const solidOwn = ownBg && ownBg.a >= 0.999 ? ownBg : null;
+      const stateful = Boolean(rule?.selectorText && strip(rule.selectorText) !== rule.selectorText);
+      const fills = new Map();
+      const fgCss = css(fg, fg.a);
+      if (stateful && solidOwn) {
+        if (Array.from(matched).some((el) => el.parentElement?.closest('svg'))) continue;
+        fills.set(css(solidOwn, 1), solidOwn);
+      } else {
+        let image = false;
+        for (const el of matched) {
+          if (el.closest('.ai-git, .ai-json')) continue;
+          const computed = parse(getComputedStyle(el).color);
+          if (!computed || css(computed, computed.a) !== fgCss) continue;
+          const bg = el.parentElement?.closest('svg') ? null : behind(el, cache);
+          if (!bg) { image = true; break; }
+          fills.set(css(bg, 1), bg);
+        }
+        if (image) continue;
+        if (!fills.size) {
+          if (solidOwn) fills.set(css(solidOwn, 1), solidOwn);
+          else continue;
+        }
+      }
+      const key = `${fgCss}|${[...fills.keys()].sort().join(';')}`;
+      if (!results.has(key)) results.set(key, readableOn(fg, [...fills.values()]));
+      const next = results.get(key);
+      if (next) {
+        writes.push([style, raw, style.getPropertyPriority('color'), next]);
+        if (
+          Array.from(matched).some(
+            (el) => el === document.documentElement || el === document.body,
+          )
+        ) {
+          top = true;
+        }
+      }
+    }
+    for (const [style, before, priority, next] of writes) {
+      style.setProperty('color', next, priority);
+      const applied = style.getPropertyValue('color');
+      const saved = S.saved.get(style) || [];
+      const entry = saved.find(([name]) => name === 'color');
+      if (entry) entry[3] = applied;
+      else { saved.push(['color', before, priority, applied]); S.saved.set(style, saved); }
+    }
+    return top;
   };
 
   // Mark the wrappers near the top that hold the document's text and limit
@@ -763,9 +906,11 @@
       style.textContent = HOLD + css;
       readable(document);
       column();
-      // Releasing the hold after the new colours are in place animates nothing.
-      settle();
-      const colors = surface();
+      let colors = surface();
+      const top = recontrast(all);
+      // Late writes share the restyle that releases the hold; flush under it
+      // only when a rule can animate the change or body/html colours changed.
+      if (top || fades) colors = surface();
       style.textContent = css;
       S.last = {
         rules: all.map(([style]) => [style, style.cssText]),
@@ -848,7 +993,7 @@
         if (
           document.readyState !== 'loading' &&
           node &&
-          node !== S.style &&
+          !ownStyle(node) &&
           (node.nodeName === 'LINK' || node.nodeName === 'STYLE')
         ) {
           window[KEY].schedule('load');
@@ -906,7 +1051,7 @@
 
   // A style element or style sheet link of the document's own.
   const sheet = (node) =>
-    node && node !== S.style && (node.nodeName === 'STYLE' || node.nodeName === 'LINK');
+    node && !ownStyle(node) && (node.nodeName === 'STYLE' || node.nodeName === 'LINK');
 
   S.changed = (records) => {
     // A node added or removed with style sheets or a graphic inside it.
@@ -958,6 +1103,15 @@
     S.busy = true;
     try {
       elements.forEach(touch);
+      if (elements.size) {
+        const touched = [];
+        for (const element of elements) {
+          if (element instanceof Element && !element.closest('svg')) {
+            touched.push([element.style, null, element]);
+          }
+        }
+        if (touched.length) recontrast(touched, S.scoped);
+      }
     } finally {
       S.busy = false;
     }
