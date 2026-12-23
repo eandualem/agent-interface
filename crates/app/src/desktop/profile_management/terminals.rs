@@ -118,6 +118,10 @@ pub(super) struct Section {
     loosening: bool,
     busy: bool,
     note: Option<String>,
+    /// How many times the roots were asked for after the first, and which of
+    /// these answers is shown: they can end out of order.
+    asked: u64,
+    taken: u64,
 }
 
 /// The profile's folders, once one was changed from here.
@@ -137,12 +141,18 @@ impl Section {
                 Ok((roots, machines))
             },
             |section, read, _| match read {
-                Ok((connection, Ok((roots, machines)))) => {
-                    section.read = Read::Shown(roots);
-                    section.names = super::machine_names(&machines);
-                    section.connection = Some(connection);
+                Ok((connection, roots)) => {
+                    let roots = roots.map(|(roots, machines)| {
+                        // Machines read again meanwhile know better.
+                        if section.connection.is_none() {
+                            section.names = super::machine_names(&machines);
+                            section.connection = Some(connection);
+                        }
+                        roots
+                    });
+                    section.take(0, roots);
                 }
-                Ok((_, Err(error))) => section.read = Read::Unavailable(unread(error)),
+                Err(_) if section.connection.is_some() => {}
                 Err(error) => {
                     section.read = Read::Unavailable(super::unconnected(
                         error,
@@ -160,6 +170,8 @@ impl Section {
             loosening: false,
             busy: false,
             note: None,
+            asked: 0,
+            taken: 0,
         }
     }
 
@@ -168,6 +180,8 @@ impl Section {
     pub(super) fn reload(&mut self, listed: &Listed, cx: &mut Context<Self>) {
         self.names = listed.names.clone();
         self.connection = Some(listed.connection.clone());
+        self.asked += 1;
+        let read = self.asked;
         let connection = listed.connection.clone();
         let work = cx
             .background_executor()
@@ -175,24 +189,48 @@ impl Section {
         cx.spawn(async move |this, cx| {
             let roots = work.await;
             let _ = this.update(cx, |section, cx| {
-                section.read = match (roots, &section.read) {
-                    // Read before a folder that was set from here meanwhile.
-                    (Ok(roots), Read::Shown(held)) if roots.revision < held.revision => return,
-                    (Ok(roots), _) => Read::Shown(roots),
-                    (Err(error), _) => Read::Unavailable(unread(error)),
-                };
+                section.take(read, roots);
                 cx.notify();
             });
         })
         .detach();
     }
 
+    /// Take the answer of the read numbered `read`. One asked for before what
+    /// is shown was known counts only if it saw a later change.
+    fn take(&mut self, read: u64, roots: Result<Roots, Error>) {
+        let later = matches!(
+            (&roots, &self.read),
+            (Ok(roots), Read::Shown(held)) if roots.revision > held.revision
+        );
+        if read < self.taken && !later {
+            return;
+        }
+        self.taken = self.taken.max(read);
+        match roots {
+            Ok(roots) => self.hold(roots),
+            Err(error) => self.read = Read::Unavailable(unread(error)),
+        }
+    }
+
     /// Show the folders as Core holds them after a change made here.
     fn show(&mut self, roots: Roots, cx: &mut Context<Self>) {
-        if let Read::Shown(held) = &mut self.read {
-            *held = roots.clone();
-        }
+        self.asked += 1;
+        self.taken = self.asked;
+        self.hold(roots.clone());
         cx.emit(Folders(roots));
+    }
+
+    /// Show `roots`. The open field of a machine that has left the profile
+    /// closes: there is no row for it.
+    fn hold(&mut self, roots: Roots) {
+        let left = |rooting: &Rooting| roots.on(&rooting.machine_id).is_none();
+        if self.rooting.as_ref().is_some_and(left) {
+            self.rooting = None;
+            self.note =
+                Some("The machine you were setting a folder for has left the profile.".into());
+        }
+        self.read = Read::Shown(roots);
     }
 
     /// Open a field for the root of the machine `machine_id`, holding
@@ -820,7 +858,6 @@ impl Render for Section {
                 card = card.children(choosing.take());
             }
         }
-        card = card.children(choosing);
         // Core starts a Dedicated profile's terminals in each machine's own
         // root, and a Flexible one's in the folder set for the machine.
         let starts = match mode {
@@ -988,6 +1025,34 @@ mod tests {
         section.read_with(cx, |section, _| {
             assert!(section.rooting.is_none());
             assert!(section.note.is_some(), "it is said why");
+        });
+    }
+
+    #[gpui::test]
+    fn an_earlier_read_that_ends_later_changes_nothing(cx: &mut gpui::TestAppContext) {
+        let server = crate::desktop::tests::FakeCore::start("order");
+        let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+        cx.run_until_parked();
+        let roots = |revision: u64| -> Result<Roots, Error> {
+            let roots = serde_json::json!({
+                "revision": revision, "workspace_mode": "dedicated", "roots": [],
+            });
+            Ok(serde_json::from_value(roots).unwrap())
+        };
+        section.update(cx, |section, _| {
+            let mut shown = |read, roots| {
+                section.take(read, roots);
+                match &section.read {
+                    Read::Shown(roots) => Some(roots.revision),
+                    _ => None,
+                }
+            };
+            assert_eq!(shown(2, roots(5)), Some(5));
+            assert_eq!(shown(1, Err(Error::Unavailable)), Some(5));
+            assert_eq!(shown(1, roots(4)), Some(5));
+            // It saw a change the other one did not.
+            assert_eq!(shown(1, roots(6)), Some(6));
+            assert_eq!(shown(3, Err(Error::Unavailable)), None);
         });
     }
 

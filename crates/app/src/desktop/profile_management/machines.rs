@@ -90,6 +90,8 @@ pub(super) struct Section {
     /// The machines, by ID, that had no workspace root when last read since
     /// sharing: Core refuses a join while one lacks it.
     rootless: Vec<String>,
+    /// The revision of the roots `rootless` was taken from.
+    roots_revision: u64,
     /// The share whose answer is held until it is drawn.
     unshown: Option<((String, Way), String)>,
     /// The share held for after sign-in: more machines are part of Pro.
@@ -201,6 +203,7 @@ impl Section {
             copied: false,
             note: None,
             rootless: Vec::new(),
+            roots_revision: 0,
             unshown: None,
             held: None,
             pro: None,
@@ -419,7 +422,7 @@ impl Section {
     }
 
     /// Read which machines lack a workspace root, to say so beside a share.
-    /// A failed read says nothing: Core still checks each join.
+    /// A failed read changes nothing: Core still checks each join.
     fn read_roots(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
             return;
@@ -430,17 +433,20 @@ impl Section {
         cx.spawn(async move |this, cx| {
             let roots = work.await;
             let _ = this.update(cx, |section, cx| {
-                section.rootless = roots.as_ref().map(without_folder).unwrap_or_default();
-                cx.notify();
+                if let Ok(roots) = &roots {
+                    section.folders_changed(roots, cx);
+                }
             });
         })
         .detach();
     }
 
-    /// The folders were changed on this page: what is said beside a share
-    /// made here goes by them.
+    /// The folders were read, or changed on this page: what is said beside a
+    /// share made here goes by them. A read begun before a change can end
+    /// after it.
     pub(super) fn folders_changed(&mut self, roots: &Roots, cx: &mut Context<Self>) {
-        if self.window.is_some() {
+        if roots.revision >= self.roots_revision {
+            self.roots_revision = roots.revision;
             self.rootless = without_folder(roots);
             cx.notify();
         }
@@ -448,7 +454,7 @@ impl Section {
 
     /// What a machine without a workspace root means for a share made here.
     fn rootless_note(&self) -> Option<String> {
-        let List::Shown(entries) = &self.list else {
+        let (Some(_), List::Shown(entries)) = (&self.window, &self.list) else {
             return None;
         };
         let names: Vec<String> = super::machine_names(entries)
@@ -1072,7 +1078,7 @@ impl Render for Section {
             }
             Some(until) => {
                 body = body.child(ui::info_card().child(format!(
-                    "Open until {} for a server you join over SSH. Approve its request in Waiting on You once the fingerprints match. Every other machine joins with a join code.",
+                    "Open until {} for requests to join: from a server you join over SSH, or from any machine on your local network. Approve one in Waiting on You only once its fingerprints match. A machine with a join code needs no approval.",
                     clock(until)
                 )))
             }

@@ -250,7 +250,8 @@ impl Profiles {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let pane = cx.new(|cx| super::profile_join::Pane::new(client, cx));
+        let joining = client.clone();
+        let pane = cx.new(|cx| super::profile_join::Pane::new(joining, cx));
         window.focus(&pane.read(cx).focus.clone(), cx);
         let back = cx.subscribe_in(&pane, window, |page, _, _: &Back, window, cx| {
             page.join = None;
@@ -262,7 +263,9 @@ impl Profiles {
             &pane,
             move |_, _, open: &super::profile_join::OpenWorkspace, cx| {
                 let (profile, name) = (open.0.clone(), open.1.clone());
+                let client = client.clone();
                 in_browser(directory.clone(), cx, move |b, window, cx| {
+                    b.use_profile_client(client);
                     b.open_profile_workspace(&profile, &name, window, cx)
                 });
             },

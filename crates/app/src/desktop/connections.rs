@@ -350,7 +350,8 @@ impl Browser {
     }
 
     /// Show the workspace of `profile`, one made for it now and named `name`
-    /// if there is none: without a tab, it offers what to open first.
+    /// if there is none: without a tab, it offers what to open first. One
+    /// that could not reach the profile, as after it was left, tries again.
     pub(super) fn open_profile_workspace(
         &mut self,
         profile: &str,
@@ -376,7 +377,7 @@ impl Browser {
             .workspace()
             .filter(of)
             .or_else(|| model.workspaces.iter().find(of))
-            .map(|space| space.id.clone());
+            .cloned();
         if existing.is_none() && (self.saving || self.save_failed) {
             self.save_notice = Some(format!(
                 "{name} is joined, but its workspace can't be made while another change is being saved. Add it with New workspace."
@@ -387,7 +388,10 @@ impl Browser {
         self.draft = None;
         match existing {
             Some(space) => {
-                layout.model_mut().choose_workspace(&space);
+                layout.model_mut().choose_workspace(&space.id);
+                if self.workspace_profiles.failure(&space).is_some() {
+                    self.workspace_profiles.retry(&space);
+                }
             }
             None => {
                 if self
