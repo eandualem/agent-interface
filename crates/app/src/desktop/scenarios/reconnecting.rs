@@ -563,6 +563,43 @@ fn a_pane_that_reconnects_shows_its_last_screen_and_after_a_moment_a_mark(cx: &m
     close_browser(window, &mut vcx);
 }
 
+/// A pane whose session was lost before it sent a screen has none to keep. It
+/// says why it is empty while it tries again, and leaves a person the way in.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_that_never_had_a_screen_says_why_while_it_reconnects(cx: &mut TestAppContext) {
+    let core = FakeCore::start("calm-empty");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        let terminal = browser.terminals.get(&pane);
+        terminal.is_some_and(|terminal| terminal.read(cx).terminal_view().is_some())
+    });
+    let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+    let away = (away, "The machine is away. (machine_unreachable)");
+    lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
+    assert_eq!(
+        drawn("reopen-remote", window, &mut vcx, &pane),
+        (true, None)
+    );
+    pass_a_minute(&mut vcx);
+    assert_eq!(
+        drawn("reopen-remote", window, &mut vcx, &pane),
+        (true, None)
+    );
+    assert_eq!(
+        drawn("reconnecting", window, &mut vcx, &pane),
+        (false, None)
+    );
+    close_browser(window, &mut vcx);
+}
+
 /// A refusal needs a person. It is said without delay, and in one place, also
 /// when the session before it had not sent its screen yet.
 #[gpui::test]
