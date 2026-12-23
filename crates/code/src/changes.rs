@@ -345,11 +345,12 @@ pub fn read_with_timeout(
     let untracked = parse_untracked(&ls_out.stdout);
 
     // 5. Reconcile `git rm --cached` (Deleted in diff AND present in untracked)
-    //    using one batched `hash-object --no-filters --stdin-paths` across all
-    //    regular files (including files over `git::BIG`), refusing symlinks in
-    //    any path component.
+    //    and binary files that may only have been touched, using one batched
+    //    `hash-object --no-filters --stdin-paths` across all regular files
+    //    (including files over `git::BIG`), refusing symlinks in any path
+    //    component.
     let mut untracked_set: HashSet<String> = untracked.iter().cloned().collect();
-    let mut rm_cached_indices: Vec<(usize, String, String)> = Vec::new();
+    let mut to_hash: Vec<(usize, String, String)> = Vec::new();
     let mut reconciled = Vec::with_capacity(files.len() + untracked.len());
     for mut parsed in files.drain(..) {
         if parsed.file.status == ChangeStatus::Deleted && untracked_set.remove(&parsed.file.path) {
@@ -359,7 +360,7 @@ pub fn read_with_timeout(
                 && lstat_inside_worktree(&worktree.top, &parsed.file.path)
                     .is_ok_and(|meta| meta.is_file())
             {
-                rm_cached_indices.push((slot, parsed.file.path.clone(), old_oid));
+                to_hash.push((slot, parsed.file.path.clone(), old_oid));
             }
             parsed.file.status = ChangeStatus::Modified;
             parsed.file.added = None;
@@ -367,20 +368,28 @@ pub fn read_with_timeout(
             parsed.file.binary = false;
             reconciled.push(Some(parsed.file));
         } else {
+            if parsed.maybe_touched
+                && parsed.file.binary
+                && let Some(old_oid) = parsed.old_oid.take()
+                && lstat_inside_worktree(&worktree.top, &parsed.file.path)
+                    .is_ok_and(|meta| meta.is_file())
+            {
+                to_hash.push((reconciled.len(), parsed.file.path.clone(), old_oid));
+            }
             reconciled.push(Some(parsed.file));
         }
     }
 
-    if !rm_cached_indices.is_empty()
+    if !to_hash.is_empty()
         && let Some(hashed) = hash_worktree_files(
             &worktree.top,
-            &rm_cached_indices,
+            &to_hash,
             &wt_cfg.filter_overrides,
             timeout,
             until,
         )?
     {
-        for ((slot, _path, old_oid), disk_oid) in rm_cached_indices.iter().zip(hashed.iter()) {
+        for ((slot, _path, old_oid), disk_oid) in to_hash.iter().zip(hashed.iter()) {
             if disk_oid.eq_ignore_ascii_case(old_oid) {
                 // Identical to base blob: not changed.
                 reconciled[*slot] = None;
@@ -465,10 +474,14 @@ pub fn read_with_timeout(
     })
 }
 
-fn diff_command_args(diff_target: &str) -> [&str; 14] {
+fn diff_command_args(diff_target: &str) -> [&str; 16] {
     [
         "-c",
         "core.fsmonitor=false",
+        // Otherwise `git diff` takes the index lock and rewrites the index
+        // when a file was only touched, whatever GIT_OPTIONAL_LOCKS says.
+        "-c",
+        "diff.autoRefreshIndex=false",
         "diff",
         "--raw",
         "--numstat",
@@ -600,11 +613,15 @@ struct RawEntry {
     from: Option<String>,
     path: String,
     old_oid: Option<String>,
+    maybe_touched: bool,
 }
 
 struct ParsedDiffEntry {
     file: ChangedFile,
     old_oid: Option<String>,
+    /// Whether Git lists this file because its time or size on disk is not the
+    /// index's, without saying that its content differs from the base.
+    maybe_touched: bool,
 }
 
 fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ParsedDiffEntry>, ChangesError> {
@@ -642,6 +659,8 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ParsedDiffEntry>, ChangesError>
             'T' => ChangeStatus::TypeChanged,
             _ => ChangeStatus::Modified,
         };
+        let maybe_touched =
+            status_code == 'M' && parts[0] == parts[1] && parts[3].bytes().all(|b| b == b'0');
         let (from, path) = if matches!(status, ChangeStatus::Renamed | ChangeStatus::Copied) {
             let old =
                 String::from_utf8_lossy(fields.next().ok_or(ChangesError::GitFailed)?).into_owned();
@@ -658,6 +677,7 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ParsedDiffEntry>, ChangesError>
             from,
             path,
             old_oid,
+            maybe_touched,
         });
     }
 
@@ -699,11 +719,15 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ParsedDiffEntry>, ChangesError>
     let mut out = Vec::with_capacity(raw_entries.len());
     for raw in raw_entries {
         let lookup_key = (raw.from.clone(), raw.path.clone());
-        let (added, removed, binary) = counts
+        let counted = counts
             .get(&lookup_key)
             .or_else(|| counts.get(&(None, raw.path.clone())))
-            .copied()
-            .unwrap_or((None, None, false));
+            .copied();
+        // Git counts no lines of a text whose content is the base's.
+        if counted.is_none() && raw.maybe_touched {
+            continue;
+        }
+        let (added, removed, binary) = counted.unwrap_or((None, None, false));
         out.push(ParsedDiffEntry {
             file: ChangedFile {
                 path: raw.path,
@@ -714,6 +738,7 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ParsedDiffEntry>, ChangesError>
                 binary,
             },
             old_oid: raw.old_oid,
+            maybe_touched: raw.maybe_touched,
         });
     }
     Ok(out)
@@ -1446,6 +1471,59 @@ mod tests {
         let before_u2 = git::spawned_count();
         let _ = read(&repo, feat_wt, Some(&fresh_cache), &later()).unwrap();
         assert_eq!(git::spawned_count() - before_u2, 3);
+    }
+
+    #[test]
+    fn touched_files_are_no_change_and_the_index_is_not_written() {
+        use std::os::unix::fs::MetadataExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let dir = root.join("touched");
+        init_repo(&dir);
+        let mut big = vec![b'x'; git::BIG + 1024];
+        for name in ["touched", "changed"] {
+            fs::write(dir.join(format!("{name}.bin")), b"\0one\n").unwrap();
+            fs::write(dir.join(format!("{name}.big")), &big).unwrap();
+        }
+        fs::write(dir.join("emptied.txt"), "line\n").unwrap();
+        fs::write(dir.join("mode.txt"), "line\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "files"]);
+
+        fs::write(dir.join("changed.bin"), b"\0two\n").unwrap();
+        big[0] = b'y';
+        fs::write(dir.join("changed.big"), &big).unwrap();
+        fs::write(dir.join("emptied.txt"), "").unwrap();
+        fs::set_permissions(dir.join("mode.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+        // The same size and another time than the index knows.
+        for name in [
+            "a.txt",
+            "touched.bin",
+            "touched.big",
+            "changed.bin",
+            "changed.big",
+        ] {
+            let file = File::options().write(true).open(dir.join(name)).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+                .unwrap();
+        }
+
+        let index = || {
+            let meta = fs::metadata(dir.join(".git/index")).unwrap();
+            (meta.ino(), meta.mtime(), meta.mtime_nsec())
+        };
+        let before = index();
+        let p = place::find(&dir).unwrap();
+        let repo = repository::read(&p, &later()).unwrap();
+        let ch = read(&repo, &repo.worktrees[0], None, &later()).unwrap();
+        assert_eq!(index(), before, "reading must not write the index");
+        let mut paths: Vec<_> = ch.files.iter().map(|f| f.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            ["changed.big", "changed.bin", "emptied.txt", "mode.txt"]
+        );
     }
 
     #[test]

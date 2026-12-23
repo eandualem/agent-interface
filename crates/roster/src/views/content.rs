@@ -239,11 +239,13 @@ pub struct AgentPeek {
 }
 
 /// The plan of agent `name`, registered as `registration`, and what it runs
-/// now. An agent whose record cannot be read keeps its plan.
+/// now. An agent whose record cannot be read keeps its plan. Its plan is read
+/// only when `planned`: a swarm's agent has none.
 pub fn agent_peek(
     connection: &Connection,
     name: &str,
     registration: &str,
+    planned: bool,
 ) -> Result<AgentPeek, Error> {
     let api = Api::new(connection, &|| true);
     let agent = crate::valid_agent(name)
@@ -265,7 +267,11 @@ pub fn agent_peek(
     ) {
         api.error.set(None);
     }
-    let result = super::agent_plans::read_plan(&api, registration, None);
+    let result = if planned {
+        super::agent_plans::read_plan(&api, registration, None)
+    } else {
+        Ok(None)
+    };
     let plan = finish(&api, result)?;
     Ok(AgentPeek {
         running: agent.newest_command(),
@@ -397,7 +403,7 @@ mod tests {
             paths
         });
 
-        let peek = agent_peek(&conn, "builder", reg);
+        let peek = agent_peek(&conn, "builder", reg, true);
         let paths = server.join().unwrap();
         let peek = peek.unwrap_or_else(|err| {
             panic!("agent_peek should still return plan when inspect fails: err={err:?}, requests={paths:?}")
@@ -420,7 +426,7 @@ mod tests {
             Duration::ZERO,
         );
         assert_eq!(
-            agent_peek(&conn2, "builder", reg),
+            agent_peek(&conn2, "builder", reg, true),
             Err(Error::Connection(ProfileError::BindingMismatch))
         );
         server2.join().unwrap();
