@@ -183,11 +183,10 @@ impl Rule {
             _ if light => gpui::rgb(0x000000),
             _ => gpui::rgb(0xffffff),
         };
+        // Checked as the theme gets them: in whole bytes, as `to_hex` writes.
         (0..=100u8)
-            .map(|percent| match percent {
-                0 => made,
-                _ => mix(made, end, f32::from(percent) / 100.0),
-            })
+            .map(|percent| mix(made, end, f32::from(percent) / 100.0))
+            .filter_map(|colour| design::hex(&design::to_hex(colour)))
             .find(|colour| {
                 grounds
                     .iter()
