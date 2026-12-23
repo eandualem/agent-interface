@@ -14,7 +14,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Condvar, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc as std_mpsc,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -199,9 +199,17 @@ pub(super) fn shared(origin: String, cx: &mut App) -> Entity<Repositories> {
 /// repository's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorktreeTag {
+    top: PathBuf,
     name: String,
     total_added: u64,
     total_removed: u64,
+}
+
+/// A local agent currently located inside a worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorktreeAgent {
+    name: String,
+    working: bool,
 }
 
 /// What the Code list shows while waiting for `code.json` or the first scan.
@@ -222,7 +230,7 @@ struct RepoState {
     known: KnownRepository,
     repo: Option<Arc<Repository>>,
     stamp: Option<RepoStamp>,
-    changes: HashMap<PathBuf, WorktreeChanges>,
+    changes: HashMap<PathBuf, Arc<WorktreeChanges>>,
     worktree_read_at: HashMap<PathBuf, Instant>,
     repo_error: Option<String>,
     worktree_errors: BTreeMap<PathBuf, String>,
@@ -333,7 +341,7 @@ impl RepoState {
         self.repo_error = None;
     }
 
-    fn apply_worktree_changes(&mut self, top: PathBuf, ch: WorktreeChanges, read_at: Instant) {
+    fn apply_worktree_changes(&mut self, top: PathBuf, ch: Arc<WorktreeChanges>, read_at: Instant) {
         let changed_files = u32::try_from(ch.files.len()).unwrap_or(u32::MAX);
         if let Some(wt) = self.known.worktrees.iter_mut().find(|wt| wt.top == top) {
             wt.last_work = ch.last_work.max(wt.committer_time);
@@ -383,14 +391,16 @@ enum Answer {
         error: String,
     },
     WorktreeChanges {
-        scan_id: u64,
+        scan_id: Option<u64>,
+        read_seq: u64,
         common: PathBuf,
         top: PathBuf,
-        changes: WorktreeChanges,
+        changes: Arc<WorktreeChanges>,
         read_at: Instant,
     },
     WorktreeError {
-        scan_id: u64,
+        scan_id: Option<u64>,
+        read_seq: u64,
         common: PathBuf,
         top: PathBuf,
         error: String,
@@ -435,6 +445,7 @@ struct ScanShared {
     cancel: Arc<AtomicBool>,
     cached: HashMap<PathBuf, CachedRepo>,
     merge_base_cache: Arc<MergeBaseCache>,
+    worktree_read_seq: Arc<AtomicU64>,
     sink: AnswerSink,
     queue: Mutex<ScanQueue>,
     phase_ready: Condvar,
@@ -551,16 +562,18 @@ impl ScanShared {
                     None => break,
                 }
             };
-            let until =
-                Until::with_cancel(Instant::now() + changes::TIMEOUT, Arc::clone(&self.cancel));
+            let read_seq = self.worktree_read_seq.fetch_add(1, Ordering::SeqCst);
+            let read_at = Instant::now();
+            let until = Until::with_cancel(read_at + changes::TIMEOUT, Arc::clone(&self.cancel));
             match changes::read(&repo, &wt, Some(&self.merge_base_cache), &until) {
                 Ok(ch) => {
                     self.sink.send(Answer::WorktreeChanges {
-                        scan_id: self.scan_id,
+                        scan_id: Some(self.scan_id),
+                        read_seq,
                         common: repo.common.clone(),
                         top: wt.top.clone(),
-                        changes: ch,
-                        read_at: Instant::now(),
+                        changes: Arc::new(ch),
+                        read_at,
                     });
                 }
                 Err(ChangesError::Cancelled) => break,
@@ -569,7 +582,8 @@ impl ScanShared {
                         break;
                     }
                     self.sink.send(Answer::WorktreeError {
-                        scan_id: self.scan_id,
+                        scan_id: Some(self.scan_id),
+                        read_seq,
                         common: repo.common.clone(),
                         top: wt.top.clone(),
                         error: err.to_string(),
@@ -585,6 +599,7 @@ fn spawn_scan(
     folders: Vec<PathBuf>,
     cached: HashMap<PathBuf, CachedRepo>,
     merge_base_cache: Arc<MergeBaseCache>,
+    worktree_read_seq: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     sink: AnswerSink,
 ) {
@@ -634,6 +649,7 @@ fn spawn_scan(
                 cancel: Arc::clone(&cancel),
                 cached,
                 merge_base_cache,
+                worktree_read_seq,
                 sink: sink.clone(),
                 queue: Mutex::new(ScanQueue {
                     phase: Phase::Repos,
@@ -713,10 +729,21 @@ pub(super) struct Repositories {
     canonical_folders: HashMap<PathBuf, Option<PathBuf>>,
     /// Repositories keyed by canonical common Git directory.
     repos: BTreeMap<PathBuf, RepoState>,
+    /// Index from each known worktree's top folder to its repository's common
+    /// Git directory, rebuilt only when worktrees change or repositories leave.
+    worktree_index: HashMap<PathBuf, PathBuf>,
+    /// Local agents mapped to their deepest worktree, sorted by agent name.
+    worktree_agents: HashMap<PathBuf, Vec<WorktreeAgent>>,
     /// Prebuilt list entries rebuilt only when repository or agent data changes.
     entries: Vec<listing::Entry>,
     /// Up to two being-changed worktree tags per repository, parallel to `entries`.
     row_tags: Vec<Vec<WorktreeTag>>,
+    /// Shared monotonic counter for worktree change reads (scan and open).
+    worktree_read_seq: Arc<AtomicU64>,
+    /// Last worktree read sequence number applied per worktree top. Kept apart
+    /// from `RepoState::worktree_read_at`, which `apply_repository` clears for
+    /// freshness only.
+    worktree_applied_seq: HashMap<PathBuf, u64>,
     /// Sorted union of folders for the active or last completed scan.
     scanned_union: Vec<PathBuf>,
     active_gen: u64,
@@ -824,8 +851,12 @@ impl Repositories {
             agents_known: false,
             canonical_folders: HashMap::new(),
             repos: BTreeMap::new(),
+            worktree_index: HashMap::new(),
+            worktree_agents: HashMap::new(),
             entries: Vec::new(),
             row_tags: Vec::new(),
+            worktree_read_seq: Arc::new(AtomicU64::new(1)),
+            worktree_applied_seq: HashMap::new(),
             scanned_union: Vec::new(),
             active_gen: 0,
             active_cancel: None,
@@ -850,11 +881,13 @@ impl Repositories {
         self.row_tags.get(index).map_or(&[], Vec::as_slice)
     }
 
-    /// Whether the named local agent is currently working.
+    /// Whether the named local agent is currently working in any listed worktree.
     fn is_agent_working(&self, agent_id: &str) -> bool {
-        self.local_agents
-            .iter()
-            .any(|agent| agent.working && agent.name == agent_id)
+        self.worktree_agents.values().any(|agents| {
+            agents
+                .iter()
+                .any(|agent| agent.working && agent.name == agent_id)
+        })
     }
 
     /// Current loading / empty state for the Code section.
@@ -956,8 +989,12 @@ impl Repositories {
 
         if !was_known && self.scanned_once && !self.scanning {
             if new_union == self.scanned_union {
+                let before = self.repos.len();
                 self.repos
                     .retain(|common, _| self.discovered_commons.contains(common));
+                if self.repos.len() != before {
+                    self.rebuild_worktree_index();
+                }
                 self.rebuild_entries();
                 self.save_known();
                 cx.notify();
@@ -1034,6 +1071,7 @@ impl Repositories {
             union,
             cached,
             Arc::clone(&self.merge_base_cache),
+            Arc::clone(&self.worktree_read_seq),
             cancel,
             self.sink.clone(),
         );
@@ -1049,6 +1087,7 @@ impl Repositories {
                         .entry(known.common.clone())
                         .or_insert_with(|| RepoState::from_known(known));
                 }
+                self.rebuild_worktree_index();
                 (true, false, true)
             }
             Answer::Discovered {
@@ -1089,6 +1128,7 @@ impl Repositories {
                     })
                 });
                 state.apply_repository(repo, stamp);
+                self.rebuild_worktree_index();
                 (true, false, false)
             }
             Answer::RepositoryError {
@@ -1115,15 +1155,24 @@ impl Repositories {
             }
             Answer::WorktreeChanges {
                 scan_id,
+                read_seq,
                 common,
                 top,
                 changes,
                 read_at,
             } => {
-                if scan_id != self.active_gen {
+                if scan_id.is_some_and(|id| id != self.active_gen) {
+                    return (false, false, false);
+                }
+                if self
+                    .worktree_applied_seq
+                    .get(&top)
+                    .is_some_and(|&last| read_seq < last)
+                {
                     return (false, false, false);
                 }
                 if let Some(state) = self.repos.get_mut(&common) {
+                    self.worktree_applied_seq.insert(top.clone(), read_seq);
                     state.apply_worktree_changes(top, changes, read_at);
                     return (true, false, false);
                 }
@@ -1131,14 +1180,24 @@ impl Repositories {
             }
             Answer::WorktreeError {
                 scan_id,
+                read_seq,
                 common,
                 top,
                 error,
             } => {
-                if scan_id != self.active_gen {
+                if scan_id.is_some_and(|id| id != self.active_gen) {
+                    return (false, false, false);
+                }
+                if self
+                    .worktree_applied_seq
+                    .get(&top)
+                    .is_some_and(|&last| read_seq < last)
+                {
                     return (false, false, false);
                 }
                 if let Some(state) = self.repos.get_mut(&common) {
+                    self.worktree_applied_seq.insert(top.clone(), read_seq);
+                    state.worktree_read_at.remove(&top);
                     state.worktree_errors.insert(top, error);
                     return (true, false, false);
                 }
@@ -1151,8 +1210,12 @@ impl Repositories {
                 self.scanning = false;
                 self.scanned_once = true;
                 if self.agents_known {
+                    let before = self.repos.len();
                     self.repos
                         .retain(|common, _| self.discovered_commons.contains(common));
+                    if self.repos.len() != before {
+                        self.rebuild_worktree_index();
+                    }
                     (true, true, false)
                 } else {
                     (true, false, false)
@@ -1170,13 +1233,25 @@ impl Repositories {
         self.known_backend.save(self.origin.clone(), list);
     }
 
+    /// Rebuild `self.worktree_index` from all currently known worktrees.
+    fn rebuild_worktree_index(&mut self) {
+        self.worktree_index.clear();
+        for (common, state) in &self.repos {
+            for wt in &state.known.worktrees {
+                self.worktree_index
+                    .entry(wt.top.clone())
+                    .or_insert_with(|| common.clone());
+            }
+        }
+    }
+
     /// Rebuild `self.entries` from current repository states and local agents.
     fn rebuild_entries(&mut self) {
         let now = now_unix_secs();
 
         // Map each local agent to the deepest non-missing worktree containing
         // its canonical folder (all canonicalization already done off-UI).
-        let mut by_repo: HashMap<PathBuf, Vec<(String, i64)>> = HashMap::new();
+        let mut worktree_agents: HashMap<PathBuf, Vec<WorktreeAgent>> = HashMap::new();
         for agent in &self.local_agents {
             let Some(canonical) = self
                 .canonical_folders
@@ -1185,42 +1260,44 @@ impl Repositories {
             else {
                 continue;
             };
-            let mut best: Option<(usize, &PathBuf, &PathBuf, i64)> = None;
-            for (common, state) in &self.repos {
-                for wt in &state.known.worktrees {
-                    if canonical.starts_with(&wt.top) {
-                        let depth = wt.top.components().count();
-                        let replace = match best {
-                            None => true,
-                            Some((best_depth, best_common, best_top, _)) => {
-                                depth > best_depth
-                                    || (depth == best_depth
-                                        && (common, &wt.top) < (best_common, best_top))
-                            }
-                        };
-                        if replace {
-                            best = Some((depth, common, &wt.top, wt.last_work));
-                        }
-                    }
+            if let Some(top) = canonical
+                .ancestors()
+                .find(|anc| self.worktree_index.contains_key(*anc))
+            {
+                let entry = WorktreeAgent {
+                    name: agent.name.clone(),
+                    working: agent.working,
+                };
+                if let Some(list) = worktree_agents.get_mut(top) {
+                    list.push(entry);
+                } else {
+                    worktree_agents.insert(top.to_path_buf(), vec![entry]);
                 }
             }
-            if let Some((_, common, _, wt_last_work)) = best {
-                by_repo
-                    .entry(common.clone())
-                    .or_default()
-                    .push((agent.name.clone(), wt_last_work));
-            }
+        }
+        for agents in worktree_agents.values_mut() {
+            agents.sort_by(|a, b| a.name.cmp(&b.name));
         }
 
         let mut entries = Vec::with_capacity(self.repos.len());
         let mut row_tags = Vec::with_capacity(self.repos.len());
         for (common, state) in &self.repos {
-            let mut agents = by_repo.remove(common).unwrap_or_default();
-            agents.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut agents: Vec<(&str, i64)> = Vec::new();
+            for wt in &state.known.worktrees {
+                if let Some(wt_agents) = worktree_agents
+                    .get(&wt.top)
+                    .filter(|_| self.worktree_index.get(&wt.top) == Some(common))
+                {
+                    for agent in wt_agents {
+                        agents.push((agent.name.as_str(), wt.last_work));
+                    }
+                }
+            }
+            agents.sort_by(|a, b| a.0.cmp(b.0));
 
             let who = agents
                 .iter()
-                .map(|(name, _)| name.as_str())
+                .map(|(name, _)| *name)
                 .collect::<Vec<_>>()
                 .join(", ");
             let others: Vec<(listing::Agent, f64)> = agents
@@ -1228,8 +1305,8 @@ impl Repositories {
                 .map(|(name, last_work)| {
                     (
                         listing::Agent {
-                            name: name.clone(),
-                            id: name.clone(),
+                            name: (*name).to_owned(),
+                            id: (*name).to_owned(),
                         },
                         (*last_work).max(0) as f64,
                     )
@@ -1243,7 +1320,7 @@ impl Repositories {
                 .map(|wt| wt.name.as_str())
                 .filter(|name| !name.is_empty())
                 .collect();
-            about_parts.extend(agents.iter().map(|(name, _)| name.as_str()));
+            about_parts.extend(agents.iter().map(|(name, _)| *name));
 
             let mut changed_worktrees: Vec<&KnownWorktree> = state
                 .known
@@ -1261,6 +1338,7 @@ impl Repositories {
                 .into_iter()
                 .take(2)
                 .map(|wt| WorktreeTag {
+                    top: wt.top.clone(),
                     name: wt.name.clone(),
                     total_added: wt.total_added,
                     total_removed: wt.total_removed,
@@ -1291,6 +1369,7 @@ impl Repositories {
             row_tags.push(tags);
         }
 
+        self.worktree_agents = worktree_agents;
         self.entries = entries;
         self.row_tags = row_tags;
     }
@@ -2141,5 +2220,469 @@ mod tests {
             assert_eq!(r.entries()[0].who, "alpha");
         });
         assert_eq!(store.lock().unwrap()["p-open-agent"].len(), 1);
+    }
+
+    #[gpui::test]
+    fn ancestors_index_maps_agents_to_deepest_worktree_and_stores_working_state(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let now = now_unix_secs();
+        let common = PathBuf::from("/cached/nested-repo/.git");
+        let main_top = PathBuf::from("/cached/nested-repo");
+        let inner_top = PathBuf::from("/cached/nested-repo/.worktrees/swarm-a");
+        let outer_sub = main_top.join("crates/app");
+        let inner_sub = inner_top.join("crates/app/src");
+
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "p-ancestors".to_owned(),
+            vec![KnownRepository {
+                common: common.clone(),
+                name: "nested-repo".into(),
+                default_branch: Some("main".into()),
+                last_work: now,
+                subject: "nested worktree".into(),
+                worktrees: vec![
+                    KnownWorktree {
+                        top: main_top.clone(),
+                        name: "main".into(),
+                        branch: Some("main".into()),
+                        head: Some("1".repeat(40)),
+                        committer_time: now - 60,
+                        subject: "main commit".into(),
+                        is_main: true,
+                        is_default: true,
+                        last_work: now - 60,
+                        changed_files: 0,
+                        total_added: 0,
+                        total_removed: 0,
+                        counts_known: true,
+                    },
+                    KnownWorktree {
+                        top: inner_top.clone(),
+                        name: "swarm-a".into(),
+                        branch: Some("swarm/a".into()),
+                        head: Some("2".repeat(40)),
+                        committer_time: now,
+                        subject: "swarm commit".into(),
+                        is_main: false,
+                        is_default: false,
+                        last_work: now,
+                        changed_files: 2,
+                        total_added: 40,
+                        total_removed: 5,
+                        counts_known: true,
+                    },
+                ],
+            }],
+        );
+        let (repos, _) = new_test_repos("p-ancestors", initial, cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+
+        repos.update(cx, |r, _| {
+            assert_eq!(r.worktree_index.get(&main_top), Some(&common));
+            assert_eq!(r.worktree_index.get(&inner_top), Some(&common));
+            r.canonical_folders
+                .insert(outer_sub.clone(), Some(outer_sub.clone()));
+            r.canonical_folders
+                .insert(inner_sub.clone(), Some(inner_sub.clone()));
+            r.local_agents = vec![
+                LocalAgent {
+                    name: "zeta".into(),
+                    folder: inner_sub.clone(),
+                    working: true,
+                },
+                LocalAgent {
+                    name: "alpha".into(),
+                    folder: inner_sub,
+                    working: false,
+                },
+                LocalAgent {
+                    name: "lead".into(),
+                    folder: outer_sub,
+                    working: false,
+                },
+            ];
+            r.rebuild_entries();
+
+            assert_eq!(
+                r.worktree_agents.get(&main_top),
+                Some(&vec![WorktreeAgent {
+                    name: "lead".into(),
+                    working: false,
+                }])
+            );
+            assert_eq!(
+                r.worktree_agents.get(&inner_top),
+                Some(&vec![
+                    WorktreeAgent {
+                        name: "alpha".into(),
+                        working: false,
+                    },
+                    WorktreeAgent {
+                        name: "zeta".into(),
+                        working: true,
+                    },
+                ])
+            );
+            assert!(r.is_agent_working("zeta"));
+            assert!(!r.is_agent_working("alpha"));
+            assert!(!r.is_agent_working("lead"));
+            assert_eq!(r.entries()[0].who, "alpha, lead, zeta");
+        });
+    }
+
+    #[gpui::test]
+    fn lower_worktree_read_seq_answers_are_dropped_even_after_apply_repository(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let now = now_unix_secs();
+        let common = PathBuf::from("/cached/seq-repo/.git");
+        let top = PathBuf::from("/cached/seq-repo");
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "p-seq".to_owned(),
+            vec![KnownRepository {
+                common: common.clone(),
+                name: "seq-repo".into(),
+                default_branch: Some("main".into()),
+                last_work: now,
+                subject: "initial".into(),
+                worktrees: vec![KnownWorktree {
+                    top: top.clone(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    head: Some("1".repeat(40)),
+                    committer_time: now,
+                    subject: "initial".into(),
+                    is_main: true,
+                    is_default: true,
+                    last_work: now,
+                    changed_files: 0,
+                    total_added: 0,
+                    total_removed: 0,
+                    counts_known: true,
+                }],
+            }],
+        );
+        let (repos, _) = new_test_repos("p-seq", initial, cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+
+        let make_changes = |added: u64| {
+            Arc::new(WorktreeChanges {
+                base: None,
+                no_common_ancestor: false,
+                files: Vec::new(),
+                total_added: added,
+                total_removed: 0,
+                last_work: now,
+            })
+        };
+
+        repos.update(cx, |r, _| {
+            r.active_gen = 1;
+            let t0 = Instant::now();
+
+            // Read 2 arrives first and applies.
+            let (changed, _, _) = r.apply_answer(Answer::WorktreeChanges {
+                scan_id: None,
+                read_seq: 2,
+                common: common.clone(),
+                top: top.clone(),
+                changes: make_changes(200),
+                read_at: t0,
+            });
+            assert!(changed);
+            assert_eq!(r.repos[&common].known.worktrees[0].total_added, 200);
+            assert_eq!(r.repos[&common].changes[&top].total_added, 200);
+
+            // Older read 1 (both success and error) is dropped.
+            let (changed_old_ok, _, _) = r.apply_answer(Answer::WorktreeChanges {
+                scan_id: Some(1),
+                read_seq: 1,
+                common: common.clone(),
+                top: top.clone(),
+                changes: make_changes(100),
+                read_at: t0,
+            });
+            assert!(!changed_old_ok);
+            assert_eq!(r.repos[&common].known.worktrees[0].total_added, 200);
+
+            let (changed_old_err, _, _) = r.apply_answer(Answer::WorktreeError {
+                scan_id: Some(1),
+                read_seq: 1,
+                common: common.clone(),
+                top: top.clone(),
+                error: "stale failure".into(),
+            });
+            assert!(!changed_old_err);
+            assert!(r.repos[&common].worktree_errors.is_empty());
+
+            // Newer failure (read 3) applies and blocks an older success (read 2).
+            let (changed_err, _, _) = r.apply_answer(Answer::WorktreeError {
+                scan_id: None,
+                read_seq: 3,
+                common: common.clone(),
+                top: top.clone(),
+                error: "newer failure".into(),
+            });
+            assert!(changed_err);
+            assert_eq!(
+                r.repos[&common]
+                    .worktree_errors
+                    .get(&top)
+                    .map(String::as_str),
+                Some("newer failure")
+            );
+
+            // apply_repository clears worktree_read_at for freshness, but keeps worktree_applied_seq.
+            let refreshed = Arc::new(Repository {
+                common: common.clone(),
+                name: "seq-repo".into(),
+                default_branch: Some("main".into()),
+                default_local_oid: None,
+                default_remote_oid: None,
+                branches: Vec::new(),
+                worktrees: vec![Worktree {
+                    top: top.clone(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    head: Some("1".repeat(40)),
+                    sha256: false,
+                    committer_time: now,
+                    subject: "initial".into(),
+                    is_main: true,
+                    is_default: true,
+                    missing: false,
+                }],
+            });
+            let (changed_repo, _, _) = r.apply_answer(Answer::RepositoryRead {
+                scan_id: 1,
+                repo: refreshed,
+                stamp: RepoStamp::default(),
+            });
+            assert!(changed_repo);
+            assert!(r.repos[&common].worktree_read_at.is_empty());
+
+            // Read 2 is STILL dropped because read 3 was already applied.
+            let (changed_stale, _, _) = r.apply_answer(Answer::WorktreeChanges {
+                scan_id: None,
+                read_seq: 2,
+                common: common.clone(),
+                top: top.clone(),
+                changes: make_changes(250),
+                read_at: t0,
+            });
+            assert!(!changed_stale);
+            assert_eq!(
+                r.repos[&common]
+                    .worktree_errors
+                    .get(&top)
+                    .map(String::as_str),
+                Some("newer failure")
+            );
+
+            // Read 4 applies, updates changes, and clears the error.
+            let (changed_new, _, _) = r.apply_answer(Answer::WorktreeChanges {
+                scan_id: None,
+                read_seq: 4,
+                common: common.clone(),
+                top: top.clone(),
+                changes: make_changes(400),
+                read_at: t0,
+            });
+            assert!(changed_new);
+            assert!(r.repos[&common].worktree_errors.is_empty());
+            assert_eq!(r.repos[&common].known.worktrees[0].total_added, 400);
+            assert_eq!(r.repos[&common].changes[&top].total_added, 400);
+        });
+    }
+
+    #[gpui::test]
+    fn worktree_tags_carry_top_to_distinguish_same_name_detached_worktrees(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let now = now_unix_secs();
+        let top_a = PathBuf::from("/cached/a/detached-wt");
+        let top_b = PathBuf::from("/cached/b/detached-wt");
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "p-same-name".to_owned(),
+            vec![KnownRepository {
+                common: PathBuf::from("/cached/same-name/.git"),
+                name: "same-name".into(),
+                default_branch: Some("main".into()),
+                last_work: now,
+                subject: "detached".into(),
+                worktrees: vec![
+                    KnownWorktree {
+                        top: top_a.clone(),
+                        name: "detached-wt".into(),
+                        branch: None,
+                        head: Some("1".repeat(40)),
+                        committer_time: now,
+                        subject: "detached a".into(),
+                        is_main: false,
+                        is_default: false,
+                        last_work: now,
+                        changed_files: 1,
+                        total_added: 12,
+                        total_removed: 3,
+                        counts_known: true,
+                    },
+                    KnownWorktree {
+                        top: top_b.clone(),
+                        name: "detached-wt".into(),
+                        branch: None,
+                        head: Some("2".repeat(40)),
+                        committer_time: now - 30,
+                        subject: "detached b".into(),
+                        is_main: false,
+                        is_default: false,
+                        last_work: now - 30,
+                        changed_files: 2,
+                        total_added: 25,
+                        total_removed: 4,
+                        counts_known: true,
+                    },
+                ],
+            }],
+        );
+        let (repos, _) = new_test_repos("p-same-name", initial, cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+
+        repos.read_with(cx, |r, _| {
+            let tags = r.worktree_tags(0);
+            assert_eq!(tags.len(), 2);
+            assert_eq!(tags[0].name, "detached-wt");
+            assert_eq!(tags[1].name, "detached-wt");
+            assert_eq!(tags[0].top, top_a);
+            assert_eq!(tags[1].top, top_b);
+        });
+    }
+
+    #[gpui::test]
+    #[ignore = "headless --release timing benchmark for Repositories::rebuild_entries"]
+    fn perf_rebuild_entries_100_repos_300_worktrees_100_agents(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let now = now_unix_secs();
+        let mut known_repos = Vec::with_capacity(100);
+        let mut canonical_folders = HashMap::with_capacity(100);
+        let mut local_agents = Vec::with_capacity(100);
+
+        for i in 0..100usize {
+            let common = PathBuf::from(format!("/bench/workspace/repo-{i:03}/.git"));
+            let main_top = PathBuf::from(format!("/bench/workspace/repo-{i:03}"));
+            let wt1_top = PathBuf::from(format!("/bench/workspace/repo-{i:03}-wt-1"));
+            let wt2_top = PathBuf::from(format!("/bench/workspace/repo-{i:03}-wt-2"));
+            let t0 = now - (i as i64) * 60;
+            let worktrees = vec![
+                KnownWorktree {
+                    top: main_top.clone(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    head: Some("1".repeat(40)),
+                    committer_time: t0 - 30,
+                    subject: format!("commit main {i:03}"),
+                    is_main: true,
+                    is_default: true,
+                    last_work: t0 - 30,
+                    changed_files: 0,
+                    total_added: 0,
+                    total_removed: 0,
+                    counts_known: true,
+                },
+                KnownWorktree {
+                    top: wt1_top.clone(),
+                    name: format!("feat/work-{i:03}-a"),
+                    branch: Some(format!("feat/work-{i:03}-a")),
+                    head: Some("2".repeat(40)),
+                    committer_time: t0 - 10,
+                    subject: format!("commit wt1 {i:03}"),
+                    is_main: false,
+                    is_default: false,
+                    last_work: t0 - 10,
+                    changed_files: 3,
+                    total_added: 120,
+                    total_removed: 24,
+                    counts_known: true,
+                },
+                KnownWorktree {
+                    top: wt2_top.clone(),
+                    name: format!("fix/work-{i:03}-b"),
+                    branch: Some(format!("fix/work-{i:03}-b")),
+                    head: Some("3".repeat(40)),
+                    committer_time: t0,
+                    subject: format!("commit wt2 {i:03}"),
+                    is_main: false,
+                    is_default: false,
+                    last_work: t0,
+                    changed_files: 1,
+                    total_added: 15,
+                    total_removed: 2,
+                    counts_known: true,
+                },
+            ];
+            known_repos.push(KnownRepository {
+                common,
+                name: format!("repo-{i:03}"),
+                default_branch: Some("main".into()),
+                last_work: t0,
+                subject: format!("commit wt2 {i:03}"),
+                worktrees,
+            });
+
+            let base = match i % 3 {
+                0 => &main_top,
+                1 => &wt1_top,
+                _ => &wt2_top,
+            };
+            let folder = base.join("crates/core/src/module");
+            canonical_folders.insert(folder.clone(), Some(folder.clone()));
+            local_agents.push(LocalAgent {
+                name: format!("agent-{i:03}"),
+                folder,
+                working: i.is_multiple_of(2),
+            });
+        }
+
+        let mut initial = BTreeMap::new();
+        initial.insert("p-perf-rebuild".to_owned(), known_repos);
+        let (repos, _) = new_test_repos("p-perf-rebuild", initial, cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+
+        repos.update(cx, |r, _| {
+            r.canonical_folders = canonical_folders;
+            r.local_agents = local_agents;
+            r.rebuild_entries();
+            assert_eq!(r.entries().len(), 100);
+            assert!(r.entries().iter().all(|e| !e.who.is_empty()));
+
+            for _ in 0..20 {
+                r.rebuild_entries();
+                std::hint::black_box(r.entries());
+            }
+
+            let mut samples_us = Vec::with_capacity(200);
+            let total_start = Instant::now();
+            for _ in 0..200 {
+                let start = Instant::now();
+                r.rebuild_entries();
+                std::hint::black_box(r.entries());
+                samples_us.push(start.elapsed().as_secs_f64() * 1e6);
+            }
+            let total_ms = total_start.elapsed().as_secs_f64() * 1e3;
+            samples_us.sort_by(f64::total_cmp);
+            println!(
+                "perf_rebuild_entries repos=100 worktrees=300 agents=100 runs=200 min_us={:.1} median_us={:.1} p95_us={:.1} total_ms={:.2}",
+                samples_us[0],
+                samples_us[samples_us.len() / 2],
+                samples_us[samples_us.len() * 95 / 100],
+                total_ms,
+            );
+        });
     }
 }

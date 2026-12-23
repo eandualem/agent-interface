@@ -260,7 +260,7 @@ impl Code {
         line.extend(
             visible_tags
                 .iter()
-                .map(|tag| worktree_tag(self, tag, mono_digit, cx).into_any_element()),
+                .map(|tag| worktree_tag(self, &entry.key, tag, mono_digit, cx).into_any_element()),
         );
         line.extend(listing::line_tail(self, entry, today, writer, cx));
         listing::row(group, focused, first)
@@ -316,7 +316,13 @@ fn mono_digit_advance(window: &Window) -> f32 {
 /// counts, and `s24` of name so Taffy shrinks the name with an ellipsis before
 /// the repository title gives way without clipping the counts. Plain (not
 /// interactive) until S4.
-fn worktree_tag(view: &Code, tag: &WorktreeTag, mono_digit: f32, cx: &Context<Code>) -> gpui::Div {
+fn worktree_tag(
+    view: &Code,
+    repo_key: &str,
+    tag: &WorktreeTag,
+    mono_digit: f32,
+    cx: &Context<Code>,
+) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
     let has_added = tag.total_added > 0;
     let has_removed = tag.total_removed > 0;
@@ -335,8 +341,13 @@ fn worktree_tag(view: &Code, tag: &WorktreeTag, mono_digit: f32, cx: &Context<Co
         0.0
     };
     let min_width = 2.0 * t.space.s6 + t.space.s24 + counts_width;
+    let id = SharedString::from(format!(
+        "code-tag-{repo_key}\0{}",
+        tag.top.to_string_lossy()
+    ));
     ui::text(
         div()
+            .id(id)
             .min_w(px(min_width))
             .flex_shrink(100.0)
             .flex()
@@ -710,6 +721,8 @@ mod tests {
             code
         });
 
+        let digit = visual.update(|window, _| mono_digit_advance(window));
+
         // At 1100 px (list_two_tags): two tags show, names cut, counts whole,
         // title >= 100 px, and agents column aligns on every row.
         visual.simulate_resize(gpui::size(px(1100.0), px(600.0)));
@@ -760,8 +773,19 @@ mod tests {
                         && tag2_name.size.width < px(tokens().size.list_who),
                     "second tag name should shrink at 1100px: {tag2_name:?}"
                 );
-                assert!(tag1_add.size.width > px(0.0) && tag1_rem.size.width > px(0.0));
-                assert!(tag2_add.size.width > px(0.0) && tag2_rem.size.width > px(0.0));
+                for (label, bounds) in [
+                    ("+19,885", tag1_add),
+                    ("\u{2212}3,910", tag1_rem),
+                    ("+12,480", tag2_add),
+                    ("\u{2212}1,205", tag2_rem),
+                ] {
+                    let expected = px(label.chars().count() as f32 * digit - 1.0);
+                    assert!(
+                        bounds.size.width >= expected,
+                        "count {label:?} must stay whole at 1100px: painted {:?}, expected >= {expected:?} (digit={digit})",
+                        bounds.size.width
+                    );
+                }
                 assert!(tag1_add.right() <= tag1_rem.left());
                 assert!(tag1_rem.right() <= tag2_name.left());
                 assert!(tag2_add.right() <= tag2_rem.left());
@@ -813,7 +837,14 @@ mod tests {
                         && tag1_name.size.width < px(tokens().size.list_who),
                     "tag name should shrink at 900px: {tag1_name:?}"
                 );
-                assert!(tag1_add.size.width > px(0.0) && tag1_rem.size.width > px(0.0));
+                for (label, bounds) in [("+19,885", tag1_add), ("\u{2212}3,910", tag1_rem)] {
+                    let expected = px(label.chars().count() as f32 * digit - 1.0);
+                    assert!(
+                        bounds.size.width >= expected,
+                        "count {label:?} must stay whole at 900px: painted {:?}, expected >= {expected:?} (digit={digit})",
+                        bounds.size.width
+                    );
+                }
                 assert!(tag1_add.right() <= tag1_rem.left());
                 assert!(tag1_rem.right() <= who0.left());
                 assert!(
