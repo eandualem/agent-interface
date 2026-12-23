@@ -2128,10 +2128,12 @@ fn equal_changes_and_hidden_pane_start_no_tree_job_and_a_tree_read_meanwhile_is_
         c.open.as_ref().is_some_and(Opened::is_idle)
     });
     window
-        .read_with(&visual, |code, _| {
+        .read_with(&visual, |code, cx| {
             let open = code.open.as_ref().unwrap();
             assert!(open.tree.is_some());
             assert_eq!(open.file.as_deref(), Some("000_first_new.rs"));
+            let file = code.file.read(cx);
+            assert!(!file.is_showing(&wt_b, "000_first_new.rs"), "nobody looks");
         })
         .unwrap();
     // Showing the pane starts the tree job for the new changes. The choice stays.
@@ -2152,6 +2154,17 @@ fn equal_changes_and_hidden_pane_start_no_tree_job_and_a_tree_read_meanwhile_is_
         })
         .unwrap();
     super::super::test_core::close_window(&mut visual, window);
+}
+
+#[test]
+fn a_file_carried_over_is_chosen_though_the_first_tree_does_not_have_it_yet() {
+    let read = build_synthetic_worktree_read(2);
+    let carried = read.changes.files[1].path.clone();
+    let intent = OpenIntent::FirstVisit {
+        carry: Some((carried.clone(), 42)),
+    };
+    let chosen = resolve_open_selection(intent, &read.changes, &FileTree::default());
+    assert_eq!(chosen, (FilesMode::Changed, Some(carried), 42));
 }
 
 #[gpui::test]

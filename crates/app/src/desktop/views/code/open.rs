@@ -295,11 +295,11 @@ fn resolve_open_selection(
                 (FilesMode::AllFiles, file, line)
             } else {
                 let carried = carry.and_then(|(path, line)| {
-                    let changed_and_live = tree.has_live_file(&path)
-                        && changes
-                            .files
-                            .iter()
-                            .any(|f| f.path == path && f.status != ChangeStatus::Deleted);
+                    // Not asked of the tree, which can be older than the changes.
+                    let changed_and_live = changes
+                        .files
+                        .iter()
+                        .any(|f| f.path == path && f.status != ChangeStatus::Deleted);
                     changed_and_live.then_some((Some(path), line))
                 });
                 let (file, line) =
@@ -1067,7 +1067,6 @@ impl Code {
                 if let Some(line) = resolved_line_for_same_file {
                     self.file.update(cx, |file, cx| file.go_to_line(line, cx));
                 }
-                self.sync_file(None, cx);
                 self.save_open_memory(cx);
             }
             TreeAnswer::Error { message, .. } => {
@@ -1085,10 +1084,10 @@ impl Code {
                         open.error = Some(message);
                     }
                 }
-                self.sync_file(None, cx);
             }
         }
-        // Newer counts go on it, or the next one begins.
+        // Newer counts go on it, or the next one begins, and the file follows.
+        // Where nobody looks, all of that waits for `wake`.
         self.sync_from_repos(cx);
         cx.notify();
     }
