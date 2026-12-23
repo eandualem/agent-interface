@@ -184,6 +184,10 @@ impl Surface {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        if event.position.y >= self.last.text.bottom() {
+            // On the strip of the thumb that goes sideways.
+            return;
+        }
         let by = match event.click_count {
             _ if event.position.x < self.last.numbers => By::Line,
             0 | 1 => By::Character,
