@@ -142,8 +142,20 @@ fn remote_run_rechecks_retained_output_on_each_reconnect_and_stops_when_core_ref
             .advance_clock(std::time::Duration::from_secs(4));
         vcx.run_until_parked();
     };
-    core.enable_remote_terminal(&session, "watch", 100, 24, b"RECONNECTED".to_vec());
+    // No roster lists a run view, which says nothing of its session: the last
+    // screen stays until the new one is there.
+    core.enable_remote_terminal(&session, "watch", 100, 24, Vec::new());
     end(&mut vcx, "connection_lost");
+    wait_until(&mut vcx, window, |browser, cx| {
+        let terminal = browser.terminals[&pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    });
+    let shown = terminal_screen_text(window, &vcx, &pane);
+    assert!(
+        shown.contains("FIRST_SCREEN"),
+        "once reconnected: {shown:?}"
+    );
+    core.repaint_remote_terminal(b"RECONNECTED");
     wait_for_terminal_text(window, &mut vcx, &pane, "RECONNECTED");
     core.enable_remote_terminal(&session, "watch", 100, 24, b"ALLOWED_AGAIN".to_vec());
     end(&mut vcx, "access_ended");
