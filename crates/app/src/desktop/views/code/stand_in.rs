@@ -26,7 +26,7 @@ use agent_interface_code::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    Context, ListHorizontalSizingBehavior, ScrollStrategy, SharedString, Task,
+    Context, ListHorizontalSizingBehavior, Pixels, ScrollStrategy, SharedString, Task,
     UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
 
@@ -311,6 +311,35 @@ enum State {
     Message(String),
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Wanted {
+    line: usize,
+    /// `(offset.y, list_height)` where the list stopped short of `line`.
+    settled: Option<(Pixels, Pixels)>,
+}
+
+/// Returns `wanted` while it still holds at the list's `(offset_y, height)`.
+///
+/// A settled target clears only when `offset_y` moves by at least 1 px at the
+/// same list height (a manual scroll). A height change lets GPUI clamp the
+/// offset on its own and does not count as scrolling.
+fn active_wanted(wanted: Option<Wanted>, offset_y: Pixels, height: Pixels) -> Option<Wanted> {
+    let w = wanted?;
+    if let Some((settled_y, settled_h)) = w.settled
+        && (height - settled_h).abs() < px(1.0)
+        && (offset_y - settled_y).abs() >= px(1.0)
+    {
+        return None;
+    }
+    Some(w)
+}
+
+fn first_line_at(offset_y: Pixels, line_count: usize) -> usize {
+    let row_h = tokens().space.s20;
+    let top_px = (-f32::from(offset_y)).max(0.0);
+    ((top_px / row_h).floor() as usize).min(line_count.saturating_sub(1))
+}
+
 #[cfg(test)]
 pub(super) type FileReadGate = Arc<dyn Fn(&Path, &str, &Arc<AtomicBool>) + Send + Sync>;
 
@@ -319,7 +348,7 @@ pub(super) struct StandIn {
     target: Option<Target>,
     state: State,
     scroll: UniformListScrollHandle,
-    pending_line: Rc<Cell<Option<usize>>>,
+    wanted: Rc<Cell<Option<Wanted>>>,
     next_token: u64,
     read_job: Option<ReadJob>,
     delay_task: Option<Task<()>>,
@@ -346,7 +375,7 @@ impl StandIn {
             target: None,
             state: State::Empty,
             scroll: UniformListScrollHandle::new(),
-            pending_line: Rc::new(Cell::new(None)),
+            wanted: Rc::new(Cell::new(None)),
             next_token: 0,
             read_job: None,
             delay_task: None,
@@ -376,7 +405,10 @@ impl StandIn {
             .borrow()
             .base_handle
             .set_offset(point(px(0.0), px(0.0)));
-        self.pending_line.set(at);
+        self.wanted.set(at.map(|line| Wanted {
+            line,
+            settled: None,
+        }));
 
         self.next_token = self.next_token.wrapping_add(1).max(1);
         let token = self.next_token;
@@ -414,10 +446,10 @@ impl StandIn {
     /// Quietly reread the currently shown target in the background, replacing
     /// any in-flight file read with a fresh token (and cancelling the old one)
     /// so stale bytes never win. During a file's initial `Loading` read, keeps
-    /// `Loading`, its 150 ms delay task, and `pending_line` intact so the
-    /// answer applies as a first opening; over an existing document, leaves it
-    /// on screen with no `"Reading…"` and preserves both scroll offsets if the
-    /// text changes.
+    /// `Loading`, its 150 ms delay task, and `wanted` intact so the answer
+    /// applies as a first opening; over an existing document, leaves it on
+    /// screen with no `"Reading…"` and preserves the current view or wanted
+    /// line if the text changes.
     pub(super) fn reread(&mut self, cx: &mut Context<Self>) {
         let Some(target) = self.target.clone() else {
             return;
@@ -464,38 +496,52 @@ impl StandIn {
         {
             self.read_job = None;
             self.delay_task = None;
-            let line = self.position();
-            self.pending_line.set(Some(line));
+            if matches!(self.state, State::Ready(_)) {
+                let line = self.position();
+                self.wanted.set(Some(Wanted {
+                    line,
+                    settled: None,
+                }));
+            }
             self.state = State::Message(format!("Could not read this file: {err}"));
             return false;
         }
         true
     }
 
+    fn active_wanted(&self) -> Option<Wanted> {
+        let base = &self.scroll.0.borrow().base_handle;
+        active_wanted(
+            self.wanted.get(),
+            base.offset().y,
+            base.bounds().size.height,
+        )
+    }
+
     /// Scroll to 0-based line `line`.
     pub(super) fn go_to(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.wanted.set(Some(Wanted {
+            line,
+            settled: None,
+        }));
         if let State::Ready(doc) = &self.state {
             let target = line.min(doc.line_count().saturating_sub(1));
-            self.pending_line.set(Some(target));
             self.scroll
                 .scroll_to_item_strict(target, ScrollStrategy::Top);
             cx.notify();
-        } else {
-            self.pending_line.set(Some(line));
         }
     }
 
     /// Current 0-based first line in sight.
     pub(super) fn position(&self) -> usize {
-        if let Some(pending) = self.pending_line.get() {
-            return pending;
+        if let Some(w) = self.active_wanted() {
+            return w.line;
         }
         let State::Ready(doc) = &self.state else {
             return 0;
         };
-        let row_h = tokens().space.s20;
-        let top_px = (-f32::from(self.scroll.0.borrow().base_handle.offset().y)).max(0.0);
-        ((top_px / row_h).floor() as usize).min(doc.line_count().saturating_sub(1))
+        let offset_y = self.scroll.0.borrow().base_handle.offset().y;
+        first_line_at(offset_y, doc.line_count())
     }
 
     /// Replace the file area with a muted notice, dropping any open buffer and
@@ -511,7 +557,7 @@ impl StandIn {
         self.read_job = None;
         self.delay_task = None;
         self.target = None;
-        self.pending_line.set(None);
+        self.wanted.set(None);
         self.state = State::Message(msg);
         cx.notify();
     }
@@ -525,7 +571,7 @@ impl StandIn {
         self.read_job = None;
         self.delay_task = None;
         self.target = None;
-        self.pending_line.set(None);
+        self.wanted.set(None);
         self.state = State::Empty;
         cx.notify();
     }
@@ -589,7 +635,10 @@ impl StandIn {
                     return;
                 }
                 let line = self.position();
-                self.pending_line.set(Some(line));
+                self.wanted.set(Some(Wanted {
+                    line,
+                    settled: None,
+                }));
                 self.state = State::Message(msg);
                 cx.notify();
             }
@@ -598,9 +647,20 @@ impl StandIn {
                     return;
                 }
                 if matches!(self.state, State::Ready(_)) {
-                    if let Some(line) = self.pending_line.get() {
-                        let target = line.min(doc.line_count().saturating_sub(1));
-                        self.pending_line.set(Some(target));
+                    if let Some(w) = self.active_wanted() {
+                        let target = w.line.min(doc.line_count().saturating_sub(1));
+                        self.wanted.set(Some(Wanted {
+                            line: w.line,
+                            settled: None,
+                        }));
+                        self.scroll
+                            .scroll_to_item_strict(target, ScrollStrategy::Top);
+                    } else {
+                        let line = self.position();
+                        self.wanted.set(Some(Wanted {
+                            line,
+                            settled: None,
+                        }));
                     }
                 } else {
                     self.scroll
@@ -608,15 +668,14 @@ impl StandIn {
                         .borrow()
                         .base_handle
                         .set_offset(point(px(0.0), px(0.0)));
-                    if let Some(line) = self.pending_line.get() {
-                        let target = line.min(doc.line_count().saturating_sub(1));
-                        if target > 0 {
-                            self.pending_line.set(Some(target));
-                            self.scroll
-                                .scroll_to_item_strict(target, ScrollStrategy::Top);
-                        } else {
-                            self.pending_line.set(None);
-                        }
+                    if let Some(w) = self.wanted.get() {
+                        let target = w.line.min(doc.line_count().saturating_sub(1));
+                        self.wanted.set(Some(Wanted {
+                            line: w.line,
+                            settled: None,
+                        }));
+                        self.scroll
+                            .scroll_to_item_strict(target, ScrollStrategy::Top);
                     }
                 }
                 self.state = State::Ready(doc);
@@ -637,15 +696,40 @@ impl Render for StandIn {
                 let row_h = t.space.s20;
                 let digits = count.max(1).ilog10() as usize + 1;
                 let gutter_w = digits.max(3) as f32 * (t.text.body.size * 0.68) + t.space.s8;
-                let pending = self.pending_line.clone();
+                let wanted = self.wanted.clone();
                 let base_handle = self.scroll.0.borrow().base_handle.clone();
-                let base_for_clear = base_handle.clone();
-                let clear_pending = canvas(
+                let base_for_settle = base_handle.clone();
+                let settle_wanted = canvas(
                     |_, _, _| {},
                     move |_, _, _, _| {
-                        if base_for_clear.bounds().size.height > px(0.0) {
-                            pending.set(None);
+                        let height = base_for_settle.bounds().size.height;
+                        if height <= px(0.0) {
+                            return;
                         }
+                        let offset_y = base_for_settle.offset().y;
+                        let next = match active_wanted(wanted.get(), offset_y, height) {
+                            None => None,
+                            Some(w) => match w.settled {
+                                None => {
+                                    if first_line_at(offset_y, count) == w.line {
+                                        None
+                                    } else {
+                                        Some(Wanted {
+                                            line: w.line,
+                                            settled: Some((offset_y, height)),
+                                        })
+                                    }
+                                }
+                                Some((_, settled_h)) if (height - settled_h).abs() >= px(1.0) => {
+                                    Some(Wanted {
+                                        line: w.line,
+                                        settled: Some((offset_y, height)),
+                                    })
+                                }
+                                Some(_) => Some(w),
+                            },
+                        };
+                        wanted.set(next);
                     },
                 )
                 .absolute()
@@ -697,7 +781,7 @@ impl Render for StandIn {
                     .font_weight(t.text.body.weight())
                     .child(list)
                     .child(ui::edge_thumb(base_handle))
-                    .child(clear_pending)
+                    .child(settle_wanted)
             }
             State::Empty | State::Loading { .. } | State::Message(_) => div()
                 .debug_selector(|| "code-stand-in".into())
@@ -1029,6 +1113,164 @@ mod tests {
                     .base_handle
                     .set_offset(point(px(0.0), px(-75.0 * row_h)));
                 assert_eq!(view.position(), 75);
+            })
+            .unwrap();
+
+        super::super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn wanted_line_survives_temporary_truncation_and_resize_until_manual_scroll(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        fs::create_dir_all(&wt).unwrap();
+        let make_lines = |n: usize, tag: &str| -> String {
+            (1..=n).map(|i| format!("let {tag}_{i} = {i};\n")).collect()
+        };
+        let file = wt.join("growing.rs");
+        fs::write(&file, make_lines(200, "v1")).unwrap();
+        let wt = wt.canonicalize().unwrap();
+
+        let (window, mut visual) =
+            super::super::super::test_core::open_window(cx, |_, cx| StandIn::new(cx));
+        visual.simulate_resize(gpui::size(px(1000.0), px(900.0)));
+
+        // Open 200-line file, scroll to line 75 + part of a row.
+        window
+            .update(&mut visual, |view, _, cx| {
+                view.open(wt.clone(), PathBuf::from("growing.rs"), None, cx);
+            })
+            .unwrap();
+        wait_stand_in(cx, &window, StandIn::is_idle);
+        super::super::super::test_core::draw_window(&mut visual);
+
+        let row_h = tokens().space.s20;
+        let partial_offset = px(-(75.0 * row_h + 7.0));
+        window
+            .update(&mut visual, |view, _, _| {
+                view.scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .set_offset(point(px(0.0), partial_offset));
+                assert_eq!(view.position(), 75);
+            })
+            .unwrap();
+
+        // In-place reread of another 200-line version must keep the fractional offset.
+        fs::write(&file, make_lines(200, "v2")).unwrap();
+        window
+            .update(&mut visual, |view, _, cx| view.reread(cx))
+            .unwrap();
+        wait_stand_in(cx, &window, StandIn::is_idle);
+        super::super::super::test_core::draw_window(&mut visual);
+        window
+            .read_with(&visual, |view, _| {
+                assert_eq!(view.position(), 75);
+                assert_eq!(
+                    view.scroll.0.borrow().base_handle.offset().y,
+                    partial_offset,
+                    "reread over un-clamped text must not jump by a fractional row"
+                );
+            })
+            .unwrap();
+
+        // File shrinks to 10 lines -> list clamps, but position() stays 75.
+        fs::write(&file, make_lines(10, "short")).unwrap();
+        window
+            .update(&mut visual, |view, _, cx| view.reread(cx))
+            .unwrap();
+        wait_stand_in(cx, &window, StandIn::is_idle);
+        super::super::super::test_core::draw_window(&mut visual);
+        window
+            .read_with(&visual, |view, _| {
+                let offset_y = view.scroll.0.borrow().base_handle.offset().y;
+                assert_eq!(first_line_at(offset_y, 10), 0);
+                assert_eq!(view.position(), 75);
+            })
+            .unwrap();
+
+        // File grows back to 200 lines -> first line in sight is 75 by the offset itself.
+        fs::write(&file, make_lines(200, "v3")).unwrap();
+        window
+            .update(&mut visual, |view, _, cx| view.reread(cx))
+            .unwrap();
+        wait_stand_in(cx, &window, StandIn::is_idle);
+        super::super::super::test_core::draw_window(&mut visual);
+        window
+            .read_with(&visual, |view, _| {
+                let offset_y = view.scroll.0.borrow().base_handle.offset().y;
+                assert_eq!(first_line_at(offset_y, 200), 75);
+                assert_eq!(view.position(), 75);
+                assert!(view.wanted.get().is_none());
+            })
+            .unwrap();
+
+        // File becomes 80 lines (still scrollable, too short to bring line 75 to the top).
+        fs::write(&file, make_lines(80, "mid1")).unwrap();
+        window
+            .update(&mut visual, |view, _, cx| view.reread(cx))
+            .unwrap();
+        wait_stand_in(cx, &window, StandIn::is_idle);
+        super::super::super::test_core::draw_window(&mut visual);
+        let offset_before_resize = window
+            .read_with(&visual, |view, _| {
+                let offset_y = view.scroll.0.borrow().base_handle.offset().y;
+                assert!(first_line_at(offset_y, 80) < 75);
+                assert_eq!(view.position(), 75);
+                offset_y
+            })
+            .unwrap();
+
+        // Resizing the window taller clamps the list's offset by itself; that
+        // is not a manual scroll, so position() stays 75.
+        visual.simulate_resize(gpui::size(px(1000.0), px(1200.0)));
+        super::super::super::test_core::draw_window(&mut visual);
+        window
+            .read_with(&visual, |view, _| {
+                let offset_y = view.scroll.0.borrow().base_handle.offset().y;
+                assert!(
+                    (offset_y - offset_before_resize).abs() >= px(1.0),
+                    "expected taller window to clamp scroll offset"
+                );
+                assert_eq!(view.position(), 75);
+            })
+            .unwrap();
+
+        // Scrolling by hand on the 80-line text clears wanted; position()
+        // follows the hand immediately and stays there across a reread.
+        window
+            .update(&mut visual, |view, _, _| {
+                view.scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .set_offset(point(px(0.0), px(-10.0 * row_h)));
+                assert_eq!(view.position(), 10);
+            })
+            .unwrap();
+        super::super::super::test_core::draw_window(&mut visual);
+        window
+            .read_with(&visual, |view, _| {
+                assert_eq!(view.position(), 10);
+                assert!(view.wanted.get().is_none());
+            })
+            .unwrap();
+
+        fs::write(&file, make_lines(80, "mid2")).unwrap();
+        window
+            .update(&mut visual, |view, _, cx| view.reread(cx))
+            .unwrap();
+        wait_stand_in(cx, &window, StandIn::is_idle);
+        super::super::super::test_core::draw_window(&mut visual);
+        window
+            .read_with(&visual, |view, _| {
+                let offset_y = view.scroll.0.borrow().base_handle.offset().y;
+                assert_eq!(first_line_at(offset_y, 80), 10);
+                assert_eq!(view.position(), 10);
             })
             .unwrap();
 

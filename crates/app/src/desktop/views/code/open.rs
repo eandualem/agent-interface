@@ -1436,10 +1436,9 @@ mod tests {
         fixtures::git(&wt_c, &["commit", "-qm", "gamma work"]);
         let wt_c = wt_c.canonicalize().unwrap();
 
-        // Make src/shared.rs long enough (200 lines) in wt_a and wt_b so line
-        // 42 can scroll all the way to the top of the ~1000 px test window.
+        // Make src/shared.rs long enough in wt_a and wt_b so line 42 is real.
         let long_shared = |tag: &str| -> String {
-            (1..=200)
+            (1..=60)
                 .map(|i| format!("pub fn shared_{tag}_{i}() {{}}\n"))
                 .collect()
         };
@@ -2449,7 +2448,7 @@ mod tests {
             ],
         );
         let long_shared = |tag: &str| -> String {
-            (1..=200)
+            (1..=60)
                 .map(|i| format!("pub fn shared_{tag}_{i}() {{}}\n"))
                 .collect()
         };
@@ -4232,10 +4231,23 @@ mod tests {
             })
             .unwrap();
 
-        // 1. Edit the open file keeping identical diff counts (+1 -1), expire
-        //    freshness, and let a new read arrive in the store: text updates
-        //    and line 35 stays in sight.
-        fs::write(wt.join("src/live.rs"), make_body("v2")).unwrap();
+        // 1. Edit the open file keeping identical diff counts (+1 -1) and the
+        //    same mtime so WorktreeRead::same_changes is true, expire
+        //    freshness, and let a new read arrive in the store: Arc::ptr_eq
+        //    still sees the newer read, text updates, and line 35 stays in sight.
+        let live_path = wt.join("src/live.rs");
+        let v1_mtime = fs::metadata(&live_path).unwrap().modified().unwrap();
+        let old_read = window
+            .read_with(&visual, |code, _| {
+                Arc::clone(code.open.as_ref().unwrap().read.as_ref().unwrap())
+            })
+            .unwrap();
+        {
+            use std::io::Write as _;
+            let mut file = fs::File::create(&live_path).unwrap();
+            file.write_all(make_body("v2").as_bytes()).unwrap();
+            file.set_modified(v1_mtime).unwrap();
+        }
         repos.update(cx, |r, _| {
             if let Some(state) = r.repos.get_mut(&common) {
                 state.worktree_read_at.clear();
@@ -4254,6 +4266,12 @@ mod tests {
         });
         window
             .read_with(&visual, |code, cx| {
+                let new_read = code.open.as_ref().unwrap().read.as_ref().unwrap();
+                assert!(!Arc::ptr_eq(&old_read, new_read));
+                assert!(
+                    WorktreeRead::same_changes(&old_read, new_read),
+                    "same diff counts and mtime must keep same_changes true"
+                );
                 assert_eq!(code.stand_in.read(cx).position(), 35);
             })
             .unwrap();
@@ -4369,7 +4387,7 @@ mod tests {
             .unwrap();
 
         // 4. Opening a file at line 42 while it is momentarily empty keeps 42
-        //    in pending_line and memory; once text returns, reread goes to 42.
+        //    in wanted and memory; once text returns, reread goes to 42.
         fs::write(wt.join("src/transient.rs"), b"").unwrap();
         window
             .update(&mut visual, |code, _, cx| {
