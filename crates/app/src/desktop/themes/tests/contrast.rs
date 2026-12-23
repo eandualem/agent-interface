@@ -36,6 +36,8 @@ const WORDS: &str = "
     attention_text | hover | 3.5 | pane, quick
     ok | panel, field | 4.5 | pane, quick
     ok | hover, selected | 3.5 | pane, quick
+    info | panel | 4.5 | pane
+    info | hover, selected | 3.5 | pane
     accent_text, attention_text | chrome, foot, raised_hover | 3.5 | pane
     muted, attention_text | status row, tint in status row | 3.5 | pane
     muted, attention_text | status row hover | 3.0 | pane
@@ -64,6 +66,7 @@ const SHAPES: &str = "
     accent, attention | surface | 3.0 | pane, lifted, quick
     green | surface | 3.0 | pane, quick
     violet | surface | 3.0 | quick
+    info | panel | 3.0 | quick
     accent, attention, ok | chrome, foot, menu | 3.0 | pane
     accent, ok | status row | 3.0 | pane
     ok | added line | 3.0 | pane
@@ -118,8 +121,6 @@ const KEPT: &str = "
 const NOT_YET: &str = "
     catppuccin-latte accent_text: tint on outgoing_surface 4.08
     catppuccin-latte code: added line 4.29, removed line 4.26
-    catppuccin-latte info: surface 4.34, added line 3.77, removed line 3.74, added word 2.80
-    catppuccin-latte info: removed word 2.68
     catppuccin-latte muted: selected 3.49, status row 3.38, tint in status row 2.92, added line 4.13
     catppuccin-latte muted: removed line 4.10, removed word 2.94
     catppuccin-latte text: status row hover 4.46
@@ -145,11 +146,8 @@ const NOT_YET: &str = "
     github-dark attention_text: lifted surface 4.47, menu 3.97, quick attention tint 4.10
     github-dark attention_text: quick attention tint on panel 4.33
     github-dark hover: surface 1.01
-    github-dark info: lifted surface 3.99, quick surface 4.21, added line 4.40, added word 2.51
-    github-dark info: removed word 2.56
     github-dark muted: selected 3.46, lifted selected 3.47, menu 3.57, menu row 2.76
     github-dark muted: added line 4.42, added word 2.52, removed word 2.57
-    github-light accent: apart from ok 2.78
     github-light accent_text: tint on outgoing_surface 4.35, tint in status row 3.43
     github-light attention_text: tint in status row 3.48
     github-light code: added line 4.45, removed line 4.40, inline code 4.42
@@ -161,7 +159,7 @@ const NOT_YET: &str = "
     gruvbox-dark attention_text: quick attention tint on panel 3.94
     gruvbox-dark attention_text: quick attention tint on hover 3.21
     gruvbox-dark code_number: added word 2.73
-    gruvbox-dark info: lifted surface 3.92, quick surface 4.12, added line 4.24, added word 2.53
+    gruvbox-dark info: lifted surface 4.17, quick surface 4.39, added word 2.70
     gruvbox-dark muted: lifted surface 4.11, quick surface 4.32, lifted selected 3.21
     gruvbox-dark muted: quick selected 3.36, tint in status row 3.14, menu 3.67, menu row 2.95
     gruvbox-dark muted: added line 4.11, added word 2.45
@@ -175,21 +173,18 @@ const NOT_YET: &str = "
     nord attention_text: quick attention tint on hover 3.46
     nord code_number: added word 2.82
     nord code_string: added word 2.95
-    nord info: lifted surface 3.27, quick surface 3.43, added line 3.59, removed line 4.11
-    nord info: added word 2.24
+    nord info: lifted surface 4.10, quick surface 4.30, added word 2.80
     nord muted: lifted surface 4.05, quick surface 4.25, lifted selected 3.22, quick selected 3.36
     nord muted: tint in status row 3.36, menu 3.74, added line 4.20, added word 2.61
     nord ok: lifted surface 4.32
     nord text_2: lifted selected 4.04, quick selected 4.21, menu row 4.05, added word 3.47
     nord violet: surface 4.41, added line 3.42, removed line 3.91, added word 2.12
     nord violet: removed word 2.98
-    one-dark accent: apart from info 0.00
     one-dark accent_text: lifted accent tint 4.19, quick accent tint 4.34
     one-dark attention_text: lifted surface 4.43, menu 4.04, quick attention tint 3.96
     one-dark attention_text: quick attention tint on panel 4.36
     one-dark code: added word 2.73, lifted inline code 4.47
     one-dark code_number: added word 2.70
-    one-dark info: added word 2.74
     one-dark muted: lifted surface 3.96, quick surface 4.11, lifted selected 3.28
     one-dark muted: quick selected 3.40, tint in status row 3.16, menu 3.47, menu row 2.95
     one-dark muted: added line 3.53, removed line 3.91, added word 2.12, removed word 2.70
@@ -198,12 +193,10 @@ const NOT_YET: &str = "
     one-dark text_2: menu row 3.77, added word 2.71, removed word 3.45
     one-dark violet: surface 4.05, added line 3.11, removed line 3.45, added word 1.87
     one-dark violet: removed word 2.38
-    one-light accent: status row 2.84, apart from info 3.58
+    one-light accent: status row 2.84
     one-light accent_text: tint on outgoing_surface 4.29, tint in status row 3.49
     one-light attention_text: tint in status row 3.45
     one-light code: lifted panel 4.38
-    one-light info: surface 3.88, added line 3.48, removed line 3.49, added word 2.79
-    one-light info: removed word 2.75
     one-light muted: status row 3.29, tint in status row 2.93, status row hover 2.87
     solarized-dark accent_text: lifted accent tint 4.11, quick accent tint 4.23
     solarized-dark accent_text: tint on outgoing_surface 4.16
@@ -211,8 +204,7 @@ const NOT_YET: &str = "
     solarized-dark attention_text: quick attention tint 4.15
     solarized-dark code: added line 3.95, removed line 4.49, added word 2.73, inline code 4.32
     solarized-dark code: lifted inline code 3.60, quick inline code 3.72
-    solarized-dark info: surface 4.08, lifted surface 3.40, quick surface 3.51, added line 3.45
-    solarized-dark info: removed line 3.92, added word 2.38
+    solarized-dark info: lifted surface 4.44
     solarized-dark muted: lifted surface 4.05, quick surface 4.18, lifted selected 3.44, menu 3.76
     solarized-dark muted: added line 4.01, added word 2.77
     solarized-dark ok: lifted surface 4.33, quick surface 4.47
@@ -225,8 +217,6 @@ const NOT_YET: &str = "
     solarized-light accent_text: tint on outgoing_surface 4.22
     solarized-light code: surface 4.27, added line 3.71, removed line 3.76, added word 2.76
     solarized-light code: removed word 2.83, inline code 4.00, lifted panel 3.76
-    solarized-light info: surface 3.41, added line 2.96, removed line 3.00, added word 2.21
-    solarized-light info: removed word 2.26
     solarized-light muted: surface 4.30, selected 3.40, status row 3.23, tint in status row 2.85
     solarized-light muted: status row hover 2.91, added line 3.73, removed line 3.78
     solarized-light muted: added word 2.78, removed word 2.84
@@ -241,7 +231,7 @@ const NOT_YET: &str = "
     tokyo-night muted: surface 4.42, lifted surface 3.92, quick surface 4.07, lifted selected 3.22
     tokyo-night muted: quick selected 3.34, tint in status row 3.45, menu 3.37, menu row 2.83
     tokyo-night muted: added line 3.67, removed line 3.88
-    tokyo-night ok: lifted surface 4.49, apart from info 2.84
+    tokyo-night ok: lifted surface 4.49
     tokyo-night text_2: lifted hover 4.13, quick hover 4.29, lifted selected 3.70
     tokyo-night text_2: quick selected 3.84, menu 4.14, menu row 3.48, window hover 4.33
     tokyo-night text_2: added word 3.70, removed word 4.11
