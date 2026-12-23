@@ -33,6 +33,7 @@ const WORDS: &str = "
     muted, accent_text, attention_text | menu | 4.5 | pane
     muted, accent_text, attention_text | menu row | 3.0 | pane
     accent_text | accent tint, tint on raised | 4.5 | pane
+    accent_text | tint on panel | 4.5 | pane, lifted, quick
     accent_text | tint at foot | 3.5 | pane
     attention_text | attention tint | 4.5 | pane
     on_accent | accent | 4.5 | pane
@@ -91,8 +92,6 @@ const KEPT: &str = "
 
 /// Faults the bundled themes still have. A fix takes its pairs out.
 const NOT_YET: &str = "
-    catppuccin-latte accent_text: surface 4.34, foot 3.39, accent tint 3.66, tint on raised 4.01
-    catppuccin-latte accent_text: tint at foot 2.91
     catppuccin-latte attention_text: attention tint 4.06
     catppuccin-latte code: added line 4.31, removed line 4.26
     catppuccin-latte info: surface 4.34, added line 3.78, removed line 3.74, added word 2.84
@@ -110,8 +109,7 @@ const NOT_YET: &str = "
     dracula text_2: added word 3.85
     dracula violet: added line 4.33, added word 2.28
     github-dark accent: menu 2.87
-    github-dark accent_text: lifted surface 3.99, quick surface 4.21, menu 3.55, menu row 2.75
-    github-dark accent_text: accent tint 4.44, tint on raised 3.96, tint at foot 3.49
+    github-dark accent_text: menu 4.10, lifted tint on panel 4.40, quick tint on panel 4.44
     github-dark attention_text: lifted surface 4.47, menu 3.97
     github-dark hover: surface 1.01
     github-dark info: lifted surface 3.99, quick surface 4.21, added line 4.40, added word 2.51
@@ -119,10 +117,8 @@ const NOT_YET: &str = "
     github-dark muted: selected 3.46, lifted selected 3.47, menu 3.57, menu row 2.76
     github-dark muted: added line 4.42, added word 2.52, removed word 2.57
     github-light accent: apart from ok 2.78
-    github-light accent_text: accent tint 4.44, tint on raised 4.44
     github-light code: added line 4.45, removed line 4.40, inline code 4.42
-    gruvbox-dark accent_text: lifted surface 3.92, quick surface 4.12, menu 3.79, accent tint 3.98
-    gruvbox-dark accent_text: tint on raised 3.53, tint at foot 2.75
+    gruvbox-dark accent_text: lifted tint on panel 4.46, quick tint on panel 4.36
     gruvbox-dark attention_text: lifted surface 3.81, quick surface 4.00, menu 3.68, menu row 2.96
     gruvbox-dark code_number: added word 2.73
     gruvbox-dark info: lifted surface 3.92, quick surface 4.12, added line 4.24, added word 2.53
@@ -132,7 +128,7 @@ const NOT_YET: &str = "
     gruvbox-dark text_2: added word 3.97
     gruvbox-dark violet: surface 3.48, added line 2.70, removed line 3.02, added word 1.61
     gruvbox-dark violet: removed word 2.09, quick surface 2.62
-    nord accent_text: lifted surface 4.40, menu 4.31, tint on raised 4.17, tint at foot 3.32
+    nord accent_text: quick tint on panel 4.44
     nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.11
     nord attention_text: lifted surface 3.74, quick surface 3.92, menu 3.66, menu row 2.98
     nord code_number: added word 2.82
@@ -146,7 +142,6 @@ const NOT_YET: &str = "
     nord violet: surface 4.41, added line 3.42, removed line 3.91, added word 2.12
     nord violet: removed word 2.98
     one-dark accent: apart from info 0.00
-    one-dark accent_text: menu 4.48, tint on raised 4.18
     one-dark attention_text: lifted surface 3.76, quick surface 3.91, raised 4.10, menu 3.43
     one-dark attention_text: menu row 2.92, attention tint 3.86
     one-dark code: added word 2.73, lifted inline code 4.47
@@ -161,16 +156,11 @@ const NOT_YET: &str = "
     one-dark violet: surface 4.05, added line 3.11, removed line 3.45, added word 1.87
     one-dark violet: removed word 2.38
     one-light accent: apart from info 3.58
-    one-light accent_text: surface 3.88, raised 4.01, chrome 3.07, foot 2.85, menu 4.01
-    one-light accent_text: accent tint 3.34, tint on raised 3.45, tint at foot 2.51
     one-light attention_text: attention tint 4.21
     one-light code: lifted panel 4.38
     one-light info: surface 3.88, added line 3.48, removed line 3.49, added word 2.79
     one-light info: removed word 2.75
     one-light ok: surface 3.07, raised 3.18, chrome 2.43, foot 2.25, added line 2.76
-    solarized-dark accent_text: surface 4.08, lifted surface 3.40, quick surface 3.51, raised 3.77
-    solarized-dark accent_text: foot 3.23, menu 3.23, menu row 2.80, accent tint 3.30
-    solarized-dark accent_text: tint on raised 3.06, tint at foot 2.66
     solarized-dark attention_text: surface 4.47, lifted surface 3.73, quick surface 3.85
     solarized-dark attention_text: raised 4.13, menu 3.54, attention tint 4.13
     solarized-dark code: added line 3.95, removed line 4.49, added word 2.73, inline code 4.32
@@ -186,8 +176,6 @@ const NOT_YET: &str = "
     solarized-dark text_2: lifted selected 4.14, quick selected 4.27, menu row 4.00, added word 3.41
     solarized-dark violet: surface 3.30, added line 2.79, removed line 3.17, added word 1.93
     solarized-dark violet: removed word 2.60, quick surface 2.84
-    solarized-light accent_text: surface 3.41, raised 3.62, chrome 2.98, foot 2.79, menu 3.62
-    solarized-light accent_text: accent tint 2.95, tint on raised 3.12, tint at foot 2.45
     solarized-light attention_text: attention tint 4.00
     solarized-light code: surface 4.27, added line 3.71, removed line 3.76, added word 2.76
     solarized-light code: removed word 2.83, inline code 4.00, lifted panel 3.76
@@ -248,6 +236,7 @@ fn seen(c: &Colors, name: &str) -> Rgba {
         "menu row" => wash(c.wash_strong, c.menu),
         "accent tint" => over(c.accent_soft, c.surface),
         "tint on raised" => over(c.accent_soft, c.raised),
+        "tint on panel" => over(c.accent_soft, c.panel),
         "tint at foot" => over(c.accent_soft, foot),
         "attention tint" => over(c.attention_soft, c.surface),
         "inline code" => mix(c.surface, c.text, 0.05),

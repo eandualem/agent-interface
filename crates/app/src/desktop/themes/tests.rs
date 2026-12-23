@@ -335,6 +335,36 @@ fn a_label_a_parent_chose_stays_where_it_still_reads() {
 }
 
 #[test]
+fn a_themes_own_accent_reads_as_words_on_its_tint() {
+    // This purple nearly reads on Nord's pane, but not on its own tint.
+    let own = r##"{ "extends": "nord", "color": { "accent": "#b48ead" } }"##;
+    let c = resolve_text("mine", own).unwrap().colors;
+    assert!(
+        c.accent_text.r > c.accent_text.g,
+        "Nord's blue is still there"
+    );
+    for under in [c.surface, c.raised, c.panel] {
+        let tint = crate::desktop::components::over(c.accent_soft, under);
+        assert!(made::contrast(c.accent_text, tint) >= 4.5);
+    }
+    // A title bar or a sidebar far from the pane does not pull them along.
+    for far in [
+        r##""ground": "#2c2c2c""##,
+        r##""panel": "#2c2c2c""##,
+        r##""panel": "#8fa8c8""##,
+    ] {
+        let text = format!(
+            r##"{{ "extends": "light", "color": {{ "surface": "#ffffff",
+                "accent": "#007acc", {far} }} }}"##
+        );
+        let c = resolve_text("mine", &text).unwrap().colors;
+        let tint = crate::desktop::components::over(c.accent_soft, c.surface);
+        assert!(made::contrast(c.accent_text, tint) >= 4.5, "{far}");
+        assert!(made::contrast(c.accent_text, c.surface) < 6.0, "{far}");
+    }
+}
+
+#[test]
 fn theme_files_are_bounded_and_pipes_are_refused_without_waiting() {
     let directory = tempfile::tempdir().unwrap();
     let pipe = directory.path().join("pipe.json");
