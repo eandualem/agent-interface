@@ -453,7 +453,7 @@ fn a_runs_view_is_opened_again_only_where_it_was_open_before(cx: &mut TestAppCon
 
 /// A window at the profile's home, and its pane with the first screen of
 /// `worker`, which runs on another machine.
-fn worker_on_another_machine(
+pub(super) fn worker_on_another_machine(
     core: &FakeCore,
     cx: &mut TestAppContext,
 ) -> (
@@ -473,7 +473,7 @@ fn worker_on_another_machine(
 
 /// End the session in `pane` for `reason` while Core answers every open with
 /// `answer`, and wait for the first one, which says `said`. No time passes.
-fn lose_the_session(
+pub(super) fn lose_the_session(
     core: &FakeCore,
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
@@ -491,7 +491,7 @@ fn lose_the_session(
 }
 
 /// Whether `name` is drawn, and what `pane` paints over its terminal.
-fn drawn(
+pub(super) fn drawn(
     name: &'static str,
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
