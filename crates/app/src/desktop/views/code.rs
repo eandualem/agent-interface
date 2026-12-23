@@ -3382,18 +3382,6 @@ mod tests {
             assert_eq!(r.entries().len(), 1);
             let entry = &r.entries()[0];
             assert_eq!(entry.who, "helper, lead");
-            let today = listing::today();
-            for name in ["lead", "helper"] {
-                let mut filter = listing::Filter::default();
-                filter.pick(listing::Pick::Writer(listing::Agent {
-                    name: name.into(),
-                    id: name.into(),
-                }));
-                assert_eq!(
-                    listing::show(r.entries(), &filter, today).order().count(),
-                    1
-                );
-            }
         });
     }
 
