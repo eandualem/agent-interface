@@ -113,8 +113,9 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `store` | Initializing, reading and transactionally saving schema-v2 `layouts.db` files |
 | `tmux` | Server discovery and validation, control-mode protocol, pane capture, recovery and input commands |
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
-| `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
+| `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
+| `code-text` | The text of one working file: reading it below its worktree without following links, holding every byte of it through edits that move the reader's place and the cursor along, comparing its lines and words with the base text, colouring it and finding its definitions line by line, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git |
 | `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -1751,8 +1752,17 @@ Otherwise `roster::conversations` reads and writes the record's conversation (`/
 conversation: a document by its stable document ID, an answer by the root of
 its correction chain. Requests go only to the provider the record was
 read from; after a connection change they are refused until it is reopened.
-Only the conversation shown in a visible pane polls, every 5 seconds while
-open and every 25 while closed, and re-reads the newest page; entries that page
+Only the conversation shown in a visible pane is read. Agent Interface Core
+announces changes to conversations on its push stream
+(`conversations.changed`, listed as `conversations_changed_v1`), which one
+follower for each connection keeps open while any window holds a conversation of
+it: one announced for the conversation shown is read at once, as is any shown
+when the stream opens or lost events. The app also polls, every 5 seconds while
+open and every 25 while closed, and every 25 in both while changes are sure to
+be announced: the stream is open, the last read succeeded, no older message is
+still pending or held, no read marker is still to be moved, and Core listed the
+capability or, on a joined machine, which lists none, has announced a change
+since the stream opened. Each read takes the newest page; entries that page
 no longer holds stay with the older ones, which load on request, and older
 owner messages still pending or held are re-read by ID with each poll. Until
 Agent Interface Core first answers, a message waits in its own local entry
@@ -2604,7 +2614,17 @@ build-time advisory exception are described below.
   and Arabic numbers (classes R, AL and AN) in command requests, grants and
   runs so text layout preserves argument and path order.
 - **`unicode-segmentation` 1.13.3:** MIT OR Apache-2.0, pinned exactly.
-  Grapheme boundaries for the app's text fields, theme editor and selection.
+  Grapheme boundaries for the app's text fields, theme editor and selection,
+  and for cutting long lines in `code-text`.
+- **`unicode-width` 0.2.2:** MIT OR Apache-2.0, pinned exactly to the version
+  GPUI already brings. `code-text` estimates with it where the pieces of a long
+  line stand before they are shaped.
+- **`ropey` 1.6.1:** MIT, pinned exactly, without the features that count other
+  line ends than a line feed. Holds the text of the file open in `code-text`:
+  an edit, a line and a UTF-16 offset are found without walking the file, and
+  a background job reads a copy that costs nothing.
+- **`imara-diff` 0.2.0:** Apache-2.0, pinned exactly with default features off.
+  Compares the lines and words of that text with its base in `code-text`.
 - **`unicode-properties` 0.1.4:** MIT/Apache-2.0, pinned exactly with only its
   general categories, with which `core`, `store`, `tmux` and the app's name
   field classify the characters of names and queries, such as keeping out
@@ -2612,10 +2632,10 @@ build-time advisory exception are described below.
 - **`caseless` 0.2.2:** MIT, pinned exactly. Full Unicode case folding for
   attachment filters in `core`.
 - **`memchr` 2.8.3:** Unlicense OR MIT. Fast byte searches in the `tmux`
-  control-mode decoder, `term`'s escape-sequence scanning, and `app`'s Document
-  marker precheck and HTML tag-boundary scanning.
+  control-mode decoder, `term`'s escape-sequence scanning, `code-text`'s colouring, and `app`'s
+  Document marker precheck and HTML tag-boundary scanning.
 - **`thiserror` 2.0.21:** MIT OR Apache-2.0. The error types of `store`,
-  `term` and `tmux`.
+  `term`, `tmux` and `code-text`.
 - **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
   private tmux servers of tests and benchmarks on an interrupt. The
   benchmark's agent-style output generator also watches for resizes with it,
@@ -3019,6 +3039,55 @@ Google account integration, macros, network formulas, charts, pivots or live key
 coediting. The provider isolates calculation in a bounded worker; macOS resident
 memory monitoring can overshoot between samples and is not a hard allocation sandbox.
 
+### Videos
+
+`agent-interface-roster::videos` reads the videos agents made through the same
+authenticated private Unix socket. Agent Interface Core keeps the files and
+their metadata; the app stores neither. A page holds up to 200 records, each
+the latest version of its video, and names the place the next one starts at.
+The client refuses a page with more records than it asked for, an invalid
+record, or a next place that would repeat the request. A still is read with
+`If-Match` on its digest and is at most 10 MiB. Every read takes a cancel
+handle. `videos::Source` is the trait the list reads through, so the benchmark
+can put invented videos in the client's place.
+
+`desktop::views::videos` lists them. It is not opened from a pane yet. It is
+built for a very large number:
+
+- Core orders by newest, oldest or title and filters by author and search, over
+  all videos. The list holds the pages read so far and reads the next one, one
+  at a time, once a card within half a page of the last record is built. A new
+  search, author or order cancels the running read; the old cards stay for up
+  to 150 ms so that a quick answer replaces them without a blank list.
+- After a change is reported, or the connection came back, the list reads its
+  first page again, but only at its top, and then starts anew from it. Further
+  down nothing moves under the person. A video that comes again on a later
+  page, because it got a new version in between, is skipped, so each is listed
+  once.
+- A Core without videos answers the first page with 404. The list says that
+  videos need a newer Core. That page, or a first page that failed, is read
+  again in the same way, once for each report.
+- `listing::long` lays out any number of cards under their headings. A card's
+  height follows from its width, so the page knows its own height and what is
+  in sight without building anything. It builds the cards in sight, those half
+  a screen above and below, and the keyboard's card. When the width changes,
+  the first card in sight keeps its place. Its input is `listing::Groups`, the
+  number of cards under each heading.
+- Only cards in or near sight read their stills, four at once. A still is
+  decoded to the size its card shows, in steps of 128 pixels. A read is
+  cancelled when its card leaves and counts among the four until its thread
+  ends, since nothing stops a decode that runs. A still that cannot be read
+  again larger keeps the image it has. The cache is trimmed to 64 MiB of pixels, the
+  longest unseen first. That is a target and not a ceiling: stills in or near
+  sight always stay. GPUI's atlas holds the drawn ones again on the graphics
+  card.
+
+Each read runs on a thread of its own and a still is decoded there, so a Core
+that hangs holds neither the interface nor the workers other views share.
+Closing the list cancels every read and lets go of every still.
+`crates/app/examples/videos-list.rs` measures building and painting a frame
+with 1,000 to 50,000 videos and draws pictures of the list.
+
 ### Code
 
 `crates/code` (`agent-interface-code`) owns safe read-only Git execution,
@@ -3064,6 +3133,67 @@ runs. Repositories whose read fails keep their row and last-known counts with
 the error shown in the muted line, and absent repositories are pruned and saved
 only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
+
+`views/code/surface.rs` draws the text of one working file, whose text, rows and
+reader's place `code-text` keeps. Nothing opens it yet. A frame is one element:
+it asks for the first row in sight and paints from there to the lower edge, so
+its cost follows the height of the view and not the length of the file. Row
+edges are rounded to whole device pixels, and only the text scrolls sideways,
+beside numbers and marks that stay. A step of the wheel moves the place at once
+and asks for a frame only when something moved.
+
+Shaped text is kept between frames, by line and piece of a line (at most a few
+frames' worth), and under it by what it shows: its text and colours. So an edit
+has the lines in sight read again but shapes only those that look different, and
+a line with the same text keeps the widths its pieces were found to have.
+Long lines are cut into pieces. In plain ASCII the column says where a piece
+stands, so only those in sight are shaped. In other text the shaped pieces
+before it say so, for the first 8 of a line, and an estimate past those.
+The changed words of a change in sight are found once and kept until the file
+changes. Another theme throws all of it away. `surface/bench.rs` measures frames
+with the system's own fonts, and `surface/pictures.rs` draws pictures to look at
+on macOS.
+
+The background takes the newest text from the disk (`Surface::arrived`), compares
+the text with its base and then looks for its longest line, and beside that
+reads the colours, of the text before those of the base.
+Each of the two does one job at a time. An answer carries the version of its
+text and is dropped when that has changed: a comparison cannot be stopped, so
+the next one waits for it, while colours stop at once. The first frame waits up
+to 30 ms for the changes and the colours of both texts, so most files come up once
+and as they stay, and a long one shows its text first.
+
+A selection is in one of the two texts and only what is copied is tinted: with
+any line of the current text in it, folded ones too, it is of that text, and
+only among removed lines is it of the base. It shapes nothing. The pointer is
+followed on the window, so a release anywhere ends a drag. Held past an edge, it
+scrolls with the next frame, which is asked for only while something still
+moves, the view is drawn and its window is the active one.
+
+A row that stands for hidden lines says how many, and the innermost name that
+goes on in the line after them. A click opens it. It is a click until the
+pointer has moved 4 pixels, and from then on a drag that selects, also if it
+comes back.
+
+F7 and Shift-F7 put the next change, or the one before, three tenths down the
+view, and past the last or first one ask for another file (`NextFile`,
+`PreviousFile`). Going back from within a long change leads to its start first.
+The reader is at the change last gone to until they scroll, and then at the last
+one that starts in the upper four tenths of the view or above it. `Moved` says
+which, after a frame in which that or the number of changes is another. `Seen`
+comes once, when, in the view of its changes, the last row of the last one was
+wholly in sight for 700 ms without a break. Scrolling it away or another last
+change starts that again, and a view that is not drawn never says it. Once other
+bytes come from the disk it has to be seen anew, and is told again.
+
+`Surface::go_to_line` puts a line of the current text at the top of the view, and
+`Surface::first_line` says which one is there, to come back to it in another view
+of the file. This and `Surface::go_to_change` can be asked for right after the
+file was opened: the last of them waits for the changes and the first frame.
+
+`Surface::set_mode` changes between the changes alone and the whole file. The
+change last gone to, or else the line four tenths down the view, stays at its
+height, and changing back at once leads to where the reader was.
 
 ### Agent Plans
 

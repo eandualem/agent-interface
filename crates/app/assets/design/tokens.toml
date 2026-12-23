@@ -40,10 +40,16 @@ attention_text = "#f2785c"  # attention used as text
 on_attention = "#1c0d08"    # text on an attention fill
 attention_soft = "#f2785c1f" # attention tint fills (12 %)
 ok = "#8bc48a"              # Active presence dot, connected, done
-info = "#7fa7d8"            # state changes; cache reads in usage
-violet = "#c39bd3"          # cache writes in usage
+info = "#7fa7d8"            # state changes; cache reads in usage; types in the code view
+violet = "#c39bd3"          # cache writes in usage; keywords in the code view
 green = "#a9c77e"           # output tokens in usage
-code = "#e8c27a"            # inline code in a document
+code = "#e8c27a"            # inline code in a document; functions in the code view
+code_string = "#a9c77e"     # strings in the code view
+code_number = "#e0a27a"     # numbers and constants in the code view
+added_wash = "#8bc48a21"    # behind a line put in, in the code view (13 %)
+added_strong = "#8bc48a45"  # behind the words put in there (27 %)
+removed_wash = "#f2785c1f"  # behind a line taken out (12 %)
+removed_strong = "#f2785c47" # behind the words taken out there (28 %)
 shadow = "#00000073"        # popover shadow
 mark_from = "#44464c"       # the app mark's tile, top; the mark keeps the icon's colours in both themes
 mark_to = "#2a2b2f"         # the app mark's tile, bottom
@@ -95,6 +101,12 @@ info = "#2f5f9e"
 violet = "#7f4fa0"
 green = "#4f7a1f"
 code = "#8a6000"
+code_string = "#466c1b"
+code_number = "#a34a17"
+added_wash = "#2e7d321c"
+added_strong = "#2e7d323d"
+removed_wash = "#c2410c17"
+removed_strong = "#c2410c36"
 shadow = "#281e1424"
 mark_from = "#44464c"
 mark_to = "#2a2b2f"
@@ -167,8 +179,11 @@ weight = 400
 [text.label]                # uppercase section labels (AGENTS, CONNECTIONS)
 size = 11.0
 weight = 500
-[text.clock]                # the clock and the counts in Activity, in the mono font
+[text.clock]                # the clock and the counts in Activity, line numbers in the code view, in the mono font
 size = 11.0
+weight = 400
+[text.code]                 # the code view's text, in the mono font
+size = 12.5
 weight = 400
 [text.key]                  # keycaps and tab numbers, in the mono font
 size = 10.5
@@ -454,6 +469,7 @@ list_slim_search = 190.0    # the most their search takes then
 list_menu = 420.0           # the most the folded column's menu grows before it scrolls
 list_card_height = 236.0    # a pinned document's card
 list_cover = 146.0          # the picture of the page atop it
+list_video_words = 52.0     # under a video's still: its title, then who made it and when
 list_slim_card = 78.0       # a pinned card on its side, in a slim list
 list_slim_pair = 720.0      # under this width a slim list's pinned cards stand one to a row
 list_slim_bare = 360.0      # under this width a slim list's cards leave out the picture of the page
@@ -500,6 +516,16 @@ plan_segment = 13.0         # one part of a plan's progress line
 plan_row = 52.0             # the least an agent's row in Plans is tall
 plan_name = 188.0           # the agent's name on that line
 plan_track = 200.0          # its work along the line, around Now
+
+# The code view.
+code_row = 20.0             # a line of code
+code_fold = 28.0            # the row that stands for hidden lines
+code_gutter = 16.0          # between the line numbers and the text: +, − or the bar
+code_bar = 2.5              # the bar beside a changed line of a whole file, and the mark where lines were taken out
+code_past = 40.0            # how far the text scrolls past the end of its longest line
+code_foot = 60.0            # the room under the last of the changes
+code_foot_whole = 40.0      # the least room under a whole file
+code_foot_share = 0.4       # the share of the view that room takes otherwise
 
 # Interactions: row-aligned timeline and message reader.
 interaction_rail = 84.0

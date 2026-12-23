@@ -25,6 +25,7 @@ pub mod sheets;
 pub mod swarm_integration;
 mod transport;
 pub use transport::local::Cancel as StreamCancel;
+pub mod videos;
 pub mod views;
 
 const RESPONSE_LIMIT: usize = 1024 * 1024;

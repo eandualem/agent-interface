@@ -12,6 +12,7 @@ pub mod access;
 pub mod agent_browser;
 pub mod browsers;
 pub mod commands;
+pub mod conversations;
 pub mod files;
 pub mod github_identity;
 pub mod github_setup;
@@ -398,6 +399,14 @@ impl Connection {
     /// [`Self::document_streams_listed`] is.
     pub fn reviews_listed(&self) -> bool {
         self.local_machine.reviews_listed
+    }
+
+    /// Whether the connected Core listed `conversations_changed_v1`, so that
+    /// its stream says when a conversation changed. Set and kept as
+    /// [`Self::document_streams_listed`] is. A joined machine's Core lists
+    /// nothing and may announce changes all the same.
+    pub fn conversations_changed_listed(&self) -> bool {
+        self.local_machine.conversations_changed_listed
     }
 
     /// Whether the connected Core listed `runtime_extras_v1`, read and kept

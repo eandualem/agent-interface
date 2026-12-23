@@ -2277,8 +2277,11 @@ you retry, edit or discard it, and the next message waits for that.
 When Agent Interface Core knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
 revisions, in order, with a **New** line before what arrived since you last
-looked; it opens scrolled to that line, with what came before it above. It is read every five seconds while open, and every 25 seconds while
-closed, when **Chat** counts what is new. **Earlier messages** loads older
+looked; it opens scrolled to that line, with what came before it above. A new
+message shows as soon as Agent Interface Core reports it. With an Agent Interface
+Core that does not report changes, the thread is read every five seconds while
+open, and every 25 seconds while closed. While it is closed, **Chat** counts what
+is new. **Earlier messages** loads older
 ones. In a stored conversation, retrying an unconfirmed message with **Retry
 the same request** is safe (it is stored once, waiting while any earlier
 message's images finish uploading); for unconfirmed one-way feedback, the app
