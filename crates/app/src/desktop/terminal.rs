@@ -1777,23 +1777,28 @@ impl Render for LiveTerminal {
                         .px(gpui::px(t.space.s12))
                         .pb(gpui::px(t.space.s8))
                         // The roster may lag; the remote open says what is wrong.
-                        .when((self.target.remote_bound() || renamed) && !view_ended, |el| {
-                            el.child(
-                                ui::button(
-                                    "reopen-remote",
-                                    "Open again",
-                                    if remote || renamed {
-                                        ui::Button::Primary
-                                    } else {
-                                        ui::Button::Secondary
-                                    },
+                        .when(
+                            (self.target.remote_bound() || renamed) && !view_ended,
+                            |el| {
+                                el.child(
+                                    ui::button(
+                                        "reopen-remote",
+                                        "Open again",
+                                        if remote || renamed {
+                                            ui::Button::Primary
+                                        } else {
+                                            ui::Button::Secondary
+                                        },
+                                    )
+                                    .debug_selector(|| "reopen-remote".into())
+                                    .on_click(
+                                        cx.listener(|terminal, _, _, cx| {
+                                            terminal.reopen_remote(cx)
+                                        }),
+                                    ),
                                 )
-                                .debug_selector(|| "reopen-remote".into())
-                                .on_click(
-                                    cx.listener(|terminal, _, _, cx| terminal.reopen_remote(cx)),
-                                ),
-                            )
-                        })
+                            },
+                        )
                         .when(remote, |el| {
                             el.child(
                                 ui::button("detach-remote", "Detach", ui::Button::Secondary)
