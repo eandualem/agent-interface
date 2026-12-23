@@ -15,6 +15,7 @@ use std::{
 };
 
 use ropey::Rope;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The text of one file. A copy costs nothing and stays as it is, so work in
 /// the background reads one while the person types on.
@@ -23,6 +24,9 @@ pub struct Text {
     rope: Rope,
     version: u64,
 }
+
+/// The bytes on each side of a place that tell where characters start.
+const AROUND: usize = 128;
 
 /// Counted for all texts together, so no two of different files are equal.
 static VERSIONS: AtomicU64 = AtomicU64::new(0);
@@ -104,6 +108,10 @@ impl Text {
     /// Put other text in the place of some, each range between two whole
     /// characters of the text as it is now, in order and apart.
     pub fn edit(&mut self, edits: &[(Range<usize>, &str)]) -> Edited {
+        debug_assert!(
+            edits.is_sorted_by(|above, below| above.0.end < below.0.start),
+            "edits are given in order and apart"
+        );
         let before = self.clone();
         // The last one first, so the ranges above it still hold.
         for (bytes, with) in edits.iter().rev() {
@@ -126,6 +134,25 @@ impl Text {
             before,
             after: self.clone(),
         }
+    }
+
+    /// The lines that hold some bytes, and the line they end in.
+    fn around(&self, bytes: &Range<usize>) -> Range<usize> {
+        self.line_of(bytes.start)..(self.line_of(bytes.end) + 1).min(self.lines())
+    }
+
+    /// The nearest place at or before a byte where a cursor can stand: not
+    /// inside a character of several parts, nor in a line ending.
+    fn stop(&self, byte: usize) -> usize {
+        let line = self.line(self.line_of(byte));
+        if byte >= line.end {
+            return line.end;
+        }
+        // No character is longer than what is looked at on both sides.
+        let start = self.whole(byte.saturating_sub(AROUND).max(line.start));
+        let text = self.slice(start..self.whole((byte + AROUND).min(line.end)));
+        let mut stops = text.grapheme_indices(true).map(|(at, _)| start + at);
+        stops.rfind(|stop| *stop <= byte).unwrap_or(byte)
     }
 
     /// The start of the character a byte is in.
@@ -160,18 +187,37 @@ pub enum Keeps {
     After,
 }
 
-/// How much of a line an edit took.
+/// What an edit did to a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Taken {
-    /// Nothing of it.
-    Nothing,
-    /// Some of it, or something was put into it.
-    Part,
-    /// All of it, with its ending.
-    All,
+pub enum Fate {
+    /// It is as it was.
+    Same,
+    /// It reads differently, or another stands in its place.
+    Changed,
+    /// It was taken out and nothing was put in its place.
+    Gone,
 }
 
 impl Edited {
+    /// From a text to another, by the bytes that differ, in order and apart.
+    pub(crate) fn new(
+        before: &Text,
+        after: &Text,
+        changes: impl Iterator<Item = (Range<usize>, Range<usize>)>,
+    ) -> Self {
+        let changes = changes.map(|(before, after)| Change { before, after });
+        Self {
+            before: before.clone(),
+            after: after.clone(),
+            changes: changes.collect(),
+        }
+    }
+
+    /// Whether both texts are the same.
+    pub fn is_nothing(&self) -> bool {
+        self.changes.is_empty()
+    }
+
     /// The text before.
     pub fn before(&self) -> &Text {
         &self.before
@@ -216,15 +262,37 @@ impl Edited {
         self.after.line_of(self.follow(start, Keeps::After))
     }
 
-    /// How much was taken of a line of the text before.
-    pub fn taken(&self, line: usize) -> Taken {
+    /// What became of a line of the text before.
+    pub fn fate(&self, line: usize) -> Fate {
         let (start, end) = (self.before.start_of(line), self.before.start_of(line + 1));
         let first = self.changes.partition_point(|c| c.before.end <= start);
-        match self.changes.get(first).map(|c| &c.before) {
-            Some(taken) if taken.start <= start && taken.end >= end => Taken::All,
-            Some(taken) if taken.start < end => Taken::Part,
-            _ => Taken::Nothing,
+        match self.changes.get(first) {
+            Some(Change { before, .. }) if before.start >= end => Fate::Same,
+            Some(Change { before, after })
+                if before.start <= start && before.end >= end && after.is_empty() =>
+            {
+                Fate::Gone
+            }
+            Some(_) => Fate::Changed,
+            None => Fate::Same,
         }
+    }
+
+    /// The lines that were edited, in both texts. All others are the same,
+    /// and at least a line feed is, between two of these.
+    pub fn lines(&self) -> Vec<(Range<usize>, Range<usize>)> {
+        let mut lines: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+        for Change { before, after } in &self.changes {
+            let (old, new) = (self.before.around(before), self.after.around(after));
+            match lines.last_mut() {
+                Some(last) if last.0.end > old.start => {
+                    last.0.end = old.end;
+                    last.1.end = new.end;
+                }
+                _ => lines.push((old, new)),
+            }
+        }
+        lines
     }
 }
 
@@ -252,14 +320,15 @@ impl Selection {
             // lines an agent adds there do not carry the cursor off.
             let at_end = start == edited.before.end();
             let keeps = if at_end { Keeps::Before } else { Keeps::After };
-            let at = edited.follow(start, keeps);
+            let at = edited.after.stop(edited.follow(start, keeps));
             return Self {
                 anchor: at,
                 head: at,
             };
         }
-        let start = edited.follow(start, Keeps::After);
-        let end = edited.follow(end, Keeps::Before).max(start);
+        let start = edited.after.stop(edited.follow(start, Keeps::After));
+        let end = edited.after.stop(edited.follow(end, Keeps::Before));
+        let end = end.max(start);
         if self.anchor <= self.head {
             Self {
                 anchor: start,
@@ -371,8 +440,21 @@ mod tests {
         );
         assert_eq!(moved("aa\nbbbb|b\nc", "aa\nbbbbb\n", "x\ny\n"), "x\ny|\nc");
         assert_eq!(moved("aa\nbbbb|b\nc", "aa\nbbbbb\n", "x\n"), "x\n|c");
-        // Not into the middle of a character.
+        // Not into the middle of a character, or of a line ending.
         assert_eq!(moved("ab|c", "abc", "x界"), "x|界");
+        assert_eq!(
+            moved("abcd|e\n", "abcde", "👩\u{200d}💻!"),
+            "|👩\u{200d}💻!\n"
+        );
+        assert_eq!(moved("a\nb|\nc", "\nc", "\r\nc"), "a\nb|\r\nc");
+        let mut text = Text::new("a\nb\n");
+        let edited = text.edit(&[(1..1, "\r"), (3..3, "\r")]);
+        let at = |byte| Selection {
+            anchor: byte,
+            head: byte,
+        };
+        assert_eq!(at(1).follow(&edited), at(1));
+        assert_eq!(at(3).follow(&edited), at(4));
     }
 
     #[test]
@@ -392,16 +474,34 @@ mod tests {
     }
 
     #[test]
-    fn a_line_knows_how_much_of_it_was_taken() {
-        use Taken::{All, Nothing, Part};
-        let taken = |edits: &[(Range<usize>, &str)]| {
+    fn a_line_knows_what_became_of_it() {
+        use Fate::{Changed, Gone, Same};
+        let fates = |edits: &[(Range<usize>, &str)]| {
             let edited = Text::new("aa\nbb\ncc\n").edit(edits);
-            [0, 1, 2].map(|line| edited.taken(line))
+            [0, 1, 2].map(|line| edited.fate(line))
         };
-        assert_eq!(taken(&[(3..3, "x\n")]), [Nothing; 3]);
-        assert_eq!(taken(&[(4..4, "\n")]), [Nothing, Part, Nothing]);
-        assert_eq!(taken(&[(3..6, "")]), [Nothing, All, Nothing]);
-        assert_eq!(taken(&[(1..6, "x"), (8..8, "y")]), [Part, All, Part]);
+        assert_eq!(fates(&[(3..3, "x\n")]), [Same; 3]);
+        assert_eq!(fates(&[(4..4, "\n")]), [Same, Changed, Same]);
+        assert_eq!(fates(&[(3..6, "")]), [Same, Gone, Same]);
+        assert_eq!(fates(&[(3..6, "x\n")]), [Same, Changed, Same]);
+        assert_eq!(fates(&[(1..6, ""), (8..8, "y")]), [Changed, Gone, Changed]);
+    }
+
+    #[test]
+    fn the_edited_lines_are_told_for_both_texts() {
+        let lines =
+            |text: &str, edits: &[(Range<usize>, &str)]| Text::new(text).edit(edits).lines();
+        assert_eq!(lines("a\nb\nc\n", &[(3..3, "\nx")]), [(1..2, 1..3)]);
+        assert_eq!(lines("a\nb\nc\n", &[(1..2, "")]), [(0..2, 0..1)]);
+        // After the last line feed, and before a missing one.
+        assert_eq!(lines("a\n", &[(2..2, "b")]), [(1..1, 1..2)]);
+        assert_eq!(lines("a\nb", &[(2..3, "")]), [(1..2, 1..1)]);
+        assert_eq!(lines("", &[(0..0, "a\nb")]), [(0..0, 0..2)]);
+        // Two in one line are one, two beside each other are not.
+        assert_eq!(
+            lines("abc\nd\ne\n", &[(0..1, "x\n"), (2..3, "y"), (4..5, "z")]),
+            [(0..1, 0..2), (1..2, 2..3)]
+        );
     }
 
     struct Dice(u64);

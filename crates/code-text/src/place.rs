@@ -7,7 +7,7 @@
 
 use crate::{
     rows::{Mode, Row, Rows},
-    text::{Edited, Taken},
+    text::{Edited, Fate},
 };
 
 /// A line of one of the two texts.
@@ -100,19 +100,23 @@ impl Place {
         self.line = line_on(rows, row);
     }
 
-    /// Stay at the same line after an edit. `rows` are those before it. Where
-    /// the first row was never left, the line on it counts from now on, so
-    /// what an agent puts in above it does not push it away.
-    pub fn follow(&mut self, rows: &Rows, edited: &Edited) {
-        let Some(Line::Current { line, base }) = self.line.or_else(|| line_on(rows, 0)) else {
+    /// Take the line now at the top as the place, also where the first row was
+    /// never left. What an agent then puts in above does not push it away.
+    pub fn hold(&mut self, rows: &Rows) {
+        self.line = self.line.or_else(|| line_on(rows, 0));
+    }
+
+    /// Stay at the same line after an edit of the text it was held in.
+    pub fn follow(&mut self, mode: Mode, edited: &Edited) {
+        let Some(Line::Current { line, base }) = self.line else {
             return;
         };
-        self.line = Some(match (edited.taken(line), base) {
+        self.line = Some(match (edited.fate(line), base) {
             // It is still there to be read, as a line taken out.
-            (Taken::All, Some(base)) if rows.mode() == Mode::Changed => Line::Base(base),
-            (taken, base) => Line::Current {
+            (Fate::Gone, Some(base)) if mode == Mode::Changed => Line::Base(base),
+            (fate, base) => Line::Current {
                 line: edited.line(line),
-                base: base.filter(|_| taken == Taken::Nothing),
+                base: base.filter(|_| fate == Fate::Same),
             },
         });
     }
@@ -294,7 +298,8 @@ mod tests {
                 };
 
                 let edited = text.edit(&[(0..0, "x\ny\nz\n")]);
-                place.follow(&rows, &edited);
+                place.hold(&rows);
+                place.follow(mode, &edited);
                 let put_in = Hunk {
                     base: 0..0,
                     current: 0..3,
@@ -320,7 +325,7 @@ mod tests {
         // Also when the line put in for it is typed in.
         let at = text.start_of(4);
         let edited = text.edit(&[(0..0, "x\n"), (at..at + 1, "L")]);
-        place.follow(&rows, &edited);
+        place.follow(Mode::Changed, &edited);
         let put_in = Hunk {
             base: 0..0,
             current: 0..1,
@@ -361,7 +366,7 @@ mod tests {
             let mut place = Place::default();
             place.set(&rows, heights, rows.row_of(7) as f64 * 20.0);
             let edited = text.edit(&[(text.start_of(6)..text.start_of(9), "")]);
-            place.follow(&rows, &edited);
+            place.follow(mode, &edited);
             rows.replace(1..1, vec![gone.clone()], -3);
             assert_eq!(rows.row(place.at(&rows, heights).0), Some(wanted));
         }
@@ -373,7 +378,7 @@ mod tests {
         let mut place = Place::default();
         place.set(&rows, SMALL, rows.row_of(7) as f64 * 20.0);
         let edited = text.edit(&[(text.line(7).end..text.line(7).end, "!")]);
-        place.follow(&rows, &edited);
+        place.follow(Mode::Changed, &edited);
         let typed = Hunk {
             base: 7..8,
             current: 7..8,
