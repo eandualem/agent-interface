@@ -738,25 +738,27 @@
         fg = parse(rootStyle.getPropertyValue(ref[1]));
       }
       if (!fg || fg.a <= 0 || oklch(fg).c < 0.045) continue;
-      const bgImg = style.getPropertyValue('background-image');
-      const ownBg = !bgImg || bgImg === 'none' ? parse(style.getPropertyValue('background-color')) : null;
+      const matched = match(rule, element);
+      if (rule && matched.length && Array.from(matched).every((el) => el.closest('svg'))) continue;
       const fills = new Map();
-      if (ownBg && ownBg.a >= 0.999) {
-        fills.set(css(ownBg, 1), ownBg);
-      } else {
-        const fgCss = css(fg, fg.a);
-        let image = false;
-        for (const el of match(rule, element)) {
-          if (el.closest('svg, .ai-git, .ai-json')) continue;
-          const computed = parse(getComputedStyle(el).color);
-          if (!computed || css(computed, computed.a) !== fgCss) continue;
-          const bg = behind(el, cache);
-          if (!bg) { image = true; break; }
-          fills.set(css(bg, 1), bg);
-        }
-        if (image || !fills.size) continue;
+      const fgCss = css(fg, fg.a);
+      let image = false;
+      for (const el of matched) {
+        if (el.closest('.ai-git, .ai-json')) continue;
+        const computed = parse(getComputedStyle(el).color);
+        if (!computed || css(computed, computed.a) !== fgCss) continue;
+        const bg = el.parentElement?.closest('svg') ? null : behind(el, cache);
+        if (!bg) { image = true; break; }
+        fills.set(css(bg, 1), bg);
       }
-      const key = `${css(fg, fg.a)}|${[...fills.keys()].sort().join(';')}`;
+      if (image) continue;
+      if (!fills.size) {
+        const bgImg = style.getPropertyValue('background-image');
+        const ownBg = !bgImg || bgImg === 'none' ? parse(style.getPropertyValue('background-color')) : null;
+        if (ownBg && ownBg.a >= 0.999) fills.set(css(ownBg, 1), ownBg);
+        else continue;
+      }
+      const key = `${fgCss}|${[...fills.keys()].sort().join(';')}`;
       if (!results.has(key)) results.set(key, readableOn(fg, [...fills.values()]));
       const next = results.get(key);
       if (next) writes.push([style, raw, style.getPropertyPriority('color'), next]);
