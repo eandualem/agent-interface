@@ -15,6 +15,7 @@ members = [
     "crates/app",
     "crates/webview-host",
     "crates/native-fs",
+    "crates/video",
     "crates/test-support",
     "crates/bench",
 ]
