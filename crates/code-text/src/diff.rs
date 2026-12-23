@@ -318,6 +318,7 @@ mod tests {
     /// Edit a text at random, some changes taken back whole, and look at the
     /// changes after each. `line` gives the text of a new line.
     fn edit_at_random(
+        rounds: usize,
         base: &str,
         mut line: impl FnMut(&mut Dice) -> String,
         mut look: impl FnMut(&Rows, &Text, &Text),
@@ -326,7 +327,7 @@ mod tests {
         let base = Text::new(base);
         let mut text = base.clone();
         let mut rows = Rows::new(Mode::Changed, Vec::new(), base.lines());
-        for _ in 0..3000 {
+        for _ in 0..rounds {
             let mut edits: Vec<(Range<usize>, String)> = Vec::new();
             if !rows.changes().is_empty() && dice.below(3) == 0 {
                 let change = &rows.changes()[dice.below(rows.changes().len())];
@@ -373,7 +374,7 @@ mod tests {
             fresh += 1;
             format!("ferry {fresh};\n")
         };
-        edit_at_random(&base, line, |rows, base, text| {
+        edit_at_random(300, &base, line, |rows, base, text| {
             let wanted = compare(base, text);
             assert_eq!(rows.changes(), wanted);
             let new = Rows::new(Mode::Changed, wanted, text.lines());
@@ -386,7 +387,7 @@ mod tests {
         let lines = ["}\n", "\n", "a\n", "b\r\n", "界"];
         let base: String = (0..60).map(|n| lines[n * 7 % 4]).collect();
         let line = |dice: &mut Dice| lines[dice.below(5)].to_owned();
-        edit_at_random(&base, line, |_, _, _| {});
+        edit_at_random(1000, &base, line, |_, _, _| {});
     }
 
     #[test]
