@@ -248,7 +248,7 @@ struct TeamMenu {
 }
 
 /// Which kind of Workspace section a pane shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shown {
     /// Waiting on You, Responses or Documents.
     Records,
@@ -256,6 +256,7 @@ pub(super) enum Shown {
     Interactions,
     Reviews,
     Sheets,
+    Code,
 }
 
 /// A section of the workspace pane a new pane opens on, which the pane saves
@@ -964,6 +965,7 @@ impl ViewPane {
                     sheets.update(cx, |sheets, cx| sheets.wake(cx));
                 }
             }
+            Shown::Code => {}
             Shown::Records => {}
         }
         // The open record's conversation, which polls every few seconds.
@@ -1607,6 +1609,7 @@ impl ViewPane {
             Section::Interactions => return self.show_interactions(window, cx),
             Section::Reviews => return self.show_reviews(cx),
             Section::Sheets => return self.show_sheets(window, cx),
+            Section::Code => return self.show_code(window, cx),
             Section::Waiting => views::ReportQuery::Waiting,
             Section::Responses => views::ReportQuery::Responses(None),
             Section::Documents => views::ReportQuery::Documents(None, None),
@@ -1662,6 +1665,7 @@ impl ViewPane {
         self.interactions_shown(false, cx);
         self.reviews_shown(false, cx);
         self.sheets_shown(false, cx);
+        self.code_shown(false, cx);
         let section = std::mem::discriminant(&query);
         let entered =
             self.shown != Shown::Records || std::mem::discriminant(&self.reports.query) != section;
@@ -1700,6 +1704,7 @@ impl ViewPane {
                 Some(Section::Documents)
             }
             Shown::Sheets => Some(Section::Sheets),
+            Shown::Code => Some(Section::Code),
             _ => return,
         };
         if self.view.feed != feed {
@@ -1813,10 +1818,14 @@ impl ViewPane {
         }
     }
 
+    /// Whether the Code section is selected.
+    fn code_shown(&self, _shown: bool, _cx: &mut Context<Self>) {}
+
     fn show_plans(&mut self, cx: &mut Context<Self>) {
         self.interactions_shown(false, cx);
         self.reviews_shown(false, cx);
         self.sheets_shown(false, cx);
+        self.code_shown(false, cx);
         let Some(connection) = &self.connection else {
             return;
         };
@@ -1864,6 +1873,7 @@ impl ViewPane {
         }
         self.interactions_shown(false, cx);
         self.reviews_shown(false, cx);
+        self.code_shown(false, cx);
         self.switch_section(Shown::Sheets, cx);
         self.plans_shown(false, cx);
         if self.sheets.is_none() {
@@ -1883,6 +1893,16 @@ impl ViewPane {
             self.sheets = Some(sheets);
         }
         self.sheets_shown(true, cx);
+        cx.notify();
+    }
+
+    fn show_code(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.interactions_shown(false, cx);
+        self.reviews_shown(false, cx);
+        self.plans_shown(false, cx);
+        self.sheets_shown(false, cx);
+        self.switch_section(Shown::Code, cx);
+        self.code_shown(true, cx);
         cx.notify();
     }
 
@@ -1912,6 +1932,7 @@ impl ViewPane {
         self.plans_shown(false, cx);
         self.interactions_shown(false, cx);
         self.sheets_shown(false, cx);
+        self.code_shown(false, cx);
         if self.reviews.is_none() {
             let visible = self.visible.clone();
             self.reviews = Some(cx.new(|cx| reviews::Reviews::new(connection, visible, cx)));
@@ -1977,6 +1998,7 @@ impl ViewPane {
         self.reviews_shown(false, cx);
         self.plans_shown(false, cx);
         self.sheets_shown(false, cx);
+        self.code_shown(false, cx);
         if self.interactions.is_none() {
             let visible = self.visible.clone();
             // A linked answer is read through the same connection as the history.
@@ -2314,6 +2336,7 @@ impl ViewPane {
             && !sheets.update(cx, |sheets, cx| sheets.can_leave(cx))
         {
             if self.shown != Shown::Sheets {
+                self.code_shown(false, cx);
                 self.switch_section(Shown::Sheets, cx);
                 self.sheets_shown(true, cx);
             }
@@ -3011,10 +3034,15 @@ impl ViewPane {
         }
         let sheets = self.sheets.clone().filter(|_| self.shown == Shown::Sheets);
         let plans = self.plans.clone().filter(|_| self.shown == Shown::Plans);
-        if sheets.is_some()
+        if (sheets.is_some() || self.shown == Shown::Code)
             && let Some(conversation) = self.conversation.take()
         {
             conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
+        }
+        if self.shown == Shown::Code {
+            self.selection.take();
+            let frame = reports::section_frame(self, div().size_full(), cx);
+            return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(sheets) = sheets {
             // A hidden reader must not handle Copy on the Sheets tab.
