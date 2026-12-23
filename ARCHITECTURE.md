@@ -132,7 +132,7 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
-| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
+| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
 | `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -3430,9 +3430,9 @@ has a new creation date and none of the file system's own flags, such as hidden,
 and attributes that others change between 3 and 5 are lost.
 
 `code-text`'s `unsaved` says what becomes of the person's text when another
-program writes the file. No view calls it yet, and nothing in it reads the disk:
-the view hands over what came of each read, and a read that began before the one
-taken last does not count. `Disk` keeps the text that was shown, from which the
+program writes the file. No view calls it yet, and but for a save nothing in it
+reads the disk: the view hands over what came of each read, and a read that began
+before the one taken last does not count. `Disk` keeps the text that was shown, from which the
 person's was made, and the newest news that nobody has dealt with. From these two
 and the person's text `Disk::weigh` gives the one answer there is:
 
@@ -3453,6 +3453,29 @@ unsaved by then and neither this news nor a newer one was dealt with. It counts
 as shown only once `Open` has taken it, which it does not after a scroll or a
 click: else the old text would seem to be typed by the person and be saved over
 the new one.
+
+`Disk::save` begins to save the text of that moment, and `Save::run` writes it in
+the background. All that follows is settled there and not on the interface
+thread, which may stand still while the app closes. So `Disk` shares what it
+knows with the save behind one lock, held only to move values and never while a
+text is read, written or compared.
+
+- The text is in the file: from now on the person's is compared with that one. If
+  another was to be saved meanwhile, it is written right after.
+- The file has another text, is gone or cannot be read: that is news like any
+  other, and what was to be saved meanwhile is not written.
+- Saving was refused, failed, was cut short or ended in a panic: the app is told
+  why, and nobody knows whether the old or the new text is in the file. So what
+  the person has counts as unsaved until the file was read, also where it reads
+  like the text that was shown: they can have typed that back while the other was
+  being written. If the file then has the person's text or the one shown, that is
+  settled, and any other text asks.
+
+While a save runs no news counts, and after each one, however it ended, the file
+is to be read once more (`Disk::wants_read`). Nor does a read count that began
+before that end. A save that is taken back has our file at the path for a moment:
+a read of just then would find the person's own text, nothing would seem unsaved,
+and the other program's text would be shown in its place.
 
 Two texts of one version are the same, and two of different length are not. Only
 two others of the same length are read, up to where they differ, and after a save

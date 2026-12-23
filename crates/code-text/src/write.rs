@@ -129,7 +129,7 @@ pub fn write(worktree: &Path, path: &Path, shown: &Text, text: &Text) -> Written
 
 /// What comes next. Tests stop there to be the other program, or let it fail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
+pub(crate) enum Step {
     /// The file is opened and read.
     Read,
     /// It is asked whether the file may be replaced.
@@ -166,9 +166,15 @@ enum Step {
     Anew,
 }
 
-type Stop<'a> = &'a mut dyn FnMut(Step) -> io::Result<()>;
+pub(crate) type Stop<'a> = &'a mut dyn FnMut(Step) -> io::Result<()>;
 
-fn write_with(worktree: &Path, path: &Path, shown: &Text, text: &Text, stop: Stop) -> Written {
+pub(crate) fn write_with(
+    worktree: &Path,
+    path: &Path,
+    shown: &Text,
+    text: &Text,
+    stop: Stop,
+) -> Written {
     let mut save = Save {
         worktree,
         path,

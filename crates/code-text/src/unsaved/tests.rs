@@ -8,6 +8,8 @@ use crate::{
     undo::{Kind, Typed},
 };
 
+mod saves;
+
 const HEIGHTS: Heights = Heights {
     row: 20.0,
     fold: 20.0,
@@ -55,8 +57,8 @@ impl File {
 
     /// A text as it was read, compared with those there are now.
     fn read(&self, text: &str, damaged: bool) -> OnDisk {
-        let others = [self.open.text(), self.disk.shown()];
-        OnDisk::new(&working(text, damaged), &others)
+        let shown = self.disk.shown();
+        OnDisk::new(&working(text, damaged), &[self.open.text(), &shown])
     }
 
     fn hears(&mut self, news: News) {

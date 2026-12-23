@@ -1,22 +1,30 @@
 //! What the person has that the disk has not, and what becomes of it when
-//! another program writes the file.
+//! another program writes the file or the person saves it.
 //!
-//! Nothing here reads a file. Whoever does hands over what came of it, and
-//! [`Disk::weigh`] alone says what follows: a new text is shown where nothing
-//! is unsaved, and else the person is asked. So nothing they typed goes, and
-//! nothing of another program is written over, without a word of theirs.
+//! Whoever reads the file hands over what came of it, and [`Disk::weigh`]
+//! alone says what follows: a new text is shown where nothing is unsaved, and
+//! else the person is asked. So nothing they typed goes, and nothing of another
+//! program is written over, without a word of theirs. What a [`Save`] finds on
+//! the disk goes the same way.
 
+mod save;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::{
+    mem,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use crate::{
     open::{Arrived, Open},
     place::Heights,
     reading::{Unread, Working},
     text::Text,
+    write::Unwritten,
 };
+use save::Running;
+pub use save::Save;
 
 /// A text as the disk has it.
 #[derive(Clone, Debug)]
@@ -70,8 +78,9 @@ pub struct Reading(u64);
 pub enum Stand {
     /// Both are the same.
     Even,
-    /// The person has something the disk has not, and no other program has
-    /// written the file.
+    /// The person has something the disk has not, and no other program is known
+    /// to have written the file. It is so as well while a save runs, and after
+    /// one that failed until the file was read again, whatever the person has.
     Unsaved,
     /// Nothing is unsaved, and the disk has another text. It goes in once it is
     /// [`Prepared`].
@@ -116,57 +125,136 @@ impl Prepared {
 }
 
 /// What is known of the file on the disk, beside the text the person has.
+///
+/// A [`Save`] that runs has a hand on this too. What follows from it is settled
+/// in here when it ends, also if nobody is there to ask.
 #[derive(Debug)]
 pub struct Disk {
+    state: Arc<Mutex<State>>,
+}
+
+/// Locked only to move values, never while a text is read, written or compared:
+/// the next key would wait for that.
+#[derive(Debug)]
+struct State {
     /// What the person's text was made from.
     shown: OnDisk,
-    /// The newest news, as long as it is not dealt with.
+    /// The newest news, as long as it is not dealt with. There is none while a
+    /// save runs.
     news: Option<(Reading, Result<OnDisk, Arc<Unread>>)>,
     /// The newest one that is: it was no other text, or it went in, or the
-    /// person has answered it.
+    /// person has answered it, or a save came after it.
     dealt: Reading,
-    /// The read that began last.
+    /// The read that began last, or the save that ended last.
     last: Reading,
+    /// A save ended without a word on what the disk holds. What the person has
+    /// stays theirs until that is known, also where it reads like the text that
+    /// was shown: the one they had when the save began can be in the file.
+    is_owed: bool,
+    /// See [`Disk::wants_read`].
+    wants_read: bool,
+    save: Option<Running>,
+    /// See [`Disk::take_failures`].
+    failures: Vec<Unwritten>,
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl State {
+    fn begin_reading(&mut self) -> Reading {
+        self.last.0 += 1;
+        self.last
+    }
+
+    /// Whether what the person has counts as unsaved, whatever it is.
+    fn is_open(&self) -> bool {
+        self.is_owed || self.save.is_some()
+    }
+
+    /// The person's text is made from another one of the disk now. News that is
+    /// newer stays.
+    fn deal_with(&mut self, reading: Reading, shown: OnDisk) {
+        (self.shown, self.dealt, self.is_owed) = (shown, reading, false);
+        if self
+            .news
+            .as_ref()
+            .is_some_and(|(newest, _)| *newest <= reading)
+        {
+            self.news = None;
+        }
+    }
 }
 
 impl Disk {
     /// A file as it is opened, with the text that is shown.
     pub fn new(shown: OnDisk) -> Self {
         Self {
-            shown,
-            news: None,
-            dealt: Reading(0),
-            last: Reading(0),
+            state: Arc::new(Mutex::new(State {
+                shown,
+                news: None,
+                dealt: Reading(0),
+                last: Reading(0),
+                is_owed: false,
+                wants_read: false,
+                save: None,
+                failures: Vec::new(),
+            })),
         }
     }
 
     /// The text of the disk that the person's was made from.
-    pub fn shown(&self) -> &Text {
-        &self.shown.text
+    pub fn shown(&self) -> Text {
+        lock(&self.state).shown.text.clone()
     }
 
     /// To be asked for before a read of the file begins.
     pub fn reading(&mut self) -> Reading {
-        self.last.0 += 1;
-        self.last
+        lock(&self.state).begin_reading()
     }
 
-    /// Take what came of a read. Returns `false` if it does not count, as it was
-    /// cancelled, or a later one was taken already.
+    /// Take what came of a read. Returns `false` if it does not count: it was
+    /// cancelled, or a later one was taken already, or a save runs or has ended
+    /// since it began. For a moment a save can have had the person's own text at
+    /// the path and then have taken it back, and nobody can tell from a read
+    /// that it was made just then.
     pub fn news(&mut self, reading: Reading, news: News) -> bool {
-        let taken = self.news.as_ref().map_or(self.dealt, |(taken, _)| *taken);
-        if reading <= taken || matches!(news, Err(Unread::Cancelled)) {
+        let mut state = lock(&self.state);
+        let taken = state.news.as_ref().map_or(state.dealt, |(taken, _)| *taken);
+        if state.save.is_some() || reading <= taken || matches!(news, Err(Unread::Cancelled)) {
             return false;
         }
-        self.news = Some((reading, news.map_err(Arc::new)));
+        state.news = Some((reading, news.map_err(Arc::new)));
+        state.wants_read = false;
         true
+    }
+
+    /// Whether a save has ended, however it did, and no read was taken that
+    /// began after it. The file is then to be read once more.
+    pub fn wants_read(&self) -> bool {
+        lock(&self.state).wants_read
+    }
+
+    /// Why saving failed, for each time the person was not told yet. From here
+    /// on they count as told. That another program has changed the file is not
+    /// among these: [`Disk::weigh`] says that.
+    pub fn take_failures(&mut self) -> Vec<Unwritten> {
+        mem::take(&mut lock(&self.state).failures)
     }
 
     /// Say what is to be done about the news, if anything. To be asked again
     /// after each news and each change of the person's text.
     pub fn weigh(&mut self, text: &Text) -> Stand {
-        let Some((reading, news)) = self.news.clone() else {
-            return if self.is_unsaved(text) {
+        // Only a save that runs could change these before the end of this, and
+        // while one does there is no news to deal with.
+        let state = lock(&self.state);
+        let (shown, news) = (state.shown.clone(), state.news.clone());
+        let is_open = state.is_open();
+        drop(state);
+        let is_unsaved = || is_open || !shown.reads_like(text);
+        let Some((reading, news)) = news else {
+            return if is_unsaved() {
                 Stand::Unsaved
             } else {
                 Stand::Even
@@ -174,26 +262,26 @@ impl Disk {
         };
         let on_disk = match news {
             Ok(on_disk) => on_disk,
-            Err(why) if !self.is_unsaved(text) => return Stand::NoText(why),
+            Err(why) if !is_unsaved() => return Stand::NoText(why),
             Err(why) if matches!(*why, Unread::Missing) => return Stand::Ask(Question::Gone),
             Err(_) => return Stand::Ask(Question::Unreadable),
         };
         // The signs for broken bytes could be the person's own. And a file that
         // was mended can be typed in, also where it reads as it did before.
-        if !on_disk.damaged && !self.shown.damaged {
+        if !on_disk.damaged && !shown.damaged {
             if on_disk.reads_like(text) {
                 // The text there is stays the one that is known, so that its
                 // version tells it from others, also after an Undo back to it.
                 let text = text.clone();
-                self.deal_with(reading, OnDisk { text, ..on_disk });
+                lock(&self.state).deal_with(reading, OnDisk { text, ..on_disk });
                 return Stand::Even;
             }
-            if on_disk.reads_like(&self.shown.text) {
-                (self.dealt, self.news) = (reading, None);
+            if on_disk.reads_like(&shown.text) {
+                lock(&self.state).deal_with(reading, shown.clone());
                 return Stand::Unsaved;
             }
         }
-        if !self.is_unsaved(text) {
+        if !is_unsaved() {
             Stand::Show(on_disk, reading)
         } else if on_disk.damaged {
             Stand::Ask(Question::Unreadable)
@@ -214,7 +302,11 @@ impl Disk {
             reading,
             arrived,
         } = prepared;
-        if reading <= self.dealt || self.is_unsaved(open.text()) {
+        let state = lock(&self.state);
+        let (shown, dealt) = (state.shown.clone(), state.dealt);
+        let is_open = state.is_open();
+        drop(state);
+        if is_open || reading <= dealt || !shown.reads_like(open.text()) {
             return false;
         }
         // `Open` refuses the text if the person has scrolled or clicked. Were it
@@ -224,7 +316,7 @@ impl Disk {
             return false;
         }
         let text = open.text().clone();
-        self.deal_with(reading, OnDisk { text, ..on_disk });
+        lock(&self.state).deal_with(reading, OnDisk { text, ..on_disk });
         true
     }
 
@@ -236,25 +328,8 @@ impl Disk {
         let Stand::Ask(Question::Changed(on_disk, reading)) = self.weigh(open.text()) else {
             return false;
         };
-        self.deal_with(reading, on_disk);
+        lock(&self.state).deal_with(reading, on_disk);
         open.end_step();
         true
-    }
-
-    fn is_unsaved(&self, text: &Text) -> bool {
-        !self.shown.reads_like(text)
-    }
-
-    /// The person's text is made from another one of the disk now. News that is
-    /// newer stays.
-    fn deal_with(&mut self, reading: Reading, shown: OnDisk) {
-        (self.shown, self.dealt) = (shown, reading);
-        if self
-            .news
-            .as_ref()
-            .is_some_and(|(newest, _)| *newest <= reading)
-        {
-            self.news = None;
-        }
     }
 }

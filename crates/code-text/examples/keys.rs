@@ -388,7 +388,7 @@ fn unsaved(open: &mut Open) {
     let mut other = text;
     other.replace_range(end - 1..end, "y");
     let reading = disk.reading();
-    let news = on_disk(folder.path(), &other, &[open.text(), disk.shown()]);
+    let news = on_disk(folder.path(), &other, &[open.text(), &disk.shown()]);
     assert!(disk.news(reading, Ok(news)));
     weighed(
         open,
