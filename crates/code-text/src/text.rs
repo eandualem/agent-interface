@@ -156,7 +156,7 @@ impl Text {
     }
 
     /// The start of the character a byte is in.
-    fn whole(&self, byte: usize) -> usize {
+    pub(crate) fn whole(&self, byte: usize) -> usize {
         self.rope.char_to_byte(self.rope.byte_to_char(byte))
     }
 }
@@ -254,6 +254,16 @@ impl Edited {
         let line = self.after.line(line);
         let byte = self.after.whole((line.start + into).min(line.end));
         byte.clamp(after.start, after.end)
+    }
+
+    /// Where a byte is now that nothing was put in for. Text put in right at
+    /// it goes behind it.
+    pub(crate) fn kept(&self, byte: usize) -> Option<usize> {
+        let next = self.changes.partition_point(|c| c.before.start < byte);
+        match next.checked_sub(1).map(|above| &self.changes[above]) {
+            None => Some(byte),
+            Some(above) => Some(above.after.end + byte.checked_sub(above.before.end)?),
+        }
     }
 
     /// Where a line of the text before is now.

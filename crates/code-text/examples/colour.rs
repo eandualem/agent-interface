@@ -2,11 +2,13 @@
 //!
 //! The text is made up. Each time is the middle one of several rounds.
 
-use std::{hint::black_box, ops::Range, time::Instant};
+use std::{hint::black_box, ops::Range, sync::atomic::AtomicBool, time::Instant};
 
 use agent_interface_code_text::{
     colour::{AHEAD, Class, Kind, Language, Place, Sink, State},
+    coloured::{Coloured, Name},
     columns::{self, Columns},
+    text::Text,
 };
 
 const RUST: &str = r##"/// How far the ferry is from `quay`, in metres.
@@ -98,7 +100,68 @@ fn states(language: Language, text: &str) -> Vec<State> {
     states
 }
 
+/// What the background does for a text of 200,000 lines, and what an edit costs
+/// before the next letter is drawn.
+fn whole_text(name: &str, language: Language, unit: &str) {
+    let source = repeated(unit, unit.len() * 200_000 / unit.lines().count());
+    let cancel = AtomicBool::new(false);
+    let text = Text::new(&source);
+    let new = Coloured::new(language, &text);
+    let first = time(9, || {
+        black_box(new.read(&cancel));
+    });
+    println!(
+        "{name}, a text of {} lines read: {:.2} ms",
+        text.lines(),
+        first / 1e3
+    );
+    let read = new.read(&cancel).expect("not cancelled");
+    for (what, typed) in [
+        ("a letter", "x"),
+        ("a line", "\n"),
+        ("a comment opened", "/*"),
+    ] {
+        let mut text = text.clone();
+        let edited = text.edit(&[(0..0, typed)]);
+        let mut follows: Vec<Coloured> = vec![read.clone(); 99];
+        let moved = time(99, || follows.pop().expect("one a round").follow(&edited));
+        let mut after = read.clone();
+        after.follow(&edited);
+        let again = time(9, || {
+            black_box(after.read(&cancel));
+        });
+        println!(
+            "  {what} in line 0: moved along {moved:.1} us, read again {:.2} ms",
+            again / 1e3
+        );
+    }
+    let middle = text.lines() / 2;
+    let sight = time(99, || {
+        for line in middle..middle + 50 {
+            let bytes = 0..text.line(line).len();
+            read.spans(line, bytes, &mut Kept::default());
+        }
+    });
+    println!("  50 lines in sight coloured: {sight:.1} us");
+
+    let mut out = Kept::default();
+    let (mut kept, mut last, mut state) = (1, State::default(), State::default());
+    for line in source.lines() {
+        state = language.line(state, line.as_bytes(), b"", &mut out);
+        kept += usize::from(state != last);
+        last = state;
+    }
+    println!(
+        "  held: {kept} states of {} bytes, {} names of {} bytes",
+        size_of::<(usize, State)>(),
+        out.names,
+        size_of::<Name>()
+    );
+}
+
 fn main() {
+    whole_text("Rust", Language::Rust, RUST);
+    whole_text("TypeScript", Language::TypeScript, SCRIPT);
     for (name, language, unit) in [
         ("Rust", Language::Rust, RUST),
         ("TypeScript", Language::TypeScript, SCRIPT),
@@ -190,5 +253,4 @@ fn main() {
             }),
         );
     }
-    println!("held for each line: {} bytes", size_of::<State>());
 }

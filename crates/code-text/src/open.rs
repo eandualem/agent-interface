@@ -7,6 +7,8 @@
 use std::ops::Range;
 
 use crate::{
+    colour::Language,
+    coloured::Coloured,
     diff,
     place::{Heights, Place},
     rows::{Hunk, Mode, Row, Rows},
@@ -18,6 +20,10 @@ use crate::{
 pub struct Open {
     base: Text,
     text: Text,
+    /// Those of the base text are for the lines taken out. `None` in a
+    /// language without colours.
+    base_colours: Option<Coloured>,
+    colours: Option<Coloured>,
     /// Until the first comparison these show every line, as nobody knows yet
     /// which of them are to be folded away.
     rows: Rows,
@@ -41,6 +47,7 @@ pub struct Open {
 #[derive(Debug)]
 struct Left {
     text: Text,
+    colours: Option<Coloured>,
     place: Place,
     selection: Selection,
     /// The line of the cursor was not folded away.
@@ -70,8 +77,10 @@ impl Arrived {
 impl Open {
     /// Show a file from its first row on. Its changes come through
     /// [`Open::compared`], at once or later. Until then every line is shown.
-    pub fn new(base: Text, text: Text, mode: Mode) -> Self {
+    pub fn new(language: Option<Language>, base: Text, text: Text, mode: Mode) -> Self {
         Self {
+            base_colours: language.map(|language| Coloured::new(language, &base)),
+            colours: language.map(|language| Coloured::new(language, &text)),
             rows: Rows::new(Mode::Whole, Vec::new(), text.lines()),
             mode,
             base,
@@ -93,6 +102,31 @@ impl Open {
     /// The text as it is now.
     pub fn text(&self) -> &Text {
         &self.text
+    }
+
+    /// The colours and names of the base text.
+    pub fn base_colours(&self) -> Option<&Coloured> {
+        self.base_colours.as_ref()
+    }
+
+    /// The colours and names of the text as it is now. As soon as they want
+    /// reading, the background does that, for [`Open::coloured`].
+    pub fn colours(&self) -> Option<&Coloured> {
+        self.colours.as_ref()
+    }
+
+    /// Take the colours of either text from the background. Returns `false`
+    /// if they are of another text by now.
+    pub fn coloured(&mut self, read: &Coloured) -> bool {
+        // Both can be the same text, and then both take them.
+        let mut taken = false;
+        for colours in [&mut self.colours, &mut self.base_colours]
+            .into_iter()
+            .flatten()
+        {
+            taken |= colours.take(read);
+        }
+        taken
     }
 
     /// How the file is shown, or will be once it is compared.
@@ -151,6 +185,9 @@ impl Open {
         self.place.settle(&self.rows, heights);
         self.place.hold(&self.rows, heights);
         let edited = self.text.edit(edits);
+        if let Some(colours) = &mut self.colours {
+            colours.follow(&edited);
+        }
         self.place.follow(self.rows.mode(), &edited);
         self.selection = selection;
         self.placed = true;
@@ -184,6 +221,7 @@ impl Open {
             self.place.hold(&self.rows, heights);
             Left {
                 text: self.text.clone(),
+                colours: self.colours.clone(),
                 place: self.place,
                 selection: self.selection,
                 in_sight: self.cursor_in_sight(),
@@ -193,6 +231,10 @@ impl Open {
         self.place = left.place;
         self.place.follow(self.rows.mode(), &edited);
         self.selection = left.selection.follow(&edited);
+        self.colours.clone_from(&left.colours);
+        if let Some(colours) = &mut self.colours {
+            colours.follow(&edited);
+        }
         if !edited.is_nothing() {
             self.left = Some(left);
         }
@@ -286,6 +328,8 @@ impl Open {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
 
     const HEIGHTS: Heights = Heights {
@@ -301,7 +345,7 @@ mod tests {
     }
 
     fn open(base: &str, text: &str, mode: Mode) -> Open {
-        let mut open = Open::new(Text::new(base), Text::new(text), mode);
+        let mut open = Open::new(None, Text::new(base), Text::new(text), mode);
         let changes = diff::compare(open.base(), open.text());
         assert!(open.wants_comparison());
         assert!(open.compared(HEIGHTS, open.text().version(), changes));
@@ -427,7 +471,7 @@ mod tests {
         let base = numbered(0..100);
         let text = numbered(20..100) + &"ferry\n".repeat(100);
         for (clicks, scrolls) in [(true, false), (true, true), (false, false)] {
-            let mut open = Open::new(Text::new(&base), Text::new(&text), Mode::Changed);
+            let mut open = Open::new(None, Text::new(&base), Text::new(&text), Mode::Changed);
             if clicks {
                 let at = open.text().start_of(2);
                 let cursor = Selection {
@@ -466,7 +510,7 @@ mod tests {
             let changes = diff::compare(open.base(), open.text());
             assert!(open.compared(HEIGHTS, open.text().version(), changes));
         };
-        let opened = || Open::new(Text::new(&base), Text::new(&text), Mode::Changed);
+        let opened = || Open::new(None, Text::new(&base), Text::new(&text), Mode::Changed);
 
         let mut open = opened();
         assert_eq!(open.rows().count_rows(), 100);
@@ -558,9 +602,36 @@ mod tests {
     }
 
     #[test]
+    fn colours_stay_while_a_file_is_short_for_a_moment() {
+        let text = "fn a() {\n    b();\n}\n";
+        let new = |text: &str| Text::new(text);
+        let mut open = Open::new(Some(Language::Rust), new(""), new(text), Mode::Whole);
+        let read = |colours: Option<&Coloured>| colours?.read(&AtomicBool::new(false));
+        let colours = read(open.colours()).unwrap();
+        assert!(open.coloured(&colours));
+        let colours = read(open.base_colours()).unwrap();
+        assert!(open.coloured(&colours));
+        assert!(!open.base_colours().unwrap().wants_reading());
+        // One answer is for both where nothing has changed.
+        let both = new(text);
+        let mut same = Open::new(Some(Language::Rust), both.clone(), both, Mode::Whole);
+        let colours = read(same.colours()).unwrap();
+        assert!(same.coloured(&colours));
+        assert!(!same.base_colours().unwrap().wants_reading());
+
+        arrive(&mut open, "");
+        let late = read(open.colours()).unwrap();
+        arrive(&mut open, &("\n".to_owned() + text));
+        assert!(!open.coloured(&late));
+        // Before the background has read the last text.
+        let colours = open.colours().unwrap();
+        assert_eq!(colours.text_of(colours.around(2).unwrap()), "a");
+    }
+
+    #[test]
     fn typing_before_the_first_comparison_only_counts_lines() {
         let text = numbered(0..10);
-        let mut open = Open::new(Text::new(""), Text::new(&text), Mode::Whole);
+        let mut open = Open::new(None, Text::new(""), Text::new(&text), Mode::Whole);
         open.edit(HEIGHTS, &[(0..0, "a\nb\n")], Selection::default());
         assert_eq!(open.rows().count_rows(), 12);
         assert!(open.wants_comparison());

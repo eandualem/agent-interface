@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod colour;
+pub mod coloured;
 pub mod columns;
 pub mod diff;
 pub mod open;

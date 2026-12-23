@@ -224,6 +224,11 @@ impl State {
         }
     }
 
+    /// Whether this is in no string or comment.
+    pub(crate) fn in_code(self) -> bool {
+        matches!(self.mode(), Mode::Code | Mode::Text | Mode::Tag)
+    }
+
     /// Whether this is in an element, and in no template.
     fn in_element(self) -> bool {
         let mut inside = match self.mode() {

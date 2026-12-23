@@ -4,6 +4,7 @@
 use std::{hint::black_box, ops::Range, time::Instant};
 
 use agent_interface_code_text::{
+    colour::Language,
     diff,
     open::{Arrived, Open},
     place::Heights,
@@ -56,7 +57,12 @@ fn text(lines: usize, every: usize) -> String {
 /// A letter typed at a thousand places, each taken back by the next edit,
 /// while the background holds a copy of the text.
 fn type_in(what: &str, base: &str, text: &str, within: Range<usize>) {
-    let mut open = Open::new(Text::new(base), Text::new(text), Mode::Changed);
+    let mut open = Open::new(
+        Some(Language::Rust),
+        Text::new(base),
+        Text::new(text),
+        Mode::Changed,
+    );
     let changes = diff::compare(open.base(), open.text());
     println!("{what}, {} changes, microseconds", changes.len());
     open.compared(HEIGHTS, open.text().version(), changes);
@@ -93,7 +99,7 @@ fn main() {
             rounds(5, || drop(black_box(diff::compare(&base, &new)))),
         );
         // An agent's text that differs in one line, taken in.
-        let mut open = Open::new(base.clone(), new.clone(), Mode::Changed);
+        let mut open = Open::new(None, base.clone(), new.clone(), Mode::Changed);
         open.compared(HEIGHTS, new.version(), diff::compare(&base, &new));
         let whole: String = new.chunks().collect();
         let next = Text::new(&whole.replacen("ferry_12 ", "ferry_twelve ", 1));
