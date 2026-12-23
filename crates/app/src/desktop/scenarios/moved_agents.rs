@@ -1,6 +1,8 @@
 //! An open pane stays with its agent when Agent Interface Core starts it on
 //! another machine.
 
+use std::sync::Mutex;
+
 use agent_interface_model::Attachment;
 use agent_interface_test_support::TmuxServer;
 use gpui::{TestAppContext, VisualTestContext, WindowHandle};
@@ -22,15 +24,32 @@ const AGENTS_FIXTURE: &str =
 
 /// Serve a roster in which `worker` runs on `machine`, or is offline there.
 fn place_worker(core: &FakeCore, machine: &str, state: &str) {
+    list_worker(core, machine, state, None);
+}
+
+/// [`place_worker`], with the name `registered` to another agent since.
+fn list_worker(core: &FakeCore, machine: &str, state: &str, registered: Option<&str>) {
     let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
     for agent in agents["items"].as_array_mut().unwrap() {
         agent["machine"]["id"] = json!(core.connection().identity().installation_id);
         if agent["name"] == "worker" {
             agent["machine"]["id"] = json!(machine);
             agent["state"] = json!(state);
+            if let Some(registered) = registered {
+                agent["registration_id"] = json!(registered);
+            }
         }
     }
     core.route("GET", "/api/agents", FakeReply::ok(agents));
+}
+
+/// Wait until `window` has read that the worker's name is another agent's.
+fn wait_for_another_worker(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) {
+    wait_until(vcx, window, |browser, _| {
+        let agents = browser.active_agents();
+        let listed = agents.and_then(|agents| agents.registration_id("worker"));
+        listed.as_deref() == Some("another-registration")
+    });
 }
 
 /// Move the stopped worker from `from` to `to` as Core's handover does, each
@@ -175,6 +194,13 @@ fn said(window: WindowHandle<Browser>, vcx: &VisualTestContext, pane: &str) -> O
         .unwrap()
 }
 
+/// How many inputs a remote session received.
+fn inputs(received: &Mutex<Vec<Value>>) -> usize {
+    let frames = received.lock().unwrap();
+    let inputs = frames.iter().filter(|frame| frame["type"] == "input");
+    inputs.count()
+}
+
 /// The keys stay in the pane through the move. What is typed while no session
 /// is there is said to be unsent and never reaches the next one.
 #[gpui::test]
@@ -213,15 +239,9 @@ fn keys_typed_while_an_agent_moves_are_unsent_and_the_pane_keeps_them(cx: &mut T
 
     // No click: the keys never left the pane.
     type_terminal_text(&mut vcx, "z");
-    let typed = |frames: &[Value]| -> Vec<Value> {
-        let input = frames.iter().filter(|frame| frame["type"] == "input");
-        input.cloned().collect()
-    };
-    wait_until(&mut vcx, window, |_, _| {
-        !typed(&received.lock().unwrap()).is_empty()
-    });
+    wait_until(&mut vcx, window, |_, _| inputs(&received) > 0);
     assert_eq!(
-        typed(&received.lock().unwrap()).len(),
+        inputs(&received),
         1,
         "only what was typed after the move arrives"
     );
@@ -308,22 +328,8 @@ fn a_pane_stays_with_a_live_session_and_leaves_another_agent_of_its_name(cx: &mu
     assert_eq!(saved(dir.path(), &pane), home, "a live session stays");
 
     // It ends, and the name is another agent's now.
-    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
-    for agent in agents["items"].as_array_mut().unwrap() {
-        if agent["name"] == "worker" {
-            agent["machine"]["id"] = json!("other-machine");
-            agent["state"] = json!("busy");
-            agent["registration_id"] = json!("another-registration");
-        }
-    }
-    core.route("GET", "/api/agents", FakeReply::ok(agents));
-    wait_until(&mut vcx, window, |browser, _| {
-        let agents = browser.active_agents();
-        agents
-            .and_then(|agents| agents.registration_id("worker"))
-            .as_deref()
-            == Some("another-registration")
-    });
+    list_worker(&core, "other-machine", "busy", Some("another-registration"));
+    wait_for_another_worker(window, &mut vcx);
     tmux.run(&["kill-session", "-t", "=worker"]).unwrap();
     wait_until(&mut vcx, window, |browser, cx| {
         browser.terminals[&pane].read(cx).end_handled()
@@ -344,5 +350,83 @@ fn a_pane_stays_with_a_live_session_and_leaves_another_agent_of_its_name(cx: &mu
         "another agent's is not followed"
     );
     assert!(!terminal_screen_text(window, &vcx, &pane).contains("SOMEONE_ELSE"));
+    close_browser(window, &mut vcx);
+}
+
+/// Another window on the same library, on a tab without the pane, neither
+/// takes it from its session nor puts it on another agent of the name. Once
+/// the agent moved, the pane follows what that window saved and keeps the keys.
+#[gpui::test]
+fn another_window_moves_a_pane_only_as_the_window_that_shows_it_allows(cx: &mut TestAppContext) {
+    let tmux = TmuxServer::start().expect("start tmux server");
+    start_tmux_session(&tmux, "keeper", "KEEPER");
+    start_tmux_session(&tmux, "worker", "AT_HOME");
+    let core = FakeCore::start_with_tmux("moved-peer", Some(tmux.socket().expect("tmux socket")));
+    let here = core.connection().identity().installation_id.clone();
+    route_default_core(&core);
+    place_worker(&core, &here, "busy");
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "AT_HOME");
+    let home = saved(dir.path(), &pane);
+    // The other window opens on a tab of its own.
+    let shown = window
+        .update(&mut vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            let shown = proposed.tab().unwrap().id.clone();
+            assert!(proposed.add_tab(Some("Other".into()), "/".into(), true));
+            browser.save_edit((base, proposed), window, cx);
+            shown
+        })
+        .unwrap();
+    wait_for_save(window, &mut vcx);
+    let (other, mut other_vcx) = open_browser(
+        Some(dir.path().to_owned()),
+        Err("no standalone tmux source".into()),
+        None,
+        cx,
+    );
+    wait_for_browser_loaded(other, &mut other_vcx);
+    bind_workspace(other, &mut other_vcx, 0, &core);
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let layout = browser.layout.as_mut().unwrap();
+            assert!(layout.navigate_mut(|model| model.choose_tab(&shown)));
+            // It saves nothing itself, so the other window's save is what it gets.
+            browser.save_failed = true;
+            window.activate_window();
+            cx.notify();
+        })
+        .unwrap();
+    focus_terminal_pane(window, &mut vcx, &pane);
+
+    // The name is another agent's elsewhere, while the session here still runs.
+    list_worker(&core, "other-machine", "busy", Some("another-registration"));
+    wait_for_another_worker(other, &mut other_vcx);
+    wait_for_save(other, &mut other_vcx);
+    assert_eq!(saved(dir.path(), &pane), home, "a live session stays");
+    // Its session ends, and the name is still another agent's.
+    tmux.run(&["kill-session", "-t", "=worker"]).unwrap();
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.terminals[&pane].read(cx).end_handled()
+    });
+    let read = |browser: &Browser| browser.active_agents().unwrap().observed_at();
+    let before = other
+        .read_with(&other_vcx, |browser, _| read(browser))
+        .unwrap();
+    wait_until(&mut other_vcx, other, |browser, _| read(browser) > before);
+    wait_for_save(other, &mut other_vcx);
+    assert_eq!(saved(dir.path(), &pane), home, "another agent's stays");
+
+    // The pane's own agent moved.
+    hand_over(&core, other, &mut other_vcx, &here, "other-machine");
+    let received = core.enable_remote_terminal("worker", "type", 80, 20, b"MOVED_AWAY".to_vec());
+    place_worker(&core, "other-machine", "busy");
+    wait_for_terminal_text(window, &mut vcx, &pane, "MOVED_AWAY");
+    let away = saved(dir.path(), &pane);
+    assert_eq!(away.remote_profile.as_deref(), Some(core.profile_id()));
+    type_terminal_text(&mut vcx, "z");
+    wait_until(&mut vcx, window, |_, _| inputs(&received) > 0);
+    close_browser(other, &mut other_vcx);
     close_browser(window, &mut vcx);
 }
