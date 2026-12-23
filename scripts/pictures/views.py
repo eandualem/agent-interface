@@ -900,6 +900,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
             # app's own sample data in place of the connections it cannot read.
             PREP = dict(policies=lambda v: click("process-safety", tries=5), connections=lambda v: click("Preview"))
 
+            def waiting(v):  # the sample's connected profile opens on the message that waits for review
+                if click("Harbor", tries=5):
+                    ui.wait("Waiting", tries=5, min_x=280)
+                    shot(v, "waiting")
+
+            # After the narrow shot, so that the ones before keep their numbers.
+            LAST = dict(connections=waiting)
+
             ui.shot("00-main")
             for v in CHOSEN:
                 # Error first, so the view's first read fails as on a fresh open; then empty; then its data.
@@ -921,6 +929,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 ui.resize(900, 800)
                 shot(v, "narrow-900")
                 ui.resize(W, H)
+                LAST.get(v, lambda _: None)(v)
                 ui.key("Escape")
             print("done")
     finally:
