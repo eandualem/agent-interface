@@ -12,6 +12,8 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::text::Text;
+
 /// Columns from one tab stop to the next.
 pub const TAB: usize = 4;
 
@@ -113,6 +115,13 @@ pub fn width(line: &str) -> usize {
     }
 }
 
+/// The columns of the widest line. This looks at all of the text, so it belongs
+/// in the background.
+pub fn widest(text: &Text) -> usize {
+    let lines = (0..text.lines()).map(|line| width(&text.slice(text.line(line))));
+    lines.max().unwrap_or(0)
+}
+
 /// Whether every byte is one column.
 fn plain(line: &str) -> bool {
     line.is_ascii() && memchr::memchr(b'\t', line.as_bytes()).is_none()
@@ -162,6 +171,12 @@ mod tests {
             assert_eq!(width(line), columns, "{line:?}");
             assert_eq!(Columns::of(line).width(), columns, "{line:?}");
         }
+    }
+
+    #[test]
+    fn the_widest_line_is_the_one_with_the_most_columns() {
+        assert_eq!(widest(&Text::new("")), 0);
+        assert_eq!(widest(&Text::new("abcde\n\t漢\nabc")), 6);
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub enum Language {
 }
 
 /// What a piece of a line is. Text that is none of these has no span.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Class {
     /// A word of the language, and a key in JSON and TOML.
     Keyword,
