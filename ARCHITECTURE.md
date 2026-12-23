@@ -106,7 +106,7 @@ A service that comes back on another socket leaves the binding asking the old
 one. Once the roster is reported as not answering, the workspace's menu offers
 **Change profile…**, and choosing the same profile there binds the workspace to
 the connection the picker has just verified. Its panes close only if that is
-another connection than the one they have.
+another machine or socket than theirs, not because the service restarted.
 Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
 A repaint that does not end within 15 seconds of the pane being shown, or a
 write the host does not take in time, counts as a lost connection. Showing the
