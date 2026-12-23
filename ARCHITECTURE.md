@@ -3445,7 +3445,12 @@ The client acknowledges frames only
 when the view takes one to paint, together with those it replaced; a frame
 that cannot be decoded is acknowledged at once. Frames
 never queue, and a view that is not painting pauses Chrome after a few frames
-instead of decoding a full-rate stream. Chrome
+instead of decoding a full-rate stream. Chrome drops what the page draws
+meanwhile, so the client asks it to keep the newest frame and send it at the
+next acknowledgement (`sendLastFrame`). Otherwise a page that changed while
+the view did not paint and then stood still would keep showing an old
+picture. Chrome before 154 ignores the field, so there the last change can
+be missing after such a pause until the page changes again. Chrome
 sends each frame at the page's own pixel size, 2x on a Retina display or
 with `--force-device-scale-factor=2`, together with the page's size in CSS
 pixels. The view draws the whole frame at the largest size that fits the

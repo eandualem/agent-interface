@@ -11,8 +11,9 @@
 //! only after the client acknowledges them. The client acknowledges frames
 //! only when the view takes one to draw, then also those a newer frame
 //! replaced, so a view that is not painting pauses Chrome after a few frames
-//! instead of decoding a full-rate stream. A frame that cannot be decoded is
-//! acknowledged at once. Frames come at the page's own pixel
+//! instead of decoding a full-rate stream, and sends the newest one it kept
+//! back once the view paints again (`sendLastFrame`). A frame that cannot be
+//! decoded is acknowledged at once. Frames come at the page's own pixel
 //! size, with its size in CSS pixels, and are decoded off the UI thread into
 //! one slot that the newest frame replaces, so nothing queues: each on a
 //! thread of its own, so that input never waits for it.
@@ -494,10 +495,12 @@ impl Outgoing {
             Self::Input(input) => input.message(),
             Self::Start(limit, png) => {
                 let mut params = if *png {
-                    serde_json::json!({"format": "png", "everyNthFrame": 1})
+                    serde_json::json!({"format": "png"})
                 } else {
-                    serde_json::json!({"format": "jpeg", "quality": QUALITY, "everyNthFrame": 1})
+                    serde_json::json!({"format": "jpeg", "quality": QUALITY})
                 };
+                params["everyNthFrame"] = 1.into();
+                params["sendLastFrame"] = true.into();
                 if let Some((width, height)) = limit {
                     params["maxWidth"] = (*width).into();
                     params["maxHeight"] = (*height).into();
@@ -2224,6 +2227,81 @@ mod tests {
                 ("Input.insertText", None),
             ]
         );
+    }
+
+    #[test]
+    fn a_view_that_paints_again_ends_on_the_last_picture_of_a_page_at_rest() {
+        const LAST: i64 = 6;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // It sends as Chrome 159 does: no more than three frames before one
+        // is acknowledged. It drops what the page draws meanwhile, or keeps
+        // the newest for the next acknowledgement if asked to. The page
+        // changes four times once it rests, all before an acknowledgement is
+        // heard, as while the view does not paint. Before the rest, the
+        // switch to PNG would bring the last picture anyway.
+        thread::spawn(move || {
+            let connection = listener.accept().unwrap().0;
+            drop(listener);
+            let mut socket = tungstenite::accept(connection).unwrap();
+            let (mut picture_id, mut flying, mut kept) = (0, Vec::<i64>::new(), None);
+            while let Ok(Message::Text(text)) = socket.read() {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                let params = &message["params"];
+                let mut format = image::ImageFormat::Png;
+                let drawn = match message["method"].as_str().unwrap() {
+                    "Page.startScreencast" => {
+                        (flying, kept) = (Vec::new(), None);
+                        if params["format"] == "jpeg" {
+                            format = image::ImageFormat::Jpeg;
+                            1
+                        } else {
+                            5
+                        }
+                    }
+                    "Page.screencastFrameAck" => {
+                        flying.retain(|id| params["sessionId"] != *id);
+                        0
+                    }
+                    _ => 0,
+                };
+                let mut due: Vec<i64> = kept.take_if(|_| flying.len() < 3).into_iter().collect();
+                for _ in 0..drawn {
+                    picture_id += 1;
+                    if flying.len() + due.len() < 3 {
+                        due.push(picture_id);
+                    } else if params["sendLastFrame"] == true {
+                        kept = Some(picture_id);
+                    }
+                }
+                for id in due {
+                    flying.push(id);
+                    let sent = frame(id, &picture(4, 2, format));
+                    let mut sent: Value = serde_json::from_str(&sent).unwrap();
+                    // A second apart by Chrome's clock: motion would end the
+                    // rest, and the switches bring the last picture too.
+                    sent["params"]["metadata"]["timestamp"] = id.into();
+                    let _ = socket.send(Message::text(sent.to_string()));
+                }
+            }
+        });
+        let (wake, woken) = mpsc::channel();
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            move || {
+                let _ = wake.send(());
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut shown = None;
+        while shown != Some(LAST) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(woken.recv_timeout(left).is_ok(), "stays on {shown:?}");
+            shown = stream.take_frame().and_then(|frame| frame.id).or(shown);
+        }
     }
 
     #[test]
