@@ -35,6 +35,7 @@ mod steps;
 mod switch;
 #[cfg(test)]
 mod tests;
+mod wrap;
 
 pub(super) use next::Next;
 
@@ -68,8 +69,9 @@ pub(super) enum GoTo {
 #[derive(Clone, Copy, Debug)]
 enum Wanted {
     Change(GoTo),
-    /// A line of the current text.
-    Line(usize),
+    /// A line of the current text, and the byte of it that the view is to start
+    /// at where the line is broken.
+    Line(usize, usize),
 }
 
 /// One open file as it is shown.
@@ -83,6 +85,8 @@ pub(super) struct Surface {
     /// How far the text is scrolled sideways, in pixels. Numbers and marks
     /// stay where they are.
     across: f64,
+    /// `None` in a file whose lines go on past the edge.
+    wrap: Option<wrap::Wrap>,
     /// `None` until the first frame, which knows the font.
     lines: Option<lines::Lines>,
     last: Frame,
@@ -99,6 +103,9 @@ pub(super) struct Surface {
     drawn: bool,
     /// Where to go once that is possible.
     wanted: Option<Wanted>,
+    /// The line and the byte that the view starts at which this one is to
+    /// replace.
+    beside: Option<(usize, usize)>,
     /// The change last gone to, until the reader scrolls. They are at it even
     /// where another starts nearer to where they read: at the end of a file a
     /// change cannot be put there, and in the whole file several can share a
@@ -133,6 +140,7 @@ impl Surface {
             widest: 0,
             jobs: jobs::Jobs::default(),
             across: 0.0,
+            wrap: None,
             lines: None,
             last: Frame::default(),
             removed: None,
@@ -141,6 +149,7 @@ impl Surface {
             past_edge: None,
             drawn: false,
             wanted: None,
+            beside: None,
             stepped: None,
             switched: None,
             told: None,
@@ -202,9 +211,15 @@ impl Surface {
     }
 
     /// Stand as far sideways as the view of the same file that this one is to
-    /// replace. The first frame then waits for the longest line as well.
+    /// replace. The first frame then waits for the longest line as well. Where
+    /// lines are broken, [`Surface::go_to_line`] then goes to the screen line
+    /// that one starts at, and not only to the line.
     pub(super) fn stand_beside(&mut self, before: &Self) {
         self.across = before.across.min(before.last.across);
+        self.beside = Some(before.first_place());
+        if let (Some(wrap), Some(before)) = (&mut self.wrap, &before.wrap) {
+            wrap.go_on_from(before);
+        }
     }
 
     /// How far sideways the last frame was drawn.

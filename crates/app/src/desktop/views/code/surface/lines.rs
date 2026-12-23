@@ -30,7 +30,9 @@ use agent_interface_code_text::{
     text::Text,
     walk::sight::Shown,
 };
-use gpui::{Font, FontWeight, Pixels, Rgba, ShapedLine, SharedString, TextRun, Window, px};
+use gpui::{
+    Font, FontWeight, Pixels, Rgba, ShapedLine, SharedString, TextRun, TextSystem, Window, px,
+};
 
 use super::next::Next;
 use crate::{
@@ -100,7 +102,7 @@ pub(super) struct Lines {
     pub(super) advance: Pixels,
     pub(super) digit: Pixels,
     /// The width of a character that is thought to take two columns.
-    wide: Pixels,
+    pub(super) wide: Pixels,
     /// A letter of the text, which says where all that is on its row stands.
     pub(super) letter: ShapedLine,
     /// Where the line that goes on furthest ends, of all that were in sight.
@@ -136,20 +138,14 @@ pub(super) struct Lines {
 impl Lines {
     pub(super) fn new(window: &Window) -> Self {
         let (design, text) = (tokens(), window.text_system());
-        let mut font = terminal_font(text, &design.font.mono.clone().into());
-        font.weight = design.text.code.weight();
-        let id = text.resolve_font(&font);
-        let advance = |style: &TextStyle| {
-            let advance = text.advance(id, style.size(), 'M');
-            advance.map_or(style.size() * 0.6, |advance| advance.width)
-        };
+        let font = code_font(text, design);
         let wide = run("界".len(), &font, colors().text_2);
         let wide = text.shape_line("界".into(), design.text.code.size(), &[wide], None);
         let letter = run("M".len(), &font, colors().text_2);
         let letter = text.shape_line("M".into(), design.text.code.size(), &[letter], None);
         Self {
-            advance: advance(&design.text.code),
-            digit: advance(&design.text.clock),
+            advance: advance(text, &font, &design.text.code),
+            digit: advance(text, &font, &design.text.clock),
             design,
             colours: colors(),
             font,
@@ -682,7 +678,20 @@ fn colour(class: Option<Class>) -> Rgba {
     }
 }
 
-fn run(len: usize, font: &Font, colour: Rgba) -> TextRun {
+/// The font of the code.
+pub(super) fn code_font(text: &TextSystem, design: &Design) -> Font {
+    let mut font = terminal_font(text, &design.font.mono.clone().into());
+    font.weight = design.text.code.weight();
+    font
+}
+
+/// The width of a character of that font.
+pub(super) fn advance(text: &TextSystem, font: &Font, style: &TextStyle) -> Pixels {
+    let advance = text.advance(text.resolve_font(font), style.size(), 'M');
+    advance.map_or(style.size() * 0.6, |advance| advance.width)
+}
+
+pub(super) fn run(len: usize, font: &Font, colour: Rgba) -> TextRun {
     TextRun {
         len,
         font: font.clone(),

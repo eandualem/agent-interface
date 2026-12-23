@@ -66,7 +66,13 @@ impl Surface {
         // was can be longer: after an edit, or in a font wider than thought.
         let shown = width(text.size.width);
         let past = f64::from(t.size.code_past);
-        let furthest = |longest: f64| (longest + past - shown).max(0.0);
+        // Lines that are broken to fit have no way sideways. One that is drawn a
+        // little wider than it was measured runs into the space on the right.
+        let is_wrapped = self.fit(shown - past, &lines, cx);
+        let furthest = |longest: f64| match is_wrapped {
+            true => 0.0,
+            false => (longest + past - shown).max(0.0),
+        };
         let mut ends = self.widest as f64 * width(lines.advance);
         lines.longest = lines.longest.max(ends);
         // The thumb that goes sideways has a strip of its own, or it would lie

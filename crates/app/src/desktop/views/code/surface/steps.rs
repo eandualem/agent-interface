@@ -3,6 +3,7 @@
 use agent_interface_code_text::{
     rows::{At, Row},
     walk::sight::Shown,
+    wraps,
 };
 use gpui::Context;
 
@@ -74,6 +75,7 @@ impl Surface {
     /// waits for the first comparison, unless the reader scrolls or clicks
     /// before it. A file without changes stays where it is.
     pub(in super::super) fn go_to_change(&mut self, change: GoTo, cx: &mut Context<Self>) {
+        self.beside = None;
         self.go_to(Wanted::Change(change), cx);
     }
 
@@ -82,14 +84,16 @@ impl Surface {
     /// stays closed. In a file that was just opened this waits as
     /// [`Surface::go_to_change`] does, and the last call of both counts.
     pub(in super::super) fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
-        self.go_to(Wanted::Line(line), cx);
+        let beside = self.beside.take();
+        let byte = beside.map_or(0, |(there, byte)| if there == line { byte } else { 0 });
+        self.go_to(Wanted::Line(line, byte), cx);
     }
 
     /// The first line of the current text in the view, or the one that is
     /// still to be gone to. Of a fold it is the first one hidden, and where
     /// lines taken out come first, the one after them.
     pub(in super::super) fn first_line(&self) -> usize {
-        if let Some(Wanted::Line(line)) = self.wanted {
+        if let Some(Wanted::Line(line, _)) = self.wanted {
             return line;
         }
         let rows = self.open.rows();
@@ -101,6 +105,20 @@ impl Surface {
             None => 0,
         };
         line.min(self.last_line())
+    }
+
+    /// The same line, and the byte of it that the view starts at. That is 0 but
+    /// where the line is broken.
+    pub(super) fn first_place(&self) -> (usize, usize) {
+        if let Some(Wanted::Line(line, byte)) = self.wanted {
+            return (line, byte);
+        }
+        let sight = self.sight();
+        let byte = sight.lines.first().map_or(0, |shown| match shown.on {
+            Row::Same { .. } | Row::Added { .. } => shown.part.bytes.start - shown.line.start,
+            Row::Removed { .. } | Row::Fold(_) => 0,
+        });
+        (self.first_line(), byte)
     }
 
     fn last_line(&self) -> usize {
@@ -125,22 +143,31 @@ impl Surface {
         }
         let last = self.open.rows().changes().len().checked_sub(1);
         match (self.wanted.take(), last) {
-            (Some(Wanted::Line(line)), _) => self.put_line(line),
+            (Some(Wanted::Line(line, byte)), _) => self.put_line(line, byte),
             (Some(Wanted::Change(GoTo::First)), Some(_)) => self.put(0),
             (Some(Wanted::Change(GoTo::Last)), Some(last)) => self.put(last),
             (_, None) | (None, _) => {}
         }
     }
 
-    fn put_line(&mut self, line: usize) {
-        let heights = self.heights();
-        // The first line comes with the space and the lines taken out above it.
-        let row = match line.min(self.last_line()) {
-            0 => 0,
-            line => self.open.rows().row_of(line),
-        };
-        let below = if row == 0 { heights.head } else { 0.0 };
-        self.open.scroll_to(heights, row, 0, below);
+    fn put_line(&mut self, line: usize, byte: usize) {
+        let (heights, last) = (self.heights(), self.last_line());
+        // In place of a line that is gone, the last one is read from its start.
+        let (line, byte) = if line > last { (last, 0) } else { (line, byte) };
+        let (row, start) = (
+            self.open.rows().row_of(line),
+            self.open.text().start_of(line),
+        );
+        let part = self.walk().part(row, start + byte, wraps::Side::After);
+        if part.bytes.start > start {
+            self.open.scroll_to(heights, row, part.bytes.start, 0.0);
+        } else {
+            // The first line comes with the space and the lines taken out above
+            // it.
+            let row = if line == 0 { 0 } else { row };
+            let below = if row == 0 { heights.head } else { 0.0 };
+            self.open.scroll_to(heights, row, 0, below);
+        }
         (self.stepped, self.switched) = (None, None);
     }
 

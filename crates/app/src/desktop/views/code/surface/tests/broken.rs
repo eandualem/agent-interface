@@ -292,3 +292,204 @@ fn changed_words_stand_where_they_are_on_their_screen_line(cx: &mut TestAppConte
     }
     assert_eq!(found, ["w050", "other"]);
 }
+
+/// A thousand words on one line.
+fn long_line() -> String {
+    (0..1000).map(|n| format!("w{n:03} ")).collect()
+}
+
+/// A file in a window of its own whose lines are broken to fit, drawn once.
+fn shown_wrapped(open: Open, cx: &mut TestAppContext) -> (Entity<Surface>, &mut VisualTestContext) {
+    shown_as(|cx| Surface::new(open, cx).wrapped(), cx)
+}
+
+fn shown_as(
+    surface: impl FnOnce(&mut Context<Surface>) -> Surface,
+    cx: &mut TestAppContext,
+) -> (Entity<Surface>, &mut VisualTestContext) {
+    let (surface, cx) = cx.add_window_view(|_, cx| surface(cx));
+    cx.simulate_resize(size(px(600.0), px(400.0)));
+    cx.run_until_parked();
+    (surface, cx)
+}
+
+/// The columns that the text of the last frame had room for.
+fn columns(surface: &Surface) -> usize {
+    let advance = width(surface.lines.as_ref().unwrap().advance);
+    let space = f64::from(tokens().size.code_past);
+    ((width(surface.last.text.size.width) - space) / advance) as usize
+}
+
+/// The first screen line in the view, and how far down it starts.
+fn top(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> (String, f64) {
+    surface.read_with(cx, |surface, _| {
+        let (_, words) = stretches(surface).swap_remove(0);
+        (words, surface.sight().lines[0].top)
+    })
+}
+
+#[gpui::test]
+fn lines_fit_a_view_of_any_width_and_do_not_go_sideways(cx: &mut TestAppContext) {
+    let text = Text::new(&("above\n".to_owned() + &long_line() + "\nbelow\n"));
+    let (surface, cx) = shown_wrapped(compared(text.clone(), text, Mode::Whole), cx);
+    wheel(0.0, 700.0, cx);
+    let read = surface.read_with(cx, |surface, _| stretches(surface)[0].0.start);
+    for wide in [600.0, 300.0, 450.0, 600.0] {
+        cx.simulate_resize(size(px(wide), px(400.0)));
+        cx.run_until_parked();
+        for key in ["right", "right"] {
+            self::key(key, &surface, cx);
+        }
+        wheel(500.0, 0.0, cx);
+        surface.read_with(cx, |surface, _| {
+            let (columns, shown) = (columns(surface), stretches(surface));
+            let first = shown[0].0;
+            assert!(
+                (first.start..first.end).contains(&read),
+                "{first:?} at {wide}"
+            );
+            let ink = shown.iter().map(|(_, words)| words.trim_end().len());
+            let most = ink.max().unwrap();
+            assert!(
+                (columns - 5..=columns).contains(&most),
+                "{most} of {columns}"
+            );
+            let wanted: Vec<_> = shown
+                .iter()
+                .map(|(shown, _)| shown.start..shown.end)
+                .collect();
+            assert_eq!(surface.lines.as_ref().unwrap().drawn, wanted);
+            // Nor is there a strip for a thumb.
+            assert_eq!(surface.heights().view, 400.0);
+            assert_eq!((surface.across, surface.last.across), (0.0, 0.0));
+            assert!(surface.open.wants_counting().is_none(), "at {wide}");
+        });
+    }
+}
+
+/// The stand-in for a font draws each part of a joined character by itself, so
+/// these are wider than the two columns that Unicode gives them.
+#[gpui::test]
+fn lines_of_other_fonts_fit_as_they_are_drawn(cx: &mut TestAppContext) {
+    let text = Text::new(&"👩‍💻 ".repeat(300));
+    let (surface, cx) = shown_wrapped(compared(text.clone(), text, Mode::Whole), cx);
+    cx.update(|window, cx| {
+        surface.update(cx, |surface, _| {
+            let (columns, shown) = (columns(surface), stretches(surface));
+            let (open, lines) = (&surface.open, surface.lines.as_mut().unwrap());
+            let advance = width(lines.advance);
+            let mut widest = 0.0_f64;
+            for (stretch, _) in shown {
+                let line = lines.line(open, stretch);
+                let pieces = 0..line.columns.pieces();
+                let drawn: f64 = pieces
+                    .map(|piece| {
+                        lines
+                            .piece(open, (stretch, piece), &line, 0.0, window)
+                            .width
+                    })
+                    .sum();
+                // Without the space that it ends with.
+                widest = widest.max(drawn / advance - 1.0);
+            }
+            let room = columns as f64;
+            assert!(widest <= room + 1e-3, "{widest} of {room}");
+            assert!(widest > room - 5.0, "{widest} of {room}");
+        });
+    });
+}
+
+#[gpui::test]
+fn the_first_frame_waits_for_the_widths_but_not_long(cx: &mut TestAppContext) {
+    let text = Text::new(&long_line());
+    let (surface, cx) = shown_wrapped(compared(text.clone(), text, Mode::Whole), cx);
+    // As if the background took long: it is not asked for anything.
+    surface.update(cx, |surface, cx| {
+        surface.jobs.measure_again();
+        surface.lines = None;
+        surface.hold_first_frame(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let is_drawn =
+        |cx: &mut VisualTestContext| surface.read_with(cx, |surface, _| surface.lines.is_some());
+    assert!(!is_drawn(cx));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(30));
+    cx.run_until_parked();
+    assert!(is_drawn(cx));
+}
+
+/// The view that is to replace another one of the same file, as when its base
+/// is another one.
+fn shown_beside<'a>(
+    before: &Entity<Surface>,
+    open: Open,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Surface>, &'a mut VisualTestContext) {
+    fn next(before: &Entity<Surface>, open: Open, cx: &mut Context<Surface>) -> Surface {
+        let mut surface = Surface::new(open, cx).wrapped();
+        surface.stand_beside(before.read(cx));
+        let line = before.read(cx).first_line();
+        surface.go_to_line(line, cx);
+        surface
+    }
+    shown_as(
+        |cx| {
+            // One in between that was never drawn hands on what it waits for.
+            let again = compared(open.base().clone(), open.text().clone(), open.mode());
+            let between = cx.new(|cx| next(before, again, cx));
+            next(&between, open, cx)
+        },
+        cx,
+    )
+}
+
+#[gpui::test]
+fn another_view_of_a_file_starts_at_the_same_screen_line(cx: &mut TestAppContext) {
+    let short = |lines: Range<usize>| -> String { lines.map(|n| format!("line {n}\n")).collect() };
+    let nothing = || Text::new("");
+    let whole = |text: &str| compared(nothing(), Text::new(text), Mode::Whole);
+    // All of the text is one line, or it is one of many.
+    for (above, down) in [(0, 0.0), (0, 700.0), (5, 700.0)] {
+        let text = short(0..above) + &long_line();
+        let (before, cx) = shown_wrapped(whole(&text), cx);
+        wheel(0.0, down, cx);
+        let there = top(&before, cx).0;
+        let base = Text::new(&(text.clone() + "\nanother base\n"));
+        let next = compared(base, Text::new(&text), Mode::Whole);
+        let (next, cx) = shown_beside(&before, next, cx);
+        // Only above the first line there is a space.
+        let space = if down == 0.0 { 4.0 } else { 0.0 };
+        assert_eq!(top(&next, cx), (there, space), "{above} above, {down} down");
+    }
+
+    // The line is gone, and the last one is read from its start.
+    let text = short(0..5) + &long_line();
+    let (before, cx) = shown_wrapped(whole(&text), cx);
+    wheel(0.0, 700.0, cx);
+    let shorter = short(0..1) + &long_line();
+    let (next, cx) = shown_beside(&before, whole(&shorter), cx);
+    assert!(
+        top(&next, cx).0.starts_with("w000 "),
+        "{:?}",
+        top(&next, cx)
+    );
+
+    // It is folded away, and its fold comes there.
+    let text = short(0..20) + &long_line() + "\n" + &short(21..120);
+    let (before, cx) = shown_wrapped(whole(&text), cx);
+    wheel(0.0, 1100.0, cx);
+    assert_eq!(before.read_with(cx, |surface, _| surface.first_line()), 20);
+    let changed = |(n, line): (usize, &str)| match n {
+        2 | 70..100 => format!("other {n}\n"),
+        _ => format!("{line}\n"),
+    };
+    let base: String = text.lines().enumerate().map(changed).collect();
+    let next = compared(Text::new(&base), Text::new(&text), Mode::Changed);
+    let (next, cx) = shown_beside(&before, next, cx);
+    next.read_with(cx, |surface, _| {
+        let first = &surface.sight().lines[0];
+        assert_eq!((&first.on, first.top), (&Row::Fold(6..67), 0.0));
+    });
+}

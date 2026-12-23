@@ -3346,6 +3346,13 @@ to 30 ms for the changes and the colours of both texts, and for the longest line
 in a view that begins sideways, so most files come up once and as they stay, and
 a long one shows its text first.
 
+Lines can be broken to fit the view (`surface/wrap.rs`), which no file is shown
+with yet. Each frame first says how many columns the pane has, and all that is
+looked for in it goes by the screen lines that gives. How wide the characters are
+that another font draws is measured in the background, in place of the longest
+line, and the first frame waits for that in the same way. After it the screen
+lines are counted, for the thumb alone. Such a view has no way sideways.
+
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and
 only among removed lines is it of the base. It shapes nothing. The pointer is
