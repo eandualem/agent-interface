@@ -40,6 +40,21 @@ const CODE: Grounds = &[
 const FOOT: &str = "the window's foot";
 /// What unselected names stand on: the pane, and the window from top to foot.
 const NAMES: Grounds = &[(SURFACE, READS), ("color.chrome", READS), (FOOT, READS)];
+/// The accent's tint on a list's card and on a group's. No tokens either.
+const TINTED_CARD: &str = "the accent's tint on a card";
+const TINTED_GROUP: &str = "the accent's tint on a group";
+/// What words in the accent stand on: the pane, and their own tint on it and
+/// on both cards. Not the window: a title bar's colour must not decide how
+/// they look on the pane. Nor does a group's ground, the panel, once it is
+/// `FAR` from the pane, as an import's sidebar may be.
+const ACCENTED: Grounds = &[
+    (SURFACE, READS),
+    ("color.accent_soft", READS),
+    (TINTED_CARD, READS),
+    (TINTED_GROUP, READS),
+];
+/// The contrast to the pane from which a panel no longer counts as near it.
+const FAR: f32 = 1.3;
 /// What quiet shapes stand on, as an idle agent's ring in the panel, and a
 /// code view's line numbers, on changed lines too. These need less than a
 /// word; Light's own have this at the window's foot and on the washes.
@@ -130,9 +145,9 @@ const RULES: &[Rule] = &[
     step("color.line_strong", 0.11, 0.18),
     words(NAMES, step("color.text_2", 0.84, 0.84)),
     words(PANE, step(MUTED, 0.66, 0.7)),
-    words(PANE, like("color.accent_text", "color.accent")),
-    rule("color.on_accent", How::On("color.accent")),
     like("color.accent_soft", "color.accent"),
+    words(ACCENTED, like("color.accent_text", "color.accent")),
+    rule("color.on_accent", How::On("color.accent")),
     like("color.focus", "color.accent"),
     like("color.focus_halo", "color.accent"),
     words(PANE, like("color.attention_text", "color.attention")),
@@ -180,6 +195,8 @@ impl Rule {
     fn limits(&self) -> Vec<&'static str> {
         let grounds = self.on.iter().flat_map(|&(ground, _)| match ground {
             FOOT => vec!["color.chrome", "color.accent", "color.chrome_fade"],
+            TINTED_CARD => vec!["color.raised"],
+            TINTED_GROUP => vec!["color.panel"],
             ground => vec![ground],
         });
         let end = (self.on == SHAPES).then_some(MUTED);
@@ -236,14 +253,25 @@ impl Rule {
         if self.on.is_empty() {
             return Some(words);
         }
-        let surface = colour(table, SURFACE)?;
+        let surface = Rgba {
+            a: 1.0,
+            ..colour(table, SURFACE)?
+        };
+        // A theme may set a see-through panel or card: words stand on what is
+        // seen of it on the pane.
+        let seen = |name| Some(over(colour(table, name)?, surface));
+        let tinted = |under| Some(over(colour(table, "color.accent_soft")?, seen(under)?));
+        let near = contrast(seen("color.panel")?, surface) <= FAR;
         let grounds: Vec<(Rgba, f32)> = self
             .on
             .iter()
+            .filter(|(ground, _)| near || *ground != TINTED_GROUP)
             .map(|&(ground, least)| {
                 let ground = match ground {
                     FOOT => foot(table)?,
-                    ground => over(colour(table, ground)?, surface),
+                    TINTED_CARD => tinted("color.raised")?,
+                    TINTED_GROUP => tinted("color.panel")?,
+                    ground => seen(ground)?,
                 };
                 Some((ground, least))
             })
@@ -292,9 +320,11 @@ pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> 
 
 /// Make the `open` colours a theme did not set (`own` holds those it did)
 /// wherever one they are made from changed. Where only what they are drawn on
-/// did, they move if they no longer show there. A terminal's ground and text
-/// are a pair: where a file chose one, the other changes only if it reads with
-/// it, and a pair this theme changed reads in the end unless files chose both.
+/// did, they move if they no longer show there. A label is for its fill alone:
+/// where this theme sets the fill, one a parent chose stays only while it reads
+/// there. A terminal's ground and text are a pair: where a file chose one, the
+/// other changes only if it reads with it, and a pair this theme changed reads
+/// in the end unless files chose both.
 pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
     let light = is_light(table, SURFACE, TEXT);
     let mut changed: HashSet<&str> = own.iter().map(String::as_str).collect();
@@ -322,6 +352,19 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
         {
             put(table, rule.name, made);
             changed.insert(rule.name);
+        }
+    }
+    for rule in RULES {
+        if let How::On(fill) = rule.how
+            && own.contains(fill)
+            && !own.contains(rule.name)
+            && let Some(label) = colour(table, rule.name)
+            && let Some(fill) = colour(table, fill)
+            && let Some(surface) = colour(table, SURFACE)
+            && contrast(label, over(fill, surface)) < READS
+            && let Some(made) = rule.make(table)
+        {
+            put(table, rule.name, made);
         }
     }
     if changed.contains(TERMINAL_GROUND) || changed.contains(TERMINAL_TEXT) {
@@ -358,11 +401,11 @@ fn pair(table: &mut Table, kept: &str, other: &str, own: &str, least: f32) {
     }
 }
 
-/// Make the code colours and the quiet shapes an import found stand out where
-/// they are drawn: on changed lines and on the window, whose grounds may be
-/// made here and unknown to the theme's author.
+/// Make the code colours, the accent's words and the quiet shapes an import
+/// found stand out where they are drawn: on changed lines, tints and the
+/// window, whose grounds may be made here and unknown to the theme's author.
 pub(super) fn read_import(table: &mut Table) {
-    let drawn = |rule: &&Rule| rule.on == CODE || rule.on == SHAPES;
+    let drawn = |rule: &&Rule| [CODE, ACCENTED, SHAPES].contains(&rule.on);
     for rule in RULES.iter().filter(drawn) {
         if let Some(words) = colour(table, rule.name).and_then(|words| rule.read(table, words)) {
             put(table, rule.name, words);

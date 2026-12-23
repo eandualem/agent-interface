@@ -132,7 +132,7 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
-| `code-text` | The text of one working file: reading it below its worktree without following links, holding every byte of it through edits that move the reader's place and the cursor along, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git |
+| `code-text` | The text of one working file: reading it below its worktree without following links, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git |
 | `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -3319,8 +3319,9 @@ reader's place `code-text` keeps. A frame is one element:
 it asks for the first row in sight and paints from there to the lower edge, so
 its cost follows the height of the view and not the length of the file. Row
 edges are rounded to whole device pixels, and only the text scrolls sideways,
-beside numbers and marks that stay. A step of the wheel moves the place at once
-and asks for a frame only when something moved.
+beside numbers and marks that stay. Where it can, the rows end above a strip for
+the thumb, where a press selects nothing. A step of the wheel moves the place at
+once and asks for a frame only when something moved.
 
 Shaped text is kept between frames, by line and piece of a line (at most a few
 frames' worth), and under it by what it shows: its text and colours. So an edit

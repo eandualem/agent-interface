@@ -8,6 +8,8 @@
 //! Places are counted in bytes everywhere. The rope below counts characters
 //! and input methods count UTF-16 units; both are turned into bytes only here.
 
+mod across;
+
 use std::{
     borrow::Cow,
     ops::Range,
@@ -25,6 +27,9 @@ pub struct Text {
     rope: Rope,
     version: u64,
 }
+
+/// What some files start with, to say how they are written.
+const MARK: char = '\u{feff}';
 
 /// The bytes on each side of a place that tell where characters start.
 const AROUND: usize = 128;
@@ -49,6 +54,15 @@ impl Text {
     /// version than the one shown is out of date.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// The first byte a cursor can stand at. A mark that some files start with
+    /// stays above it, whatever is typed or taken out there.
+    pub fn first(&self) -> usize {
+        match self.rope.get_char(0) {
+            Some(MARK) => MARK.len_utf8(),
+            _ => 0,
+        }
     }
 
     /// The length in bytes, where a cursor stands at the end.
@@ -84,6 +98,19 @@ impl Text {
         start..end
     }
 
+    /// The spaces and tabs a line starts with.
+    pub(crate) fn blanks(&self, line: usize) -> Range<usize> {
+        let start = self.start_of(line).max(self.first());
+        let bytes = self.rope.bytes_at(start);
+        let blanks = bytes.take_while(|byte| matches!(byte, b' ' | b'\t'));
+        start..start + blanks.count()
+    }
+
+    /// Whether a line has anything but such blanks.
+    pub(crate) fn has_words(&self, line: usize) -> bool {
+        self.blanks(line).end < self.line(line).end
+    }
+
     /// A piece of the text, between two whole characters.
     pub fn slice(&self, bytes: Range<usize>) -> Cow<'_, str> {
         self.rope.byte_slice(bytes).into()
@@ -113,7 +140,7 @@ impl Text {
 
     /// Put other text in the place of some, each range between two whole
     /// characters of the text as it is now, in order and apart.
-    pub fn edit(&mut self, edits: &[(Range<usize>, &str)]) -> Edited {
+    pub fn edit<S: AsRef<str>>(&mut self, edits: &[(Range<usize>, S)]) -> Edited {
         debug_assert!(
             edits.is_sorted_by(|above, below| above.0.end < below.0.start),
             "edits are given in order and apart"
@@ -123,17 +150,18 @@ impl Text {
         for (bytes, with) in edits.iter().rev() {
             let start = self.rope.byte_to_char(bytes.start);
             self.rope.remove(start..self.rope.byte_to_char(bytes.end));
-            self.rope.insert(start, with);
+            self.rope.insert(start, with.as_ref());
         }
         self.version = next_version();
         let mut longer = 0_isize;
         let changes = edits.iter().map(|(bytes, with)| {
             let start = bytes.start.strict_add_signed(longer);
-            longer += with.len() as isize - bytes.len() as isize;
-            Change {
+            let change = Change {
                 before: bytes.clone(),
-                after: start..start + with.len(),
-            }
+                after: start..start + with.as_ref().len(),
+            };
+            longer += change.longer();
+            change
         });
         Edited {
             changes: changes.collect(),
@@ -149,7 +177,7 @@ impl Text {
 
     /// The nearest place at or before a byte where a cursor can stand: not
     /// inside a character of several parts, nor in a line ending.
-    fn stop(&self, byte: usize) -> usize {
+    pub(crate) fn stop(&self, byte: usize) -> usize {
         let line = self.line(self.line_of(byte));
         if byte >= line.end {
             return line.end;
@@ -158,7 +186,17 @@ impl Text {
         let start = self.whole(byte.saturating_sub(AROUND).max(line.start));
         let text = self.slice(start..self.whole((byte + AROUND).min(line.end)));
         let mut stops = text.grapheme_indices(true).map(|(at, _)| start + at);
-        stops.rfind(|stop| *stop <= byte).unwrap_or(byte)
+        let stop = stops.rfind(|stop| *stop <= byte).unwrap_or(byte);
+        stop.max(self.first())
+    }
+
+    /// Where the character ends that starts at a byte. A line ending is none:
+    /// this gives the same byte there.
+    pub(crate) fn past(&self, byte: usize) -> usize {
+        // Not all of a long line.
+        let end = self.line(self.line_of(byte)).end;
+        let text = self.slice(byte..self.whole((byte + AROUND).min(end)));
+        byte + text.graphemes(true).next().map_or(0, str::len)
     }
 
     /// The word at a place, or the one that ends there. Where there is none:
@@ -166,45 +204,24 @@ impl Text {
     /// in code, so `_` belongs to it and `.` does not. An accent or another
     /// mark without a width goes with the character it stands on.
     pub fn word(&self, byte: usize) -> Range<usize> {
-        #[derive(PartialEq)]
-        enum Kind {
-            Word,
-            Blank,
-            Other,
-        }
-        // `None` for a mark: that is as what it stands on.
-        let kind = |c: char| match c {
-            // A line ending, and the mark some files start with.
-            '\r' | '\n' | '\u{feff}' => Some(Kind::Other),
-            c if c.is_alphanumeric() || c == '_' => Some(Kind::Word),
-            c if c.width() == Some(0) => None,
-            c if c.is_whitespace() => Some(Kind::Blank),
-            _ => Some(Kind::Other),
-        };
         let byte = self.stop(byte);
         let following = self.rope.chars_at(self.rope.byte_to_char(byte));
         let preceding = following.clone().reversed();
-        let after = following.clone().next().and_then(kind);
-        let before = preceding.clone().find_map(kind);
+        let after = following.clone().next().and_then(sort);
+        let before = preceding.clone().find_map(sort);
         let wanted = match (before, after) {
-            (_, Some(Kind::Word)) | (Some(Kind::Word), _) => Kind::Word,
-            (_, Some(Kind::Blank)) => Kind::Blank,
-            _ => {
-                // Not all of a long line.
-                let end = self.line(self.line_of(byte)).end;
-                let text = self.slice(byte..self.whole((byte + AROUND).min(end)));
-                let next = text.graphemes(true).next().map_or(0, str::len);
-                return byte..byte + next;
-            }
+            (_, Some(Sort::Word)) | (Some(Sort::Word), _) => Sort::Word,
+            (_, Some(Sort::Blank)) => Sort::Blank,
+            _ => return byte..self.past(byte),
         };
-        let same = |c: &char| kind(*c).is_none_or(|kind| kind == wanted);
+        let same = |c: &char| sort(*c).is_none_or(|sort| sort == wanted);
         let after: usize = following.take_while(same).map(char::len_utf8).sum();
         // Going back, a mark comes before what it stands on, and only counts
         // once that belongs to the word.
         let (mut before, mut passed) = (0, 0);
         for c in preceding.take_while(same) {
             passed += c.len_utf8();
-            if kind(c).is_some() {
+            if sort(c).is_some() {
                 before = passed;
             }
         }
@@ -217,11 +234,37 @@ impl Text {
     }
 }
 
+/// What sort of character it is, to tell words apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sort {
+    Word,
+    Blank,
+    Other,
+}
+
+/// The sort of a character. `None` for a mark: that is as what it stands on.
+pub(crate) fn sort(c: char) -> Option<Sort> {
+    match c {
+        '\r' | '\n' | MARK => Some(Sort::Other),
+        c if c.is_alphanumeric() || c == '_' => Some(Sort::Word),
+        c if c.width() == Some(0) => None,
+        c if c.is_whitespace() => Some(Sort::Blank),
+        _ => Some(Sort::Other),
+    }
+}
+
 /// Bytes of the text before, and those that took their place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Change {
     before: Range<usize>,
     after: Range<usize>,
+}
+
+impl Change {
+    /// By how many bytes the text got longer.
+    fn longer(&self) -> isize {
+        self.after.len() as isize - self.before.len() as isize
+    }
 }
 
 /// One text and the one made from it. The reader's place, the cursor and the
@@ -266,6 +309,70 @@ impl Edited {
             before: before.clone(),
             after: after.clone(),
             changes: changes.collect(),
+        }
+    }
+
+    /// The way back, from the text after to the one before.
+    pub fn inverse(&self) -> Self {
+        let changes = self.changes.iter().map(|change| Change {
+            before: change.after.clone(),
+            after: change.before.clone(),
+        });
+        Self {
+            before: self.after.clone(),
+            after: self.before.clone(),
+            changes: changes.collect(),
+        }
+    }
+
+    /// This edit and the next one as if they were one. What the next one takes
+    /// out again was never there, and what it puts back was never gone.
+    pub fn then(&self, next: &Self) -> Self {
+        debug_assert_eq!(self.after.version, next.before.version);
+        let mut first = self.changes.iter().peekable();
+        let mut second = next.changes.iter().peekable();
+        let mut changes = Vec::new();
+        // How much longer each of the two has made the text so far.
+        let (mut longer, mut longer_next) = (0_isize, 0_isize);
+        // All places are those in the text between the two.
+        while let Some(start) = [
+            first.peek().map(|change| change.after.start),
+            second.peek().map(|change| change.before.start),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        {
+            let before = start.strict_add_signed(-longer);
+            let after = start.strict_add_signed(longer_next);
+            let mut end = start;
+            // What overlaps or touches is one change, so that they stay apart.
+            loop {
+                if let Some(change) = first.next_if(|change| change.after.start <= end) {
+                    end = end.max(change.after.end);
+                    longer += change.longer();
+                } else if let Some(change) = second.next_if(|change| change.before.start <= end) {
+                    end = end.max(change.before.end);
+                    longer_next += change.longer();
+                } else {
+                    break;
+                }
+            }
+            let change = Change {
+                before: before..end.strict_add_signed(-longer),
+                after: after..end.strict_add_signed(longer_next),
+            };
+            let is_same = change.before.len() == change.after.len()
+                && self.before.slice(change.before.clone())
+                    == next.after.slice(change.after.clone());
+            if !is_same {
+                changes.push(change);
+            }
+        }
+        Self {
+            before: self.before.clone(),
+            after: next.after.clone(),
+            changes,
         }
     }
 
@@ -372,9 +479,38 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Nothing selected, and the cursor at a byte.
+    pub fn at(byte: usize) -> Self {
+        Self {
+            anchor: byte,
+            head: byte,
+        }
+    }
+
+    /// The same, but nowhere before the first place a cursor can stand at, nor
+    /// inside a line ending, as when what stood between its two bytes is gone.
+    pub(crate) fn within(self, text: &Text) -> Self {
+        let within = |byte: usize| {
+            let byte = byte.max(text.first());
+            byte.min(text.line(text.line_of(byte)).end)
+        };
+        Self {
+            anchor: within(self.anchor),
+            head: within(self.head),
+        }
+    }
+
     /// The bytes selected.
     pub fn bytes(self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    /// The lines it is in. One it only reaches the start of is none of them.
+    pub(crate) fn lines(self, text: &Text) -> Range<usize> {
+        let Range { start, end } = self.bytes();
+        let (first, last) = (text.line_of(start), text.line_of(end));
+        let reaches = last > first && end == text.start_of(last);
+        first..last + usize::from(!reaches)
     }
 
     /// The same selection after an edit that was not made at it. What is put
@@ -386,11 +522,7 @@ impl Selection {
             // lines an agent adds there do not carry the cursor off.
             let at_end = start == edited.before.end();
             let keeps = if at_end { Keeps::Before } else { Keeps::After };
-            let at = edited.after.stop(edited.follow(start, keeps));
-            return Self {
-                anchor: at,
-                head: at,
-            };
+            return Self::at(edited.after.stop(edited.follow(start, keeps)));
         }
         let start = edited.after.stop(edited.follow(start, Keeps::After));
         let end = edited.after.stop(edited.follow(end, Keeps::Before));
@@ -579,6 +711,20 @@ mod tests {
     }
 
     #[test]
+    fn what_was_put_in_and_taken_out_again_is_no_change() {
+        let mut text = Text::new("a\nb\n");
+        let typed = text.edit(&[(1..1, "xy")]);
+        assert!(!typed.then(&text.edit(&[(2..3, "")])).is_nothing());
+        text = typed.after().clone();
+        assert!(typed.then(&text.edit(&[(1..3, "")])).is_nothing());
+        // And what was taken out and put in again.
+        let mut text = Text::new("a\nferry\n");
+        let gone = text.edit(&[(0..0, "x"), (2..7, "quay\nb")]);
+        let back = text.edit(&[(3..9, "ferry")]);
+        assert_eq!(gone.then(&back).lines(), [(0..1, 0..1)]);
+    }
+
+    #[test]
     fn a_line_knows_what_became_of_it() {
         use Fate::{Changed, Gone, Same};
         let fates = |edits: &[(Range<usize>, &str)]| {
@@ -609,15 +755,28 @@ mod tests {
         );
     }
 
-    struct Dice(u64);
+    pub(super) struct Dice(pub(super) u64);
 
     impl Dice {
-        fn below(&mut self, end: usize) -> usize {
+        pub(super) fn below(&mut self, end: usize) -> usize {
             self.0 ^= self.0 << 13;
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
             (self.0 % end as u64) as usize
         }
+    }
+
+    /// The text after an edit, made from the one before by the ranges alone.
+    pub(super) fn replayed(edited: &Edited) -> String {
+        let apart = |above: &Change, below: &Change| {
+            above.before.end < below.before.start && above.after.end < below.after.start
+        };
+        assert!(edited.changes.is_sorted_by(apart));
+        let (mut text, after) = (all(&edited.before), all(&edited.after));
+        for change in edited.changes.iter().rev() {
+            text.replace_range(change.before.clone(), &after[change.after.clone()]);
+        }
+        text
     }
 
     #[test]
@@ -636,6 +795,7 @@ mod tests {
         let mut dice = Dice(9);
         let mut plain = MIXED.to_owned();
         let mut text = Text::new(&plain);
+        let mut all_so_far: Option<Edited> = None;
         for _ in 0..2000 {
             let starts: Vec<usize> = plain.char_indices().map(|(at, _)| at).collect();
             let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
@@ -654,6 +814,13 @@ mod tests {
             let edited = text.edit(&edits);
             assert_eq!(all(&text), wanted);
             assert_eq!(text.lines(), wanted.split_inclusive('\n').count());
+            assert_eq!(replayed(&edited.inverse()), plain);
+            let together = match &all_so_far {
+                Some(earlier) => earlier.then(&edited),
+                None => edited.clone(),
+            };
+            assert_eq!(replayed(&together), wanted);
+            all_so_far = Some(together);
 
             let mut last = 0;
             for (byte, letter) in plain.char_indices() {
@@ -669,6 +836,7 @@ mod tests {
             if !(20..400).contains(&plain.len()) {
                 plain = MIXED.to_owned();
                 text = Text::new(&plain);
+                all_so_far = None;
             }
         }
     }
