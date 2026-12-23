@@ -217,6 +217,8 @@ pub struct TerminalView {
     program_press: Option<(PaneId, Button, Pointer)>,
     pointer_subscriptions: Vec<gpui::Subscription>,
     wheel_gesture: WheelGesture,
+    /// The last click, while it can still be the first half of a double click.
+    click: Option<gpui::Task<()>>,
     /// Where a selection is being dragged, and whether the pane is scrolling
     /// because the drag is past its top or bottom.
     drag: Option<gpui::Point<Pixels>>,
@@ -599,6 +601,7 @@ impl TerminalView {
             program_press: None,
             pointer_subscriptions: Vec::new(),
             wheel_gesture: WheelGesture::default(),
+            click: None,
             drag: None,
             autoscrolling: false,
             hidden: std::cell::Cell::new(false),
@@ -868,14 +871,14 @@ impl TerminalView {
     }
 
     /// As [`Self::take_size_back`], once a click is no longer the first half of
-    /// a double click, whose word the new size would clear.
-    fn take_size_back_after_click(&self, cx: &mut Context<Self>) {
+    /// a double click, whose word the new size would clear. The next press, or
+    /// the keys or the window going elsewhere, calls it off.
+    fn take_size_back_after_click(&mut self, cx: &mut Context<Self>) {
         let wait = cx.background_executor().timer(DOUBLE_CLICK);
-        cx.spawn(async move |view, cx| {
+        self.click = Some(cx.spawn(async move |view, cx| {
             wait.await;
             let _ = view.update(cx, |view, cx| view.take_size_back(cx));
-        })
-        .detach();
+        }));
     }
 
     /// The window has come to the front with the keys here. While it was
@@ -1284,6 +1287,7 @@ impl TerminalView {
     }
 
     fn release_mouse(&mut self) {
+        self.click = None;
         if let Some((pane, button, pointer)) = self.program_press.take() {
             let _ = self
                 .input_queue
@@ -1532,6 +1536,7 @@ impl Render for TerminalView {
                     })
             })
             .on_key_down(cx.listener(Self::key_down))
+            .capture_any_mouse_down(cx.listener(|view, _, _, _| view.click = None))
             .capture_any_mouse_up(cx.listener(|view, _, _, cx| view.take_size_back_after_click(cx)))
             .on_action(cx.listener(|view, _: &crate::desktop::Copy, _, cx| view.copy(cx)))
             .on_drop(cx.listener(Self::drop_files))
@@ -3385,8 +3390,12 @@ mod tests {
             vcx.deactivate_window();
             vcx.update(|window, _| window.activate_window());
             assert_eq!(asked(vcx), []);
-            // The next click clears it, and takes the size back.
+            // The next click clears it. With another window in front at once,
+            // the size is that one's, until this one comes back.
             vcx.simulate_click(elsewhere, Modifiers::none());
+            vcx.deactivate_window();
+            assert_eq!(asked(vcx), []);
+            vcx.update(|window, _| window.activate_window());
             assert_eq!(asked(vcx), [own]);
         }
 
@@ -3403,6 +3412,9 @@ mod tests {
                 )
             });
             backend.sizes.lock().unwrap().clear();
+            // Shortly after another click.
+            vcx.simulate_click(at, Modifiers::none());
+            vcx.executor().advance_clock(Duration::from_millis(400));
             for click_count in [1, 2] {
                 vcx.simulate_event(gpui::MouseDownEvent {
                     position: at,
@@ -3416,8 +3428,9 @@ mod tests {
                     click_count,
                     ..Default::default()
                 });
-                vcx.refresh().unwrap();
+                vcx.executor().advance_clock(Duration::from_millis(150));
                 vcx.run_until_parked();
+                vcx.refresh().unwrap();
             }
             vcx.executor().advance_clock(Duration::from_secs(1));
             vcx.run_until_parked();
