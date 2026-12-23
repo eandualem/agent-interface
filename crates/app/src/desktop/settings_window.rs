@@ -1271,15 +1271,18 @@ impl SettingsWindow {
                     )
                     .child(
                         ui::button_if(unsaved, "theme-revert", "Revert", ui::Button::Quiet)
+                            .debug_selector(|| "theme-revert".into())
                             .when(!unsaved, |el| el.opacity(0.5))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(editing) = &view.editing {
-                                    let saved = editing.saved.clone();
-                                    editing
-                                        .editor
-                                        .update(cx, |editor, cx| editor.set_value(&saved, cx));
-                                }
-                            })),
+                            .when(unsaved, |el| {
+                                el.on_click(cx.listener(|view, _, _, cx| {
+                                    if let Some(editing) = &view.editing {
+                                        let saved = editing.saved.clone();
+                                        editing
+                                            .editor
+                                            .update(cx, |editor, cx| editor.set_value(&saved, cx));
+                                    }
+                                }))
+                            }),
                     )
                     .child(
                         ui::button("theme-save", "Save", ui::Button::Primary)
@@ -2639,6 +2642,56 @@ mod tests {
             assert_eq!(editing.problem, None);
             assert!(!editing.discarding);
         });
+    }
+
+    #[gpui::test]
+    fn revert_with_nothing_unsaved_leaves_an_undone_edit_to_redo(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_settings(cx);
+        view.update_in(cx, |settings, window, cx| {
+            settings.customize_theme(window, cx);
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+        };
+        settle(cx);
+        let (editor, saved) = view.read_with(cx, |settings, _| {
+            let editing = settings.editing.as_ref().unwrap();
+            (editing.editor.clone(), editing.saved.clone())
+        });
+        let text =
+            |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |e, _| e.value().to_owned());
+        // The press on Revert may have taken the keys from the text.
+        let command = |key: &str, cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| window.focus(&editor.focus, cx));
+            settle(cx);
+            let held = if cfg!(target_os = "macos") {
+                "cmd"
+            } else {
+                "ctrl"
+            };
+            cx.simulate_keystrokes(&format!("{held}-{key}"));
+            settle(cx);
+        };
+        let revert = |cx: &mut gpui::VisualTestContext| {
+            let at = cx.debug_bounds("theme-revert").unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            settle(cx);
+        };
+
+        cx.simulate_input("x");
+        settle(cx);
+        let edited = text(cx);
+        assert_ne!(edited, saved);
+        command("z", cx);
+        assert_eq!(text(cx), saved);
+
+        revert(cx);
+        command("shift-z", cx);
+        assert_eq!(text(cx), edited, "the edit can still be redone");
+        // Unsaved again, it goes with Revert.
+        revert(cx);
+        assert_eq!(text(cx), saved);
     }
 
     #[gpui::test]
