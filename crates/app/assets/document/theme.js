@@ -707,10 +707,11 @@
     const results = new Map();
     const writes = [];
     const rootStyle = getComputedStyle(document.body || document.documentElement);
+    const strip = (selector) => selector.replace(ONLY, '').replace(STATE, '');
     const match = (rule, element) => {
       if (element) return [element];
       if (!rule?.selectorText) return [];
-      try { return document.querySelectorAll(rule.selectorText.replace(ONLY, '').replace(STATE, '')); }
+      try { return document.querySelectorAll(strip(rule.selectorText)); }
       catch { return []; }
     };
     const topOnly = (rule, element) =>
@@ -740,23 +741,30 @@
       if (!fg || fg.a <= 0 || oklch(fg).c < 0.045) continue;
       const matched = match(rule, element);
       if (rule && matched.length && Array.from(matched).every((el) => el.closest('svg'))) continue;
+      const bgImg = style.getPropertyValue('background-image');
+      const ownBg = !bgImg || bgImg === 'none' ? parse(style.getPropertyValue('background-color')) : null;
+      const solidOwn = ownBg && ownBg.a >= 0.999 ? ownBg : null;
+      const stateful = Boolean(rule?.selectorText && strip(rule.selectorText) !== rule.selectorText);
       const fills = new Map();
       const fgCss = css(fg, fg.a);
-      let image = false;
-      for (const el of matched) {
-        if (el.closest('.ai-git, .ai-json')) continue;
-        const computed = parse(getComputedStyle(el).color);
-        if (!computed || css(computed, computed.a) !== fgCss) continue;
-        const bg = el.parentElement?.closest('svg') ? null : behind(el, cache);
-        if (!bg) { image = true; break; }
-        fills.set(css(bg, 1), bg);
-      }
-      if (image) continue;
-      if (!fills.size) {
-        const bgImg = style.getPropertyValue('background-image');
-        const ownBg = !bgImg || bgImg === 'none' ? parse(style.getPropertyValue('background-color')) : null;
-        if (ownBg && ownBg.a >= 0.999) fills.set(css(ownBg, 1), ownBg);
-        else continue;
+      if (stateful && solidOwn) {
+        if (Array.from(matched).some((el) => el.parentElement?.closest('svg'))) continue;
+        fills.set(css(solidOwn, 1), solidOwn);
+      } else {
+        let image = false;
+        for (const el of matched) {
+          if (el.closest('.ai-git, .ai-json')) continue;
+          const computed = parse(getComputedStyle(el).color);
+          if (!computed || css(computed, computed.a) !== fgCss) continue;
+          const bg = el.parentElement?.closest('svg') ? null : behind(el, cache);
+          if (!bg) { image = true; break; }
+          fills.set(css(bg, 1), bg);
+        }
+        if (image) continue;
+        if (!fills.size) {
+          if (solidOwn) fills.set(css(solidOwn, 1), solidOwn);
+          else continue;
+        }
       }
       const key = `${fgCss}|${[...fills.keys()].sort().join(';')}`;
       if (!results.has(key)) results.set(key, readableOn(fg, [...fills.values()]));
