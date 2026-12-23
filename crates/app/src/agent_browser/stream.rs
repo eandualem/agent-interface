@@ -25,7 +25,7 @@
 //! the page twice with every key. The same
 //! screencast restarts in the other format ([`Cast`]): as PNG when the rest
 //! begins, and as JPEG right ahead of the input that ends it, or once frames
-//! come fast.
+//! come fast or in the wrong order.
 //!
 //! To the page, the client sends seven methods only: `Page.startScreencast`,
 //! `Page.screencastFrameAck`, `Page.stopScreencast` and, for a hidden page,
@@ -973,11 +973,11 @@ struct Cast {
     moved: Instant,
     /// When the last key or text was sent.
     typed: Option<Instant>,
-    /// Chrome's time of the last frame, but for the first after a start: that
-    /// one is sent for the start, not because the page changed.
+    /// Chrome's time of the first frame since the last start, once it came. It
+    /// is sent for the start, not because the page changed.
+    first: Option<f64>,
+    /// Chrome's time of the last frame after that one.
     drawn: Option<f64>,
-    /// Whether no frame has come since the last start.
-    waiting: bool,
     /// Whether the last start was a restart.
     restarted: bool,
     /// When Chrome first refused a start since the last frame, and when to
@@ -996,8 +996,8 @@ impl Cast {
             rests: false,
             moved: now,
             typed: None,
+            first: None,
             drawn: None,
-            waiting: true,
             restarted: false,
             refused: None,
             again: None,
@@ -1012,13 +1012,13 @@ impl Cast {
 
     /// Let the page rest once it is time.
     fn settle(&mut self, now: Instant) {
-        self.rests |= !self.waiting && now >= self.rest_at();
+        self.rests |= self.first.is_some() && now >= self.rest_at();
     }
 
     /// How long a read may wait at `now`: until the page may rest or a refused
     /// start is asked for again, at most `IDLE`.
     fn wait(&self, now: Instant) -> Duration {
-        let rest = (!self.rests && !self.waiting).then_some(self.rest_at());
+        let rest = (!self.rests && self.first.is_some()).then_some(self.rest_at());
         self.again
             .or(rest)
             // A rest already due waits for the view, which rings.
@@ -1042,14 +1042,19 @@ impl Cast {
     fn came(&mut self, at: f64, now: Instant) {
         self.moved = now;
         self.refused = None;
-        if std::mem::take(&mut self.waiting) {
+        let Some(first) = self.first else {
+            self.first = Some(at);
             return;
-        }
-        if self
+        };
+        // Chrome encodes frames side by side, so a small one can arrive before
+        // a large one taken earlier: an old picture came last, and stays if the
+        // page stands still. The next start brings the page as it is.
+        let late = at > 0.0 && at < first;
+        let fast = self
             .drawn
             .replace(at)
-            .is_some_and(|last| at - last < MOTION)
-        {
+            .is_some_and(|last| at - last < MOTION);
+        if late || fast {
             self.rests = false;
         }
     }
@@ -2179,6 +2184,29 @@ mod tests {
             frame(&mut cast, ms);
         }
         assert!(cast.outdated());
+    }
+
+    #[test]
+    fn a_picture_older_than_the_first_after_a_start_ends_the_rest() {
+        let shared = Shared::default();
+        let now = Instant::now();
+        // Whether the page still rests after the first two frames of a PNG
+        // start, by Chrome's times of them.
+        let rests = |first: f64, second: f64| {
+            let mut cast = Cast::new(1, None, now);
+            cast.came(20., now);
+            cast.rests = true;
+            assert!(cast.restart(None, &shared, |_| Some(2)));
+            cast.came(first, now);
+            cast.came(second, now);
+            !cast.outdated()
+        };
+        // A caret blinks just after the start.
+        assert!(rests(10., 10.05));
+        // The page changed just after it, and the new picture came first.
+        assert!(!rests(10.05, 10.));
+        // Chrome does not say when it took the second.
+        assert!(rests(10., 0.));
     }
 
     #[test]

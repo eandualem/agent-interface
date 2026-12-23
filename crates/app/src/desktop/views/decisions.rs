@@ -1313,7 +1313,7 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         refused_reason: None,
         payload: outgoing_payload.clone(),
     };
-    if let Err(why) = drafts::mark_outgoing(&profile_id, &DraftKey::DecisionBatch, outgoing, None) {
+    if let Err(why) = drafts::mark_outgoing(&profile_id, &DraftKey::DecisionBatch, outgoing) {
         pane.reports.waiting.failure = Some(why.into());
         cx.notify();
         return;

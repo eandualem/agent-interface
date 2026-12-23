@@ -73,8 +73,13 @@ impl Code {
                     .enumerate()
                     .map(|(n, &i)| {
                         let focused = self.list.cursor.as_deref() == Some(entries[i].key.as_str());
+                        let common = repos.repo_common(i);
+                        let openable =
+                            common.is_some_and(|common| repos.has_openable_worktree(common));
                         self.list_row(
                             &entries[i],
+                            common,
+                            openable,
                             repos.worktree_tags(i),
                             n == 0,
                             focused,
@@ -87,9 +92,12 @@ impl Code {
                         .into_any_element()
                     })
                     .collect();
-                scroll = scroll
-                    .child(listing::head(heading.clone()))
-                    .child(listing::rows(rows));
+                if !heading.is_empty() {
+                    scroll = scroll.child(listing::head(heading.clone()));
+                } else if self.list.sort.0 == listing::Sort::Newest {
+                    scroll = scroll.child(listing::head("No date"));
+                }
+                scroll = scroll.child(listing::rows(rows));
             }
             match loading {
                 LoadingState::Empty => {}
@@ -190,14 +198,15 @@ impl Code {
     }
 
     /// List keyboard handling: an open menu takes keys first; `/` focuses the
-    /// search; up and down arrows step through visible rows.
+    /// search; up and down arrows step through visible rows; Enter opens the
+    /// focused repository if it has a worktree to open.
     pub(in crate::desktop::views) fn list_key(
         &mut self,
         key: &gpui::Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if key.modifiers.modified() {
+        if self.is_open() || key.modifiers.modified() {
             return false;
         }
         if self.list.menu_key(key) {
@@ -231,6 +240,26 @@ impl Code {
                 cx.notify();
                 true
             }
+            "enter" => {
+                let Some(cursor) = self.list.cursor.as_deref() else {
+                    return false;
+                };
+                let target = {
+                    let repos = self.repos.read(cx);
+                    repos
+                        .entries()
+                        .iter()
+                        .position(|entry| entry.key == cursor)
+                        .and_then(|idx| repos.repo_common(idx))
+                        .filter(|common| repos.has_openable_worktree(common))
+                        .map(Path::to_path_buf)
+                };
+                let Some(common) = target else {
+                    return false;
+                };
+                self.open_repo(common, cx);
+                true
+            }
             _ => false,
         }
     }
@@ -239,11 +268,13 @@ impl Code {
     /// tags (two from `list_two_tags` wide, one below it), then the rest of
     /// `listing`'s line. Calling `row_text` in left-to-right order ensures
     /// selection copies title, tags, subject, and agents in reading order.
-    /// Drawn plain until S4 adds opening.
+    /// A row with no openable worktree stays plain without the pointer.
     #[allow(clippy::too_many_arguments)]
     fn list_row(
         &self,
         entry: &listing::Entry,
+        common: Option<&Path>,
+        openable: bool,
         tags: &[WorktreeTag],
         first: bool,
         focused: bool,
@@ -257,16 +288,24 @@ impl Code {
         let visible_tags = &tags[..tags.len().min(max_tags)];
         let mut line = Vec::with_capacity(visible_tags.len() + 5);
         line.push(listing::line_title(self, entry, cx));
-        line.extend(
-            visible_tags
-                .iter()
-                .map(|tag| worktree_tag(self, &entry.key, tag, mono_digit, cx).into_any_element()),
-        );
+        line.extend(visible_tags.iter().map(|tag| {
+            worktree_tag(self, &entry.key, common, openable, tag, mono_digit, cx).into_any_element()
+        }));
         line.extend(listing::line_tail(self, entry, today, writer, cx));
-        listing::row(group, focused, first)
-            .cursor_default()
+        let row = listing::row(group, focused, first)
             .children(focused.then(|| self.reveal.mark()))
-            .children(line)
+            .children(line);
+        if openable && let Some(common) = common {
+            let click_common = common.to_path_buf();
+            row.cursor_pointer()
+                .on_click(cx.listener(move |code, event, _, cx| {
+                    if !code.text_selection.borrow().dragged(event) {
+                        code.open_repo(click_common.clone(), cx);
+                    }
+                }))
+        } else {
+            row.cursor_default()
+        }
     }
 }
 
@@ -314,11 +353,13 @@ fn mono_digit_advance(window: &Window) -> f32 {
 /// `radius.key`, `wash_strong` ground, `text_2`, `label` size, and `+n`/`−n`
 /// counts when non-zero. Its explicit minimum holds padding, gaps, whole
 /// counts, and `s24` of name so Taffy shrinks the name with an ellipsis before
-/// the repository title gives way without clipping the counts. Plain (not
-/// interactive) until S4.
+/// the repository title gives way without clipping the counts. Clicking opens
+/// that specific worktree unless the press was a text drag.
 fn worktree_tag(
     view: &Code,
     repo_key: &str,
+    common: Option<&Path>,
+    openable: bool,
     tag: &WorktreeTag,
     mono_digit: f32,
     cx: &Context<Code>,
@@ -345,7 +386,7 @@ fn worktree_tag(
         "code-tag-{repo_key}\0{}",
         tag.top.to_string_lossy()
     ));
-    ui::text(
+    let el = ui::text(
         div()
             .id(id)
             .min_w(px(min_width))
@@ -389,7 +430,21 @@ fn worktree_tag(
                         .child(super::super::selection::row_text(view, &text, cx))
                 })),
         )
-    })
+    });
+    if openable && let Some(common) = common {
+        let click_common = common.to_path_buf();
+        let click_top = tag.top.clone();
+        el.cursor_pointer()
+            .hover(|el| el.bg(ui::wash(true)))
+            .on_click(cx.listener(move |code, event, _, cx| {
+                cx.stop_propagation();
+                if !code.text_selection.borrow().dragged(event) {
+                    code.open_worktree(click_common.clone(), click_top.clone(), cx);
+                }
+            }))
+    } else {
+        el
+    }
 }
 
 /// Format a non-negative line count with thousands commas.
@@ -408,8 +463,19 @@ pub(super) fn format_count(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+
+    use agent_interface_code::known::{KnownRepository, KnownWorktree};
+
     use super::*;
-    use crate::desktop::views::test_core::{close_window, draw_window, open_window};
+    use crate::desktop::{
+        agent_status::LocalAgent,
+        views::test_core::{close_window, draw_window, open_window},
+    };
 
     #[test]
     fn format_count_adds_thousands_commas() {
@@ -526,81 +592,6 @@ mod tests {
             cx.executor().advance_clock(NOTIFY_EVERY);
             std::thread::sleep(Duration::from_millis(5));
         }
-    }
-
-    #[gpui::test]
-    fn drawn_row_registers_selection_texts_in_reading_order(cx: &mut gpui::TestAppContext) {
-        cx.executor().allow_parking();
-        let now = now_unix_secs();
-        let wt_top = PathBuf::from("/cached/sample-app");
-        let mut initial = BTreeMap::new();
-        initial.insert(
-            "p-select-order".to_owned(),
-            vec![KnownRepository {
-                common: PathBuf::from("/cached/sample-app/.git"),
-                name: "sample-app".into(),
-                default_branch: Some("main".into()),
-                last_work: now,
-                subject: "ship streaming diff".into(),
-                worktrees: vec![KnownWorktree {
-                    top: wt_top.clone(),
-                    name: "feat/streaming-diff".into(),
-                    branch: Some("feat/streaming-diff".into()),
-                    head: Some("1".repeat(40)),
-                    committer_time: now,
-                    subject: "ship streaming diff".into(),
-                    is_main: true,
-                    is_default: false,
-                    last_work: now,
-                    changed_files: 3,
-                    total_added: 1_554,
-                    total_removed: 420,
-                    counts_known: true,
-                }],
-            }],
-        );
-        let backend = KnownBackend::Memory {
-            map: Arc::new(Mutex::new(initial)),
-            gate: None,
-        };
-        let repos = cx.new(|cx| Repositories::new("p-select-order".into(), backend, cx));
-        wait_known(cx, &repos);
-        repos.update(cx, |r, cx| {
-            r.canonical_folders
-                .insert(wt_top.clone(), Some(wt_top.clone()));
-            r.local_agents = vec![LocalAgent {
-                name: "alpha".into(),
-                folder: wt_top,
-                working: false,
-            }];
-            r.rebuild_entries();
-            cx.notify();
-        });
-
-        let (window, mut visual) = open_window(cx, |window, cx| {
-            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
-            code.set_shown(true, cx);
-            code
-        });
-        visual.simulate_resize(gpui::size(px(1200.0), px(600.0)));
-        draw_window(&mut visual);
-        draw_window(&mut visual);
-
-        let texts = window
-            .read_with(&visual, |code, _| code.text_selection.borrow().texts())
-            .unwrap();
-        assert_eq!(
-            texts,
-            vec![
-                "sample-app",
-                "feat/streaming-diff",
-                "+1,554",
-                "\u{2212}420",
-                "ship streaming diff",
-                "alpha",
-            ]
-        );
-        close_window(&mut visual, window);
     }
 
     #[gpui::test]

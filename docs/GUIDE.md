@@ -2349,6 +2349,14 @@ can name which images were dropped and need to be attached again. A plaintext
 password or secret pasted into a chat or note field is treated as ordinary text
 and stays saved in your local draft until you send or clear it.
 
+In a discussion, pressing Send takes your message out of the field at once,
+also in other panes on the same item, and keeps it on this computer until it is
+sent. If the app quits before that, or you close the pane while the message
+still waits for Agent Interface Core to answer, it comes back marked
+**Not sent** and never goes out on its own: use **Retry**, **Edit** or
+**Discard**. If it had pictures there is no Retry: use Edit and attach them
+again.
+
 If a send's outcome was not confirmed, it survives closing the pane or
 restarting the app under its original request ID marked **May have been sent**,
 replaying the exact same message and target when you retry (including
@@ -2805,3 +2813,25 @@ folders, a new scan replaces it); once a scan finishes, unchanged repositories
 start no Git and a worktree is read again only when its last read is older than
 30 seconds, while a repository with new commits, branches or worktrees is read
 again at once.
+
+Click a repository row (or press **Enter** on the selected row) to open its
+last opened worktree in this pane, or the worktree with the newest work; click
+a worktree tag to open that worktree directly. Repositories with no readable
+worktrees stay plain. Inside an open repository, the top bar shows **Code** to
+return to the list (along with **Escape**), the
+repository name, and the active worktree. The files column switches between
+**Changed** (flat list of modified, added, deleted and renamed files with `+`
+and `−` counts; dimmed when a worktree has no changes) and **All files** (folder
+tree with change dots and `M`/`A`/`D`/`R` badges). When a repository has more
+than one worktree, **Worktrees** appears at the foot of the column (up to five
+rows visible before scrolling) so you can switch between worktrees while each
+remembers its mode, file, line, and open folders.
+
+Beside the files column, Code shows the chosen file in a read-only monospace
+view with line numbers, keeping your place across refreshes and worktree
+switches, and refreshing quietly when new changes arrive or you click the open
+file again. Empty, deleted, missing, binary, oversized, submodule, and
+symlinked files show a clear notice instead of a blank page (Code never follows
+symlinks and never writes to your repositories). Returning to the list keeps
+your search, filter, sort order, and scroll position, and switching to another
+section and back keeps the repository open.

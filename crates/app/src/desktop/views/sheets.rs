@@ -1290,7 +1290,7 @@ impl Sheets {
         let meta = self.pending_meta.clone();
         if let Some(meta) = &meta
             && let Err(why) =
-                drafts::mark_outgoing(&meta.profile_id, &meta.key, meta.outgoing.clone(), None)
+                drafts::mark_outgoing(&meta.profile_id, &meta.key, meta.outgoing.clone())
         {
             conversation.update(cx, |c, cx| {
                 c.complete(index, Outcome::Refused(why.into()), cx)
@@ -2938,7 +2938,6 @@ mod tests {
                         anchor_label: None,
                     },
                 },
-                None,
             )
             .unwrap();
             drafts::reload_profile_for_test(&profile_id);
@@ -3650,7 +3649,6 @@ mod tests {
                         anchor_label: Some("Whole workbook: Q1".into()),
                     },
                 },
-                None,
             )
             .unwrap();
             drafts::reload_profile_for_test(&profile_id);

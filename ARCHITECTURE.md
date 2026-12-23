@@ -755,10 +755,25 @@ since, per entry and under the folder lock: a submission either copy settled is
 never brought back, a second submission for the same item is refused before it
 is sent, and when both edited one draft the later save wins. A refused message
 keeps the entry's submission slot, apart from the draft, until it is retried,
-edited or discarded. An unreadable file
+edited or discarded. For discussions, pressing Send atomically moves the text
+out of the shared draft into a per-message waiting entry
+(`waiting:<discussion storage key>:<request id>`) in the same schema-v1 file
+(flushed in the background right after routing), emptying other open panes at
+Enter so newer typing never overwrites a waiting send. Living-pane ownership of
+waiting entries stays in memory only (`live_waiting`), claimed on Send and
+atomically when a pane restores unowned entries (`take_waiting`), so each
+waiting row stands in one living pane at a time until that pane closes (or its
+active send worker finishes without promoting); restored waiting entries appear
+as **Not sent** under their original request ID without auto-posting, and Edit
+or Discard removes the entry from the file. Directly
+before the HTTP POST, the discussion send worker atomically promotes its
+waiting entry into the single outgoing slot under the write and folder locks
+(`promote_waiting`), verifying against the merged file that the entry still
+exists and the slot is free (leaving it as a waiting entry on upload or
+promotion failure). An unreadable file
 is never overwritten, and quitting or closing the last window asks first when
 drafts could not be saved. Before
-dispatching any allow-listed send, the worker durably flushes the exact
+dispatching any other allow-listed send, the worker durably flushes the exact
 outgoing UUIDv7 `request_id`, lifecycle origin, and wire payload and aborts the
 HTTP POST if persistence fails. Send outcomes settle directly against the
 shared store on the worker independent of weak UI entity updates so closed
@@ -1750,8 +1765,9 @@ capability or, on a joined machine, which lists none, has announced a change
 since the stream opened. Each read takes the newest page; entries that page
 no longer holds stay with the older ones, which load on request, and older
 owner messages still pending or held are re-read by ID with each poll. Until
-Agent Interface Core first answers, a message waits rather than choosing a path, and a
-retry always takes the path the message first took. Each message carries a
+Agent Interface Core first answers, a message waits in its own local entry
+rather than choosing a path, and a retry always takes the path the message
+first took. Each message carries a
 client request ID in its `X-Agent-Interface-Request-ID` header, so a send whose
 outcome is unknown is retried with the same ID and stored at most once. A
 stored message whose delivery failed is redelivered without a new entry. Each
@@ -3118,6 +3134,38 @@ the error shown in the muted line, and absent repositories are pruned and saved
 only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
+Opening a repository (`desktop::views::code`, split across `repositories`,
+`list`, `open`, `files`, and `stand_in`) is state of the pane, with a memory
+per repository (the worktree last open) and per worktree (mode, file, line,
+open folders). The pane shows what `Repositories` holds: only the store
+decides which answer is newer, by one number shared by all reads and by the
+repository the changes were read against (`accept_worktree_answer`). Scan and
+pane both deliver an `Arc<WorktreeRead>`, the changes with the rows of Changed
+already built on the worker. The pane has two worktree jobs, both cancelled
+when it switches, goes back or closes. The read job renews a stale worktree and
+puts its answer into the store. The tree job (`tree::read_with_extra`, so that
+deleted paths stand too) belongs to one `WorktreeRead`, is started only by
+`sync_from_repos`, and its tree is dropped when the store has moved on. The
+first tree applied settles which file is chosen. Both file-column lists draw
+only the rows in sight, inside `scrolls_y` rather than `uniform_list`, so that
+`row_text` registers before `Selection::finish`; a selection goes when its rows
+scroll away.
+
+The pane reads working-tree files only through
+`agent_interface_code::changes::open_inside_worktree` (which refuses symlinks
+in any path component) and writes none. `desktop::views::code::stand_in` is a
+read-only stand-in view behind an `open`/`position`/`reread` seam, until
+`views/code/surface.rs` below takes its place: it reads the chosen file off the
+UI thread in 64 KiB chunks bounded to `git::BIG + 1` bytes regardless of file
+metadata, checks an independent cancellation flag and job token so switching
+files never cancels worktree reads, and keeps one `Arc<str>` buffer plus
+line-start offsets and widest-line index (never a `String` per line). When
+`Repositories` advances to a newer `WorktreeRead` (`!Arc::ptr_eq`) or the
+person clicks the open file again, `StandIn::reread` replaces any in-flight
+file read quietly, preserves scroll offsets when text replaces text, and holds
+a wanted line across short files, temporary notices, and viewport resizes until
+the person scrolls manually.
+
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
 reader's place `code-text` keeps. Nothing opens it yet. A frame is one element:
 it asks for the first row in sight and paints from there to the lower edge, so
@@ -3750,7 +3798,12 @@ from the last frame, so the blinks of a caret do not put the rest off for
 good. The
 rest ends with any input but a mouse move with no button held, or with two
 frames less than 250 ms apart by Chrome's own times. The first frame after a
-start does not count for that: it is sent for the start. So a caret blinking
+start does not count for that: it is sent for the start. Chrome encodes frames
+side by side, so when the page changes just after a start, the new picture can
+arrive before the older, larger one, which would then stay on a page that
+stands still. So a frame that is older, by Chrome's times, than the first to
+arrive after the start ends the rest too, and the restart as JPEG sends the page
+as it is. While frames are JPEG, the PNG of the next rest does. So a caret blinking
 every half second leaves the page in PNG, and a page that changes about three
 times a second keeps the format it has. The input that ends a rest is sent right
 behind the stop and the start as JPEG and waits for no answer; no rest begins

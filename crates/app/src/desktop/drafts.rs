@@ -3,7 +3,9 @@
 //! Only fields that explicitly construct a [`DraftKey`] can reach this store:
 //! - the shared discussion composer (Documents, Responses, Sheets, Skills,
 //!   Policies, Interactions), keyed by stable artifact identity while keeping
-//!   original revision metadata;
+//!   original revision metadata, plus per-message waiting sends stored under
+//!   `waiting:<discussion storage key>:<request id>` until promoted to the
+//!   single outgoing slot, edited, or discarded;
 //! - decision notes (only when non-empty note text exists, never standalone
 //!   unsubmitted option choices and never question text) and unknown submitted
 //!   decision batches;
@@ -18,7 +20,7 @@
 //! are never synced or sent to Agent Interface Core.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
     io::Write as _,
     path::{Path, PathBuf},
@@ -45,6 +47,10 @@ const SAVE_AFTER: Duration = Duration::from_millis(400);
 /// Agent Interface Core honors request-ID idempotency for seven days from the
 /// UUIDv7's own timestamp (`ARCHITECTURE.md`).
 pub(in crate::desktop) const IDEMPOTENCY_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Reason recorded on a persisted waiting discussion entry (never posted yet).
+pub(in crate::desktop) const WAITING_NOT_SENT_REASON: &str =
+    "Nothing was sent before this was closed.";
 
 /// Profile lifecycle origin recorded on uncertain outgoing sends so exact
 /// replay never silently crosses an installation or lifecycle boundary, while
@@ -103,6 +109,7 @@ pub(in crate::desktop) enum DraftKey {
 
 impl DraftKey {
     pub(in crate::desktop) const DECISION_NOTE_PREFIX: &'static str = "decision:note:";
+    const WAITING_PREFIX: &'static str = "waiting:";
 
     pub(in crate::desktop) fn storage_key(&self) -> String {
         match self {
@@ -116,6 +123,18 @@ impl DraftKey {
                 message_id,
             } => format!("connection:revise:{generation}:{message_id}"),
         }
+    }
+
+    fn waiting_prefix(&self) -> String {
+        format!("{}{}:", Self::WAITING_PREFIX, self.storage_key())
+    }
+
+    fn waiting_storage_key(&self, request_id: &str) -> String {
+        format!(
+            "{}{}:{request_id}",
+            Self::WAITING_PREFIX,
+            self.storage_key()
+        )
     }
 }
 
@@ -362,9 +381,13 @@ pub(in crate::desktop) enum RefusalSettlement {
     KeptRefusedOutgoing,
 }
 
-/// One persisted entry per [`DraftKey`], separating current editable draft
+/// One persisted entry per [`DraftKey`] — separating current editable draft
 /// text (with monotonic `edit_gen`) from an in-flight/uncertain submission so
-/// a newer edit always survives confirmed completion of an earlier send.
+/// a newer edit always survives confirmed completion of an earlier send — or
+/// one per-message waiting discussion entry (`waiting:<discussion storage key>:<request id>`)
+/// holding its unposted `Outgoing` (with `refused_reason` set and
+/// `was_uncertain: false`) and moved `prior_may_have_arrived` flag until
+/// promoted to the outgoing slot, edited, or discarded.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub(in crate::desktop) struct Record {
     #[serde(default)]
@@ -522,6 +545,9 @@ struct ProfileState {
     changes: u64,
     timer_scheduled: bool,
     entries: BTreeMap<String, Record>,
+    /// Waiting storage keys currently owned by a living pane in this process.
+    /// Memory only: never written to the drafts file.
+    live_waiting: HashSet<String>,
 }
 
 impl ProfileState {
@@ -616,6 +642,239 @@ impl Store {
                     .map(|suffix| (suffix.to_owned(), v.clone()))
             })
             .collect()
+    }
+
+    fn collect_unowned_waiting(
+        state: &ProfileState,
+        key: &DraftKey,
+    ) -> Vec<(u64, String, String, Record)> {
+        let prefix = key.waiting_prefix();
+        let mut entries: Vec<(u64, String, String, Record)> = state
+            .entries
+            .iter()
+            .filter_map(|(k, v)| {
+                if state.live_waiting.contains(k) {
+                    return None;
+                }
+                let suffix = k.strip_prefix(&prefix)?;
+                let ts = request_id_timestamp_ms(suffix)?;
+                let outgoing = v.outgoing.as_ref()?;
+                (outgoing.request_id == suffix)
+                    .then(|| (ts, k.clone(), suffix.to_owned(), v.clone()))
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+        entries
+    }
+
+    /// List and claim all unowned waiting entries for `key` whose suffix is a
+    /// valid UUIDv7 request ID matching `outgoing.request_id`, oldest first,
+    /// recording living-pane ownership in `live_waiting` under the same lock.
+    fn take_waiting(&mut self, profile_id: &str, key: &DraftKey) -> Vec<(String, Record)> {
+        if profile_id.is_empty() {
+            return Vec::new();
+        }
+        let state = self.ensure_loaded(profile_id);
+        Self::collect_unowned_waiting(state, key)
+            .into_iter()
+            .map(|(_, waiting_key, id, record)| {
+                state.live_waiting.insert(waiting_key);
+                (id, record)
+            })
+            .collect()
+    }
+
+    /// List unowned waiting entries for `key` whose suffix is a valid UUIDv7
+    /// request ID matching `outgoing.request_id`, oldest first, without claiming
+    /// ownership.
+    #[cfg(test)]
+    fn unowned_waiting(&mut self, profile_id: &str, key: &DraftKey) -> Vec<(String, Record)> {
+        if profile_id.is_empty() {
+            return Vec::new();
+        }
+        let state = self.ensure_loaded(profile_id);
+        Self::collect_unowned_waiting(state, key)
+            .into_iter()
+            .map(|(_, _, id, record)| (id, record))
+            .collect()
+    }
+
+    /// Atomically move `key`'s current draft (requiring `(expected_gen, expected_present)`)
+    /// into a per-message waiting entry (`waiting:<discussion storage key>:<request id>`)
+    /// owned by a living pane. Moves `prior_may_have_arrived` with the entry.
+    fn keep_waiting(
+        &mut self,
+        profile_id: &str,
+        key: &DraftKey,
+        expected_gen: u64,
+        expected_present: bool,
+        mut outgoing: Outgoing,
+    ) -> Result<u64, &'static str> {
+        if profile_id.is_empty() {
+            return Ok(0);
+        }
+        if request_id_timestamp_ms(&outgoing.request_id).is_none() {
+            return Err("Invalid request ID.");
+        }
+        let state = self.ensure_loaded(profile_id);
+        let storage_key = key.storage_key();
+        let current = state
+            .entries
+            .get(&storage_key)
+            .map_or((0, false), |r| (r.edit_gen, r.draft.is_some()));
+        if !Self::state_matches(current, expected_gen, expected_present) {
+            return Err("This draft was changed or sent in another pane. Nothing was sent.");
+        }
+        let mut prior_may_have_arrived = false;
+        let mut new_edit_gen = current.0;
+        if let Some(record) = state.entries.get_mut(&storage_key) {
+            let had = record.draft.take().is_some() || record.prior_may_have_arrived;
+            prior_may_have_arrived = std::mem::take(&mut record.prior_may_have_arrived);
+            if had {
+                state.next_gen = state.next_gen.saturating_add(1);
+                record.edit_gen = state.next_gen;
+                new_edit_gen = state.next_gen;
+            }
+            if record.is_empty() {
+                state.entries.remove(&storage_key);
+            }
+        }
+        outgoing.was_uncertain = false;
+        outgoing.replay_conflicted = false;
+        outgoing.refused_reason = Some(WAITING_NOT_SENT_REASON.to_owned());
+        let waiting_key = key.waiting_storage_key(&outgoing.request_id);
+        state.entries.insert(
+            waiting_key.clone(),
+            Record {
+                edit_gen: 0,
+                draft: None,
+                outgoing: Some(outgoing),
+                prior_may_have_arrived,
+            },
+        );
+        state.live_waiting.insert(waiting_key);
+        state.touch();
+        Ok(new_edit_gen)
+    }
+
+    /// Read-only check on the UI thread before starting uploads/promotion of a
+    /// waiting entry: verifies the waiting entry still exists and `key`'s
+    /// outgoing slot is free.
+    fn check_waiting_promotable(
+        &mut self,
+        profile_id: &str,
+        key: &DraftKey,
+        waiting_id: &str,
+    ) -> Result<(), &'static str> {
+        if profile_id.is_empty() {
+            return Ok(());
+        }
+        let state = self.ensure_loaded(profile_id);
+        let waiting_key = key.waiting_storage_key(waiting_id);
+        let has_waiting = state
+            .entries
+            .get(&waiting_key)
+            .and_then(|r| r.outgoing.as_ref())
+            .is_some_and(|o| o.request_id == waiting_id);
+        if !has_waiting {
+            return Err("This message was already sent or discarded elsewhere. Nothing was sent.");
+        }
+        if let Some(existing) = state
+            .entries
+            .get(&key.storage_key())
+            .and_then(|r| r.outgoing.as_ref())
+        {
+            if existing.refused_reason.is_some() {
+                return Err(
+                    "A previous message was not sent. Retry or discard it before sending a new one.",
+                );
+            }
+            return Err("An earlier submission for this draft is still pending or unconfirmed.");
+        }
+        Ok(())
+    }
+
+    /// Move a waiting entry back into `key`'s editable draft under one lock.
+    /// Refused only when a newer draft already exists at `key`; if the waiting
+    /// entry is already gone, still restores the text into the draft.
+    fn edit_waiting(
+        &mut self,
+        profile_id: &str,
+        key: &DraftKey,
+        request_id: &str,
+        draft: DraftData,
+    ) -> Result<(u64, bool), &'static str> {
+        if profile_id.is_empty() {
+            return Ok((0, false));
+        }
+        let state = self.ensure_loaded(profile_id);
+        let storage_key = key.storage_key();
+        if state
+            .entries
+            .get(&storage_key)
+            .is_some_and(|r| r.draft.is_some())
+        {
+            return Err(
+                "A newer draft already exists; clear or send it before editing this message.",
+            );
+        }
+        let waiting_key = key.waiting_storage_key(request_id);
+        state.live_waiting.remove(&waiting_key);
+        let waiting_prior = state
+            .entries
+            .remove(&waiting_key)
+            .is_some_and(|r| r.prior_may_have_arrived);
+        state.next_gen = state.next_gen.saturating_add(1);
+        let next_gen = state.next_gen;
+        let record = state.entries.entry(storage_key.clone()).or_default();
+        record.edit_gen = next_gen;
+        record.prior_may_have_arrived |= waiting_prior;
+        record.draft = draft.is_persistable().then_some(draft);
+        let prior = record.prior_may_have_arrived;
+        if record.is_empty() {
+            state.entries.remove(&storage_key);
+        }
+        state.touch();
+        Ok((next_gen, prior))
+    }
+
+    /// Remove a waiting entry from memory (caller flushes to disk).
+    fn discard_waiting(&mut self, profile_id: &str, key: &DraftKey, request_id: &str) -> bool {
+        if profile_id.is_empty() {
+            return false;
+        }
+        let state = self.ensure_loaded(profile_id);
+        let waiting_key = key.waiting_storage_key(request_id);
+        let live = state.live_waiting.remove(&waiting_key);
+        let removed = state.entries.remove(&waiting_key).is_some();
+        if removed {
+            state.touch();
+        }
+        live || removed
+    }
+
+    /// Release living-pane ownership of `request_ids` for `key`. Returns `true`
+    /// when at least one released entry still exists in `entries`.
+    fn release_waiting(
+        &mut self,
+        profile_id: &str,
+        key: &DraftKey,
+        request_ids: &[String],
+    ) -> bool {
+        if profile_id.is_empty() || request_ids.is_empty() {
+            return false;
+        }
+        let Some(state) = self.profiles.get_mut(profile_id) else {
+            return false;
+        };
+        let mut released = false;
+        for request_id in request_ids {
+            let waiting_key = key.waiting_storage_key(request_id);
+            if state.live_waiting.remove(&waiting_key) {
+                released |= state.entries.contains_key(&waiting_key);
+            }
+        }
+        released
     }
 
     /// Count unsent drafts and uncertain/in-flight sends for `profile_id`.
@@ -838,24 +1097,20 @@ impl Store {
         Ok((next_gen, needs_timer))
     }
 
-    /// Record an outgoing submission before network dispatch. When
-    /// `clear_draft_gen` is `Some(g)`, requires the store to currently hold a
-    /// draft at generation `g` under the same lock (refusing if another pane
-    /// changed or sent it) and clears that draft. Refuses to overwrite an
-    /// existing in-flight, uncertain, or unresolved refused submission with a
-    /// different request ID (including from another window). An uncertain retry
-    /// requires its own entry to still be there, so one settled or released
-    /// elsewhere is never sent again. Allows an exact retry of the same
-    /// `request_id`, or — when `replace_refused_id` is `Some(id)` — atomically
-    /// replacing ONLY an existing refused outgoing slot whose `request_id == id`
-    /// (rejecting missing or already-replaced slots so two panes cannot
-    /// double-retry).
+    /// Record an outgoing submission before network dispatch. Refuses to
+    /// overwrite an existing in-flight, uncertain, or unresolved refused
+    /// submission with a different request ID (including from another window).
+    /// An uncertain retry requires its own entry to still be there, so one
+    /// settled or released elsewhere is never sent again. Allows an exact
+    /// retry of the same `request_id`, or — when `replace_refused_id` is
+    /// `Some(id)` — atomically replacing ONLY an existing refused outgoing
+    /// slot whose `request_id == id` (rejecting missing or already-replaced
+    /// slots so two panes cannot double-retry).
     fn mark_outgoing(
         &mut self,
         profile_id: &str,
         key: &DraftKey,
         mut outgoing: Outgoing,
-        clear_draft_gen: Option<u64>,
         replace_refused_id: Option<&str>,
     ) -> Result<(), &'static str> {
         if profile_id.is_empty() {
@@ -863,15 +1118,6 @@ impl Store {
         }
         let state = self.ensure_loaded(profile_id);
         let storage_key = key.storage_key();
-        if let Some(expected_gen) = clear_draft_gen {
-            let matches = state
-                .entries
-                .get(&storage_key)
-                .is_some_and(|r| r.draft.is_some() && r.edit_gen == expected_gen);
-            if !matches {
-                return Err("This draft was changed or sent in another pane. Nothing was sent.");
-            }
-        }
         if let Some(expected_refused) = replace_refused_id {
             let matches = state
                 .entries
@@ -909,9 +1155,6 @@ impl Store {
         }
         let record = state.entries.entry(storage_key).or_default();
         outgoing.refused_reason = None;
-        if clear_draft_gen.is_some_and(|g| record.edit_gen == g) {
-            record.draft = None;
-        }
         record.outgoing = Some(outgoing);
         state.touch();
         Ok(())
@@ -1588,6 +1831,140 @@ fn flush_profile_with(
     flush_profile_under_write_lock(store, profile_id, clear_timer, force, verify_outgoing)
 }
 
+/// Atomically promote a waiting discussion entry (`waiting_id`) into `key`'s
+/// outgoing slot with its final `outgoing` payload under `WRITE_LOCK` and the
+/// directory lock, directly before HTTP dispatch. Reads and merges with disk
+/// first; checks in the merged state that the waiting entry is still present
+/// and the outgoing slot is free. On `Err`, nothing is written, the waiting
+/// entry stays untouched, and the profile is marked dirty again so an
+/// unwritten waiting entry is never skipped on close. Once written, returns
+/// `Ok` for this message even if another key was held during merge.
+fn promote_waiting_with(
+    store: &Mutex<Store>,
+    profile_id: &str,
+    key: &DraftKey,
+    waiting_id: &str,
+    mut outgoing: Outgoing,
+) -> Result<(), &'static str> {
+    if profile_id.is_empty() {
+        return Ok(());
+    }
+    let _write = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let snapshot = store
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take_write_snapshot(profile_id, false, true)
+        .map_err(|error| {
+            tracing::warn!(
+                event = "drafts_promote_failed",
+                %error,
+                "Could not prepare local drafts for waiting promotion"
+            );
+            not_saved(false)
+        })?;
+    let Some(WriteSnapshot {
+        path,
+        base,
+        ours,
+        next_gen,
+    }) = snapshot
+    else {
+        return Err(not_saved(false));
+    };
+    let waiting_key = key.waiting_storage_key(waiting_id);
+    let storage_key = key.storage_key();
+    let result: Result<Merged, &'static str> = (|| {
+        let directory = path.parent().ok_or_else(|| not_saved(false))?;
+        let _dir_lock = lock_directory(directory).map_err(|error| {
+            tracing::warn!(
+                event = "drafts_promote_failed",
+                %error,
+                "Could not lock local drafts directory"
+            );
+            not_saved(false)
+        })?;
+        let theirs = read_profile_file(&path, profile_id).map_err(|error| {
+            tracing::warn!(
+                event = "drafts_promote_failed",
+                %error,
+                "Could not read local drafts"
+            );
+            not_saved(false)
+        })?;
+        let mut merged = merge(&base, &ours, &theirs, next_gen);
+        let has_waiting = merged
+            .entries
+            .get(&waiting_key)
+            .and_then(|r| r.outgoing.as_ref())
+            .is_some_and(|o| o.request_id == waiting_id);
+        if !has_waiting {
+            return Err("This message was already sent or discarded elsewhere. Nothing was sent.");
+        }
+        if merged.held.contains(&storage_key) {
+            return Err("An earlier submission for this draft is still pending or unconfirmed.");
+        }
+        if let Some(existing) = merged
+            .entries
+            .get(&storage_key)
+            .and_then(|r| r.outgoing.as_ref())
+        {
+            if existing.refused_reason.is_some() {
+                return Err(
+                    "A previous message was not sent. Retry or discard it before sending a new one.",
+                );
+            }
+            return Err("An earlier submission for this draft is still pending or unconfirmed.");
+        }
+        let waiting_prior = merged
+            .entries
+            .remove(&waiting_key)
+            .is_some_and(|r| r.prior_may_have_arrived);
+        let record = merged.entries.entry(storage_key.clone()).or_default();
+        outgoing.was_uncertain = false;
+        outgoing.replay_conflicted = false;
+        outgoing.refused_reason = None;
+        record.outgoing = Some(outgoing);
+        record.prior_may_have_arrived |= waiting_prior;
+        let payload = if merged.entries.is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::to_vec(&ProfileFile {
+                    version: SCHEMA_VERSION,
+                    profile_id: profile_id.to_owned(),
+                    entries: merged.entries.clone(),
+                })
+                .map_err(|_| not_saved(false))?,
+            )
+        };
+        write_profile_file(&path, payload.as_deref()).map_err(|error| {
+            tracing::warn!(
+                event = "drafts_promote_failed",
+                %error,
+                "Could not write local drafts"
+            );
+            not_saved(false)
+        })?;
+        Ok(merged)
+    })();
+    let mut guard = store.lock().unwrap_or_else(|poison| poison.into_inner());
+    match result {
+        Ok(merged) => {
+            guard.finish_write(profile_id, &ours, merged);
+            if let Some(state) = guard.profiles.get_mut(profile_id) {
+                state.live_waiting.remove(&waiting_key);
+            }
+            Ok(())
+        }
+        Err(why) => {
+            guard.mark_dirty(profile_id);
+            Err(why)
+        }
+    }
+}
+
 /// Count of unsent drafts and uncertain/in-flight sends for `profile_id`, or
 /// `None` when its saved drafts could not be read and the number isn't known.
 pub(in crate::desktop) fn unsent_count(profile_id: &str) -> Option<usize> {
@@ -1650,6 +2027,103 @@ pub(in crate::desktop) fn get(profile_id: &str, key: &DraftKey) -> Option<Record
 /// `(decision_id, Record)` pairs.
 pub(in crate::desktop) fn decision_notes(profile_id: &str) -> Vec<(String, Record)> {
     lock_store().entries_with_prefix(profile_id, DraftKey::DECISION_NOTE_PREFIX)
+}
+
+/// List and claim all unowned waiting entries for discussion `key`, oldest
+/// first, so each waiting row stands in one living pane at a time.
+pub(in crate::desktop) fn take_waiting(profile_id: &str, key: &DraftKey) -> Vec<(String, Record)> {
+    lock_store().take_waiting(profile_id, key)
+}
+
+/// Read all unowned waiting entries for discussion `key`, oldest first,
+/// without claiming ownership.
+#[cfg(test)]
+pub(in crate::desktop) fn unowned_waiting(
+    profile_id: &str,
+    key: &DraftKey,
+) -> Vec<(String, Record)> {
+    lock_store().unowned_waiting(profile_id, key)
+}
+
+/// Atomically move `key`'s current draft into a per-message waiting entry
+/// owned by the calling pane, and notify observers.
+pub(in crate::desktop) fn keep_waiting(
+    profile_id: &str,
+    key: &DraftKey,
+    expected_gen: u64,
+    expected_present: bool,
+    outgoing: Outgoing,
+    cx: &mut gpui::App,
+) -> Result<u64, &'static str> {
+    let edit_gen =
+        lock_store().keep_waiting(profile_id, key, expected_gen, expected_present, outgoing)?;
+    notify_changed(cx);
+    Ok(edit_gen)
+}
+
+/// Read-only check on the UI thread that `waiting_id` still exists and `key`'s
+/// outgoing slot is free before starting uploads or promotion.
+pub(in crate::desktop) fn check_waiting_promotable(
+    profile_id: &str,
+    key: &DraftKey,
+    waiting_id: &str,
+) -> Result<(), &'static str> {
+    lock_store().check_waiting_promotable(profile_id, key, waiting_id)
+}
+
+/// Move a waiting entry back into `key`'s editable draft under one lock and
+/// flush immediately in the background. Returns `(edit_gen, prior_may_have_arrived)`.
+pub(in crate::desktop) fn edit_waiting(
+    profile_id: &str,
+    key: &DraftKey,
+    request_id: &str,
+    draft: DraftData,
+    cx: &mut gpui::App,
+) -> Result<(u64, bool), &'static str> {
+    let result = lock_store().edit_waiting(profile_id, key, request_id, draft)?;
+    notify_changed(cx);
+    flush_profile_in_background(profile_id, cx);
+    Ok(result)
+}
+
+/// Discard a waiting entry and flush immediately in the background.
+pub(in crate::desktop) fn discard_waiting(
+    profile_id: &str,
+    key: &DraftKey,
+    request_id: &str,
+    cx: &mut gpui::App,
+) {
+    if !lock_store().discard_waiting(profile_id, key, request_id) {
+        return;
+    }
+    notify_changed(cx);
+    flush_profile_in_background(profile_id, cx);
+}
+
+/// Release living-pane ownership of `request_ids` for `key` and notify
+/// observers when any released waiting entry remains in the store.
+pub(in crate::desktop) fn release_waiting(
+    profile_id: &str,
+    key: &DraftKey,
+    request_ids: &[String],
+    cx: &mut gpui::App,
+) {
+    if lock_store().release_waiting(profile_id, key, request_ids) {
+        notify_changed(cx);
+    }
+}
+
+/// Schedule an immediate background flush of one profile's drafts file.
+pub(in crate::desktop) fn flush_profile_in_background(profile_id: &str, cx: &gpui::App) {
+    if profile_id.is_empty() {
+        return;
+    }
+    let profile_id = profile_id.to_owned();
+    cx.background_executor()
+        .spawn(async move {
+            let _ = flush_profile_with(&STORE, &profile_id, false, false, None);
+        })
+        .detach();
 }
 
 /// Update editable draft text in memory and schedule a ~400ms debounced write
@@ -1753,29 +2227,31 @@ pub(in crate::desktop) fn mark_outgoing(
     profile_id: &str,
     key: &DraftKey,
     outgoing: Outgoing,
-    clear_draft_gen: Option<u64>,
 ) -> Result<(), &'static str> {
-    lock_store().mark_outgoing(profile_id, key, outgoing, clear_draft_gen, None)
+    lock_store().mark_outgoing(profile_id, key, outgoing, None)
 }
 
 /// Mark a retry of a persisted refused submission (matching
 /// `replace_refused_id`) with a fresh request ID while preserving any newer
-/// editable draft at `key`, or atomically require and clear `clear_draft_gen`
-/// when sending from an active draft.
+/// editable draft at `key`.
 pub(in crate::desktop) fn mark_outgoing_replacing_refused(
     profile_id: &str,
     key: &DraftKey,
     outgoing: Outgoing,
-    clear_draft_gen: Option<u64>,
     replace_refused_id: Option<&str>,
 ) -> Result<(), &'static str> {
-    lock_store().mark_outgoing(
-        profile_id,
-        key,
-        outgoing,
-        clear_draft_gen,
-        replace_refused_id,
-    )
+    lock_store().mark_outgoing(profile_id, key, outgoing, replace_refused_id)
+}
+
+/// Atomically promote waiting entry `waiting_id` into `key`'s outgoing slot
+/// with its final `outgoing` payload on disk before HTTP dispatch.
+pub(in crate::desktop) fn promote_waiting(
+    profile_id: &str,
+    key: &DraftKey,
+    waiting_id: &str,
+    outgoing: Outgoing,
+) -> Result<(), &'static str> {
+    promote_waiting_with(&STORE, profile_id, key, waiting_id, outgoing)
 }
 
 /// Update an in-flight outgoing submission's exact payload on the worker right
@@ -2085,23 +2561,32 @@ mod tests {
             store.set_draft("p1", &key, Some(doc_draft("retyped", "1", Vec::new())));
         assert!(gen_retyped > gen1);
 
-        // Mark outgoing, reject a conflicting second send at the same key, type a newer draft.
+        // Keep waiting, promote into outgoing, reject a conflicting second send, type a newer draft.
         store
-            .mark_outgoing(
+            .keep_waiting(
                 "p1",
                 &key,
+                gen_retyped,
+                true,
                 doc_outgoing(&req1, &origin, "doc-9", "retyped"),
-                Some(gen_retyped),
-                None,
             )
             .unwrap();
+        let shared = Mutex::new(std::mem::replace(&mut store, Store::new()));
+        promote_waiting_with(
+            &shared,
+            "p1",
+            &key,
+            &req1,
+            doc_outgoing(&req1, &origin, "doc-9", "retyped"),
+        )
+        .unwrap();
+        store = shared.into_inner().unwrap();
         assert!(
             store
                 .mark_outgoing(
                     "p1",
                     &key,
                     doc_outgoing(&req2, &origin, "doc-9", "other window"),
-                    None,
                     None,
                 )
                 .is_err()
@@ -2125,14 +2610,24 @@ mod tests {
 
         // Restart preserves original request_id as uncertain; subsequent refusal keeps it.
         store
-            .mark_outgoing(
+            .keep_waiting(
                 "p1",
                 &key,
+                gen2,
+                true,
                 doc_outgoing(&req2, &origin, "doc-9", "newer edit"),
-                Some(gen2),
-                None,
             )
             .unwrap();
+        let shared = Mutex::new(std::mem::replace(&mut store, Store::new()));
+        promote_waiting_with(
+            &shared,
+            "p1",
+            &key,
+            &req2,
+            doc_outgoing(&req2, &origin, "doc-9", "newer edit"),
+        )
+        .unwrap();
+        store = shared.into_inner().unwrap();
         flush_store(&mut store, "p1");
 
         let mut restarted = Store::with_dir(drafts_dir);
@@ -2214,7 +2709,6 @@ mod tests {
                     },
                 },
                 None,
-                None,
             )
             .unwrap();
         assert_eq!(store.unsent_count("p1"), 2);
@@ -2285,7 +2779,7 @@ mod tests {
         store_b
             .lock()
             .unwrap()
-            .mark_outgoing("p-two", &key, out_b.clone(), None, None)
+            .mark_outgoing("p-two", &key, out_b.clone(), None)
             .unwrap();
         flush_store_checked(&store_b, "p-two", Some((&key, &req_b, &out_b.payload)))
             .expect("B's send is recorded");
@@ -2313,7 +2807,6 @@ mod tests {
                 &ref_key,
                 doc_outgoing(&req_orig, &origin, "doc-refused-race", "msg A"),
                 None,
-                None,
             )
             .unwrap();
         guard_a.set_draft("p-two", &ref_key, Some(doc_draft("msg B", "1", Vec::new())));
@@ -2329,7 +2822,6 @@ mod tests {
                     "p-two",
                     &ref_key,
                     doc_outgoing(&req_retry1, &origin, "doc-refused-race", "msg A"),
-                    None,
                     Some(&req_b),
                 )
                 .is_err()
@@ -2339,7 +2831,6 @@ mod tests {
                 "p-two",
                 &ref_key,
                 doc_outgoing(&req_retry1, &origin, "doc-refused-race", "msg A"),
-                None,
                 Some(&req_orig),
             )
             .unwrap();
@@ -2350,7 +2841,6 @@ mod tests {
                     "p-two",
                     &ref_key,
                     doc_outgoing(&req_retry2, &origin, "doc-refused-race", "msg A"),
-                    None,
                     Some(&req_orig),
                 )
                 .is_err()
@@ -2479,7 +2969,7 @@ mod tests {
         };
         a.lock()
             .unwrap()
-            .mark_outgoing("p1", &DraftKey::DecisionBatch, batch.clone(), None, None)
+            .mark_outgoing("p1", &DraftKey::DecisionBatch, batch.clone(), None)
             .unwrap();
         let verify = Some((&DraftKey::DecisionBatch, request.as_str(), &batch.payload));
         flush_store_checked(&a, "p1", verify).expect("A sends");
@@ -2519,7 +3009,7 @@ mod tests {
             store
                 .lock()
                 .unwrap()
-                .mark_outgoing("p1", &key, out.clone(), None, None)
+                .mark_outgoing("p1", &key, out.clone(), None)
                 .unwrap();
             let verify = Some((&key, out.request_id.as_str(), &out.payload));
             flush_store_checked(store, "p1", verify)
@@ -2574,5 +3064,253 @@ mod tests {
         let made = std::process::Command::new("mkfifo").arg(&path).status();
         assert!(made.unwrap().success());
         assert!(read_profile_file(&path, "p1").is_err());
+    }
+
+    #[test]
+    fn waiting_entries_keep_order_prior_flag_and_edit_or_discard() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let drafts_dir = dir.path().join("drafts");
+        let mut store = Store::with_dir(drafts_dir.clone());
+        let key = doc_key("doc-wait");
+        let origin = identity("p1", "inst-1", "life-1");
+        let older = make_v7(1_800_000_001_000);
+        let newer = make_v7(1_800_000_002_000);
+
+        // Start from an edited uncertain send so prior_may_have_arrived is set.
+        let orig = make_v7(1_800_000_000_000);
+        store
+            .mark_outgoing(
+                "p1",
+                &key,
+                doc_outgoing(&orig, &origin, "doc-wait", "orig"),
+                None,
+            )
+            .unwrap();
+        let (gen1, _) = store
+            .edit_uncertain("p1", &key, &orig, doc_draft("first", "1", Vec::new()))
+            .unwrap();
+        assert!(store.get("p1", &key).unwrap().prior_may_have_arrived);
+
+        // Mismatched (gen, present) fails and changes nothing.
+        assert!(
+            store
+                .keep_waiting(
+                    "p1",
+                    &key,
+                    gen1 + 1,
+                    true,
+                    doc_outgoing(&older, &origin, "doc-wait", "first"),
+                )
+                .is_err()
+        );
+        assert!(store.get("p1", &key).unwrap().draft.is_some());
+
+        // Matching keep_waiting moves draft + prior_may_have_arrived into a live waiting entry.
+        store
+            .keep_waiting(
+                "p1",
+                &key,
+                gen1,
+                true,
+                doc_outgoing(&older, &origin, "doc-wait", "first"),
+            )
+            .unwrap();
+        assert!(store.get("p1", &key).is_none());
+        // Owned by a living pane -> hidden from unowned_waiting until released.
+        assert!(store.unowned_waiting("p1", &key).is_empty());
+
+        // Second waiting entry (newer timestamp), plus a junk non-UUIDv7 suffix.
+        let (gen2, _) = store.set_draft("p1", &key, Some(doc_draft("second", "1", Vec::new())));
+        store
+            .keep_waiting(
+                "p1",
+                &key,
+                gen2,
+                true,
+                doc_outgoing(&newer, &origin, "doc-wait", "second"),
+            )
+            .unwrap();
+        store.ensure_loaded("p1").entries.insert(
+            format!("{}not-a-uuidv7", key.waiting_prefix()),
+            Record {
+                edit_gen: 0,
+                draft: None,
+                outgoing: Some(doc_outgoing("not-a-uuidv7", &origin, "doc-wait", "bad")),
+                prior_may_have_arrived: false,
+            },
+        );
+        assert!(store.release_waiting("p1", &key, &[newer.clone(), older.clone()]));
+        let listed = store.unowned_waiting("p1", &key);
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].0, older);
+        assert_eq!(listed[1].0, newer);
+        let first_out = listed[0].1.outgoing.as_ref().unwrap();
+        assert_eq!(
+            first_out.refused_reason.as_deref(),
+            Some(WAITING_NOT_SENT_REASON)
+        );
+        assert!(!first_out.was_uncertain);
+        assert!(listed[0].1.prior_may_have_arrived);
+        assert!(!listed[1].1.prior_may_have_arrived);
+
+        // Reload keeps was_uncertain false on waiting entries and clears live_waiting.
+        flush_store(&mut store, "p1");
+        let mut reopened = Store::with_dir(drafts_dir);
+        let reloaded = reopened.unowned_waiting("p1", &key);
+        assert_eq!(reloaded.len(), 2);
+        assert!(!reloaded[0].1.outgoing.as_ref().unwrap().was_uncertain);
+        assert!(reloaded[0].1.prior_may_have_arrived);
+
+        // edit_waiting refuses when a newer draft exists, leaving both untouched.
+        reopened.set_draft("p1", &key, Some(doc_draft("typing", "1", Vec::new())));
+        assert!(
+            reopened
+                .edit_waiting("p1", &key, &older, doc_draft("first", "1", Vec::new()))
+                .is_err()
+        );
+        assert_eq!(reopened.unowned_waiting("p1", &key).len(), 2);
+
+        // Clearing the draft lets edit_waiting restore the text and prior_may_have_arrived.
+        reopened.set_draft("p1", &key, None);
+        let (_, prior) = reopened
+            .edit_waiting("p1", &key, &older, doc_draft("first", "1", Vec::new()))
+            .unwrap();
+        assert!(prior);
+        let restored = reopened.get("p1", &key).unwrap();
+        assert_eq!(restored.draft, Some(doc_draft("first", "1", Vec::new())));
+        assert!(restored.prior_may_have_arrived);
+        assert_eq!(reopened.unowned_waiting("p1", &key).len(), 1);
+
+        // edit_waiting still succeeds when the waiting entry is already gone (point 4').
+        reopened.set_draft("p1", &key, None);
+        let (_, prior_missing) = reopened
+            .edit_waiting(
+                "p1",
+                &key,
+                &older,
+                doc_draft("first again", "1", Vec::new()),
+            )
+            .unwrap();
+        assert!(!prior_missing);
+        assert_eq!(
+            reopened.get("p1", &key).unwrap().draft,
+            Some(doc_draft("first again", "1", Vec::new()))
+        );
+
+        // discard_waiting removes the remaining waiting entry.
+        assert!(reopened.discard_waiting("p1", &key, &newer));
+        assert!(reopened.unowned_waiting("p1", &key).is_empty());
+    }
+
+    #[test]
+    fn promote_waiting_two_copies_discard_and_busy_slot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let drafts_dir = dir.path().join("drafts");
+        let key = doc_key("doc-promo");
+        let origin = identity("p1", "inst-1", "life-1");
+
+        // (a) A writes waiting W; B loads, discards W and writes; A's promote is Err
+        // and the outgoing slot stays empty.
+        let req_w = make_v7(1_800_000_010_000);
+        let out_w = doc_outgoing(&req_w, &origin, "doc-promo", "W");
+        let copy_a = Mutex::new(Store::with_dir(drafts_dir.clone()));
+        {
+            let mut a = copy_a.lock().unwrap();
+            let (g, _) = a.set_draft("p1", &key, Some(doc_draft("W", "1", Vec::new())));
+            a.keep_waiting("p1", &key, g, true, out_w.clone()).unwrap();
+        }
+        flush_store_checked(&copy_a, "p1", None).expect("A writes W");
+
+        let copy_b = Mutex::new(Store::with_dir(drafts_dir.clone()));
+        assert_eq!(copy_b.lock().unwrap().unowned_waiting("p1", &key).len(), 1);
+        assert!(copy_b.lock().unwrap().discard_waiting("p1", &key, &req_w));
+        flush_store_checked(&copy_b, "p1", None).expect("B writes discard");
+
+        let err = promote_waiting_with(&copy_a, "p1", &key, &req_w, out_w).unwrap_err();
+        assert!(err.contains("already sent or discarded elsewhere"), "{err}");
+        let mut check_a = Store::with_dir(drafts_dir.clone());
+        assert!(check_a.get("p1", &key).is_none());
+        assert!(check_a.unowned_waiting("p1", &key).is_empty());
+
+        // (b) X is only in A's memory (never written); B puts Y in the outgoing slot on disk;
+        // A's promote is Err, A saves, reload: X is still there as a waiting entry, Y untouched.
+        let [a, b] = two_copies(dir.path());
+        let key2 = doc_key("doc-busy");
+        let req_x = make_v7(1_800_000_020_000);
+        let req_y = make_v7(1_800_000_030_000);
+        let out_x = doc_outgoing(&req_x, &origin, "doc-busy", "X");
+        let out_y = doc_outgoing(&req_y, &origin, "doc-busy", "Y");
+
+        b.lock()
+            .unwrap()
+            .mark_outgoing("p1", &key2, out_y.clone(), None)
+            .unwrap();
+        flush_store_checked(&b, "p1", Some((&key2, &req_y, &out_y.payload))).expect("B writes Y");
+
+        {
+            let mut guard_a = a.lock().unwrap();
+            let (g, _) = guard_a.set_draft("p1", &key2, Some(doc_draft("X", "1", Vec::new())));
+            guard_a
+                .keep_waiting("p1", &key2, g, true, out_x.clone())
+                .unwrap();
+        }
+        assert!(promote_waiting_with(&a, "p1", &key2, &req_x, out_x).is_err());
+        assert!(a.lock().unwrap().profiles["p1"].dirty);
+        flush_store_checked(&a, "p1", None).expect("A saves X after Err");
+
+        let mut reloaded = Store::with_dir(drafts_dir.clone());
+        let waiting = reloaded.unowned_waiting("p1", &key2);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].0, req_x);
+        assert_eq!(
+            reloaded
+                .get("p1", &key2)
+                .and_then(|r| r.outgoing)
+                .map(|o| o.request_id),
+            Some(req_y.clone())
+        );
+
+        // Promoting our own waiting entry returns Ok even when an unrelated key is held,
+        // and transfers prior_may_have_arrived back onto the discussion record.
+        let [c, d] = two_copies(dir.path());
+        let other = doc_key("doc-held-other");
+        let mine = doc_key("doc-mine");
+        let req_o1 = make_v7(1_800_000_040_000);
+        let req_o2 = make_v7(1_800_000_050_000);
+        let req_m = make_v7(1_800_000_060_000);
+        let out_o1 = doc_outgoing(&req_o1, &origin, "doc-held-other", "O1");
+        let out_o2 = doc_outgoing(&req_o2, &origin, "doc-held-other", "O2");
+        let out_m = doc_outgoing(&req_m, &origin, "doc-mine", "M");
+        d.lock()
+            .unwrap()
+            .mark_outgoing("p1", &other, out_o1.clone(), None)
+            .unwrap();
+        flush_store_checked(&d, "p1", Some((&other, &req_o1, &out_o1.payload))).unwrap();
+        {
+            let mut gc = c.lock().unwrap();
+            gc.mark_outgoing("p1", &other, out_o2, None).unwrap();
+            let orig_m = make_v7(1_800_000_055_000);
+            gc.mark_outgoing(
+                "p1",
+                &mine,
+                doc_outgoing(&orig_m, &origin, "doc-mine", "orig"),
+                None,
+            )
+            .unwrap();
+            let (gm, _) = gc
+                .edit_uncertain("p1", &mine, &orig_m, doc_draft("M", "1", Vec::new()))
+                .unwrap();
+            gc.keep_waiting("p1", &mine, gm, true, out_m.clone())
+                .unwrap();
+        }
+        promote_waiting_with(&c, "p1", &mine, &req_m, out_m).expect("own promotion succeeds");
+        assert!(c.lock().unwrap().profiles["p1"].dirty);
+        let mine_rec = c.lock().unwrap().get("p1", &mine).unwrap();
+        assert_eq!(
+            mine_rec.outgoing.as_ref().map(|o| o.request_id.as_str()),
+            Some(req_m.as_str())
+        );
+        assert!(mine_rec.prior_may_have_arrived);
+        assert!(c.lock().unwrap().unowned_waiting("p1", &mine).is_empty());
     }
 }
