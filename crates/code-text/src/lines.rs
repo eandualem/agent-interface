@@ -4,7 +4,8 @@
 //! one: which ending stands there, or none, belongs to the place. So a file
 //! that ends without a line feed goes on to do so, and no two lines join.
 //!
-//! The place below the last line feed is no line. There these do nothing.
+//! The place below the last line feed is no line. There these do nothing, but
+//! for a comment, which can begin there.
 
 #[cfg(test)]
 mod tests;
@@ -57,7 +58,9 @@ fn commented(text: &Text, line: usize, mark: &str) -> Option<Range<usize>> {
     let words = text.slice(start..text.line(line).end);
     let rest = words.strip_prefix(mark)?;
     let blank = usize::from(rest.starts_with(' '));
-    (!rest.starts_with(['/', '!'])).then(|| start..start + mark.len() + blank)
+    // After `#` a slash begins a path.
+    let is_other = rest.starts_with('!') || mark == "//" && rest.starts_with('/');
+    (!is_other).then(|| start..start + mark.len() + blank)
 }
 
 /// Move the lines below the next one.

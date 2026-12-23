@@ -39,8 +39,9 @@ pub struct Typed {
 
 impl Typed {
     /// A command that leaves the same text selected, as far as it is still
-    /// there. What it puts in right at an end becomes part of it. A cursor
-    /// without a selection goes on behind it.
+    /// there. What it puts in right at the start becomes part of that, and
+    /// right at the end does not. A cursor without a selection goes on behind
+    /// it.
     pub(crate) fn around(edits: Vec<(Range<usize>, String)>, selection: Selection) -> Self {
         let is_cursor = selection.anchor == selection.head;
         let after = |byte: usize| {

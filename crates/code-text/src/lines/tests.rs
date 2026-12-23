@@ -30,8 +30,14 @@ fn comments_are_made_and_taken_back() {
         assert_eq!(after(plain, command), commented);
         assert_eq!(after(commented, command), plain);
     }
-    let command = |text: &Text, selection| comment(text, RUST, selection);
-    assert_eq!(after("  //a|", command), "  a|");
+    // Made by hand, without a blank.
+    for (language, commented, plain) in [
+        (RUST, "  //a|", "  a|"),
+        (PYTHON, "#/usr/bin/ferry --all|", "/usr/bin/ferry --all|"),
+    ] {
+        let command = |text: &Text, selection| comment(text, language, selection);
+        assert_eq!(after(commented, command), plain);
+    }
     let command = |text: &Text, selection| comment(text, None, selection);
     assert_eq!(after("a|", command), "a|");
 }
