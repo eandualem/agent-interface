@@ -144,6 +144,21 @@ impl Place {
         }
     }
 
+    /// Stay at the same line when another base text takes the place of the one
+    /// `rows` were counted from. One that was taken out and is not in the new
+    /// base either is gone: then stay at what stands in its place.
+    pub fn follow_base(&mut self, rows: &Rows, edited: &Edited) {
+        if let Some(Line::Base(line)) = self.line {
+            self.line = Some(match edited.fate(line) {
+                Fate::Same => Line::Base(edited.line(line)),
+                Fate::Changed | Fate::Gone => Line::Current {
+                    line: rows.in_current(line),
+                    base: None,
+                },
+            });
+        }
+    }
+
     /// Stay at the same line after an edit of the text it was held in.
     pub fn follow(&mut self, mode: Mode, edited: &Edited) {
         let Some(Line::Current { line, base }) = self.line else {

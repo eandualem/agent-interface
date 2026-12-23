@@ -11,6 +11,8 @@
 
 use std::{cmp::Ordering, ops::Range};
 
+use crate::text::{Edited, Fate};
+
 /// Unchanged lines that stay in sight on each side of a change.
 const AROUND: usize = 3;
 
@@ -253,6 +255,18 @@ impl Rows {
             .then(|| self.gap_in_base(gap).start + within)
     }
 
+    /// The line of the current text that is this line of the base one, or that
+    /// stands where it was taken out: the last one if that was at the end.
+    pub fn in_current(&self, line: usize) -> usize {
+        let change = self.changes.partition_point(|c| c.base.end <= line);
+        let removed = self.changes.get(change).filter(|c| c.base.contains(&line));
+        let line = match removed {
+            Some(change) => change.current.start,
+            None => line - self.gap_in_base(change).start + self.gap(change).start,
+        };
+        line.min(self.lines.saturating_sub(1))
+    }
+
     /// The first row of a change. In the whole file, a change that only takes
     /// lines out has none of its own: it gives the line below it, or the last
     /// one, or `None` where the current text is empty.
@@ -305,6 +319,24 @@ impl Rows {
         self.opened.splice(first..after, [open]);
         self.count(gap, usize::MAX);
         self.mode == Mode::Changed
+    }
+
+    /// Keep open what was opened when another base text takes the place of the
+    /// one it was opened in. What it has more beside those lines is not opened.
+    /// All changes are to be replaced after this, as they are of the old one.
+    pub fn follow_base(&mut self, edited: &Edited) {
+        let mut opened: Vec<Range<usize>> = Vec::with_capacity(self.opened.len());
+        for lines in &self.opened {
+            let last = lines.end - 1;
+            let stays = usize::from(edited.fate(last) != Fate::Gone);
+            let (start, end) = (edited.line(lines.start), edited.line(last) + stays);
+            match opened.last_mut() {
+                Some(above) if above.end >= start => above.end = above.end.max(end),
+                _ if start < end => opened.push(start..end),
+                _ => {}
+            }
+        }
+        self.opened = opened;
     }
 
     /// Put `new` in the place of the changes `old`, after an edit that made
@@ -424,6 +456,7 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{diff::between, text::Text};
 
     fn hunk(base: Range<usize>, current: Range<usize>) -> Hunk {
         Hunk { base, current }
@@ -543,6 +576,34 @@ mod tests {
         assert_eq!(drawn(&rows), "-".repeat(21));
         rows.replace(0..1, vec![middle], 21);
         assert_eq!(drawn(&rows), before);
+    }
+
+    #[test]
+    fn what_was_opened_stays_open_with_another_base() {
+        let text = |lines: &[Range<usize>]| -> Text {
+            let lines = lines.iter().cloned().flatten();
+            Text::new(&lines.map(|n| format!("line {n}\n")).collect::<String>())
+        };
+        let mut rows = Rows::new(Mode::Changed, Vec::new(), 100);
+        rows.opened = vec![10..20, 30..40, 50..60];
+        // Lines above them, right before and right after the second, in the
+        // third. Then what is between the first two goes, with a part of each.
+        let before = text(&[0..50, 50..100]);
+        let more = text(&[
+            200..203,
+            0..30,
+            210..212,
+            30..40,
+            220..224,
+            40..55,
+            230..231,
+            55..100,
+        ]);
+        rows.follow_base(&between(&before, &more));
+        assert_eq!(rows.opened, [13..23, 35..45, 59..70]);
+        let less = text(&[200..203, 0..15, 35..40, 220..224, 40..50, 57..100]);
+        rows.follow_base(&between(&more, &less));
+        assert_eq!(rows.opened, [13..23, 37..40]);
     }
 
     #[test]
