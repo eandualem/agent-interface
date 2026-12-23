@@ -399,7 +399,7 @@ fn menu(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) ->
         let on = pane.audience == choice;
         ui::menu_item(
             SharedString::from(id),
-            on.then(|| ui::icon("check", t.size.icon, c.accent)),
+            on.then(|| ui::tick(t.size.icon)),
             label,
             None,
         )

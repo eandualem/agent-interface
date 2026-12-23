@@ -2542,11 +2542,11 @@ impl Dialog {
                         .on_click(
                             cx.listener(move |dialog, _, _, cx| dialog.tick_agent(id.clone(), cx)),
                         )
-                        .child(ui::icon(
-                            if ticked { "check" } else { "square" },
-                            t.size.icon,
-                            if ticked { c.accent } else { c.muted },
-                        ))
+                        .child(if ticked {
+                            ui::tick(t.size.icon)
+                        } else {
+                            ui::icon("square", t.size.icon, c.muted)
+                        })
                         .child(
                             ui::mono_with(selection::text(self, &agent.name, cx))
                                 .text_color(c.text),

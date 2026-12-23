@@ -465,9 +465,7 @@ pub(in crate::desktop) fn pane_choice(id: SharedString, choice: &PaneChoice) -> 
     let figure = choice
         .left
         .map(|left| format!("{}%", (left * 100.0).round()));
-    let check = choice
-        .on
-        .then(|| ui::icon("check", t.size.icon, c.accent_text));
+    let check = choice.on.then(|| ui::tick(t.size.icon));
     let again = choice.again.clone();
     div()
         .id(id)
@@ -2584,7 +2582,7 @@ impl Pane {
 /// A choice in an agent's menu, checked when it is the one in force. Its
 /// label wraps, so distinguishing suffixes stay visible on narrow displays.
 fn menu_choice(id: String, checked: bool, label: String) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     div()
         .id(SharedString::from(id.clone()))
         .debug_selector(move || id)
@@ -2604,7 +2602,7 @@ fn menu_choice(id: String, checked: bool, label: String) -> Stateful<Div> {
             div()
                 .w(px(t.size.icon))
                 .flex_shrink_0()
-                .children(checked.then(|| ui::icon("check", t.size.icon, c.accent))),
+                .children(checked.then(|| ui::tick(t.size.icon))),
         )
         .child(div().flex_1().min_w_0().child(label))
 }
