@@ -885,11 +885,12 @@
       }${held}`;
       style.textContent = HOLD + css;
       readable(document);
-      recontrast(all);
       column();
-      // Releasing the hold after the new colours are in place animates nothing.
-      settle();
       const colors = surface();
+      recontrast(all);
+      // Late writes share the restyle that releases the hold; flush under it
+      // only when a rule can animate the change.
+      if (all.some(([declared]) => declared.cssText.includes('transition'))) settle();
       style.textContent = css;
       S.last = {
         rules: all.map(([style]) => [style, style.cssText]),
