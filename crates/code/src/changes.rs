@@ -328,13 +328,10 @@ pub fn read_with_timeout(
 
     // 4. Untracked files in one process. Preserve personal core.excludesFile
     //    only when the repository/worktree does not set its own (repo wins).
-    let mut ls_config = Vec::new();
-    if !wt_cfg.has_excludes_file
-        && let Some(excludes) = git::global_excludes_file(until)
-        && let Some(s) = excludes.to_str()
-    {
-        ls_config.push(("core.excludesFile".into(), s.to_owned()));
-    }
+    let global_excludes = (!wt_cfg.has_excludes_file)
+        .then(|| git::global_excludes_file(until))
+        .flatten();
+    let ls_config = git::ls_excludes_config(wt_cfg.has_excludes_file, global_excludes.as_deref());
     let ls_args = untracked_command_args();
     let ls_opts = RunOptions {
         limit: None,
@@ -1118,6 +1115,77 @@ mod tests {
         assert!(argv.contains(&OsStr::new("--ignore-submodules=dirty")));
         assert!(argv.contains(&OsStr::new("--no-ext-diff")));
         assert!(argv.contains(&OsStr::new("--no-textconv")));
+
+        // Verify untracked ls-files command also disables fsmonitor and pins GIT_WORK_TREE.
+        let ls_args = untracked_command_args();
+        let ls_opts = RunOptions {
+            limit: None,
+            timeout: TIMEOUT,
+            work_tree: Some(top),
+            config: &[],
+        };
+        let ls_cmd = git::command_with_options(top, &ls_args, &ls_opts, true, &[]);
+        let ls_envs: HashMap<_, _> = ls_cmd.get_envs().collect();
+        assert_eq!(
+            ls_envs.get(OsStr::new("GIT_WORK_TREE")),
+            Some(&Some(top.as_os_str()))
+        );
+        assert!(!ls_envs.contains_key(OsStr::new("GIT_DIR")));
+        let ls_argv: Vec<_> = ls_cmd.get_args().collect();
+        assert!(ls_argv.contains(&OsStr::new("core.fsmonitor=false")));
+    }
+
+    #[test]
+    fn filters_are_reread_each_time_including_late_include_path() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let dir = root.join("late-filter");
+        init_repo(&dir);
+
+        let p = place::find(&dir).unwrap();
+        let repo = repository::read(&p, &later()).unwrap();
+        // First read observes zero configured filters.
+        let first = read(&repo, &repo.worktrees[0], None, &later()).unwrap();
+        assert!(first.files.is_empty());
+
+        // Later, an included config file adds a required clean filter and
+        // `.gitattributes` binds `*.txt` to it.
+        let marker = root.join("late-ran");
+        let script = write_marker_script(&root, "late.sh", &marker);
+        let inc = root.join("extra.gitconfig");
+        fs::write(
+            &inc,
+            format!(
+                "[filter \"late\"]\n\tclean = {}\n\trequired = true\n",
+                script.display()
+            ),
+        )
+        .unwrap();
+        fs::write(dir.join(".gitattributes"), "*.txt filter=late\n").unwrap();
+        run_git(&dir, &["add", ".gitattributes"]);
+        run_git(&dir, &["commit", "-qm", "bind late filter"]);
+        run_git(&dir, &["config", "include.path", inc.to_str().unwrap()]);
+        fs::write(dir.join("a.txt"), "edited after include\n").unwrap();
+
+        // Control proves Git runs the included filter without our fresh config read.
+        let control = std::process::Command::new("git")
+            .args(["-C", dir.to_str().unwrap(), "diff", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(control.status.success());
+        assert!(
+            marker.exists(),
+            "control must prove late include.path filter runs without guard"
+        );
+        fs::remove_file(&marker).unwrap();
+
+        let repo2 = repository::read(&p, &later()).unwrap();
+        let second = read(&repo2, &repo2.worktrees[0], None, &later()).unwrap();
+        assert!(
+            !marker.exists(),
+            "fresh worktree_config read must neutralize late include.path filter"
+        );
+        assert_eq!(second.files.len(), 1);
     }
 
     #[test]
@@ -1219,18 +1287,20 @@ mod tests {
 
         // 3. Orphan branch (merge-base exits 1 -> no_common_ancestor, not error),
         //    plus merge-base exit 128 -> MergeBaseFailed.
+        let orphan_repo = root.join("orphan-repo");
+        init_repo(&orphan_repo);
         let orphan_wt = root.join("orphan-wt");
-        run_git(&dir, &["checkout", "-q", "--orphan", "solo"]);
-        run_git(&dir, &["rm", "-rfq", "."]);
-        fs::write(dir.join("solo.txt"), "alone\n").unwrap();
-        run_git(&dir, &["add", "solo.txt"]);
-        run_git(&dir, &["commit", "-qm", "orphan root"]);
-        run_git(&dir, &["checkout", "-q", "main"]);
+        run_git(&orphan_repo, &["checkout", "-q", "--orphan", "solo"]);
+        run_git(&orphan_repo, &["rm", "-rfq", "."]);
+        fs::write(orphan_repo.join("solo.txt"), "alone\n").unwrap();
+        run_git(&orphan_repo, &["add", "solo.txt"]);
+        run_git(&orphan_repo, &["commit", "-qm", "orphan root"]);
+        run_git(&orphan_repo, &["checkout", "-q", "main"]);
         run_git(
-            &dir,
+            &orphan_repo,
             &["worktree", "add", "-q", orphan_wt.to_str().unwrap(), "solo"],
         );
-        let p_o = place::find(&dir).unwrap();
+        let p_o = place::find(&orphan_repo).unwrap();
         let mut r_o = repository::read(&p_o, &later()).unwrap();
         let solo_wt = r_o
             .worktrees
@@ -1372,6 +1442,15 @@ mod tests {
         let _ = git::global_excludes_file(&later());
         let wt_cfg = git::worktree_config(&dir, TIMEOUT, &later()).unwrap();
         assert!(wt_cfg.has_excludes_file);
+        let fake_global = Path::new("/global/gitignore");
+        assert!(
+            git::ls_excludes_config(wt_cfg.has_excludes_file, Some(fake_global)).is_empty(),
+            "repo core.excludesFile must suppress global override"
+        );
+        assert_eq!(
+            git::ls_excludes_config(false, Some(fake_global)),
+            vec![("core.excludesFile".into(), "/global/gitignore".into())]
+        );
 
         // Process budget: config (1) + diff (1) + ls-files (1) + ONE batched
         // hash-object for all 3 rm --cached files (1) = 4 total.

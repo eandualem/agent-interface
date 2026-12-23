@@ -185,11 +185,18 @@ fn record_dir_tree(entries: &mut BTreeMap<PathBuf, Option<(i64, u32, u64)>>, dir
 }
 
 /// Read the repository at `place` using [`TIMEOUT`] per Git command.
+///
+/// When several [`Place`]s share the same `common` directory, pass the one
+/// whose `git_dir == common` (the main worktree, when known) so repositories
+/// with a separate Git directory or submodules resolve their main top directly.
 pub fn read(place: &Place, until: &Until) -> Result<Repository, ReadError> {
     read_with_timeout(place, TIMEOUT, until)
 }
 
 /// Read the repository at `place` with an explicit per-command `timeout`.
+///
+/// When several [`Place`]s share the same `common` directory, pass the one
+/// whose `git_dir == common` (the main worktree, when known).
 pub fn read_with_timeout(
     place: &Place,
     timeout: Duration,

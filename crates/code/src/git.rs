@@ -656,6 +656,23 @@ pub fn worktree_config(
     })
 }
 
+/// Build `GIT_CONFIG_COUNT` entries for `ls-files --exclude-standard`: pass
+/// the user's global `core.excludesFile` only when the repository/worktree
+/// does not define its own (so repository excludes always win).
+pub fn ls_excludes_config(
+    has_repo_excludes_file: bool,
+    global: Option<&Path>,
+) -> Vec<(String, String)> {
+    if has_repo_excludes_file {
+        return Vec::new();
+    }
+    global
+        .and_then(Path::to_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| vec![("core.excludesFile".into(), s.to_owned())])
+        .unwrap_or_default()
+}
+
 /// `git`, with no inherited Git environment to choose another repository,
 /// index or configuration.
 fn git_alone() -> Command {
