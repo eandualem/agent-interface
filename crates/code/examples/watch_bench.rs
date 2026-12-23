@@ -30,6 +30,9 @@ mod linux {
     const FILES: usize = 50_000;
     /// After this long without a call no more is expected.
     const QUIET: Duration = Duration::from_millis(500);
+    /// Without a call for this long something is wrong, and the bench ends.
+    const FIRST_CALL: Duration = Duration::from_secs(30);
+    const CALL: Duration = Duration::from_secs(5);
 
     type Calls = Receiver<(Instant, Touched)>;
 
@@ -52,7 +55,7 @@ mod linux {
                 let _ = tell.send((Instant::now(), touched));
             });
             println!("start returns, {run}: {:.2} ms", ms(start.elapsed()));
-            let (at, _) = calls.recv().expect("the first call");
+            let (at, _) = next(&calls, FIRST_CALL, "every folder watched");
             assert!(watch.complete());
             println!(
                 "every folder watched, {run}: {:.0} ms, {} folders, {} Git processes",
@@ -136,6 +139,12 @@ mod linux {
         );
     }
 
+    fn next(calls: &Calls, within: Duration, what: &str) -> (Instant, Touched) {
+        calls
+            .recv_timeout(within)
+            .unwrap_or_else(|_| panic!("{what}: no call within {} s", within.as_secs()))
+    }
+
     /// Make a change `turns` times, and say how long the first call took.
     fn time(what: &str, calls: &Calls, turns: usize, change: impl Fn(usize)) {
         let mut taken = Vec::new();
@@ -145,7 +154,7 @@ mod linux {
             let git_before = git::spawned_count();
             let start = Instant::now();
             change(turn);
-            let (at, _) = calls.recv().expect("a call");
+            let (at, _) = next(calls, CALL, what);
             taken.push(ms(at.saturating_duration_since(start)));
             while calls.recv_timeout(QUIET).is_ok() {}
             processes += git::spawned_count() - git_before;
