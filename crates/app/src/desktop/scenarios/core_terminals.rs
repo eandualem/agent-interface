@@ -314,7 +314,17 @@ fn a_pane_away_from_the_home_waits_for_a_person_after_its_access_ended(cx: &mut 
         Some(crate::view::remote::ACCESS_ENDED)
     );
 
+    // The agent's program was never over, so its last screen stays until the
+    // new one has arrived.
+    core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
     press_open_again(&mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        let terminal = browser.terminals[&pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    });
+    let shown = terminal_screen_text(window, &vcx, &pane);
+    assert!(shown.contains("FIRST_SCREEN"), "once opened: {shown:?}");
+    core.repaint_remote_terminal(b"SECOND_SCREEN");
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
     assert_eq!(terminal_opens(&core), before + 1);
     close_browser(window, &mut vcx);
