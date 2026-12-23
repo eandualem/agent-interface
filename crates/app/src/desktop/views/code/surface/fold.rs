@@ -1,13 +1,12 @@
-//! The row that stands for lines folded away. A click on it shows them.
-
-use std::ops::Range;
+//! The row that stands for lines folded away, and what a click does: on such a
+//! row it shows the lines.
 
 use agent_interface_code_text::rows::Row;
 use gpui::{App, Bounds, Context, Pixels, Point, TransformationMatrix, Window, point, px, size};
 
 use super::{
-    Surface,
-    element::{Placed, in_sight, paint},
+    Surface, SurfaceEvent,
+    element::{Placed, baseline, in_sight, paint},
     lines::{Lines, width},
 };
 use crate::desktop::{
@@ -18,6 +17,15 @@ use crate::desktop::{
 /// The pointer can move by less than this in a click, in pixels.
 const CLICK: f32 = 4.0;
 
+/// What a click does something on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Button {
+    /// The fold that begins with this line.
+    Fold(usize),
+    /// The row that leads to the next file.
+    Next,
+}
+
 /// Whether the pointer moved so far that this is no click.
 pub(super) fn is_drag(from: Point<Pixels>, to: Point<Pixels>) -> bool {
     let way = to - from;
@@ -25,42 +33,51 @@ pub(super) fn is_drag(from: Point<Pixels>, to: Point<Pixels>) -> bool {
 }
 
 impl Surface {
-    /// The lines of the fold at a height of the view.
-    pub(super) fn fold_at(&self, at: Point<Pixels>) -> Option<Range<usize>> {
+    /// What is there to be clicked at a height of the view.
+    pub(super) fn button_at(&self, at: Point<Pixels>) -> Option<Button> {
         let (heights, y) = (self.heights(), width(at.y - self.last.text.top()));
+        if !(0.0..heights.view).contains(&y) {
+            return None;
+        }
+        if self.next_row().is_some_and(|row| row.contains(&y)) {
+            return Some(Button::Next);
+        }
         let mut placed = in_sight(self.open.rows(), *self.open.place(), heights);
         let under = placed.find(|Placed { top, bottom, .. }| (*top..*bottom).contains(&y))?;
         match under.row {
-            Row::Fold(hidden) if (0.0..heights.view).contains(&y) => Some(hidden),
+            Row::Fold(hidden) => Some(Button::Fold(hidden.start)),
             _ => None,
         }
     }
 
-    /// The first line of the fold that a click would open. None while the
-    /// pointer selects.
-    pub(super) fn pointed(&self, pointer: Option<Point<Pixels>>) -> Option<usize> {
-        let selects = self.drag.as_ref().is_some_and(|drag| drag.fold.is_none());
-        let fold = pointer.filter(|_| !selects).and_then(|at| self.fold_at(at));
-        fold.map(|hidden| hidden.start)
+    /// What a click would be on. Nothing while the pointer selects.
+    pub(super) fn pointed(&self, pointer: Option<Point<Pixels>>) -> Option<Button> {
+        let selects = self.drag.as_ref().is_some_and(|drag| drag.button.is_none());
+        pointer
+            .filter(|_| !selects)
+            .and_then(|at| self.button_at(at))
     }
 
-    /// Draw again if another fold is under the pointer than in the last frame.
+    /// Draw again if something else to click is under the pointer than in the
+    /// last frame.
     pub(super) fn point(&self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         if self.pointed(pointer) != self.last.pointed {
             cx.notify();
         }
     }
 
-    /// The button is no longer held. A fold opens if it was pressed and is
-    /// still the one under the pointer, which is None beside the code.
+    /// The button of the mouse is no longer held. This is a click if what was
+    /// pressed is still under the pointer, which is None beside the code.
     pub(super) fn release(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let pressed = self.drag.take().and_then(|drag| drag.fold);
-        if let Some(fold) = pressed
-            && pointer.and_then(|at| self.fold_at(at)).as_ref() == Some(&fold)
-        {
-            self.change(cx, |open, _| open.unfold(fold.start));
-            // The lines that are in sight now are to stay there.
-            self.switched = None;
+        let pressed = self.drag.take().and_then(|drag| drag.button);
+        match pressed.filter(|_| pressed == pointer.and_then(|at| self.button_at(at))) {
+            Some(Button::Fold(line)) => {
+                self.change(cx, |open, _| open.unfold(line));
+                // The lines that are in sight now are to stay there.
+                self.switched = None;
+            }
+            Some(Button::Next) => cx.emit(SurfaceEvent::NextFile),
+            None => {}
         }
     }
 }
@@ -93,8 +110,10 @@ pub(super) fn draw(
         cx,
     );
     x += icon + px(t.space.s8);
-    for words in lines.fold(hidden, name, colour, window) {
-        paint(&words, x, row.top(), height, window, cx);
+    let words = lines.fold(hidden, name, colour, window);
+    let letters = baseline(&words[0], row.top(), height, window);
+    for words in words {
+        paint(&words, x, letters, window, cx);
         x += words.width + px(t.space.s8);
     }
 }

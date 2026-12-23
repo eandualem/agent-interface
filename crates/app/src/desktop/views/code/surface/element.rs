@@ -13,8 +13,10 @@ use gpui::{
 };
 
 use super::{
-    Frame, Surface, fold,
+    Frame, Surface,
+    fold::{self, Button},
     lines::{Label, Lines, Piece, Side, text as text_of, width},
+    next,
     select::part_of,
 };
 use crate::desktop::{
@@ -79,8 +81,13 @@ impl Surface {
         // the file is shown the other way.
         let last = self.open.base().lines().max(self.open.text().lines());
         let digits = last.max(100).ilog10() + 1;
-        let gutter = bounds.left() + lines.digit * digits as f32 + px(t.space.s12);
-        let left = gutter + px(t.size.code_gutter);
+        // Rows meet on whole pixels of the screen, or a line would show
+        // between two washes, and text starts on one.
+        let scale = f64::from(window.scale_factor());
+        let whole = |at: f64| (at * scale).round() / scale;
+        let numbers = bounds.left() + lines.digit * digits as f32 + px(t.space.s12);
+        let gutter = px(whole(width(numbers)) as f32);
+        let left = px(whole(width(gutter + px(t.size.code_gutter))) as f32);
         let text = Bounds::from_corners(
             point(left.min(bounds.right()), bounds.top()),
             bounds.bottom_right(),
@@ -103,11 +110,11 @@ impl Surface {
         self.last.pointed = self.pointed(pointer);
         let (heights, across) = (self.heights(), self.across.min(self.last.across));
 
-        // Rows meet on whole pixels of the screen, or a line would show
-        // between two washes.
-        let scale = f64::from(window.scale_factor());
         let origin = width(bounds.top());
-        let edge = |y: f64| px((((origin + y) * scale).round() / scale) as f32);
+        let edge = |y: f64| px(whole(origin + y) as f32);
+        // Where the lines start, which can be far to the left of the view.
+        let start_of_lines = whole(width(left) - across);
+        let at = |x: f64| px((start_of_lines + x) as f32);
 
         let open = &self.open;
         let (rows, changes) = (open.rows(), open.rows().changes());
@@ -126,7 +133,7 @@ impl Surface {
                 let bar = t.size.code_bar;
                 let (side, line, sign, change) = match row {
                     Row::Fold(hidden) => {
-                        let pointed = self.last.pointed == Some(hidden.start);
+                        let pointed = self.last.pointed == Some(Button::Fold(hidden.start));
                         window.paint_quad(fill(ground, wash(pointed)));
                         // What is hidden is copied too, so it is to be seen.
                         let text = open.text();
@@ -175,14 +182,14 @@ impl Surface {
                     }
                 }
 
-                let height = bottom - top;
+                let letters = baseline(&lines.letter, top, bottom - top, window);
                 let number = lines.label(Label::Number(line + 1), window);
                 let x = gutter - number.width;
-                paint(&number, x, top, height, window, cx);
+                paint(&number, x, letters, window, cx);
                 if let Some(sign) = sign {
                     let sign = lines.label(sign, window);
                     let x = gutter + (left - gutter - sign.width) / 2.0;
-                    paint(&sign, x, top, height, window, cx);
+                    paint(&sign, x, letters, window, cx);
                 }
 
                 let words = lines.line(open, side, line);
@@ -217,7 +224,6 @@ impl Surface {
                 let part = (!selected.is_empty())
                     .then(|| part_of(&text_of(open, side).line(line), selected))
                     .flatten();
-                let at = |x: f64| left + px((x - across) as f32);
                 window.with_content_mask(Some(ContentMask { bounds: text }), |window| {
                     let inset = px(t.space.s2);
                     for (from, to) in marks {
@@ -236,11 +242,21 @@ impl Surface {
                     }
                     for (x, _, shaped) in &pieces {
                         for (within, part) in &shaped.parts {
-                            paint(part, at(*x) + *within, top, height, window, cx);
+                            paint(part, at(*x) + *within, letters, window, cx);
                         }
                     }
                 });
                 ends = ends.max(x + lines.rest(&words, piece));
+            }
+            if let Some((next, row)) = self.leads_on().zip(self.next_row())
+                && row.start < heights.view
+            {
+                let ground = Bounds::from_corners(
+                    point(bounds.left(), edge(row.start)),
+                    point(bounds.right(), edge(row.end)),
+                );
+                let pointed = self.last.pointed == Some(Button::Next);
+                next::draw(ground, next, pointed, &lines, window, cx);
             }
         });
 
@@ -325,15 +341,26 @@ pub(super) fn marked(
         .collect()
 }
 
+/// Where the letters of a row stand: those of `text` in the middle of it, on a
+/// whole pixel of the screen.
+pub(super) fn baseline(text: &ShapedLine, top: Pixels, height: Pixels, window: &Window) -> Pixels {
+    let scale = window.scale_factor();
+    let middle = f32::from(top + (height + text.ascent - text.descent) / 2.0);
+    px((middle * scale).round() / scale)
+}
+
+/// Paint a text whose letters stand on `baseline`. In a row it would else be
+/// centred by itself, and a smaller one or one of another font stand higher or
+/// lower than what is beside it.
 pub(super) fn paint(
     text: &ShapedLine,
     x: Pixels,
-    y: Pixels,
-    height: Pixels,
+    baseline: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (origin, height) = (point(x, baseline - text.ascent), text.ascent + text.descent);
     // It fails only where the system cannot draw a character, and the others
     // are still worth showing.
-    let _ = text.paint(point(x, y), height, TextAlign::Left, None, window, cx);
+    let _ = text.paint(origin, height, TextAlign::Left, None, window, cx);
 }

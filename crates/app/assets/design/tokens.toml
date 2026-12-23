@@ -30,7 +30,7 @@ text_2 = "#c4c7cd"          # unselected rows, pane titles
 muted = "#9ba0a9"           # labels, meta, inactive icons
 faint = "#70747d"           # quiet shapes, Team's tree guides; disabled items, placeholder text, Interactions gap labels; HTML document colour mapping
 accent = "#e8a85f"          # selection, working, focus
-accent_text = "#e8a85f"     # accent used as text
+accent_text = "#e8a85f"     # accent used as text, and the tick of the one chosen
 on_accent = "#1d1206"       # text on an accent fill
 accent_soft = "#e8a85f24"   # accent tint fills (14 %)
 focus = "#e8a85f73"         # focused pane border, focus rings (45 %)
@@ -520,6 +520,7 @@ plan_track = 200.0          # its work along the line, around Now
 # The code view.
 code_row = 20.0             # a line of code
 code_fold = 28.0            # the row that stands for hidden lines
+code_next = 34.0            # the row under the last change that leads to the next file
 code_gutter = 16.0          # between the line numbers and the text: +, − or the bar
 code_bar = 2.5              # the bar beside a changed line of a whole file, and the mark where lines were taken out
 code_past = 40.0            # how far the text scrolls past the end of its longest line

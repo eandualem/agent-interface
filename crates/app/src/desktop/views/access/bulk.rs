@@ -279,8 +279,7 @@ impl Pane {
                                             "access-bulk-capability-{}",
                                             choice.key()
                                         )),
-                                        (choice == capability)
-                                            .then(|| ui::icon("check", t.size.icon, c.accent)),
+                                        (choice == capability).then(|| ui::tick(t.size.icon)),
                                         model::capability_label(choice),
                                         None,
                                     )

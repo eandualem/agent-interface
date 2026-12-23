@@ -700,7 +700,7 @@ impl Render for ProfilePicker {
             let selected = !self.on_new && self.catalog.focused.as_deref() == Some(id.as_str());
             let key = SharedString::from(format!("profile-{id}"));
             // The keys' row is checked, as a menu's current choice.
-            let check = ui::icon("check", t.size.menu_icon, c.accent);
+            let check = ui::tick(t.size.menu_icon);
             rows = rows.child(
                 menu_row(key)
                     .when(item.state == State::Failed, |row| {

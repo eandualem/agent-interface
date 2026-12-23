@@ -899,6 +899,35 @@ access or a CLI extra. A manager with revocation authority over the agent can
 also disable either. Both changes take effect at the next start. The restart
 guard echoes Core's pending changes, including the category for each extra.
 
+`swarm_access_v1` adds `swarm_access` to the agent's own record and mutation
+replies: the Development access, folders to read and repositories that the
+members of the swarms it starts from now on begin with. `access/swarms.rs`
+reads and sends it. The setting says nothing of the agent itself and takes no
+part in the restart guard. `PUT /api/agents/{name}/swarm-access` replaces all of
+it, so each grant keeps the JSON it came as beside what was read of it, and
+goes back so: a grant or field of a later Core survives a change of another
+part. A setting that is missing, or whose
+switch or list is unreadable, is not known and never sent. The setting keeps
+the revision of the record it came in, and a change names that one, not the
+record's: `GET /api/agents` raises the record's revision without carrying the
+setting, and an old setting sent at the newer revision would overwrite a
+change made elsewhere with no `409 stale_revision`. Without the token the
+client refuses the write locally.
+
+`views/access/swarms.rs` draws it as **New swarms** in the detail of any agent
+that is not itself a swarm's. Each control sends the whole setting it was drawn
+from with one part changed. It adds with the forms that Folders and GitHub have:
+`views/access/adding.rs` names each form (`Slot`), what it offers and the grant
+it makes. A form for swarms asks nothing of the agent's own grants or
+repositories, as Core alone judges what a swarm may have. Core checks every
+grant anew on each change and refuses all for one, so a saved folder whose
+machine left the profile blocks every change that keeps it: **Remove all** sends
+an empty list. A refusal stands in the row (`Pane::swarm_error`) until the next
+change, in Core's words, as only they say which grant it was. For
+`outside_workspace_root`, whose message names a field of the request, the pane's
+own words name the folder that Core quotes. An overview keeps the setting shown, and as it depends on no machine, so
+does a failed read.
+
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
@@ -3229,39 +3258,62 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `files`, and `stand_in`) is state of the pane, with a memory
-per repository (the worktree last open) and per worktree (mode, file, line,
-open folders). The pane shows what `Repositories` holds: only the store
-decides which answer is newer, by one number shared by all reads and by the
-repository the changes were read against (`accept_worktree_answer`). Scan and
-pane both deliver an `Arc<WorktreeRead>`, the changes with the rows of Changed
-already built on the worker. The pane has two worktree jobs, both cancelled
-when it switches, goes back or closes. The read job renews a stale worktree and
-puts its answer into the store. The tree job (`tree::read_with_extra`, so that
-deleted paths stand too) belongs to one `WorktreeRead`, is started only by
-`sync_from_repos`, and its tree is dropped when the store has moved on. The
-first tree applied settles which file is chosen. Both file-column lists draw
-only the rows in sight, inside `scrolls_y` rather than `uniform_list`, so that
-`row_text` registers before `Selection::finish`; a selection goes when its rows
-scroll away.
+`list`, `open`, `workers`, `files`, `file`, `next_file`, `reading`, and
+`surface`) is state of the pane, with a memory per repository (the worktree last
+open) and per worktree (mode, file, line, open folders). The pane shows what
+`Repositories` holds: only the store decides which answer is newer, by one number
+shared by all reads and by the repository the changes were read against
+(`accept_worktree_answer`).
+Scan and pane both deliver an `Arc<WorktreeRead>`, the changes with the rows of
+Changed already built on the worker. The pane has two worktree jobs, both
+cancelled when it switches, goes back or closes. The read job renews a stale
+worktree and puts its answer into the store. The tree job
+(`tree::read_with_extra`, so that deleted paths stand too) belongs to one
+`WorktreeRead`, is started only by `sync_from_repos`, and its tree is dropped
+when the store has moved on. The first tree applied settles which file is
+chosen. Both file-column lists draw only the rows in sight, inside `scrolls_y`
+rather than `uniform_list`, so that `row_text` registers before
+`Selection::finish`; a selection goes when its rows scroll away.
 
-The pane reads working-tree files only through
-`agent_interface_code::changes::open_inside_worktree` (which refuses symlinks
-in any path component) and writes none. `desktop::views::code::stand_in` is a
-read-only stand-in view behind an `open`/`position`/`reread` seam, until
-`views/code/surface.rs` below takes its place: it reads the chosen file off the
-UI thread in 64 KiB chunks bounded to `git::BIG + 1` bytes regardless of file
-metadata, checks an independent cancellation flag and job token so switching
-files never cancels worktree reads, and keeps one `Arc<str>` buffer plus
-line-start offsets and widest-line index (never a `String` per line). When
+`desktop::views::code::reading` reads the open file and its base on a thread of
+its own, and writes nothing. The file comes from the disk alone, after a check
+that no component of its path is a link, up to `git::BIG` bytes: Git, asked
+about a working file, could run the filters of the repository. Where the base
+comes from is told by the `WorktreeRead` the pane has (`Base::of`): the file as
+it was in the base commit (`agent_interface_code::blob::text_at`), under the
+name it had there, nothing for a new file, and the text itself for one that has
+not changed. Before there is a `WorktreeRead` nobody knows, and the text comes
+alone. Of texts with the same bytes only the one already shown is kept, so
+versions tell what changed.
+
+`desktop::views::code::file` (`File`) holds what is open and decides what is on
+screen. It knows no repository: `Code::sync_file` tells it the file, the base
+and whether only the changes are wanted, and has it read again when
 `Repositories` advances to a newer `WorktreeRead` (`!Arc::ptr_eq`) or the
-person clicks the open file again, `StandIn::reread` replaces any in-flight
-file read quietly, preserves scroll offsets when text replaces text, and holds
-a wanted line across short files, temporary notices, and viewport resizes until
-the person scrolls manually.
+person clicks the open file. The file before stays on screen until the view of
+the next one can draw its first frame, so nothing flashes. After 150 ms the
+text is shown without marks if its base is still awaited, and "Reading…" if
+there is no text either. A read belongs to one `Job`. Opening another file
+drops it, which stops the thread, and no answer of it is taken after that. The
+old view can still be seen then, but its steps count for nothing. A newer text
+goes into the same view (`Surface::arrived`), a newer base or the first one
+makes a new view at the same line and as far sideways, and all views of a pane
+share one focus handle, so the keyboard stays in the code. Words stand in place
+of what cannot be shown, and the line is kept until there is a text again. They
+also stand in place of a view without one row (`Surface::is_blank`), as of an
+emptied file under All files: that view stays, and Changed shows the lines taken
+out again.
+
+A step past the last change of a file, or back past its first one, goes to the
+file beside it in the rows of Changed, also under All files and where words stand
+in place of a text (`desktop::views::code::next_file`). It chooses that file as a
+click does, gives it the keyboard and begins at its first change, or at the last
+one after a step back. The files column scrolls to its row only if that is out of
+sight. `Code::sync_file` names the file after the open one, so the name follows
+the `WorktreeRead`.
 
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
-reader's place `code-text` keeps. Nothing opens it yet. A frame is one element:
+reader's place `code-text` keeps. A frame is one element:
 it asks for the first row in sight and paints from there to the lower edge, so
 its cost follows the height of the view and not the length of the file. Row
 edges are rounded to whole device pixels, and only the text scrolls sideways,
@@ -3286,8 +3338,9 @@ reads the colours, of the text before those of the base.
 Each of the two does one job at a time. An answer carries the version of its
 text and is dropped when that has changed: a comparison cannot be stopped, so
 the next one waits for it, while colours stop at once. The first frame waits up
-to 30 ms for the changes and the colours of both texts, so most files come up once
-and as they stay, and a long one shows its text first.
+to 30 ms for the changes and the colours of both texts, and for the longest line
+in a view that begins sideways, so most files come up once and as they stay, and
+a long one shows its text first.
 
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and
@@ -3311,6 +3364,12 @@ comes once, when, in the view of its changes, the last row of the last one was
 wholly in sight for 700 ms without a break. Scrolling it away or another last
 change starts that again, and a view that is not drawn never says it. Once other
 bytes come from the disk it has to be seen anew, and is told again.
+
+Under the last change a row names the next file, with the lines added and removed
+in it, once `Surface::set_next` has said which that is. It is no row of the text: it stands in the room that is there
+anyway, scrolls with the code and only adds to how far a file scrolls that would
+not show it otherwise. A click on it asks for `NextFile`. It is not there in the
+whole file, nor before the first comparison.
 
 `Surface::go_to_line` puts a line of the current text at the top of the view, and
 `Surface::first_line` says which one is there, to come back to it in another view

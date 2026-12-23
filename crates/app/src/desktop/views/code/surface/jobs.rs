@@ -70,7 +70,7 @@ impl Surface {
     }
 
     /// Whether the first frame still waits.
-    pub(super) fn holds_first_frame(&mut self) -> bool {
+    pub(in super::super) fn holds_first_frame(&mut self) -> bool {
         if self.is_ready() {
             self.jobs.first_frame = None;
         }
@@ -81,7 +81,12 @@ impl Surface {
         let mut colours = [self.open.colours(), self.open.base_colours()]
             .into_iter()
             .flatten();
-        self.open.is_compared() && !colours.any(|colours| colours.wants_reading())
+        // How far the lines go only matters to a view that begins sideways: it
+        // would be drawn past their ends, or jump back to their start.
+        let is_measured = self.jobs.measured == Some(self.open.text().version());
+        self.open.is_compared()
+            && !colours.any(|colours| colours.wants_reading())
+            && (self.across == 0.0 || is_measured)
     }
 
     /// Begin what is to be done for the text there is now, unless that waits
@@ -97,7 +102,7 @@ impl Surface {
     /// Only for a text that holds nothing unsaved: before anybody can type, an
     /// edit made while a text is prepared has to hand that text back as a
     /// conflict, instead of having it prepared again and losing the edit.
-    pub(super) fn arrived(&mut self, text: Text, cx: &mut Context<Self>) {
+    pub(in super::super) fn arrived(&mut self, text: Text, cx: &mut Context<Self>) {
         self.jobs.arriving = Some(text);
         self.work(cx);
     }
