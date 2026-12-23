@@ -10,7 +10,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc, Condvar, LazyLock, Mutex,
@@ -1210,14 +1210,14 @@ impl Repositories {
         &mut self,
         scan_id: Option<u64>,
         read_seq: u64,
-        common: &PathBuf,
-        top: &PathBuf,
+        common: &Path,
+        top: &Path,
     ) -> Option<&mut RepoState> {
         if scan_id.is_some_and(|id| id != self.active_gen) {
             return None;
         }
         let state = self.repos.get_mut(common)?;
-        if !state.known.worktrees.iter().any(|wt| &wt.top == top) {
+        if !state.known.worktrees.iter().any(|wt| wt.top == top) {
             return None;
         }
         if state
@@ -1227,7 +1227,9 @@ impl Repositories {
         {
             return None;
         }
-        state.worktree_applied_seq.insert(top.clone(), read_seq);
+        state
+            .worktree_applied_seq
+            .insert(top.to_path_buf(), read_seq);
         Some(state)
     }
 
