@@ -116,7 +116,8 @@ pub fn run(source: Arc<dyn Source>, setup: Setup, mut step: impl FnMut(&Look) ->
             .open_window(options, |window, cx| {
                 let videos = cx.new(|cx| Videos::new(source, window, cx));
                 if setup.build_all {
-                    videos.update(cx, |videos, _| videos.reach = f32::INFINITY);
+                    // Past any list's end, and still a number to count with.
+                    videos.update(cx, |videos, _| videos.reach = 1e6);
                 }
                 list = Some(videos.clone());
                 cx.new(|_| Stage(videos))
@@ -128,7 +129,9 @@ pub fn run(source: Arc<dyn Source>, setup: Setup, mut step: impl FnMut(&Look) ->
             loop {
                 let next = videos.read_with(cx, |videos, _| step(&look(videos, took)));
                 let mut wait = Duration::from_millis(1);
-                let done = window.update(cx, |_, window, cx| {
+                // Not `window.update`: that holds the stage, which a draw
+                // needs.
+                let done = cx.update_window(window.into(), |_, window, cx| {
                     match next {
                         Step::Draw(to, after) => {
                             wait = after;
@@ -182,7 +185,7 @@ pub fn run(source: Arc<dyn Source>, setup: Setup, mut step: impl FnMut(&Look) ->
                     window.refresh();
                     false
                 });
-                if done.unwrap_or(true) {
+                if done.expect("the window stays open until the end") {
                     cx.update(|cx| cx.quit());
                     return;
                 }

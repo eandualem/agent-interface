@@ -41,10 +41,12 @@ fn main() {
 
 fn every() {
     let program = std::env::current_exe().expect("this program");
-    let run = |arguments: &[&str]| {
+    let mut failed = 0;
+    let mut run = |arguments: &[&str]| {
         let status = Command::new(&program).args(arguments).status();
         if !status.is_ok_and(|status| status.success()) {
             println!("failed: {arguments:?}");
+            failed += 1;
         }
     };
     println!("Times are to build and paint a frame's scene, not to present it.");
@@ -68,6 +70,10 @@ fn every() {
                 run(&["picture", theme, width, &format!("{out}/{name}-{theme}")]);
             }
         }
+    }
+    if failed > 0 {
+        println!("{failed} runs FAILED");
+        std::process::exit(1);
     }
 }
 
@@ -343,7 +349,8 @@ fn picture(theme: &str, width: f32, out: String) {
         let taken = Command::new("import")
             .args(["-window", "root", "-crop", &area, &file])
             .status();
-        println!("{file}: {}", taken.is_ok_and(|status| status.success()));
+        assert!(taken.is_ok_and(|status| status.success()), "no {file}");
+        println!("{file}");
     };
     let mut steps = 0;
     let mut quiet = 0;
