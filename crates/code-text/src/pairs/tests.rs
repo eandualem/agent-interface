@@ -18,6 +18,8 @@ const HEIGHTS: Heights = Heights {
 const RUST: Option<Language> = Some(Language::Rust);
 const PYTHON: Option<Language> = Some(Language::Python);
 const SCRIPT: Option<Language> = Some(Language::Script);
+const MARKDOWN: Option<Language> = Some(Language::Markdown);
+const YAML: Option<Language> = Some(Language::Yaml);
 
 /// A file that is typed in as a person does it.
 struct Typist {
@@ -70,6 +72,14 @@ fn a_bracket_or_quote_closes_itself_where_nothing_belongs_into_it() {
         (SCRIPT, "a = |;", "`", "a = `|`;"),
         (SCRIPT, "a = |b;", "`", "a = `|b;"),
         (None, "|", "\"", "\"|"),
+        (MARKDOWN, "it|", "'", "it'|"),
+        (MARKDOWN, " |", "'tis", " 'tis|"),
+        (MARKDOWN, "|", "`", "`|"),
+        (MARKDOWN, "|", "[", "[|]"),
+        (YAML, "key: |", "'", "key: '|'"),
+        (YAML, "key: rock |", "'n", "key: rock 'n|"),
+        (YAML, "[a, |]", "\"", "[a, \"|\"]"),
+        (YAML, "  |", "\"", "  \"|\""),
     ] {
         let typed = Typist::at(before, language).keys(key);
         assert_eq!(typed, expected, "{before} {key}");

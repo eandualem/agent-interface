@@ -129,8 +129,10 @@ fn closes(text: &Text, language: Option<Language>, byte: usize, sign: char) -> O
         return Some(closing);
     }
     let quotes = match language? {
+        // In prose it is an apostrophe as often.
+        Language::Markdown => "",
         Language::Rust | Language::Json => "\"",
-        Language::Python | Language::Toml => "\"'",
+        Language::Python | Language::Toml | Language::Yaml => "\"'",
         Language::Script | Language::TypeScript | Language::Shell => "\"'`",
     };
     let before = text.slice(text.start_of(text.line_of(byte))..byte);
@@ -146,6 +148,11 @@ fn closes(text: &Text, language: Option<Language>, byte: usize, sign: char) -> O
             word.as_str(),
             "" | "b" | "f" | "r" | "u" | "br" | "rb" | "fr" | "rf"
         ),
+        // Only where a value begins: within plain words it is one of them.
+        Language::Yaml => {
+            let last = before.trim_end().chars().next_back();
+            last.is_none_or(|last| ":-[{,".contains(last))
+        }
         _ => word.is_empty(),
     };
     // Three in a row are typed as they are.
