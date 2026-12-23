@@ -348,3 +348,15 @@ fn the_cursor_stays_at_its_word_when_one_write_changes_its_line_around_it() {
         assert_eq!(word, "w250", "changed on both sides: {twice}");
     }
 }
+
+/// Who brings the cursor into view would else scroll one screen line too far.
+#[test]
+fn the_cursor_is_on_the_screen_line_that_the_key_for_its_end_went_to() {
+    let mut open = open("", &text(40), Mode::Whole);
+    let word = open.text().start_of(20) + 2;
+    open.select(HEIGHTS, Selection::at(word));
+    open.go(HEIGHTS, Motion::LineEnd, false);
+    let on = open.cursor_part(HEIGHTS).bytes;
+    assert_eq!(on.end, open.selection().head);
+    assert_eq!(open.text().slice(on), "w000 w001 w002 w003 ");
+}

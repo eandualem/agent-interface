@@ -11,6 +11,7 @@ use agent_interface_code_text::{
     open::Open,
     rows::{Hunk, Row},
     text::Selection,
+    wraps,
 };
 use gpui::{
     ClipboardItem, Context, DispatchPhase, Entity, Hitbox, KeyDownEvent, Keystroke, MouseButton,
@@ -127,14 +128,22 @@ impl Surface {
     }
 
     /// What is under the pointer. Beside the lines in sight, it is the nearest
-    /// place in sight.
-    fn part_at(&mut self, at: Point<Pixels>, by: By, window: &Window) -> Option<Part> {
+    /// place in sight. Right of where a line is broken, that is the end of the
+    /// screen line, which has the same byte as the start of the next one: which
+    /// of them is meant is said as well.
+    fn part_at(
+        &mut self,
+        at: Point<Pixels>,
+        by: By,
+        window: &Window,
+    ) -> Option<(Part, wraps::Side)> {
+        let starts = |part| Some((part, wraps::Side::After));
         let (frame, heights) = (self.last, self.heights());
         let (open, lines) = (&self.open, self.lines.as_mut()?);
         let y = width(at.y - frame.text.top()).clamp(0.0, heights.view);
         let sight = open.sight(heights);
         let Some(shown) = sight.at(y) else {
-            return Some((Side::Current, 0..0));
+            return starts((Side::Current, 0..0));
         };
 
         let (top, bottom) = (shown.top, shown.bottom());
@@ -150,12 +159,12 @@ impl Surface {
                     _ if y < (top + bottom) / 2.0 => start..start,
                     _ => end..end,
                 };
-                return Some((Side::Current, bytes));
+                return starts((Side::Current, bytes));
             }
         };
         let text = text(open, side);
         if by == By::Line {
-            return Some((side, text.start_of(line)..text.start_of(line + 1)));
+            return starts((side, text.start_of(line)..text.start_of(line + 1)));
         }
         let bytes = shown.part.bytes.clone();
         let byte = if y < top {
@@ -170,16 +179,20 @@ impl Surface {
             let x = width(at.x - frame.text.left()).clamp(0.0, shown);
             bytes.start + lines.byte_at(open, stretch, across + x, window)
         };
-        Some(match by {
-            // Right of where a line is broken, this is the word in front of
-            // that, not the one that goes on below.
-            By::Word if byte == bytes.end && !shown.ends_line() => {
+        let is_break = byte == bytes.end && !shown.ends_line();
+        match by {
+            // The word in front of the break, not the one that goes on below.
+            By::Word if is_break => {
                 let words = text.slice(bytes.clone()).trim_end().len();
-                (side, text.word(bytes.start + words.saturating_sub(1)))
+                starts((side, text.word(bytes.start + words.saturating_sub(1))))
             }
-            By::Word => (side, text.word(byte)),
-            _ => (side, byte..byte),
-        })
+            By::Word => starts((side, text.word(byte))),
+            // A line taken out has no cursor.
+            _ if is_break && side == Side::Current => {
+                Some(((side, byte..byte), wraps::Side::Before))
+            }
+            _ => starts((side, byte..byte)),
+        }
     }
 
     pub(super) fn press(
@@ -206,12 +219,13 @@ impl Surface {
             return;
         }
         (self.drag, self.wanted) = (None, None);
-        if let Some(from) = self.part_at(event.position, by, window) {
+        if let Some((from, side)) = self.part_at(event.position, by, window) {
             let mut pressed = from.clone();
             if button.is_some() {
                 pressed.1.end = pressed.1.start;
             }
             self.select(between(&self.open, &pressed, &pressed), cx);
+            self.open.set_side(side);
             self.drag = Some(Drag {
                 from,
                 by,
@@ -248,8 +262,9 @@ impl Surface {
         else {
             return;
         };
-        if let Some(to) = self.part_at(at, by, window) {
+        if let Some((to, side)) = self.part_at(at, by, window) {
             self.select(between(&self.open, &from, &to), cx);
+            self.open.set_side(side);
         }
     }
 

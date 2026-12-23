@@ -2,7 +2,7 @@
 
 use agent_interface_code_text::{
     walk::sight::Shown,
-    wraps::{Room, Widths},
+    wraps::{self, Room, Widths},
 };
 
 use super::*;
@@ -247,6 +247,32 @@ fn the_pointer_selects_on_the_screen_line_it_is_on(cx: &mut TestAppContext) {
     }
     press(on("w004", 6, &surface, cx), 3, cx);
     assert_eq!(selected(&surface, cx), ["", long.as_str()]);
+}
+
+/// Both are at the same byte.
+#[gpui::test]
+fn a_click_right_of_a_break_is_not_one_at_the_start_of_the_next_screen_line(
+    cx: &mut TestAppContext,
+) {
+    let long = paragraph("w");
+    let (surface, cx) = shown_broken(("line 40\n", &long), Mode::Changed, cx);
+    for (words, column, side) in [
+        ("w004", 30, wraps::Side::Before),
+        ("w008", 0, wraps::Side::After),
+        ("w004", 30, wraps::Side::Before),
+    ] {
+        let there = on(words, column, &surface, cx);
+        press(there, 1, cx);
+        // Hardly any click is without a small move.
+        drag(there + point(px(1.0), px(0.0)), cx);
+        release(corner(), cx);
+        surface.read_with(cx, |surface, _| {
+            let open = &surface.open;
+            let head = open.selection().head;
+            assert_eq!(open.text().slice(head..head + 4), "w008");
+            assert_eq!(open.side(), side, "{words} at {column}");
+        });
+    }
 }
 
 #[gpui::test]

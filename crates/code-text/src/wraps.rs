@@ -93,11 +93,12 @@ impl Widths {
 
 /// Which screen line a byte at a break belongs to: it ends one and starts the
 /// next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Side {
     /// The one that ends there.
     Before,
     /// The one that starts there.
+    #[default]
     After,
 }
 

@@ -10,7 +10,7 @@ use crate::{
     colour::Language,
     coloured::Coloured,
     diff,
-    motion::{self, Motion},
+    motion::{self, Aimed, Motion},
     pairs::Pairs,
     place::{Heights, Place},
     rows::{Hunk, Mode, Row, Rows, Wrapped},
@@ -47,8 +47,9 @@ pub struct Open {
     sight: Kept,
     place: Place,
     selection: Selection,
-    /// The column Up and Down keep to, until the person does something else.
-    aimed: Option<usize>,
+    /// What the last motion left to the next one, until the person does
+    /// something else.
+    aimed: Aimed,
     steps: Steps,
     pairs: Pairs,
     /// The person has put the cursor where it is.
@@ -154,7 +155,7 @@ impl Open {
             text,
             place: Place::default(),
             selection,
-            aimed: None,
+            aimed: Aimed::default(),
             steps: Steps::default(),
             pairs: Pairs::default(),
             placed: false,
@@ -377,7 +378,7 @@ impl Open {
         }
         self.place.follow(self.rows.mode(), edited);
         self.selection = selection.within(&self.text);
-        self.aimed = None;
+        self.aimed = Aimed::default();
         self.pairs.follow(edited, self.selection.head);
         self.placed = true;
         self.left = None;
@@ -475,17 +476,29 @@ impl Open {
     pub fn select(&mut self, heights: Heights, selection: Selection) {
         self.move_place(heights, Place::settle);
         self.selection = selection.within(&self.text);
-        self.aimed = None;
+        self.aimed = Aimed::default();
         self.pairs.keep_around(self.selection.head);
         self.placed = true;
         self.left = None;
+    }
+
+    /// Which screen line the cursor is on, where a line is broken right at it.
+    pub fn side(&self) -> Side {
+        self.aimed.side
+    }
+
+    /// Say so after [`Open::select`], for a pointer that was to the right of a
+    /// break. Anything else puts the cursor on the screen line that starts
+    /// there.
+    pub fn set_side(&mut self, side: Side) {
+        self.aimed.side = side;
     }
 
     /// Move the cursor. With `extend` the selection is drawn along. A fold the
     /// cursor goes into opens.
     pub fn go(&mut self, heights: Heights, motion: Motion, extend: bool) {
         let from = (self.selection, self.aimed);
-        let (selection, aimed) = motion::go(&self.text, &self.rows, motion, from, extend);
+        let (selection, aimed) = motion::go(&self.walk(heights), motion, from, extend);
         self.select(heights, selection);
         self.aimed = aimed;
         if self.mode == Mode::Changed {
@@ -541,9 +554,11 @@ impl Open {
         self.rows.row_of(self.text.line_of(self.selection.head))
     }
 
+    /// The screen line the cursor is on, by its side: at the end of one, that is
+    /// not the one below.
     fn cursor_part(&self, heights: Heights) -> Part {
         let walk = self.walk(heights);
-        walk.part(self.cursor_row(), self.selection.head, Side::After)
+        walk.part(self.cursor_row(), self.selection.head, self.aimed.side)
     }
 
     fn cursor_in_view(&self, heights: Heights) -> bool {
