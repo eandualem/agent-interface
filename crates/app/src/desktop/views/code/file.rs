@@ -94,6 +94,8 @@ pub(super) struct File {
     words: Option<String>,
     job: Option<Job>,
     turn: Turn,
+    /// The last read of this file gave only words, shown or not.
+    read_failed: bool,
     /// Runs until the file is there, or takes too long.
     patience: Option<Task<()>>,
     is_slow: bool,
@@ -119,6 +121,7 @@ impl File {
             words: None,
             job: None,
             turn: Turn::default(),
+            read_failed: false,
             patience: None,
             is_slow: false,
             focus: cx.focus_handle(),
@@ -137,7 +140,7 @@ impl File {
         cx: &mut Context<Self>,
     ) {
         self.stop();
-        self.turn = Turn::default();
+        self.start_anew();
         self.target = Some(target);
         (self.base, self.mode, self.begin, self.next) = (base, mode, begin, None);
         // The reader can come back to a file that has not left the screen yet.
@@ -160,7 +163,8 @@ impl File {
             self.turn.changed(changed);
             self.read_if_due(cx);
         } else {
-            (self.base, self.job, self.turn) = (base, None, Turn::default());
+            (self.base, self.job) = (base, None);
+            self.start_anew();
             self.read(cx);
         }
     }
@@ -179,7 +183,8 @@ impl File {
         if self.target.is_none() && self.words == words {
             return;
         }
-        (self.target, self.turn) = (None, Turn::default());
+        self.target = None;
+        self.start_anew();
         self.replace(words, cx);
     }
 
@@ -309,6 +314,11 @@ impl File {
         newest.filter(|view| self.is_open(view))
     }
 
+    /// Forget the reads of the file or the base before.
+    fn start_anew(&mut self) {
+        (self.turn, self.read_failed) = (Turn::default(), false);
+    }
+
     fn read_if_due(&mut self, cx: &mut Context<Self>) {
         if self.turn.due().is_some() {
             self.read(cx);
@@ -370,6 +380,8 @@ impl File {
             self.job = None;
             self.turn.end(Instant::now());
         }
+        let failed_before = self.read_failed;
+        self.read_failed = matches!(answer, Answer::Words(_));
         match answer {
             Answer::Text(text) => {
                 self.text = Some(text);
@@ -386,8 +398,10 @@ impl File {
                 self.patience = None;
                 self.show(base, cx);
             }
-            // It was written meanwhile, so the next read says what is there.
-            Answer::Words(_) if self.turn.is_behind() && self.line(cx).is_some() => {}
+            // It was written meanwhile, so the next read says what is there. If
+            // that fails too it is told, or steady writes would hide it.
+            Answer::Words(_)
+                if self.turn.is_behind() && !failed_before && self.line(cx).is_some() => {}
             Answer::Words(words) => {
                 if let Some(line) = self.line(cx) {
                     self.begin = Begin::Line(line);

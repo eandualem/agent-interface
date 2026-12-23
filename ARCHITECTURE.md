@@ -3326,7 +3326,7 @@ is read once at a time (`turn::Turn`, without a pause), so steady writes keep no
 text from the screen: a read goes to its end, and what changed meanwhile asks for
 exactly one more. Only another base gives up the read that runs. When a read
 fails and the file was written meanwhile, its text stays and the next read says
-what is there. A newer text
+what is there; a second failure in a row is shown. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
 makes a new view at the same line and as far sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place
