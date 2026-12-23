@@ -12,6 +12,8 @@ mod tests;
 use std::sync::Arc;
 
 use crate::{
+    open::{Arrived, Open},
+    place::Heights,
     reading::{Unread, Working},
     text::Text,
 };
@@ -71,8 +73,8 @@ pub enum Stand {
     /// The person has something the disk has not, and no other program has
     /// written the file.
     Unsaved,
-    /// Nothing is unsaved, and the disk has another text. It is to be prepared
-    /// in the background and to go in, see [`Disk::may_go_in`].
+    /// Nothing is unsaved, and the disk has another text. It goes in once it is
+    /// [`Prepared`].
     Show(OnDisk, Reading),
     /// Nothing is unsaved, and the disk has no text, for this reason.
     NoText(Arc<Unread>),
@@ -91,6 +93,26 @@ pub enum Question {
     /// It cannot be read any more or is not UTF-8. Nobody knows what a save
     /// would write over, so there is no answer to this but another text.
     Unreadable,
+}
+
+/// A text of the disk that can go in, see [`Disk::put_in`].
+#[derive(Debug)]
+pub struct Prepared {
+    on_disk: OnDisk,
+    reading: Reading,
+    arrived: Arrived,
+}
+
+impl Prepared {
+    /// Prepare the text of [`Stand::Show`], as [`Arrived::new`] does with the
+    /// same `base` and `left`. In the background, and one at a time.
+    pub fn new(base: &Text, left: &Text, on_disk: OnDisk, reading: Reading) -> Self {
+        Self {
+            arrived: Arrived::new(base, left, &on_disk.text),
+            on_disk,
+            reading,
+        }
+    }
 }
 
 /// What is known of the file on the disk, beside the text the person has.
@@ -180,38 +202,42 @@ impl Disk {
         }
     }
 
-    /// Whether a text that was prepared for [`Stand::Show`] may still go in, in
-    /// the place of `text`. One may that is not the newest any more, or a
-    /// program that writes without a pause would keep it out for ever, but none
-    /// from before the news that was dealt with last.
+    /// Show a text that was prepared for [`Stand::Show`]. Returns `false` if it
+    /// may not go in any more: then [`Disk::weigh`] says what is to be done.
     ///
-    /// This is the first of three steps, all in one update. The second one is
-    /// [`Open::arrived`], which can still refuse the text, as the person may
-    /// have scrolled or clicked. Only if it does not, [`Disk::went_in`] follows:
-    /// else what is shown would count as typed by the person, and a save would
-    /// write it over the text that did not go in.
-    ///
-    /// [`Open::arrived`]: crate::open::Open::arrived
-    pub fn may_go_in(&self, reading: Reading, text: &Text) -> bool {
-        reading > self.dealt && !self.is_unsaved(text)
-    }
-
-    /// The text of [`Stand::Show`] went in, and `text` is the one there is now.
-    pub fn went_in(&mut self, on_disk: OnDisk, reading: Reading, text: &Text) {
-        let text = text.clone();
+    /// It may not if something is unsaved by now, or if this news or a newer one
+    /// was dealt with. One that is not the newest may, or a program that writes
+    /// without a pause would keep it out for ever.
+    pub fn put_in(&mut self, open: &mut Open, heights: Heights, prepared: Prepared) -> bool {
+        let Prepared {
+            on_disk,
+            reading,
+            arrived,
+        } = prepared;
+        if reading <= self.dealt || self.is_unsaved(open.text()) {
+            return false;
+        }
+        // `Open` refuses the text if the person has scrolled or clicked. Were it
+        // to count as shown before that, the text there is would seem to be
+        // typed by them, and a save would write it over the other one.
+        if !open.arrived(heights, arrived) {
+            return false;
+        }
+        let text = open.text().clone();
         self.deal_with(reading, OnDisk { text, ..on_disk });
+        true
     }
 
     /// The person keeps what they have over the text of [`Question::Changed`].
+    /// Undo then takes back what they type from here on before anything else.
     /// Returns `false` if that is not what they are asked by now: then nothing
-    /// is answered. Else call [`Open::end_step`] in the same update.
-    ///
-    /// [`Open::end_step`]: crate::open::Open::end_step
-    pub fn keep_mine(&mut self, text: &Text) -> bool {
-        let Stand::Ask(Question::Changed(on_disk, reading)) = self.weigh(text) else {
+    /// is answered.
+    pub fn keep_mine(&mut self, open: &mut Open) -> bool {
+        let Stand::Ask(Question::Changed(on_disk, reading)) = self.weigh(open.text()) else {
             return false;
         };
         self.deal_with(reading, on_disk);
+        open.end_step();
         true
     }
 

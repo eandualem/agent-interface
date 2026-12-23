@@ -2,8 +2,6 @@ use std::fs;
 
 use super::*;
 use crate::{
-    open::{Arrived, Open},
-    place::Heights,
     reading::Stamp,
     rows::Mode,
     text::Selection,
@@ -19,17 +17,10 @@ const HEIGHTS: Heights = Heights {
     view: 200.0,
 };
 
-/// An open file, and all that its view does with it.
+/// An open file, and what is known of it on the disk.
 struct File {
     open: Open,
     disk: Disk,
-}
-
-/// A text from the disk that the background has prepared.
-struct Prepared {
-    on_disk: OnDisk,
-    reading: Reading,
-    arrived: Arrived,
 }
 
 fn working(text: &str, damaged: bool) -> Working {
@@ -95,27 +86,11 @@ impl File {
         let Stand::Show(on_disk, reading) = self.disk.weigh(self.open.text()) else {
             panic!("there is nothing to show");
         };
-        let arrived = Arrived::new(self.open.base(), self.open.left(), &on_disk.text);
-        Prepared {
-            on_disk,
-            reading,
-            arrived,
-        }
+        Prepared::new(self.open.base(), self.open.left(), on_disk, reading)
     }
 
-    /// The three steps of going in.
     fn take(&mut self, prepared: Prepared) -> bool {
-        let Prepared {
-            on_disk,
-            reading,
-            arrived,
-        } = prepared;
-        let goes_in =
-            self.disk.may_go_in(reading, self.open.text()) && self.open.arrived(HEIGHTS, arrived);
-        if goes_in {
-            self.disk.went_in(on_disk, reading, self.open.text());
-        }
-        goes_in
+        self.disk.put_in(&mut self.open, HEIGHTS, prepared)
     }
 
     /// The text that is to be shown goes in.
@@ -140,11 +115,7 @@ impl File {
     }
 
     fn keep_mine(&mut self) -> bool {
-        let is_kept = self.disk.keep_mine(self.open.text());
-        if is_kept {
-            self.open.end_step();
-        }
-        is_kept
+        self.disk.keep_mine(&mut self.open)
     }
 }
 

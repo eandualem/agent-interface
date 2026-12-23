@@ -140,7 +140,7 @@ impl Steps {
     }
 
     /// What is typed from now on is no part of the last step.
-    pub fn end(&mut self) {
+    pub(crate) fn end(&mut self) {
         self.grows = false;
     }
 

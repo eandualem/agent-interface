@@ -231,7 +231,7 @@ impl Open {
 
     /// End the step that letters typed now would become part of, as the person
     /// has said something about the text in between.
-    pub fn end_step(&mut self) {
+    pub(crate) fn end_step(&mut self) {
         self.steps.end();
     }
 

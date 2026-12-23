@@ -3448,14 +3448,11 @@ and the person's text `Disk::weigh` gives the one answer there is:
   be read: the signs in the place of its broken bytes are never compared with
   what the person typed.
 
-A text is prepared in the background and goes in with three steps in one update:
-`Disk::may_go_in`, `Open::arrived` and, only if that took it, `Disk::went_in`.
-`Open::arrived` compares with the text the person moved in last and refuses one
-that was prepared for another. Were it to count as shown all the same, the old
-text would seem to be typed by the person and be saved over the new one. A text
-that is not the newest any more can go in, as a program that writes without a
-pause would keep it out for ever, but never one from before the news that was
-dealt with last.
+A text is prepared in the background, and `Disk::put_in` shows it if nothing is
+unsaved by then and neither this news nor a newer one was dealt with. It counts
+as shown only once `Open` has taken it, which it does not after a scroll or a
+click: else the old text would seem to be typed by the person and be saved over
+the new one.
 
 Two texts of one version are the same, and two of different length are not. Only
 two others of the same length are read, up to where they differ, and after a save
