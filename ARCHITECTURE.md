@@ -3509,11 +3509,12 @@ stays, but input is dropped until the first frame of the new connection.
 Frames and screenshots are JPEG 90. At one frame pixel per device pixel, 80
 leaves marks around letters and smooths fine grain in photos. On 2880x1800
 frames (23 Dec 2026, Chrome 159 on a Mac, one run each), 95 looks the same as
-90 on text and code but sends 27% more bytes there and 82% more for a photo.
+90 on text and code but sends 27 to 28% more bytes there and 82% more for a
+photo (a generated landscape).
 A page redrawing a generated picture on a canvas every frame came at 60 frames
 per second with 90 and at 43 with 95; scrolling text, code and a photo came at
-41 to 51 with 80, 90 and 95 alike. PNG gave 10 on that canvas and the photo.
-The photo was generated too, and no video was played.
+41 to 51 with 80, 90 and 95 alike. PNG gave 9 to 10 on that canvas and the
+photo. No video was played.
 An earlier comparison, on 14 Dec 2026, ran against headless
 Chrome on an Apple silicon Mac at Core's size (`--window-size=1440,987`,
 page 1440x900 CSS px, scale 1), on a page of four columns of 13 px text
@@ -3535,7 +3536,7 @@ of 40) on an AMD EPYC 9355P Linux host.
 | 90 | 960x600 | 196 KB | 19 / 27 ms | 57, 209 KB | 53% | 2.5 ms |
 
 90 costs about a quarter more bytes than 80 and up to a sixth more Chrome
-CPU, and stays within a frame interval of it from key to frame. Limiting the
+CPU, and at 1440x900 was no slower from key to frame. Limiting the
 frame to what the pane draws is the larger saving: a pane drawing 960x600
 device pixels gets about half the bytes, half the decode time and nearly
 half of Chrome's CPU.
