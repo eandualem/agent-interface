@@ -9,8 +9,8 @@ use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
 use super::{
-    bind_workspace, close_browser, focus_terminal_pane, open_bound_browser, open_browser,
-    reload_layout, route_default_core, start_tmux_session, terminal_screen_text,
+    bind_workspace, close_browser, end_session, focus_terminal_pane, open_bound_browser,
+    open_browser, reload_layout, route_default_core, start_tmux_session, terminal_screen_text,
     type_terminal_text, wait_for_browser_loaded, wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
@@ -54,7 +54,8 @@ fn wait_for_another_worker(window: WindowHandle<Browser>, vcx: &mut VisualTestCo
 
 /// Move the stopped worker from `from` to `to` as Core's handover does, each
 /// step read by the window: offline where it was, then offline where it is
-/// placed, with no session to open there yet.
+/// placed, with no session to open there yet. An open that an earlier read
+/// began is over by then, so the next read that lists it running begins one.
 fn hand_over(
     core: &FakeCore,
     window: WindowHandle<Browser>,
@@ -62,18 +63,14 @@ fn hand_over(
     from: &str,
     to: &str,
 ) {
-    core.route(
-        "POST",
-        "/api/terminals/open",
-        FakeReply::refused(404, "not_found", "The agent has no running session."),
-    );
     for machine in [from, to] {
         place_worker(core, machine, "offline");
-        wait_until(vcx, window, |browser, _| {
+        wait_until(vcx, window, |browser, cx| {
+            let mut terminals = browser.terminals.values();
             browser.active_agents().is_some_and(|agents| {
                 agents.get("worker").state == AgentState::Offline
                     && agents.machine("worker").is_some_and(|at| at.id == machine)
-            })
+            }) && terminals.all(|terminal| !terminal.read(cx).is_connecting())
         });
     }
 }
@@ -173,9 +170,8 @@ fn an_open_pane_follows_its_agent_from_one_remote_machine_to_a_second(cx: &mut T
     let pane = open_worker(window, &mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "ON_THE_FIRST");
 
-    core.stop_remote_terminal("worker");
-    wait_until(&mut vcx, window, |browser, cx| {
-        browser.terminals[&pane].read(cx).end_handled()
+    end_session(window, &mut vcx, &pane, || {
+        core.stop_remote_terminal("worker");
     });
     hand_over(&core, window, &mut vcx, "first-machine", "second-machine");
     core.enable_remote_terminal("worker", "type", 80, 20, b"ON_THE_SECOND".to_vec());
@@ -217,9 +213,8 @@ fn keys_typed_while_an_agent_moves_are_unsent_and_the_pane_keeps_them(cx: &mut T
     wait_for_terminal_text(window, &mut vcx, &pane, "AT_HOME");
     focus_terminal_pane(window, &mut vcx, &pane);
 
-    tmux.run(&["kill-session", "-t", "=worker"]).unwrap();
-    wait_until(&mut vcx, window, |browser, cx| {
-        browser.terminals[&pane].read(cx).end_handled()
+    end_session(window, &mut vcx, &pane, || {
+        tmux.run(&["kill-session", "-t", "=worker"]).unwrap();
     });
     type_terminal_text(&mut vcx, "before");
     let unsent = |said: Option<String>| said.is_some_and(|said| said.contains("was not sent"));
@@ -332,9 +327,8 @@ fn a_pane_stays_with_a_live_session_and_leaves_another_agent_of_its_name(cx: &mu
     // It ends, and the name is another agent's now.
     list_worker(&core, "other-machine", "busy", Some("another-registration"));
     wait_for_another_worker(window, &mut vcx);
-    tmux.run(&["kill-session", "-t", "=worker"]).unwrap();
-    wait_until(&mut vcx, window, |browser, cx| {
-        browser.terminals[&pane].read(cx).end_handled()
+    end_session(window, &mut vcx, &pane, || {
+        tmux.run(&["kill-session", "-t", "=worker"]).unwrap();
     });
     // Past the next roster read.
     let read = window
@@ -411,9 +405,8 @@ fn another_window_moves_a_pane_only_as_the_window_that_shows_it_allows(cx: &mut 
     wait_for_save(other, &mut other_vcx);
     assert_eq!(saved(dir.path(), &pane), home, "a live session stays");
     // Its session ends, and the name is still another agent's.
-    tmux.run(&["kill-session", "-t", "=worker"]).unwrap();
-    wait_until(&mut vcx, window, |browser, cx| {
-        browser.terminals[&pane].read(cx).end_handled()
+    end_session(window, &mut vcx, &pane, || {
+        tmux.run(&["kill-session", "-t", "=worker"]).unwrap();
     });
     let read = |browser: &Browser| browser.active_agents().unwrap().observed_at();
     let before = other
@@ -469,14 +462,8 @@ impl Away {
 
     /// Its session ends, and an open there finds none.
     fn end(&mut self) {
-        self.core.route(
-            "POST",
-            "/api/terminals/open",
-            FakeReply::refused(404, "not_found", "The agent has no running session."),
-        );
-        self.core.stop_remote_terminal("worker");
-        wait_until(&mut self.vcx, self.window, |browser, cx| {
-            browser.terminals[&self.pane].read(cx).end_handled()
+        end_session(self.window, &mut self.vcx, &self.pane, || {
+            self.core.stop_remote_terminal("worker");
         });
     }
 
@@ -527,8 +514,15 @@ impl Away {
 fn a_pane_stops_trying_once_its_agents_name_is_another_agents(cx: &mut TestAppContext) {
     let mut away = Away::open("moved-renamed", cx);
     away.end();
-    // It runs on the second machine, with no session there yet.
     let core = &away.core;
+    hand_over(
+        core,
+        away.window,
+        &mut away.vcx,
+        "first-machine",
+        "second-machine",
+    );
+    // It runs on the second machine, with no session there yet.
     let opens = || {
         let asked = core.requests();
         let opens = asked.iter().filter(|r| r.path == "/api/terminals/open");
@@ -564,7 +558,9 @@ fn a_pane_moved_here_leaves_another_agent_of_its_name_to_a_person(cx: &mut TestA
     place_worker(&away.core, &here, "offline");
     // The open here found no session.
     wait_until(&mut away.vcx, away.window, |browser, cx| {
-        !browser.terminals[&away.pane].read(cx).end_handled()
+        let terminal = browser.terminals[&away.pane].read(cx);
+        let attachment = terminal.target.leaf.attachment.as_ref().unwrap();
+        attachment.remote_profile.is_none() && !terminal.is_connecting()
     });
     away.rename(&here);
     start_tmux_session(&away.tmux, "worker", "SOMEONE_ELSE");

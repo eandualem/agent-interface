@@ -320,7 +320,7 @@ impl Browser {
             });
             // Its icon in the slot; the current one checked before its key.
             let glyph = icons::workspace(space.symbol.as_deref(), space.icon.as_deref());
-            let check = ui::icon("check", t.size.menu_icon, c.accent);
+            let check = ui::tick(t.size.menu_icon);
             menu = menu.child(
                 named_item(
                     SharedString::from(format!("workspace-{id}")),
@@ -506,7 +506,7 @@ impl Browser {
                     .rounded(px(t.radius.row))
                     .cursor_pointer()
                     .when(chosen, |el| el.bg(c.accent_soft))
-                    .when(!chosen, |el| el.hover(|el| el.bg(colors().selected)))
+                    .when(!chosen, |el| el.hover(|el| el.bg(ui::wash(true))))
                     .child(ui::icon(
                         name,
                         t.size.icon_large,

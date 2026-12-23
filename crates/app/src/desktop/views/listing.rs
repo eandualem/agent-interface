@@ -922,7 +922,7 @@ pub(super) fn order_button<V: 'static>(
     cx: &mut Context<V>,
     pick: impl Fn(&mut V, (Sort, bool), &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     let label = filter.sort.0.label(filter.sort.1);
     let mut button = ui::icon_button(id, "arrow-up-down")
         .debug_selector(move || id.into())
@@ -952,7 +952,7 @@ pub(super) fn order_button<V: 'static>(
                     } else {
                         format!("{id}-{sort:?}")
                     }),
-                    (filter.sort == order).then(|| icon("check", t.size.icon, c.text)),
+                    (filter.sort == order).then(|| ui::tick(t.size.icon)),
                     sort.label(reversed),
                     None,
                 )

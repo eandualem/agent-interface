@@ -132,7 +132,7 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
-| `code-text` | The text of one working file: reading it below its worktree without following links, holding every byte of it through edits that move the reader's place and the cursor along, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git |
+| `code-text` | The text of one working file: reading it below its worktree without following links, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git |
 | `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -898,6 +898,35 @@ Switching to unsandboxed mode clears it. Only the owner can enable Development
 access or a CLI extra. A manager with revocation authority over the agent can
 also disable either. Both changes take effect at the next start. The restart
 guard echoes Core's pending changes, including the category for each extra.
+
+`swarm_access_v1` adds `swarm_access` to the agent's own record and mutation
+replies: the Development access, folders to read and repositories that the
+members of the swarms it starts from now on begin with. `access/swarms.rs`
+reads and sends it. The setting says nothing of the agent itself and takes no
+part in the restart guard. `PUT /api/agents/{name}/swarm-access` replaces all of
+it, so each grant keeps the JSON it came as beside what was read of it, and
+goes back so: a grant or field of a later Core survives a change of another
+part. A setting that is missing, or whose
+switch or list is unreadable, is not known and never sent. The setting keeps
+the revision of the record it came in, and a change names that one, not the
+record's: `GET /api/agents` raises the record's revision without carrying the
+setting, and an old setting sent at the newer revision would overwrite a
+change made elsewhere with no `409 stale_revision`. Without the token the
+client refuses the write locally.
+
+`views/access/swarms.rs` draws it as **New swarms** in the detail of any agent
+that is not itself a swarm's. Each control sends the whole setting it was drawn
+from with one part changed. It adds with the forms that Folders and GitHub have:
+`views/access/adding.rs` names each form (`Slot`), what it offers and the grant
+it makes. A form for swarms asks nothing of the agent's own grants or
+repositories, as Core alone judges what a swarm may have. Core checks every
+grant anew on each change and refuses all for one, so a saved folder whose
+machine left the profile blocks every change that keeps it: **Remove all** sends
+an empty list. A refusal stands in the row (`Pane::swarm_error`) until the next
+change, in Core's words, as only they say which grant it was. For
+`outside_workspace_root`, whose message names a field of the request, the pane's
+own words name the folder that Core quotes. An overview keeps the setting shown, and as it depends on no machine, so
+does a failed read.
 
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
@@ -2518,8 +2547,10 @@ build-time advisory exception are described below.
   OR Apache-2.0 WITH LLVM-exception. The app also uses this pinned workspace
   dependency for safe nonblocking pipes and owned discovery-process cleanup.
   Its `event` feature gives `poll(2)` to the screencast client's reads and to
-  `agent-interface-tmux`'s bounded command captures. Test fixtures use it to check process liveness and
-  probe private Unix sockets.
+  `agent-interface-tmux`'s bounded command captures. On Linux `crates/code`
+  takes from it the kernel's reports of changed files (`inotify(7)`) and the
+  wait for them, without `unsafe` code of its own. Test fixtures use it to
+  check process liveness and probe private Unix sockets.
 - **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by the
   macOS bridge to configure WebKit peer connections and its
   ephemeral data store before document execution. The app calls a safe bridge
@@ -2654,6 +2685,11 @@ build-time advisory exception are described below.
 - **`memchr` 2.8.3:** Unlicense OR MIT. Fast byte searches in the `tmux`
   control-mode decoder, `term`'s escape-sequence scanning, `code-text`'s colouring, and `app`'s
   Document marker precheck and HTML tag-boundary scanning.
+- **`regex` 1.13.1:** MIT OR Apache-2.0, pinned exactly. Finds plain text,
+  whole words and regular expressions in `code`'s searches. It never
+  backtracks, so one find takes time in proportion to the length of its line,
+  and between two finds a search can be stopped. GPUI already brings this
+  version, so it adds no package.
 - **`thiserror` 2.0.21:** MIT OR Apache-2.0. The error types of `store`,
   `term`, `tmux` and `code-text`.
 - **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
@@ -3129,6 +3165,64 @@ own), no network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`,
 each driver's `clean`, `smudge`, `process`, and `required` settings for that
 read—and refuses to run the diff if those names cannot be read—so reading a
 checkout never executes repository code or holds lock files.
+
+`watch::Watch` says what changed on disk in one worktree while it is open, and
+nothing else: it reads no file and no difference. Each call names files and
+folders (a folder stands for everything in it), says whether Git's own records
+changed (`git`: a commit, a branch, the index or the rules on what is ignored)
+or that track was lost (`all`). The first call comes when every folder is
+watched; from then on each change is followed by a call that comes after it, so
+a read begun on that call sees it. Calls are at least 40 ms apart, the first
+follows 40 ms after the change, and changes without a pause do not hold them
+back. A paused `Watch` calls nobody and tells what it missed when it goes on.
+Where `complete()` is false (the first look has not ended, the system watches
+no more folders, or the worktree is gone) the caller has to look by itself;
+going on after a pause tries again.
+
+On Linux (`watch/linux.rs`) the kernel reports through `inotify(7)`. All
+watches of the process share one instance and one thread that reads it, since a
+person has as few as 128 instances for all programs, and a folder in two
+watches counts once. At most a quarter of the folders the system allows, and
+never more than 32,768, are watched. Each `Watch` has a thread of its own that
+asks Git (`watch/linux/cover.rs`), so a slow answer holds up no other: folders
+that hold a file Git lists are watched, `check-ignore` is asked about the
+others and about each changed file not seen before, and its answers are kept
+until the rules or the index change. So an ignored folder has no watch and an
+ignored file wakes nobody. A folder is watched before it is listed, and the
+call that ends a pass names each new folder, because a file may have been
+written there before. Of a repository inside the worktree only its folder is
+watched, for whether it stays one. Of Git's own folders those are watched that
+hold what `repository::stamp` looks at, the index, `info/exclude`, and the
+`HEAD`, its log and the index of each submodule (`watch/records.rs`). Not
+noticed are writes through a memory map, changes made by another machine on a
+network folder, a changed `core.excludesFile`, and a commit in a submodule whose
+`.git` is a folder of its own or that stands in another submodule. `cargo run
+--release -p agent-interface-code --example watch_bench` measures it on 50,000
+files.
+
+`matcher::Matcher` says which lines of a text hold what a person looks for:
+plain text or a regular expression, with or without regard to capital letters,
+and only as a whole word if asked. It is made for the search in the open file
+and the one in all files, so that both find the same. It looks at one line at
+a time and without its ending, so no expression reaches over a line. An
+expression can read a long line to its end for each find, so the `Until` is
+looked at after each of them; one find alone cannot be broken off. A byte order
+mark counts as the first character of its line, so `^using` does not find the
+first line of a file that begins with one.
+
+`search::search` looks with it in many files of a worktree. The caller names
+them from the tree it already has (`FileTree::files`), so a search starts no
+Git process and looks in no ignored file; what is marked deleted is not among
+them, as it can still be on disk and ignored. At most four threads, there only
+while it runs, read the files side by side; a file's lines are handed out in
+the order the files were named, so what is on screen only grows at its end. A
+file is opened by `changes::open_inside_worktree`, never through a link, and is
+text by the same measure as in the open file (`code-text`'s `reading`); larger
+than `git::BIG` it is left out. A search gives at most 10,000 lines and says
+when there are more, shortens a long line to the part around its first mark,
+and is cancelled through its `Until`, which is looked at before each file, for
+each MB and after each find. `cargo run --release -p agent-interface-code
+--example search_bench` measures it on 50,000 files.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One

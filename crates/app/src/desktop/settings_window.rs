@@ -1432,11 +1432,8 @@ impl SettingsWindow {
                             .gap(px(t.space.s4))
                             .text_color(if chosen { c.text } else { c.text_2 })
                             .when(chosen, |el| {
-                                el.font_weight(t.text.row_selected.weight()).child(ui::icon(
-                                    "check",
-                                    t.space.s12,
-                                    c.accent,
-                                ))
+                                el.font_weight(t.text.row_selected.weight())
+                                    .child(ui::tick(t.space.s12))
                             }),
                         &t.text.status,
                     )
