@@ -894,10 +894,11 @@ fn only_the_first_line_of_markdown_starts_yaml() {
     // Comments can stand before the first key, and are none.
     assert_seen(
         Language::Markdown,
-        "---\n# a: b\nc: d\n\n- e\n---\n*f*\n",
+        "---\n# a: b\nc: d\n\ne: 1\n---\n*f*\n",
         &[
             (2, "# a: b", 'c'),
             (3, "c", 'k'),
+            (5, "e", 'k'),
             (6, "---", '.'),
             (7, "f", 'i'),
         ],
