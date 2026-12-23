@@ -69,6 +69,7 @@ impl Surface {
     fn wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         let step = event.delta.pixel_delta(px(tokens().size.code_row));
         let (across, down) = (f64::from(f32::from(step.x)), f64::from(f32::from(step.y)));
+        let before = (self.across, *self.open.place());
         // A finger never goes quite straight, so a step is only of one way.
         if across.abs() > down.abs() {
             let most = self.last.across;
@@ -76,7 +77,10 @@ impl Surface {
         } else {
             self.open.scroll(self.heights(), -down);
         }
-        cx.notify();
+        // A trackpad glides on past an end, and a frame draws all around us.
+        if before != (self.across, *self.open.place()) {
+            cx.notify();
+        }
     }
 
     fn heights(&self) -> Heights {

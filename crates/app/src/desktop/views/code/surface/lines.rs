@@ -4,8 +4,13 @@
 //! each piece of a line is shaped once and then only painted. After a change
 //! of the file the lines in sight are read again, but one that has the same
 //! text in the same colours, on whatever line it is now, is not shaped again.
+//!
+//! In plain ASCII every character stands in its column. In other text the font
+//! says how wide it is, so there a piece starts where the shaped pieces before
+//! it end, and only far into a long line at an estimate.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, hash_map::Entry},
     hash::Hash,
     ops::Range,
@@ -14,11 +19,12 @@ use std::{
 
 use agent_interface_code_text::{
     colour::{Class, Kind, Sink},
-    columns::Columns,
+    columns::{Columns, TAB},
     open::Open,
+    stops::Stops,
     text::Text,
 };
-use gpui::{Font, Pixels, Rgba, ShapedLine, SharedString, TextRun, Window};
+use gpui::{Font, Pixels, Rgba, ShapedLine, SharedString, TextRun, Window, px};
 
 use crate::{
     desktop::design::{Colors, Design, TextStyle, colors, tokens},
@@ -31,6 +37,11 @@ pub(super) enum Side {
     Base,
     Current,
 }
+
+/// The pieces at the start of a line that are shaped to know where the next one
+/// stands, also when they are not in sight themselves: some twenty views of
+/// wide characters. Past them, a piece not shaped yet is as wide as estimated.
+const NEAR: usize = 32;
 
 /// What stands before the text of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,12 +60,14 @@ pub(super) struct Lines {
     /// The width of a character of the text, and of a line number.
     pub(super) advance: Pixels,
     pub(super) digit: Pixels,
-    columns: Kept<(Side, usize), Rc<Columns>>,
+    /// The width of a character that is thought to take two columns.
+    wide: Pixels,
+    lines: Kept<(Side, usize), Rc<Line>>,
     /// By text, line and piece of the line.
-    pieces: Kept<(Side, usize, usize), Rc<ShapedLine>>,
+    pieces: Kept<(Side, usize, usize), Rc<Piece>>,
     labels: Kept<Label, Rc<ShapedLine>>,
     /// The same pieces by what they show.
-    shaped: HashMap<Words, Rc<ShapedLine>>,
+    shaped: HashMap<Words, Rc<Piece>>,
     /// How often something was shaped.
     #[cfg(test)]
     pub(super) shapes: usize,
@@ -70,13 +83,16 @@ impl Lines {
             let advance = text.advance(id, style.size(), 'M');
             advance.map_or(style.size() * 0.6, |advance| advance.width)
         };
+        let wide = run("界".len(), &font, colors().text_2);
+        let wide = text.shape_line("界".into(), design.text.code.size(), &[wide], None);
         Self {
             advance: advance(&design.text.code),
             digit: advance(&design.text.clock),
             design,
             colours: colors(),
             font,
-            columns: Kept::new(),
+            wide: wide.width,
+            lines: Kept::new(),
             pieces: Kept::new(),
             labels: Kept::new(),
             shaped: HashMap::new(),
@@ -93,14 +109,14 @@ impl Lines {
 
     /// The file has changed: read each line again before it is drawn.
     pub(super) fn forget(&mut self) {
-        self.columns = Kept::new();
+        self.lines = Kept::new();
         self.pieces = Kept::new();
     }
 
     /// Let go of what has been out of sight for long. To be called after each
     /// frame.
     pub(super) fn end_frame(&mut self) {
-        self.columns.end_frame();
+        self.lines.end_frame();
         self.pieces.end_frame();
         self.labels.end_frame();
         // Each piece holds one of these, so more of them are not in use.
@@ -109,47 +125,77 @@ impl Lines {
         }
     }
 
-    pub(super) fn columns(&mut self, open: &Open, side: Side, line: usize) -> Rc<Columns> {
-        self.columns.get(&(side, line), || {
+    pub(super) fn line(&mut self, open: &Open, side: Side, line: usize) -> Rc<Line> {
+        self.lines.get(&(side, line), || {
             let text = text(open, side);
-            Rc::new(Columns::of(&text.slice(text.line(line))))
+            let columns = Columns::of(&text.slice(text.line(line)));
+            Rc::new(Line::new(columns, width(self.advance), width(self.wide)))
         })
     }
 
-    /// A piece of a line, whose bytes are those that [`Columns::bytes`] gives.
+    /// The first piece of a line that goes on past `across`, and where it
+    /// starts. The last one if none does.
+    pub(super) fn first(
+        &mut self,
+        open: &Open,
+        (side, number): (Side, usize),
+        line: &Line,
+        across: f64,
+        window: &Window,
+    ) -> (usize, f64) {
+        let advance = width(self.advance);
+        if line.columns.is_plain() {
+            let piece = line.columns.at_column((across / advance) as usize);
+            return (piece, line.columns.column(piece) as f64 * advance);
+        }
+        let (last, mut x) = (line.columns.pieces() - 1, 0.0);
+        for piece in 0..last {
+            // They are asked for in every frame, so they are kept with those
+            // in sight, and an edit does not shape them again.
+            let width = if piece < NEAR {
+                self.piece(open, (side, number, piece), line, x, window)
+                    .width
+            } else {
+                line.widths.borrow()[piece]
+            };
+            if x + width > across {
+                return (piece, x);
+            }
+            x += width;
+        }
+        (last, x)
+    }
+
+    /// A piece of a line, which starts at `x` in it.
     pub(super) fn piece(
         &mut self,
         open: &Open,
-        (side, line, piece): (Side, usize, usize),
-        bytes: Range<usize>,
+        (side, number, piece): (Side, usize, usize),
+        line: &Line,
+        x: f64,
         window: &Window,
-    ) -> Rc<ShapedLine> {
-        self.pieces.get(&(side, line, piece), || {
-            match self.shaped.entry(Words::of(open, side, line, bytes)) {
+    ) -> Rc<Piece> {
+        let shaped = self.pieces.get(&(side, number, piece), || {
+            let bytes = line.columns.bytes(piece);
+            let past = x % (TAB as f64 * width(self.advance));
+            let words = Words::of(open, side, number, bytes, past);
+            match self.shaped.entry(words) {
                 Entry::Occupied(same) => same.get().clone(),
                 Entry::Vacant(new) => {
                     #[cfg(test)]
                     {
                         self.shapes += 1;
                     }
-                    let Words { text, runs } = new.key();
-                    let runs: Vec<TextRun> = runs
-                        .iter()
-                        .map(|(length, class)| run(*length, &self.font, colour(*class)))
-                        .collect();
-                    // A plain character stands in its column to the pixel,
-                    // however long the line is.
-                    let plain = text.bytes().all(|byte| matches!(byte, b' '..=b'~'));
-                    let line = window.text_system().shape_line(
-                        text.clone(),
-                        self.design.text.code.size(),
-                        &runs,
-                        plain.then_some(self.advance),
-                    );
-                    new.insert(Rc::new(line)).clone()
+                    let size = self.design.text.code.size();
+                    let piece = Piece::new(new.key(), &self.font, size, self.advance, window);
+                    new.insert(Rc::new(piece)).clone()
                 }
             }
-        })
+        });
+        if let Some(width) = line.widths.borrow_mut().get_mut(piece) {
+            *width = shaped.width;
+        }
+        shaped
     }
 
     pub(super) fn label(&mut self, label: Label, window: &Window) -> Rc<ShapedLine> {
@@ -170,6 +216,122 @@ impl Lines {
                 .shape_line(text.into(), style.size(), &[run], None);
             Rc::new(line)
         })
+    }
+}
+
+/// One line: where it is cut, and how wide its pieces are.
+pub(super) struct Line {
+    pub(super) columns: Columns,
+    /// In pixels, estimated until a piece is shaped. Empty in a plain line,
+    /// where the columns say it all.
+    widths: RefCell<Vec<f64>>,
+}
+
+impl Line {
+    fn new(columns: Columns, advance: f64, wide: f64) -> Self {
+        let estimate = |piece| {
+            let wides = columns.wide(piece + 1) - columns.wide(piece);
+            let others = columns.column(piece + 1) - columns.column(piece) - 2 * wides;
+            others as f64 * advance + wides as f64 * wide
+        };
+        let pieces = if columns.is_plain() {
+            0
+        } else {
+            columns.pieces()
+        };
+        let widths = RefCell::new((0..pieces).map(estimate).collect());
+        Self { columns, widths }
+    }
+}
+
+/// A shaped piece of a line.
+pub(super) struct Piece {
+    /// The text between tabs, and where it starts.
+    pub(super) parts: Vec<(Pixels, ShapedLine)>,
+    pub(super) width: f64,
+    /// Where a cursor can stand. `None` in plain text, where that is before
+    /// every byte.
+    stops: Option<Stops>,
+    length: usize,
+}
+
+impl Piece {
+    fn new(words: &Words, font: &Font, size: Pixels, advance: Pixels, window: &Window) -> Self {
+        let Words { text, runs, past } = words;
+        let shape = |bytes: Range<usize>, force| {
+            let runs: Vec<TextRun> = within(runs, &bytes)
+                .map(|(length, class)| run(length, font, colour(class)))
+                .collect();
+            let text = SharedString::from(text[bytes].to_owned());
+            window.text_system().shape_line(text, size, &runs, force)
+        };
+        let length = text.len();
+        if text.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+            // Each is in its column to the pixel, however long the line is.
+            return Self {
+                parts: vec![(px(0.0), shape(0..length, Some(advance)))],
+                width: length as f64 * width(advance),
+                stops: None,
+                length,
+            };
+        }
+
+        let (past, tab) = (
+            f64::from(f32::from_bits(*past)),
+            TAB as f64 * width(advance),
+        );
+        let mut parts: Vec<(Pixels, ShapedLine)> = Vec::new();
+        // Where each part and each tab starts: its byte, `x` and part.
+        let mut starts = Vec::new();
+        let (mut byte, mut x) = (0, 0.0);
+        for words in text.split_inclusive('\t') {
+            let end = byte + words.trim_end_matches('\t').len();
+            if end > byte {
+                let (start, part) = (px(x as f32), shape(byte..end, None));
+                starts.push((byte, start, Some(parts.len())));
+                x += width(part.width);
+                parts.push((start, part));
+            }
+            if end < byte + words.len() {
+                starts.push((end, px(x as f32), None));
+                // To the next stop. One that is reached but for a rounding
+                // error counts as reached.
+                x = (((past + x) / tab + 0.01).floor() + 1.0) * tab - past;
+            }
+            byte += words.len();
+        }
+        let stops = Stops::of(text, x as f32, |byte| {
+            let after = starts.partition_point(|(start, ..)| *start <= byte);
+            let (start, x, part) = starts[after - 1];
+            let inside = part.map(|part| parts[part].1.x_for_index(byte - start));
+            f32::from(x + inside.unwrap_or_default())
+        });
+        Self {
+            parts,
+            width: x,
+            stops: Some(stops),
+            length,
+        }
+    }
+
+    /// Where a byte of the piece stands, from its start.
+    pub(super) fn x_of(&self, byte: usize) -> f64 {
+        match &self.stops {
+            Some(stops) => stops.x_of(byte).into(),
+            None => self.width * byte as f64 / self.length.max(1) as f64,
+        }
+    }
+
+    /// The byte of the piece a click at `x` puts the cursor at.
+    pub(super) fn byte_at(&self, x: f64) -> usize {
+        match &self.stops {
+            Some(stops) => stops.byte_at(x as f32),
+            None if self.length == 0 => 0,
+            None => {
+                let byte = x * self.length as f64 / self.width;
+                (byte.round() as usize).min(self.length)
+            }
+        }
     }
 }
 
@@ -218,10 +380,13 @@ struct Words {
     text: SharedString,
     /// The length of each stretch of one colour, in order, and what it is.
     runs: Vec<(usize, Option<Class>)>,
+    /// How far past a tab stop it starts, as the bits of an `f32`. Nothing if
+    /// it holds no tab, as it then looks the same everywhere.
+    past: u32,
 }
 
 impl Words {
-    fn of(open: &Open, side: Side, line: usize, bytes: Range<usize>) -> Self {
+    fn of(open: &Open, side: Side, line: usize, bytes: Range<usize>, past: f64) -> Self {
         let text = text(open, side);
         let start = text.line(line).start;
         let words = text.slice(start + bytes.start..start + bytes.end);
@@ -240,9 +405,11 @@ impl Words {
         }
         runs.up_to(bytes.end, None);
         let runs = runs.runs;
+        let past = if words.contains('\t') { past } else { 0.0 };
         Self {
             text: words.into_owned().into(),
             runs,
+            past: (past as f32).to_bits(),
         }
     }
 }
@@ -280,6 +447,24 @@ impl Sink for Runs<'_> {
     }
 
     fn name(&mut self, _: Range<usize>, _: Kind, _: usize) {}
+}
+
+/// The stretches of some bytes, cut to them.
+fn within<'a>(
+    runs: &'a [(usize, Option<Class>)],
+    bytes: &'a Range<usize>,
+) -> impl Iterator<Item = (usize, Option<Class>)> + 'a {
+    let mut end = 0;
+    runs.iter().filter_map(move |(length, class)| {
+        let start = end;
+        end += length;
+        let length = end.min(bytes.end).saturating_sub(start.max(bytes.start));
+        (length > 0).then_some((length, *class))
+    })
+}
+
+pub(super) fn width(pixels: Pixels) -> f64 {
+    f32::from(pixels).into()
 }
 
 fn text(open: &Open, side: Side) -> &Text {

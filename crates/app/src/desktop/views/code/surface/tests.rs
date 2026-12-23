@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicBool;
+use std::{cell::Cell, rc::Rc, sync::atomic::AtomicBool};
 
 use agent_interface_code_text::{
     colour::Language,
@@ -11,6 +11,7 @@ use gpui::{Entity, ScrollDelta, TestAppContext, VisualTestContext, point, size};
 
 use super::{
     element::{Placed, in_sight},
+    lines::{Lines, Side, width},
     *,
 };
 
@@ -128,7 +129,16 @@ fn the_wheel_goes_down_and_back_and_never_past_an_end(cx: &mut TestAppContext) {
     wheel(0.0, 1e6, cx);
     let (top, most) = place(cx);
     assert_eq!(top, most);
+    let frames = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let frames = frames.clone();
+        cx.observe(&surface, move |_, _| frames.set(frames.get() + 1))
+            .detach();
+    });
+    wheel(0.0, 50.0, cx);
+    assert_eq!(frames.get(), 0, "nothing moved");
     wheel(0.0, -1e6, cx);
+    assert_eq!(frames.get(), 1);
     assert_eq!(place(cx).0, 0.0);
 
     // Every line fits in 600 pixels, and nothing went sideways by the way.
@@ -180,4 +190,96 @@ fn scrolling_shapes_a_line_once(cx: &mut TestAppContext) {
         wheel(0.0, step, cx);
     }
     assert_eq!(shapes(&surface, cx), there);
+}
+
+/// Work on the lines of a file that is all one line.
+fn one_line(line: &str, cx: &mut TestAppContext, look: impl FnOnce(&Open, &mut Lines, &Window)) {
+    let text = Text::new(line);
+    let open = Open::new(None, text.clone(), text, Mode::Whole);
+    let cx = cx.add_empty_window();
+    cx.update(|window, _| look(&open, &mut Lines::new(window), window));
+}
+
+#[gpui::test]
+fn a_click_and_the_cursor_agree_past_tabs_and_wide_characters(cx: &mut TestAppContext) {
+    one_line("\ta\t界👩‍💻\t\tb", cx, |open, lines, window| {
+        let line = lines.line(open, Side::Current, 0);
+        let piece = lines.piece(open, (Side::Current, 0, 0), &line, 0.0, window);
+        let text = open.text().slice(0..open.text().end());
+        let stops: Vec<usize> = [
+            "",
+            "\t",
+            "\ta",
+            "\ta\t",
+            "\ta\t界",
+            "\ta\t界👩‍💻",
+            "\ta\t界👩‍💻\t",
+        ]
+        .map(str::len)
+        .into_iter()
+        .chain([text.len() - 1, text.len()])
+        .collect();
+        for pair in stops.windows(2) {
+            assert!(piece.x_of(pair[0]) < piece.x_of(pair[1]), "{pair:?}");
+        }
+        for stop in stops {
+            assert_eq!(piece.byte_at(piece.x_of(stop)), stop);
+        }
+        // What follows a tab stands at a stop, whatever is before it.
+        let tab = 4.0 * width(lines.advance);
+        for byte in ["\t".len(), "\ta\t".len(), text.len() - 1] {
+            let stop = piece.x_of(byte) / tab;
+            assert!((stop - stop.round()).abs() < 1e-3, "{byte} at {stop}");
+        }
+    });
+}
+
+/// The stand-in for a font draws a wide character in one column, so every
+/// estimate is wrong here, as it can be with a font a system falls back to.
+#[gpui::test]
+fn scrolling_sideways_moves_every_piece_by_as_much(cx: &mut TestAppContext) {
+    let line = "漢字かな and\tso on 👩‍💻 ".repeat(1500);
+    one_line(&line, cx, |open, lines, window| {
+        let line = lines.line(open, Side::Current, 0);
+        let mut starts = std::collections::BTreeMap::new();
+        let mut look = |across: u32, lines: &mut Lines| {
+            let across = f64::from(across);
+            let (first, mut x) = lines.first(open, (Side::Current, 0), &line, across, window);
+            for number in first..line.columns.pieces() {
+                if x >= across + 600.0 {
+                    break;
+                }
+                let start = *starts.entry(number).or_insert(x);
+                assert!((start - x).abs() < 1e-3, "piece {number} at {across}");
+                x += lines
+                    .piece(open, (Side::Current, 0, number), &line, x, window)
+                    .width;
+            }
+            lines.end_frame();
+            first
+        };
+        // To the right it holds as far as the line goes.
+        let far = 40_000;
+        for across in (0..far).step_by(7) {
+            look(across, lines);
+        }
+        assert!(look(far, lines) > 32);
+        for across in (0..far).step_by(7).rev() {
+            look(across, lines);
+        }
+    });
+}
+
+#[gpui::test]
+fn a_very_long_line_shapes_only_what_is_in_sight(cx: &mut TestAppContext) {
+    for unit in ["let a = 1; ", "漢字"] {
+        one_line(&unit.repeat(20_000), cx, |open, lines, window| {
+            let line = lines.line(open, Side::Current, 0);
+            let across = 100_000.0;
+            let (first, x) = lines.first(open, (Side::Current, 0), &line, across, window);
+            let piece = lines.piece(open, (Side::Current, 0, first), &line, x, window);
+            assert!(x <= across && across < x + piece.width, "{unit}");
+            assert!(lines.shapes <= 33, "{} for {unit}", lines.shapes);
+        });
+    }
 }

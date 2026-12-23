@@ -10,7 +10,7 @@ use gpui::{
 
 use super::{
     Frame, Surface,
-    lines::{Label, Lines, Side},
+    lines::{Label, Lines, Side, width},
 };
 use crate::desktop::{
     components::wash,
@@ -73,11 +73,10 @@ impl Surface {
             bounds.bottom_right(),
         );
 
-        let advance = f64::from(f32::from(lines.advance));
-        let shown = f64::from(f32::from(text.size.width));
-        let longest = self.widest as f64 * advance + f64::from(t.size.code_past);
+        let shown = width(text.size.width);
+        let longest = self.widest as f64 * width(lines.advance) + f64::from(t.size.code_past);
         self.last = Frame {
-            height: f64::from(f32::from(bounds.size.height)),
+            height: width(bounds.size.height),
             across: (longest - shown).max(0.0),
         };
         let (heights, across) = (self.heights(), self.across.min(self.last.across));
@@ -85,7 +84,7 @@ impl Surface {
         // Rows meet on whole pixels of the screen, or a line would show
         // between two washes.
         let scale = f64::from(window.scale_factor());
-        let origin = f64::from(f32::from(bounds.top()));
+        let origin = width(bounds.top());
         let edge = |y: f64| px((((origin + y) * scale).round() / scale) as f32);
 
         let open = &self.open;
@@ -145,17 +144,22 @@ impl Surface {
                     paint(&sign, x, top, height, window, cx);
                 }
 
-                let columns = lines.columns(open, side, line);
-                if columns.width() == 0 {
+                let words = lines.line(open, side, line);
+                if words.columns.width() == 0 {
                     continue;
                 }
-                let at = |x: f64| columns.at_column((x / advance) as usize);
+                let (first, mut x) = lines.first(open, (side, line), &words, across, window);
                 window.with_content_mask(Some(ContentMask { bounds: text }), |window| {
-                    for piece in at(across)..=at(across + shown) {
-                        let key = (side, line, piece);
-                        let shaped = lines.piece(open, key, columns.bytes(piece), window);
-                        let x = columns.column(piece) as f64 * advance - across;
-                        paint(&shaped, left + px(x as f32), top, height, window, cx);
+                    for piece in first..words.columns.pieces() {
+                        if x >= across + shown {
+                            break;
+                        }
+                        let piece = lines.piece(open, (side, line, piece), &words, x, window);
+                        let start = left + px((x - across) as f32);
+                        for (x, part) in &piece.parts {
+                            paint(part, start + *x, top, height, window, cx);
+                        }
+                        x += piece.width;
                     }
                 });
             }
