@@ -2343,6 +2343,7 @@ mod tests {
                 name: "swift".into(),
                 folder: last_top.clone(),
                 working: true,
+                swarm: false,
             }];
             r.rebuild_entries();
             cx.notify();
@@ -4686,18 +4687,6 @@ mod tests {
             total_removed: (count as u64) * 4,
             last_work: now_unix_secs(),
         }))
-    }
-
-    fn print_timing(name: &str, details: &str, samples_ms: &mut [f64]) {
-        samples_ms.sort_by(f64::total_cmp);
-        let n = samples_ms.len();
-        println!(
-            "{name} {details} runs={n} min_ms={:.3} median_ms={:.3} p95_ms={:.3} max_ms={:.3}",
-            samples_ms[0],
-            samples_ms[n / 2],
-            samples_ms[n * 95 / 100],
-            *samples_ms.last().unwrap(),
-        );
     }
 
     fn bench_known_and_repo(

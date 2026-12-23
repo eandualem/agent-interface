@@ -401,6 +401,14 @@ impl Line {
         }
     }
 
+    /// Mark everything of its kind on this one line, by when each began:
+    /// reviews come as they were asked for, holds browser by browser and runs
+    /// command by command, and [`Frame::placed`] needs them by time.
+    fn mark_all(&mut self, marks: impl Iterator<Item = Mark>) {
+        self.marks = marks.collect();
+        self.marks.sort_by(|a, b| a.began.total_cmp(&b.began));
+    }
+
     fn draw(self, pane: &ViewPane, frame: &Frame, cx: &mut Context<ViewPane>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         // An agent of a swarm has its symbol first and stands a little closer.
@@ -617,7 +625,7 @@ fn under(pane: &ViewPane, lane: &Lane<'_>, frame: &Frame) -> Vec<Line> {
         let mut line = Line::new(key.clone(), Kind::Review, "Reviews");
         line.note = lane.reviews.len().to_string();
         line.open = Some(open);
-        line.marks = lane.reviews.iter().map(|one| mark(one, true)).collect();
+        line.mark_all(lane.reviews.iter().map(|one| mark(one, true)));
         lines.push(line);
         for (index, review) in lane.reviews.iter().enumerate().filter(|_| open) {
             let (words, failed) = verdict(review);
@@ -640,7 +648,7 @@ fn under(pane: &ViewPane, lane: &Lane<'_>, frame: &Frame) -> Vec<Line> {
         let mut line = Line::new(key.clone(), Kind::Browser, "Browser");
         line.open = Some(open);
         let holds = lane.browsers.iter().flat_map(|(_, holds)| holds);
-        line.marks = holds.map(|hold| mark(hold, true)).collect();
+        line.mark_all(holds.map(|hold| mark(hold, true)));
         lines.push(line);
         for (index, (browser, holds)) in lane.browsers.iter().enumerate().filter(|_| open) {
             let mut line = Line::nested(format!("{key}/{index}"), *browser);
@@ -672,7 +680,7 @@ fn under(pane: &ViewPane, lane: &Lane<'_>, frame: &Frame) -> Vec<Line> {
         line.note = lane.runs().to_string();
         line.open = Some(open);
         let runs = lane.commands.iter().flat_map(|(_, runs)| runs);
-        line.marks = runs.map(|run| mark(run, true)).collect();
+        line.mark_all(runs.map(|run| mark(run, true)));
         lines.push(line);
         for (index, (typed, runs)) in lane.commands.iter().enumerate().filter(|_| open) {
             let mut line = Line::nested(format!("{key}/{index}"), typed.as_str());
@@ -1096,7 +1104,12 @@ pub(super) fn body(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        View, ViewKind,
+        test_core::{close_window, open_window, test_folders},
+    };
     use super::*;
+    use agent_interface_roster::views::{Member, Ran};
 
     #[test]
     fn only_what_core_confirms_reads_as_passed_or_running() {
@@ -1201,6 +1214,74 @@ mod tests {
         let joins = frame.placed(&marks, 8.0);
         let joins: Vec<_> = joins.iter().map(|bar| (bar.first, bar.last)).collect();
         assert_eq!(joins, [(0, 0), (1, 2)]);
+    }
+
+    /// A bar lies over none before it only when they come by time.
+    #[gpui::test]
+    fn a_closed_line_has_its_marks_by_time_whatever_they_are_of(cx: &mut gpui::TestAppContext) {
+        let window = timeline::Window {
+            start: 0.0,
+            end: 3_600.0,
+            pause: 0.0,
+        };
+        // Two that take turns, newest first, as Core lists them; the review
+        // asked for last did not wait and so began before the other.
+        let turns = [("a", 3_590.0), ("b", 3_580.0), ("a", 3_000.0)];
+        let run = |(program, began): (&str, f64)| CommandRun {
+            agent: "lead".into(),
+            program: program.into(),
+            began,
+            ended: Some(began + 5.0),
+            ..CommandRun::default()
+        };
+        let hold = |(browser, began): (&str, f64)| Hold {
+            agent: "lead".into(),
+            browser: browser.into(),
+            began,
+            ended: Some(began + 5.0),
+        };
+        let review = |began: f64| ReviewRun {
+            requester: "lead".into(),
+            began,
+            ended: Some(began + 5.0),
+            ..ReviewRun::default()
+        };
+        let activity = Activity {
+            members: vec![Member {
+                name: "lead".into(),
+                ..Member::default()
+            }],
+            history: History::Failed("unread"),
+            ran: Ran {
+                reviews: Ok([3_580.0, 3_590.0, 3_000.0].map(review).into()),
+                commands: Ok(turns.map(run).into()),
+                holds: Ok(turns.map(hold).into()),
+                ..Ran::default()
+            },
+        };
+        let (view, mut visual) = open_window(cx, |window, cx| {
+            ViewPane::new(View::of(ViewKind::Reports), test_folders(), window, cx)
+        });
+        let frame = Frame {
+            window,
+            name: 0.0,
+            time: 100.0,
+            now: None,
+        };
+        view.read_with(&visual, |pane, _| {
+            let lanes = lanes(&activity, &by_agent(&activity), &window, |_| {
+                AgentState::Idle
+            });
+            let lines = under(pane, &lanes[0], &frame);
+            let words: Vec<_> = lines.iter().map(|line| line.word.as_str()).collect();
+            assert_eq!(words, ["Reviews", "Browser", "Runs"]);
+            for line in &lines {
+                let began: Vec<_> = line.marks.iter().map(|mark| mark.began).collect();
+                assert_eq!(began, [3_000.0, 3_580.0, 3_590.0], "{}", line.word);
+            }
+        })
+        .unwrap();
+        close_window(&mut visual, view);
     }
 
     #[test]

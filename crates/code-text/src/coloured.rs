@@ -247,6 +247,12 @@ impl Coloured {
             .piece(&mut place, text, below, to - at, &mut out);
     }
 
+    /// What a line starts inside of, `None` before the text was read. After an
+    /// edit it is what was known, until the text is read again.
+    pub fn state(&self, line: usize) -> Option<State> {
+        self.read.as_ref().map(|_| state_at(&self.states, line))
+    }
+
     /// The end of what the lexer looks at past a byte, in whole characters.
     fn past(&self, byte: usize, end: usize) -> usize {
         if end - byte <= AHEAD + 4 {
@@ -353,7 +359,8 @@ fn nest(
         let in_code = states[state].1.in_code();
         // Lines are often commented out at the very left, so a comment is
         // taken for a blank line.
-        let comment = in_code && code.starts_with(language.line_comment());
+        let comment = language.line_comment();
+        let comment = in_code && comment.is_some_and(|sign| code.starts_with(sign));
         if !comment && !code.trim_ascii_end().is_empty() {
             let named = names.get(next).is_some_and(|name| name.lines.start == line);
             if in_code {
@@ -391,8 +398,8 @@ fn nest(
 /// Whether a line that stands as far left as a definition still belongs to it:
 /// the end of its arguments, or the start or end of its body.
 fn closes(language: Language, code: &[u8]) -> bool {
-    let bounds = language == Language::Rust && code.trim_ascii_end() == b"where";
-    bounds || matches!(code.first(), Some(b')' | b']' | b'}' | b'{'))
+    language.is_clause(code.trim_ascii_end())
+        || matches!(code.first(), Some(b')' | b']' | b'}' | b'{'))
 }
 
 /// Keeps the names of a piece of a line.
@@ -644,6 +651,21 @@ mod tests {
         let read = kept.read(&AtomicBool::new(false)).unwrap();
         assert!(kept.take(&read));
         assert_eq!(kept.text_of(kept.around(6).unwrap()), "d");
+    }
+
+    #[test]
+    fn a_line_says_what_it_starts_inside_of() {
+        let mut text = Text::new("a();\n/* b\nc */\nd();\n");
+        let mut kept = Coloured::new(Language::Rust, &text);
+        assert_eq!(kept.state(2), None, "not read yet");
+        kept = whole(Language::Rust, &text);
+        let in_code = |kept: &Coloured| -> Vec<bool> {
+            let states = (0..4).map(|line| kept.state(line).unwrap());
+            states.map(State::in_code).collect()
+        };
+        assert_eq!(in_code(&kept), [true, true, false, true]);
+        kept.follow(&text.edit(&[(0..5, "")]));
+        assert_eq!(in_code(&kept), [true, false, true, true]);
     }
 
     #[test]

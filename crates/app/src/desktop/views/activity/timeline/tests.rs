@@ -163,6 +163,21 @@ fn a_row_is_a_standing_agent_that_worked_waited_or_ran_something_in_the_span() {
     assert_eq!(names(&drawn(&activity)), ["asked"]);
 }
 
+/// The end is now in whole seconds, and Core's times keep their fraction.
+#[test]
+fn an_agent_that_began_within_the_second_shown_has_its_row() {
+    let began = WINDOW.end + 0.25;
+    let activity = activity(
+        vec![member("lead", "main")],
+        vec![change("lead", "busy", began)],
+        Ran::default(),
+    );
+    let lanes = drawn(&activity);
+    assert_eq!(names(&lanes), ["lead"]);
+    assert_eq!(lanes[0].line, [work(began, None)]);
+    assert_eq!(length(WINDOW.end - began), "under a minute");
+}
+
 #[test]
 fn rows_come_by_who_needs_you_then_who_works_then_who_worked_last() {
     let agents = ["a-first", "b-last", "c-works", "d-asks", "e-stuck"];
