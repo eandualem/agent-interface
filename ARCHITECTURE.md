@@ -3023,18 +3023,29 @@ counts not yet read stay blank rather than showing zeros.
 Opening a repository (`desktop::views::code::files`) is per-pane state kept
 alongside per-repository last-opened worktree memory and per-worktree memory
 (mode, file, line, and open folder set as a `BTreeSet<String>` updated on click
-so nothing walks the tree). A dedicated open worker (outside the four scan
-workers) runs `repository::read` when only `code.json` is present,
-`changes::read`, and `tree::read_with_extra` (merging deleted paths so staged
-and unstaged deletions both appear with `D`), then applies changes, saved open
-folders, `reveal`, and disambiguated Changed rows off the UI thread. Its cancel
-flag drops automatically when switching worktrees, returning to the list, or
-closing the pane, and a shared monotonic `AtomicU64` sequence counter orders
-scan and open answers (including failures) per worktree so an older read never
-overwrites a newer one. When a background scan brings new changes for the open
-worktree, the open view runs a tree-only read (two Git processes) while keeping
-open folders and selection. Both Changed and All files render through a
-windowed 24 px row virtualizer inside `scrolls_y` (not `uniform_list`) so
+so nothing walks the tree). Each worktree snapshot in `Repositories` is an
+immutable `Arc<WorktreeRead>` holding `changes`, prebuilt disambiguated Changed
+rows, and a renamed-path lookup map, constructed off the UI thread by whichever
+worker (scan or open) read the changes. A shared monotonic `AtomicU64` sequence
+counter orders repository reads/errors and worktree reads/errors across scans
+and open reads, and `accept_worktree_answer` validates each worktree answer
+against the store's repository base inputs (`head`, `is_default`,
+`default_branch`, `default_local_oid`, `default_remote_oid`). Open work splits
+into two independent cancel-on-drop jobs outside the scan workers: a Read job
+(started on opening, wake, or returning to Code when the store's worktree read
+is stale) checks the repository stamp, reads the repository if needed and then
+`changes::read`, applies answers straight into `Repositories` without waiting
+for the 50 ms scan batch, and calls `sync_from_repos`; a Tree job (started
+solely by `sync_from_repos` while the pane is shown and visible, for one
+`Arc<WorktreeRead>`) runs `tree::read_with_extra` (merging deleted paths so
+staged and unstaged deletions both stand with `D`), applies change marks, and
+replays saved open folders off the UI thread. On the UI thread,
+`apply_tree_answer` drops stale tokens or trees whose changes no longer match
+the store, reconciles folders toggled while the job ran, and resolves the
+opening intent on the first applied tree—calling `reveal` only at opening and
+when switching to All files, recording revealed ancestors in `open_dirs`, and
+scrolling the chosen row into sight. Both Changed and All files render through
+a windowed 24 px row virtualizer inside `scrolls_y` (not `uniform_list`) so
 `row_text` drag-selection registers in reading order before `Selection::finish`
 and scales with rows in sight rather than total files; a selection clears if
 its rows scroll out of sight.
