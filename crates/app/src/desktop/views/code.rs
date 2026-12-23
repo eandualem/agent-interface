@@ -232,6 +232,9 @@ struct RepoState {
     stamp: Option<RepoStamp>,
     changes: HashMap<PathBuf, Arc<WorktreeChanges>>,
     worktree_read_at: HashMap<PathBuf, Instant>,
+    /// Last worktree read sequence number applied per worktree top. Kept apart
+    /// from `worktree_read_at`, which `apply_repository` clears for freshness only.
+    worktree_applied_seq: HashMap<PathBuf, u64>,
     repo_error: Option<String>,
     worktree_errors: BTreeMap<PathBuf, String>,
 }
@@ -244,6 +247,7 @@ impl RepoState {
             stamp: None,
             changes: HashMap::new(),
             worktree_read_at: HashMap::new(),
+            worktree_applied_seq: HashMap::new(),
             repo_error: None,
             worktree_errors: BTreeMap::new(),
         }
@@ -273,6 +277,8 @@ impl RepoState {
             .map(|wt| &wt.top)
             .collect();
         self.changes.retain(|top, _| active_tops.contains(top));
+        self.worktree_applied_seq
+            .retain(|top, _| active_tops.contains(top));
         self.worktree_read_at.clear();
         self.worktree_errors
             .retain(|top, _| active_tops.contains(top));
@@ -732,6 +738,9 @@ pub(super) struct Repositories {
     /// Index from each known worktree's top folder to its repository's common
     /// Git directory, rebuilt only when worktrees change or repositories leave.
     worktree_index: HashMap<PathBuf, PathBuf>,
+    /// Whether `worktree_index` must be rebuilt at the start of the next
+    /// [`Self::rebuild_entries`] call.
+    index_stale: bool,
     /// Local agents mapped to their deepest worktree, sorted by agent name.
     worktree_agents: HashMap<PathBuf, Vec<WorktreeAgent>>,
     /// Prebuilt list entries rebuilt only when repository or agent data changes.
@@ -740,10 +749,6 @@ pub(super) struct Repositories {
     row_tags: Vec<Vec<WorktreeTag>>,
     /// Shared monotonic counter for worktree change reads (scan and open).
     worktree_read_seq: Arc<AtomicU64>,
-    /// Last worktree read sequence number applied per worktree top. Kept apart
-    /// from `RepoState::worktree_read_at`, which `apply_repository` clears for
-    /// freshness only.
-    worktree_applied_seq: HashMap<PathBuf, u64>,
     /// Sorted union of folders for the active or last completed scan.
     scanned_union: Vec<PathBuf>,
     active_gen: u64,
@@ -852,11 +857,11 @@ impl Repositories {
             canonical_folders: HashMap::new(),
             repos: BTreeMap::new(),
             worktree_index: HashMap::new(),
+            index_stale: false,
             worktree_agents: HashMap::new(),
             entries: Vec::new(),
             row_tags: Vec::new(),
             worktree_read_seq: Arc::new(AtomicU64::new(1)),
-            worktree_applied_seq: HashMap::new(),
             scanned_union: Vec::new(),
             active_gen: 0,
             active_cancel: None,
@@ -989,12 +994,9 @@ impl Repositories {
 
         if !was_known && self.scanned_once && !self.scanning {
             if new_union == self.scanned_union {
-                let before = self.repos.len();
                 self.repos
                     .retain(|common, _| self.discovered_commons.contains(common));
-                if self.repos.len() != before {
-                    self.rebuild_worktree_index();
-                }
+                self.index_stale = true;
                 self.rebuild_entries();
                 self.save_known();
                 cx.notify();
@@ -1087,7 +1089,7 @@ impl Repositories {
                         .entry(known.common.clone())
                         .or_insert_with(|| RepoState::from_known(known));
                 }
-                self.rebuild_worktree_index();
+                self.index_stale = true;
                 (true, false, true)
             }
             Answer::Discovered {
@@ -1128,7 +1130,7 @@ impl Repositories {
                     })
                 });
                 state.apply_repository(repo, stamp);
-                self.rebuild_worktree_index();
+                self.index_stale = true;
                 (true, false, false)
             }
             Answer::RepositoryError {
@@ -1161,18 +1163,7 @@ impl Repositories {
                 changes,
                 read_at,
             } => {
-                if scan_id.is_some_and(|id| id != self.active_gen) {
-                    return (false, false, false);
-                }
-                if self
-                    .worktree_applied_seq
-                    .get(&top)
-                    .is_some_and(|&last| read_seq < last)
-                {
-                    return (false, false, false);
-                }
-                if let Some(state) = self.repos.get_mut(&common) {
-                    self.worktree_applied_seq.insert(top.clone(), read_seq);
+                if let Some(state) = self.accept_worktree_answer(scan_id, read_seq, &common, &top) {
                     state.apply_worktree_changes(top, changes, read_at);
                     return (true, false, false);
                 }
@@ -1185,18 +1176,7 @@ impl Repositories {
                 top,
                 error,
             } => {
-                if scan_id.is_some_and(|id| id != self.active_gen) {
-                    return (false, false, false);
-                }
-                if self
-                    .worktree_applied_seq
-                    .get(&top)
-                    .is_some_and(|&last| read_seq < last)
-                {
-                    return (false, false, false);
-                }
-                if let Some(state) = self.repos.get_mut(&common) {
-                    self.worktree_applied_seq.insert(top.clone(), read_seq);
+                if let Some(state) = self.accept_worktree_answer(scan_id, read_seq, &common, &top) {
                     state.worktree_read_at.remove(&top);
                     state.worktree_errors.insert(top, error);
                     return (true, false, false);
@@ -1210,18 +1190,45 @@ impl Repositories {
                 self.scanning = false;
                 self.scanned_once = true;
                 if self.agents_known {
-                    let before = self.repos.len();
                     self.repos
                         .retain(|common, _| self.discovered_commons.contains(common));
-                    if self.repos.len() != before {
-                        self.rebuild_worktree_index();
-                    }
+                    self.index_stale = true;
                     (true, true, false)
                 } else {
                     (true, false, false)
                 }
             }
         }
+    }
+
+    /// Common gate for worktree change and error answers: checks scan
+    /// generation, verifies the repository and worktree are still listed, and
+    /// drops any answer whose sequence number is lower than the last applied
+    /// one for `top`. Records `read_seq` and returns the mutable `RepoState`
+    /// when accepted.
+    fn accept_worktree_answer(
+        &mut self,
+        scan_id: Option<u64>,
+        read_seq: u64,
+        common: &PathBuf,
+        top: &PathBuf,
+    ) -> Option<&mut RepoState> {
+        if scan_id.is_some_and(|id| id != self.active_gen) {
+            return None;
+        }
+        let state = self.repos.get_mut(common)?;
+        if !state.known.worktrees.iter().any(|wt| &wt.top == top) {
+            return None;
+        }
+        if state
+            .worktree_applied_seq
+            .get(top)
+            .is_some_and(|&last| read_seq < last)
+        {
+            return None;
+        }
+        state.worktree_applied_seq.insert(top.clone(), read_seq);
+        Some(state)
     }
 
     fn save_known(&self) {
@@ -1247,6 +1254,10 @@ impl Repositories {
 
     /// Rebuild `self.entries` from current repository states and local agents.
     fn rebuild_entries(&mut self) {
+        if self.index_stale {
+            self.rebuild_worktree_index();
+            self.index_stale = false;
+        }
         let now = now_unix_secs();
 
         // Map each local agent to the deepest non-missing worktree containing
@@ -2341,6 +2352,7 @@ mod tests {
         let now = now_unix_secs();
         let common = PathBuf::from("/cached/seq-repo/.git");
         let top = PathBuf::from("/cached/seq-repo");
+        let linked_top = PathBuf::from("/cached/seq-repo-linked");
         let mut initial = BTreeMap::new();
         initial.insert(
             "p-seq".to_owned(),
@@ -2350,21 +2362,38 @@ mod tests {
                 default_branch: Some("main".into()),
                 last_work: now,
                 subject: "initial".into(),
-                worktrees: vec![KnownWorktree {
-                    top: top.clone(),
-                    name: "main".into(),
-                    branch: Some("main".into()),
-                    head: Some("1".repeat(40)),
-                    committer_time: now,
-                    subject: "initial".into(),
-                    is_main: true,
-                    is_default: true,
-                    last_work: now,
-                    changed_files: 0,
-                    total_added: 0,
-                    total_removed: 0,
-                    counts_known: true,
-                }],
+                worktrees: vec![
+                    KnownWorktree {
+                        top: top.clone(),
+                        name: "main".into(),
+                        branch: Some("main".into()),
+                        head: Some("1".repeat(40)),
+                        committer_time: now,
+                        subject: "initial".into(),
+                        is_main: true,
+                        is_default: true,
+                        last_work: now,
+                        changed_files: 0,
+                        total_added: 0,
+                        total_removed: 0,
+                        counts_known: true,
+                    },
+                    KnownWorktree {
+                        top: linked_top.clone(),
+                        name: "feat/linked".into(),
+                        branch: Some("feat/linked".into()),
+                        head: Some("2".repeat(40)),
+                        committer_time: now,
+                        subject: "linked".into(),
+                        is_main: false,
+                        is_default: false,
+                        last_work: now,
+                        changed_files: 0,
+                        total_added: 0,
+                        total_removed: 0,
+                        counts_known: true,
+                    },
+                ],
             }],
         );
         let (repos, _) = new_test_repos("p-seq", initial, cx);
@@ -2397,6 +2426,21 @@ mod tests {
             assert!(changed);
             assert_eq!(r.repos[&common].known.worktrees[0].total_added, 200);
             assert_eq!(r.repos[&common].changes[&top].total_added, 200);
+
+            // Also record a sequence number on `linked_top` before the refresh drops it.
+            let (changed_linked, _, _) = r.apply_answer(Answer::WorktreeChanges {
+                scan_id: None,
+                read_seq: 2,
+                common: common.clone(),
+                top: linked_top.clone(),
+                changes: make_changes(50),
+                read_at: t0,
+            });
+            assert!(changed_linked);
+            assert_eq!(
+                r.repos[&common].worktree_applied_seq.get(&linked_top),
+                Some(&2)
+            );
 
             // Older read 1 (both success and error) is dropped.
             let (changed_old_ok, _, _) = r.apply_answer(Answer::WorktreeChanges {
@@ -2497,6 +2541,40 @@ mod tests {
             assert!(r.repos[&common].worktree_errors.is_empty());
             assert_eq!(r.repos[&common].known.worktrees[0].total_added, 400);
             assert_eq!(r.repos[&common].changes[&top].total_added, 400);
+
+            // The refresh above dropped `linked_top`; a later error and a later
+            // success for it (even with scan_id None and higher read_seq) change nothing.
+            assert!(
+                !r.repos[&common]
+                    .worktree_applied_seq
+                    .contains_key(&linked_top)
+            );
+            let (changed_gone_err, _, _) = r.apply_answer(Answer::WorktreeError {
+                scan_id: None,
+                read_seq: 5,
+                common: common.clone(),
+                top: linked_top.clone(),
+                error: "removed worktree failed".into(),
+            });
+            assert!(!changed_gone_err);
+            assert!(r.repos[&common].worktree_errors.is_empty());
+            assert_eq!(r.repos[&common].display_error(), None);
+
+            let (changed_gone_ok, _, _) = r.apply_answer(Answer::WorktreeChanges {
+                scan_id: None,
+                read_seq: 6,
+                common: common.clone(),
+                top: linked_top.clone(),
+                changes: make_changes(600),
+                read_at: t0,
+            });
+            assert!(!changed_gone_ok);
+            assert!(!r.repos[&common].changes.contains_key(&linked_top));
+            assert!(
+                !r.repos[&common]
+                    .worktree_applied_seq
+                    .contains_key(&linked_top)
+            );
         });
     }
 
