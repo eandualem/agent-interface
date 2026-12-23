@@ -76,11 +76,15 @@ impl LiveTerminal {
         (!self.is_own(agents, name)).then_some(name)
     }
 
-    /// Whether the roster lists its agent `name` on another machine than its
+    /// Whether the roster lists its agent on another machine now than its
     /// session ran on, as after a move between two others, which both are
     /// reached through the profile. A roster that names none says nothing.
-    pub(super) fn runs_elsewhere(&self, agents: &LiveAgents, name: &str) -> bool {
-        let known = self.machine.as_ref().zip(agents.machine(name));
+    pub(super) fn runs_elsewhere(&self) -> bool {
+        let listed = || {
+            let attachment = self.target.leaf.attachment.as_ref()?;
+            self.roster.as_ref()?.machine(&attachment.session)
+        };
+        let known = self.machine.as_ref().zip(listed());
         known.is_some_and(|(ran, listed)| listed.id != *ran)
     }
 

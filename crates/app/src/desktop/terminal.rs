@@ -601,7 +601,13 @@ impl LiveTerminal {
         let lost = !self.attached(cx) && !self.target.is_run_view();
         let renamed = self.another_agent().is_some();
         // The list says so whatever state it gives the agent.
-        self.session_over |= lost && (renamed || self.runs_elsewhere(&agents, &name));
+        self.session_over |= lost && (renamed || self.runs_elsewhere());
+        if self.renamed != renamed {
+            self.renamed = renamed;
+            // Another agent of its name ends the tries to open it again.
+            self.sync_reconnect_task(cx);
+            self.redraw(cx);
+        }
         let Some(seen) = seen else {
             return;
         };
@@ -613,8 +619,7 @@ impl LiveTerminal {
         self.follow_agent(&agents, &name, &seen, cx);
         self.sync_reconnect_task(cx);
         self.session_over |= lost && (self.restarts.under_way() || !seen.running_since(None));
-        if self.restarts != before || self.renamed != renamed {
-            self.renamed = renamed;
+        if self.restarts != before {
             self.redraw(cx);
         }
     }
@@ -1312,10 +1317,12 @@ impl LiveTerminal {
                         } else if terminal.window_hidden {
                             view.update(cx, |view, _| view.pause_for_window_hide());
                         }
+                        // The roster may have listed a move while the session
+                        // before was still there.
+                        let over = std::mem::take(&mut terminal.session_over)
+                            || terminal.runs_elsewhere();
                         // Its own comes once the whole of it has been sent.
-                        if !std::mem::take(&mut terminal.session_over)
-                            && let Some(lost) = &terminal.view
-                        {
+                        if !over && let Some(lost) = &terminal.view {
                             view.update(cx, |view, cx| view.keep_last_screen(lost.read(cx)));
                         }
                         // Keep the backoff across a stream that opens and drops
