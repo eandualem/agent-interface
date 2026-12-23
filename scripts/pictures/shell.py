@@ -6,7 +6,8 @@ Usage: xvfb-run -a -s "-screen 0 1800x1100x24" dbus-run-session \
          python3 shell.py ROOT OUT - [THEME] [WIDTH HEIGHT]
 Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
-its last output stays under the card.
+its last output stays under the card. Last, one agent moves to another machine
+and back, with keys typed at its pane in between.
 """
 import json, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -114,6 +115,8 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
     profile_sock = str(root / "tmux/profile.sock")
     requests, slow = [], {"resume": 8.0}
+    # The state and machine of an agent that moves, in place of its own.
+    moved = {}
     presence = dict(state="dnd", set_at=iso(NOW - 1800))
 
     def tmux(*args, sock=profile_sock, check=True):
@@ -125,9 +128,10 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
         tmux("new-session", "-d", "-s", name, "-x", "160", "-y", "48", f"printf '\\n{text}\\n'; exec sleep 100000", sock=sock)
 
     def agent_item(name, runtime, state, since):
+        state, machine = moved.get(name, (state, dict(id=served["machine"]["id"], name="linux-build-1")))
         return dict(name=name, registration_id="r-" + name, runtime=runtime, model=None, role="main",
                     state=state, online=state != "offline", state_since=NOW - since, dir="/work/" + name,
-                    machine=dict(id=served["machine"]["id"], name="linux-build-1"))
+                    machine=machine)
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -175,6 +179,8 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                 session(name, ["Resumed." if sent.get("resume") else f"A new conversation in {runtime}."])
                 return send_json(self, 200, dict(ok=True, session=name, name=name, runtime=runtime,
                                                  already_existed=False, ready="ready", evidence=[]))
+            if self.path == "/api/terminals/open":
+                return send_json(self, 404, dict(detail=dict(code="not_found", message="The agent has no running session.")))
             send_json(self, 404, {})
 
         def do_PUT(self):
@@ -316,6 +322,26 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                 ui.resize(w, h)
                 ui.click("Review", max_x=PANEL, last=True)
                 ui.shot(f"17-narrow-{k}-{w}")
+            # An agent's session ends, the agent moves, and comes home again.
+            ui.resize(W, H)
+            ui.click("Review", max_x=PANEL, last=True)
+            ui.click_at(PANEL + (W - PANEL) // 4, H // 2)
+            tmux("kill-session", "-t", "harbor", check=False)
+            time.sleep(1)
+            ui.command("xdotool", "type", "hello")
+            ui.shot("moved-1-ended")
+            here, there = dict(id=served["machine"]["id"], name="linux-build-1"), dict(id="b" * 64, name="linux-build-2")
+            for state, machine in (("offline", here), ("offline", there)):
+                moved["harbor"] = (state, machine)
+                time.sleep(5)
+            ui.command("xdotool", "type", "hello")
+            ui.shot("moved-2-between")
+            moved["harbor"] = ("offline", here)
+            time.sleep(5)
+            session("harbor", ["Home again."])
+            moved["harbor"] = ("idle", here)
+            ui.poll(lambda: ui.find("Home", min_x=PANEL), 20)
+            ui.shot("moved-3-home")
             print("done")
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
