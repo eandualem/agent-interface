@@ -3224,8 +3224,8 @@ it asks for the first row in sight and paints from there to the lower edge, so
 its cost follows the height of the view and not the length of the file. Row
 edges are rounded to whole device pixels, and only the text scrolls sideways,
 beside numbers and marks that stay. Where it can, the rows end above a strip for
-the thumb. A step of the wheel moves the place at once and asks for a frame only
-when something moved.
+the thumb, where a press selects nothing. A step of the wheel moves the place at
+once and asks for a frame only when something moved.
 
 Shaped text is kept between frames, by line and piece of a line (at most a few
 frames' worth), and under it by what it shows: its text and colours. So an edit
