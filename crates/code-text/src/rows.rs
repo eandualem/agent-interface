@@ -4,8 +4,11 @@
 //! between them, the gaps, and each gap knows the row it starts at. A row or
 //! a line is found among them by a binary search, so nothing here grows with
 //! the length of the file, and an edit only moves the changes below it.
+//!
+//! What the person opened is kept in lines of the base text. Those stay as
+//! they are while changes come, join and go.
 
-use std::ops::Range;
+use std::{cmp::Ordering, ops::Range};
 
 /// Unchanged lines that stay in sight on each side of a change.
 const AROUND: usize = 3;
@@ -69,17 +72,23 @@ pub struct Rows {
     mode: Mode,
     /// In order, with at least one unchanged line between two.
     changes: Vec<Hunk>,
-    /// For the gap before each change and the one after the last, in
-    /// [`Mode::Changed`]: the row it starts at, and whether it was opened.
-    gaps: Vec<Gap>,
+    /// The row each gap starts at in [`Mode::Changed`]: the gaps before each
+    /// change, and the one after the last.
+    gaps: Vec<usize>,
+    /// Lines of the base text that were opened, in order and apart.
+    opened: Vec<Range<usize>>,
     /// The lines of the current text.
     lines: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Gap {
-    row: usize,
-    open: bool,
+/// Where a step to another change starts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    /// The change the person is at. Several can share a row in the whole
+    /// file, so only its number leads past it.
+    Change(usize),
+    /// A row, after scrolling away from any change.
+    Row(usize),
 }
 
 impl Rows {
@@ -88,7 +97,8 @@ impl Rows {
     pub fn new(mode: Mode, changes: Vec<Hunk>, lines: usize) -> Self {
         let mut rows = Self {
             mode,
-            gaps: vec![Gap::default(); changes.len() + 1],
+            gaps: vec![0; changes.len() + 1],
+            opened: Vec::new(),
             changes,
             lines,
         };
@@ -112,7 +122,7 @@ impl Rows {
             Mode::Whole => self.lines,
             Mode::Changed => {
                 let last = self.changes.len();
-                self.gaps[last].row + self.gap_rows(last)
+                self.gaps[last] + self.gap_rows(last)
             }
         }
     }
@@ -132,18 +142,19 @@ impl Rows {
                 _ => self.same(next, row - self.gap(next).start),
             });
         }
-        let gap = self.gaps.partition_point(|gap| gap.row <= row) - 1;
-        let within = row - self.gaps[gap].row;
+        let gap = self.gaps.partition_point(|start| *start <= row) - 1;
+        let within = row - self.gaps[gap];
         let Some(below) = within.checked_sub(self.gap_rows(gap)) else {
-            let Some(fold) = self.fold(gap) else {
-                return Some(self.same(gap, within));
-            };
-            let above = fold.start - self.gap(gap).start;
-            return Some(match within {
-                _ if within < above => self.same(gap, within),
-                _ if within == above => Row::Fold(fold),
-                _ => self.same(gap, within - 1 + fold.len()),
-            });
+            // Lines hidden above this row, beyond the row of their fold.
+            let (start, mut hidden) = (self.gap(gap).start, 0);
+            for fold in self.folds(gap) {
+                match (start + within + hidden).cmp(&fold.start) {
+                    Ordering::Less => break,
+                    Ordering::Equal => return Some(Row::Fold(fold)),
+                    Ordering::Greater => hidden += fold.len() - 1,
+                }
+            }
+            return Some(self.same(gap, within + hidden));
         };
         let change = &self.changes[gap];
         Some(match below.checked_sub(change.base.len()) {
@@ -164,20 +175,19 @@ impl Rows {
             return line;
         }
         let next = self.next_at(line);
-        let start = self.gaps[next].row;
+        let start = self.gaps[next];
         if let Some(change) = self.changes.get(next)
             && change.current.contains(&line)
         {
             let within = line - change.current.start;
             return start + self.gap_rows(next) + change.base.len() + within;
         }
-        let gap = self.gap(next);
-        let within = line - gap.start;
-        match self.fold(next) {
-            Some(fold) if line >= fold.end => start + within + 1 - fold.len(),
-            Some(fold) if line >= fold.start => start + fold.start - gap.start,
-            _ => start + within,
-        }
+        let hidden: usize = self
+            .folds(next)
+            .take_while(|fold| fold.start <= line)
+            .map(|fold| (line - fold.start).min(fold.len() - 1))
+            .sum();
+        start + line - self.gap(next).start - hidden
     }
 
     /// The row a line of the base text stands on, if it is shown as taken out.
@@ -185,7 +195,7 @@ impl Rows {
         let change = self.changes.partition_point(|c| c.base.end <= line);
         let removed = &self.changes.get(change)?.base;
         (self.mode == Mode::Changed && removed.contains(&line))
-            .then(|| self.gaps[change].row + self.gap_rows(change) + line - removed.start)
+            .then(|| self.gaps[change] + self.gap_rows(change) + line - removed.start)
     }
 
     /// The row a line of the base text stands on, taken out or not. Where the
@@ -194,73 +204,77 @@ impl Rows {
         let change = self.changes.partition_point(|c| c.base.end <= line);
         let removed = self.changes.get(change).map(|c| &c.base);
         if removed.is_some_and(|removed| removed.contains(&line)) {
-            return self
-                .row_of_removed(line)
-                .unwrap_or_else(|| self.row_of_change(change));
+            let row = self.row_of_removed(line);
+            return row.or(self.row_of_change(change)).unwrap_or(0);
         }
         self.row_of(line - self.gap_in_base(change).start + self.gap(change).start)
     }
 
     /// The first row of a change. In the whole file, a change that only takes
-    /// lines out has none of its own and gives the line below it.
-    pub fn row_of_change(&self, change: usize) -> usize {
+    /// lines out has none of its own: it gives the line below it, or the last
+    /// one, or `None` where the current text is empty.
+    pub fn row_of_change(&self, change: usize) -> Option<usize> {
         match self.mode {
-            Mode::Changed => self.gaps[change].row + self.gap_rows(change),
+            Mode::Changed => Some(self.gaps[change] + self.gap_rows(change)),
             Mode::Whole => {
-                let start = self.changes[change].current.start;
-                start.min(self.lines.saturating_sub(1))
+                let last = self.lines.checked_sub(1)?;
+                Some(self.changes[change].current.start.min(last))
             }
         }
     }
 
-    /// The first change that starts below `row`.
-    pub fn next_change(&self, row: usize) -> Option<usize> {
-        let next = self.changes_from(|start| start <= row);
+    /// The change after this one, or the first that starts below a row.
+    pub fn next_change(&self, from: At) -> Option<usize> {
+        let next = match from {
+            At::Change(change) => change + 1,
+            At::Row(row) => self.changes_from(|start| start <= row),
+        };
         (next < self.changes.len()).then_some(next)
     }
 
-    /// The last change that starts above `row`.
-    pub fn previous_change(&self, row: usize) -> Option<usize> {
-        self.changes_from(|start| start < row).checked_sub(1)
+    /// The change before this one, or the last that starts above a row.
+    pub fn previous_change(&self, from: At) -> Option<usize> {
+        match from {
+            At::Change(change) => change.checked_sub(1),
+            At::Row(row) => self.changes_from(|start| start < row).checked_sub(1),
+        }
     }
 
     /// Open the fold that hides `line` of the current text, if one does.
     /// Returns whether rows have moved.
     pub fn open(&mut self, line: usize) -> bool {
         let gap = self.next_at(line);
-        let hidden = self.fold(gap).is_some_and(|fold| fold.contains(&line));
-        if hidden {
-            self.gaps[gap].open = true;
-            self.count(gap);
+        let Some(fold) = self.folds(gap).find(|fold| fold.contains(&line)) else {
+            return false;
+        };
+        let (lines, base) = (self.gap(gap), self.gap_in_base(gap));
+        // With the lines around it, which only stay in sight while there is a
+        // change beside them.
+        let start = fold.start.saturating_sub(AROUND).max(lines.start);
+        let end = (fold.end + AROUND).min(lines.end);
+        let mut open = start - lines.start + base.start..end - lines.start + base.start;
+        let first = self.opened.partition_point(|other| other.end < open.start);
+        let after = self.opened.partition_point(|other| other.start <= open.end);
+        let touched = &self.opened[first..after];
+        if let (Some(above), Some(below)) = (touched.first(), touched.last()) {
+            open = open.start.min(above.start)..open.end.max(below.end);
         }
-        hidden && self.mode == Mode::Changed
+        self.opened.splice(first..after, [open]);
+        self.count(gap);
+        self.mode == Mode::Changed
     }
 
     /// Put `new` in the place of the changes `old`, after an edit that made
     /// the current text longer by `longer` lines. The changes below only move.
-    /// A gap stays open where the same lines of the base text were open.
     pub fn replace(&mut self, old: Range<usize>, new: Vec<Hunk>, longer: isize) {
         let first = old.start;
-        // Kept in lines of the base text, which an edit does not move.
-        let opened: Vec<Range<usize>> = (first..=old.end)
-            .filter(|gap| self.gaps[*gap].open)
-            .map(|gap| self.gap_in_base(gap))
-            .collect();
         for change in &mut self.changes[old.end..] {
             change.current.start = change.current.start.strict_add_signed(longer);
             change.current.end = change.current.end.strict_add_signed(longer);
         }
         self.lines = self.lines.strict_add_signed(longer);
-        let last = first + new.len();
-        self.gaps
-            .splice(first..=old.end, (first..=last).map(|_| Gap::default()));
         self.changes.splice(old, new);
-        let mut opened = opened.into_iter().peekable();
-        for gap in first..=last {
-            let lines = self.gap_in_base(gap);
-            while opened.next_if(|open| open.end <= lines.start).is_some() {}
-            self.gaps[gap].open = opened.peek().is_some_and(|open| open.start < lines.end);
-        }
+        self.gaps.resize(self.changes.len() + 1, 0);
         self.count(first);
     }
 
@@ -268,10 +282,10 @@ impl Rows {
     fn count(&mut self, from: usize) {
         let mut row = match from.checked_sub(1) {
             None => 0,
-            Some(above) => self.gaps[above].row + self.gap_rows(above) + self.changes[above].rows(),
+            Some(above) => self.gaps[above] + self.gap_rows(above) + self.changes[above].rows(),
         };
         for gap in from..self.gaps.len() {
-            self.gaps[gap].row = row;
+            self.gaps[gap] = row;
             row += self.gap_rows(gap) + self.changes.get(gap).map_or(0, Hunk::rows);
         }
     }
@@ -298,18 +312,34 @@ impl Rows {
         start..start + self.gap(gap).len()
     }
 
-    /// The lines of a gap that are folded away. A fold takes a row itself, so
-    /// it is not worth one line.
-    fn fold(&self, gap: usize) -> Option<Range<usize>> {
-        let lines = self.gap(gap);
+    /// The lines of a gap that are folded away: all but those around a change
+    /// and those that were opened. A fold takes a row itself, so it is not
+    /// worth one line.
+    fn folds(&self, gap: usize) -> impl Iterator<Item = Range<usize>> {
+        let (lines, base) = (self.gap(gap), self.gap_in_base(gap));
         let above = if gap == 0 { 0 } else { AROUND };
         let below = if gap == self.changes.len() { 0 } else { AROUND };
-        let hidden = lines.len().checked_sub(above + below)?;
-        (hidden > 1 && !self.gaps[gap].open).then(|| lines.start + above..lines.end - below)
+        let mut from = lines.start + above;
+        let end = lines.end.saturating_sub(below).max(from);
+        let first = self.opened.partition_point(|open| open.end <= base.start);
+        self.opened[first..]
+            .iter()
+            .take_while(move |open| open.start < base.end)
+            .map(move |open| {
+                let start = open.start.max(base.start) - base.start + lines.start;
+                start..open.end - base.start + lines.start
+            })
+            .chain([end..end])
+            .filter_map(move |open| {
+                let fold = from..open.start.min(end);
+                from = from.max(open.end);
+                (fold.len() > 1).then_some(fold)
+            })
     }
 
     fn gap_rows(&self, gap: usize) -> usize {
-        self.gap(gap).len() - self.fold(gap).map_or(0, |fold| fold.len() - 1)
+        let hidden: usize = self.folds(gap).map(|fold| fold.len() - 1).sum();
+        self.gap(gap).len() - hidden
     }
 
     fn same(&self, gap: usize, within: usize) -> Row {
@@ -324,7 +354,7 @@ impl Rows {
         let (mut low, mut high) = (0, self.changes.len());
         while low < high {
             let middle = low.midpoint(high);
-            if belongs(self.row_of_change(middle)) {
+            if belongs(self.row_of_change(middle).unwrap_or(0)) {
                 low = middle + 1;
             } else {
                 high = middle;
@@ -394,7 +424,8 @@ mod tests {
     fn a_file_without_changes_and_an_empty_one() {
         let rows = Rows::new(Mode::Changed, Vec::new(), 9);
         assert_eq!(rows.row(0), Some(Row::Fold(0..9)));
-        assert_eq!((rows.next_change(0), rows.previous_change(0)), (None, None));
+        assert_eq!(rows.next_change(At::Row(0)), None);
+        assert_eq!(rows.previous_change(At::Row(0)), None);
         assert_eq!(Rows::new(Mode::Changed, Vec::new(), 0).count_rows(), 0);
         // All of it taken out.
         let gone = Rows::new(Mode::Changed, vec![hunk(0..2, 0..0)], 0);
@@ -408,14 +439,53 @@ mod tests {
             let mut rows = twenty();
             rows.set_mode(mode);
             let [first, second] = starts;
-            assert_eq!(rows.next_change(0), Some(0));
-            assert_eq!(rows.row_of_change(0), first);
-            assert_eq!(rows.next_change(first), Some(1));
-            assert_eq!(rows.row_of_change(1), second);
-            assert_eq!(rows.next_change(second), None);
-            assert_eq!(rows.previous_change(second), Some(0));
-            assert_eq!(rows.previous_change(first), None);
+            assert_eq!(rows.next_change(At::Row(0)), Some(0));
+            assert_eq!(rows.row_of_change(0), Some(first));
+            assert_eq!(rows.next_change(At::Row(first)), Some(1));
+            assert_eq!(rows.row_of_change(1), Some(second));
+            assert_eq!(rows.next_change(At::Row(second)), None);
+            assert_eq!(rows.previous_change(At::Row(second)), Some(0));
+            assert_eq!(rows.previous_change(At::Row(first)), None);
         }
+    }
+
+    #[test]
+    fn changes_that_share_a_row_are_all_reached() {
+        // Of a, b, c only b is left.
+        let changes = vec![hunk(0..1, 0..0), hunk(2..3, 1..1)];
+        let rows = Rows::new(Mode::Whole, changes, 1);
+        assert_eq!(
+            (rows.row_of_change(0), rows.row_of_change(1)),
+            (Some(0), Some(0))
+        );
+        assert_eq!(rows.next_change(At::Change(0)), Some(1));
+        assert_eq!(rows.next_change(At::Change(1)), None);
+        assert_eq!(rows.previous_change(At::Change(1)), Some(0));
+        assert_eq!(rows.previous_change(At::Change(0)), None);
+        // Nothing is left, so there is no row to go to.
+        let gone = Rows::new(Mode::Whole, vec![hunk(0..3, 0..0)], 0);
+        assert_eq!(gone.row_of_change(0), None);
+        assert_eq!(gone.next_change(At::Row(0)), None);
+    }
+
+    #[test]
+    fn a_change_taken_back_and_made_again_opens_and_closes_nothing() {
+        let middle = hunk(10..11, 10..11);
+        let mut rows = Rows::new(Mode::Changed, vec![middle.clone()], 21);
+        assert!(rows.open(0));
+        let before = drawn(&rows);
+        assert_eq!(before, "          -+   ~");
+        rows.replace(0..1, Vec::new(), 0);
+        assert_eq!(drawn(&rows), "          ~", "only what was opened");
+        assert_eq!(rows.row(10), Some(Row::Fold(10..21)));
+        rows.replace(0..0, vec![middle.clone()], 0);
+        assert_eq!(drawn(&rows), before);
+
+        // The same after all of it was deleted.
+        rows.replace(0..1, vec![hunk(0..21, 0..0)], -21);
+        assert_eq!(drawn(&rows), "-".repeat(21));
+        rows.replace(0..1, vec![middle], 21);
+        assert_eq!(drawn(&rows), before);
     }
 
     #[test]
@@ -519,9 +589,7 @@ mod tests {
                 rows.replace(gone..gone + 1, Vec::new(), longer);
                 check(&rows);
                 let mut fresh = Rows::new(Mode::Changed, rows.changes.clone(), rows.lines);
-                for (gap, kept) in fresh.gaps.iter_mut().zip(&rows.gaps) {
-                    gap.open = kept.open;
-                }
+                fresh.opened.clone_from(&rows.opened);
                 fresh.count(0);
                 assert_eq!(fresh.gaps, rows.gaps);
             }

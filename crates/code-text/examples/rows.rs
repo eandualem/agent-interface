@@ -3,7 +3,7 @@
 
 use std::{hint::black_box, time::Instant};
 
-use agent_interface_code_text::rows::{Hunk, Mode, Rows};
+use agent_interface_code_text::rows::{At, Hunk, Mode, Rows};
 
 /// The middle time of `rounds`, in microseconds.
 fn time(rounds: usize, mut work: impl FnMut()) -> f64 {
@@ -78,7 +78,7 @@ fn main() {
             });
             let step = time(99, || {
                 for row in &places {
-                    black_box(rows.next_change(*row));
+                    black_box(rows.next_change(At::Row(*row)));
                 }
             });
             println!(
