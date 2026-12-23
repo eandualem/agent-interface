@@ -511,6 +511,10 @@ fn a_click_opens_a_fold_and_a_drag_from_it_selects(cx: &mut TestAppContext) {
     press(fold, 1, cx);
     release(spot(&surface, 1, 7, cx), cx);
     assert_eq!(look(cx).0, closed);
+    let edge = point(px(599.0), fold.y);
+    press(edge, 1, cx);
+    release(edge + point(px(3.0), px(0.0)), cx);
+    assert_eq!(look(cx).0, closed);
 
     // A hand is never quite still. At its numbers, a fold opens as well.
     let beside = point(px(5.0), fold.y);

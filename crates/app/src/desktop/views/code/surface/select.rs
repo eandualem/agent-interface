@@ -446,7 +446,7 @@ pub(super) fn follow_pointer(surface: &Entity<Surface>, over: &Hitbox, window: &
         if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
             let pointer = code.is_hovered(window).then_some(event.position);
             let _ = released.update(cx, |surface, cx| {
-                surface.release(event.position, cx);
+                surface.release(pointer, cx);
                 surface.point(pointer, cx);
             });
         }

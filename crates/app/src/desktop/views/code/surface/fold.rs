@@ -52,11 +52,11 @@ impl Surface {
     }
 
     /// The button is no longer held. A fold opens if it was pressed and is
-    /// still the one under the pointer.
-    pub(super) fn release(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    /// still the one under the pointer, which is None beside the code.
+    pub(super) fn release(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let pressed = self.drag.take().and_then(|drag| drag.fold);
         if let Some(fold) = pressed
-            && self.fold_at(at).as_ref() == Some(&fold)
+            && pointer.and_then(|at| self.fold_at(at)).as_ref() == Some(&fold)
         {
             self.change(cx, |open, _| open.unfold(fold.start));
         }
