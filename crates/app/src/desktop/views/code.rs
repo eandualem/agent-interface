@@ -3200,7 +3200,7 @@ mod tests {
             let mut go = self.release.lock().unwrap_or_else(|p| p.into_inner());
             while !*go {
                 let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                    break;
+                    panic!("TestGate::pause timed out waiting for release");
                 };
                 let (guard, _) = self
                     .cvar
@@ -4487,13 +4487,13 @@ mod tests {
 
     fn wait_code(
         cx: &mut gpui::TestAppContext,
-        code: &Entity<Code>,
+        window: &gpui::WindowHandle<Code>,
         mut cond: impl FnMut(&Code) -> bool,
     ) {
         let start = Instant::now();
         loop {
             cx.run_until_parked();
-            if code.read_with(cx, |code, _| cond(code)) {
+            if window.read_with(cx, |code, _| cond(code)).unwrap() {
                 return;
             }
             assert!(
@@ -4811,16 +4811,30 @@ mod tests {
         wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
 
         let gate_a = TestGate::new();
-        let gate_worker = Arc::clone(&gate_a);
+        let gate_b_read = TestGate::new();
+        let gate_b_tree = TestGate::new();
+        let ga = Arc::clone(&gate_a);
+        let gbr = Arc::clone(&gate_b_read);
+        let gbt = Arc::clone(&gate_b_tree);
         let target_a = wt_a.clone();
+        let target_b_read = wt_b.clone();
+        let target_b_tree = wt_b.clone();
 
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
             code.set_shown(true, cx);
             code.read_gate = Some(Arc::new(move |top: &Path| {
                 if top == target_a {
-                    gate_worker.pause();
+                    ga.pause();
+                } else if top == target_b_read {
+                    gbr.pause();
                 }
+            }));
+            code.tree_hook = Some(Arc::new(move |top: &Path| {
+                if top == target_b_tree {
+                    gbt.pause();
+                }
+                None
             }));
             code
         });
@@ -4843,21 +4857,20 @@ mod tests {
             })
             .unwrap();
 
-        // Switch to B while A is still blocked; B completes cleanly.
+        // Switch to B while A is blocked; hold B's Read job and deliver A's
+        // late ReadAnswer while B's Read job is active.
         window
             .update(&mut visual, |code, _, cx| {
                 code.open_worktree(common.clone(), wt_b.clone(), cx);
             })
             .unwrap();
-        wait_code(cx, &window, |c| {
-            c.open
-                .as_ref()
-                .is_some_and(|o| o.top == wt_b && o.is_idle() && o.tree.is_some())
-        });
-
-        // Release A's worker AND also deliver late Read and Tree answers with
-        // A's old token after B is open: both must be ignored and B stays intact.
-        gate_a.release();
+        gate_b_read.wait_entered(cx);
+        let b_read_token = window
+            .read_with(&visual, |code, _| {
+                code.open.as_ref().unwrap().read_job.as_ref().unwrap().token
+            })
+            .unwrap();
+        assert_ne!(b_read_token, old_token_a);
         window
             .update(&mut visual, |code, _, cx| {
                 code.apply_read_answer(
@@ -4870,6 +4883,33 @@ mod tests {
                     },
                     cx,
                 );
+            })
+            .unwrap();
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(
+                    open.read_job.as_ref().map(|j| j.token),
+                    Some(b_read_token),
+                    "stale ReadAnswer from A must not displace B's active ReadJob"
+                );
+                assert!(!open.worktree_gone);
+                assert_eq!(open.store_error, None);
+            })
+            .unwrap();
+
+        // Release B's Read job, hold B's Tree job, and deliver A's late
+        // TreeAnswer::Error while B's Tree job is active.
+        gate_b_read.release();
+        gate_b_tree.wait_entered(cx);
+        let b_tree_token = window
+            .read_with(&visual, |code, _| {
+                code.open.as_ref().unwrap().tree_job.as_ref().unwrap().token
+            })
+            .unwrap();
+        assert_ne!(b_tree_token, old_token_a);
+        window
+            .update(&mut visual, |code, _, cx| {
                 code.apply_tree_answer(
                     TreeAnswer::Error {
                         token: old_token_a,
@@ -4879,7 +4919,26 @@ mod tests {
                 );
             })
             .unwrap();
-        cx.run_until_parked();
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(
+                    open.tree_job.as_ref().map(|j| j.token),
+                    Some(b_tree_token),
+                    "stale TreeAnswer from A must not displace B's active TreeJob"
+                );
+                assert_eq!(open.error, None);
+            })
+            .unwrap();
+
+        // Release B's Tree job and A's cancelled Read worker: B finishes with its tree.
+        gate_b_tree.release();
+        gate_a.release();
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.top == wt_b && o.is_idle() && o.tree.is_some())
+        });
         window
             .read_with(&visual, |code, _| {
                 let open = code.open.as_ref().unwrap();
@@ -5763,6 +5822,7 @@ mod tests {
         // A -> B (fast) -> C, verifying B was not saved as visited and carry
         // reaches C; then test A -> B with scan arriving while B's read is held.
         gate_a.release();
+        wait_for(cx, &repos, |r| !r.scanning);
         wait_code(cx, &window, |c| {
             c.open.as_ref().is_some_and(Opened::is_idle)
         });
@@ -6358,12 +6418,13 @@ mod tests {
             r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
         });
         wait_for(cx, &repos, |r| {
-            r.worktree_read(&common, &wt_a).is_some_and(|rd| {
-                rd.changes
-                    .files
-                    .iter()
-                    .any(|f| f.path == "src/hidden_edit.rs")
-            })
+            !r.scanning
+                && r.worktree_read(&common, &wt_a).is_some_and(|rd| {
+                    rd.changes
+                        .files
+                        .iter()
+                        .any(|f| f.path == "src/hidden_edit.rs")
+                })
         });
         cx.run_until_parked();
         window
@@ -7027,6 +7088,7 @@ mod tests {
             })
             .unwrap();
 
+        wait_for(cx, &repos, |r| !r.scanning);
         fs::write(wt_a.join("docs/added2.md"), "two\n").unwrap();
         repos.update(cx, |r, cx| {
             if let Some(state) = r.repos.get_mut(&common) {
@@ -7191,13 +7253,13 @@ mod tests {
 
     fn wait_code_fast(
         cx: &mut gpui::TestAppContext,
-        code: &Entity<Code>,
+        window: &gpui::WindowHandle<Code>,
         mut cond: impl FnMut(&Code) -> bool,
     ) {
         let start = Instant::now();
         loop {
             cx.run_until_parked();
-            if code.read_with(cx, |code, _| cond(code)) {
+            if window.read_with(cx, |code, _| cond(code)).unwrap() {
                 return;
             }
             assert!(
@@ -7236,6 +7298,81 @@ mod tests {
             total_removed: (count as u64) * 4,
             last_work: now_unix_secs(),
         }))
+    }
+
+    fn print_timing(name: &str, details: &str, samples_ms: &mut [f64]) {
+        samples_ms.sort_by(f64::total_cmp);
+        let n = samples_ms.len();
+        println!(
+            "{name} {details} runs={n} min_ms={:.3} median_ms={:.3} p95_ms={:.3} max_ms={:.3}",
+            samples_ms[0],
+            samples_ms[n / 2],
+            samples_ms[n * 95 / 100],
+            *samples_ms.last().unwrap(),
+        );
+    }
+
+    fn bench_known_and_repo(
+        common: &Path,
+        name: &str,
+        worktrees: &[(&Path, &str, bool)],
+        changed_files: u32,
+        now: i64,
+    ) -> (KnownRepository, Arc<Repository>) {
+        let added = u64::from(changed_files) * 12;
+        let removed = u64::from(changed_files) * 4;
+        let known_wts: Vec<KnownWorktree> = worktrees
+            .iter()
+            .enumerate()
+            .map(|(idx, (top, wt_name, is_main))| KnownWorktree {
+                top: (*top).to_path_buf(),
+                name: (*wt_name).into(),
+                branch: Some((*wt_name).into()),
+                head: Some(format!("{:040x}", idx + 1)),
+                committer_time: now - (idx as i64) * 10,
+                subject: "bench".into(),
+                is_main: *is_main,
+                is_default: *is_main,
+                last_work: now - (idx as i64) * 10,
+                changed_files,
+                total_added: added,
+                total_removed: removed,
+                counts_known: true,
+            })
+            .collect();
+        let repo_wts: Vec<Worktree> = known_wts
+            .iter()
+            .map(|wt| Worktree {
+                top: wt.top.clone(),
+                name: wt.name.clone(),
+                branch: wt.branch.clone(),
+                head: wt.head.clone(),
+                sha256: false,
+                committer_time: wt.committer_time,
+                subject: wt.subject.clone(),
+                is_main: wt.is_main,
+                is_default: wt.is_default,
+                missing: false,
+            })
+            .collect();
+        let known = KnownRepository {
+            common: common.to_path_buf(),
+            name: name.into(),
+            default_branch: Some("main".into()),
+            last_work: now,
+            subject: "bench".into(),
+            worktrees: known_wts,
+        };
+        let repo = Arc::new(Repository {
+            common: common.to_path_buf(),
+            name: name.into(),
+            default_branch: Some("main".into()),
+            default_local_oid: Some(format!("{:040x}", 1)),
+            default_remote_oid: None,
+            branches: Vec::new(),
+            worktrees: repo_wts,
+        });
+        (known, repo)
     }
 
     #[gpui::test]
@@ -7330,14 +7467,10 @@ mod tests {
                 warm_ms.push(elapsed);
             }
         }
-        warm_ms.sort_by(f64::total_cmp);
-        println!(
-            "perf_open_click_warm files=50000 changed=1000 runs={} min_ms={:.2} median_ms={:.2} p95_ms={:.2} max_ms={:.2}",
-            warm_ms.len(),
-            warm_ms[0],
-            warm_ms[warm_ms.len() / 2],
-            warm_ms[warm_ms.len() * 95 / 100],
-            *warm_ms.last().unwrap(),
+        print_timing(
+            "perf_open_click_warm",
+            "files=50000 changed=1000",
+            &mut warm_ms,
         );
 
         // Cold click: store read stale -> Read job + Tree job + UI reveal + draw.
@@ -7380,14 +7513,10 @@ mod tests {
                 cold_ms.push(elapsed);
             }
         }
-        cold_ms.sort_by(f64::total_cmp);
-        println!(
-            "perf_open_click_cold files=50000 changed=1000 runs={} min_ms={:.2} median_ms={:.2} p95_ms={:.2} max_ms={:.2}",
-            cold_ms.len(),
-            cold_ms[0],
-            cold_ms[cold_ms.len() / 2],
-            cold_ms[cold_ms.len() * 95 / 100],
-            *cold_ms.last().unwrap(),
+        print_timing(
+            "perf_open_click_cold",
+            "files=50000 changed=1000",
+            &mut cold_ms,
         );
 
         super::super::test_core::close_window(&mut visual, window);
@@ -7400,61 +7529,29 @@ mod tests {
         let common = PathBuf::from("/bench/open-ui/.git");
         let top_a = PathBuf::from("/bench/open-ui/wt-a");
         let top_b = PathBuf::from("/bench/open-ui/wt-b");
-        let now = now_unix_secs();
         let read_1k = build_synthetic_worktree_read(1_000);
 
-        let mut initial = BTreeMap::new();
-        initial.insert(
-            "p-perf-open-ui".to_owned(),
-            vec![KnownRepository {
-                common: common.clone(),
-                name: "open-ui-bench".into(),
-                default_branch: Some("main".into()),
-                last_work: now,
-                subject: "bench".into(),
-                worktrees: vec![
-                    KnownWorktree {
-                        top: top_a.clone(),
-                        name: "main".into(),
-                        branch: Some("main".into()),
-                        head: Some("1".repeat(40)),
-                        committer_time: now,
-                        subject: "bench".into(),
-                        is_main: true,
-                        is_default: true,
-                        last_work: now,
-                        changed_files: 1_000,
-                        total_added: 12_000,
-                        total_removed: 4_000,
-                        counts_known: true,
-                    },
-                    KnownWorktree {
-                        top: top_b.clone(),
-                        name: "feat/b".into(),
-                        branch: Some("feat/b".into()),
-                        head: Some("2".repeat(40)),
-                        committer_time: now - 10,
-                        subject: "bench-b".into(),
-                        is_main: false,
-                        is_default: false,
-                        last_work: now - 10,
-                        changed_files: 1_000,
-                        total_added: 12_000,
-                        total_removed: 4_000,
-                        counts_known: true,
-                    },
-                ],
-            }],
+        let (known_repo, repo_arc) = bench_known_and_repo(
+            &common,
+            "open-ui-bench",
+            &[(&top_a, "main", true), (&top_b, "feat/b", false)],
+            1_000,
+            now_unix_secs(),
         );
+        let mut initial = BTreeMap::new();
+        initial.insert("p-perf-open-ui".to_owned(), vec![known_repo]);
         let (repos, _) = new_test_repos("p-perf-open-ui", initial, cx);
         wait_for(cx, &repos, |r| r.known_loaded);
         repos.update(cx, |r, _| {
             let state = r.repos.get_mut(&common).unwrap();
             let now_inst = Instant::now();
+            state.repo = Some(repo_arc);
             state.changes.insert(top_a.clone(), Arc::clone(&read_1k));
             state.changes.insert(top_b.clone(), Arc::clone(&read_1k));
             state.worktree_read_at.insert(top_a.clone(), now_inst);
             state.worktree_read_at.insert(top_b.clone(), now_inst);
+            assert!(r.worktree_is_fresh(&common, &top_a));
+            assert!(r.worktree_is_fresh(&common, &top_b));
         });
 
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
@@ -7465,7 +7562,7 @@ mod tests {
         });
 
         // Case 1: opening from the list (no carry).
-        let mut from_list_us = Vec::with_capacity(100);
+        let mut from_list_ms = Vec::with_capacity(100);
         for iter in 0..110 {
             window
                 .update(&mut visual, |code, _, cx| {
@@ -7474,36 +7571,30 @@ mod tests {
                 })
                 .unwrap();
             cx.run_until_parked();
-            let elapsed_us = window
+            let elapsed_ms = window
                 .update(&mut visual, |code, _, cx| {
                     let start = Instant::now();
                     code.open_worktree(common.clone(), top_a.clone(), cx);
                     std::hint::black_box(code.open.as_ref().map(|o| o.file.as_deref()));
-                    start.elapsed().as_secs_f64() * 1e6
+                    start.elapsed().as_secs_f64() * 1e3
                 })
                 .unwrap();
             wait_code_fast(cx, &window, |c| {
                 c.open.as_ref().is_some_and(Opened::is_idle)
             });
             if iter >= 10 {
-                from_list_us.push(elapsed_us);
+                from_list_ms.push(elapsed_ms);
             }
         }
-        from_list_us.sort_by(f64::total_cmp);
-        println!(
-            "perf_open_worktree_ui_from_list changed=1000 runs={} min_us={:.1} median_us={:.1} p95_us={:.1} max_us={:.1} median_ms={:.3} p95_ms={:.3}",
-            from_list_us.len(),
-            from_list_us[0],
-            from_list_us[from_list_us.len() / 2],
-            from_list_us[from_list_us.len() * 95 / 100],
-            *from_list_us.last().unwrap(),
-            from_list_us[from_list_us.len() / 2] / 1e3,
-            from_list_us[from_list_us.len() * 95 / 100] / 1e3,
+        print_timing(
+            "perf_open_worktree_ui_from_list",
+            "changed=1000",
+            &mut from_list_ms,
         );
 
         // Case 2: switching worktrees with a carried path missing from the target
         // (worst-case scan of all 1,000 changed files on UI thread).
-        let mut switch_us = Vec::with_capacity(100);
+        let mut switch_ms = Vec::with_capacity(100);
         for iter in 0..110 {
             window
                 .update(&mut visual, |code, _, cx| {
@@ -7518,31 +7609,25 @@ mod tests {
             wait_code_fast(cx, &window, |c| {
                 c.open.as_ref().is_some_and(Opened::is_idle)
             });
-            let elapsed_us = window
+            let elapsed_ms = window
                 .update(&mut visual, |code, _, cx| {
                     let start = Instant::now();
                     code.open_worktree(common.clone(), top_b.clone(), cx);
                     std::hint::black_box(code.open.as_ref().map(|o| o.file.as_deref()));
-                    start.elapsed().as_secs_f64() * 1e6
+                    start.elapsed().as_secs_f64() * 1e3
                 })
                 .unwrap();
             wait_code_fast(cx, &window, |c| {
                 c.open.as_ref().is_some_and(Opened::is_idle)
             });
             if iter >= 10 {
-                switch_us.push(elapsed_us);
+                switch_ms.push(elapsed_ms);
             }
         }
-        switch_us.sort_by(f64::total_cmp);
-        println!(
-            "perf_open_worktree_ui_switch_carry changed=1000 runs={} min_us={:.1} median_us={:.1} p95_us={:.1} max_us={:.1} median_ms={:.3} p95_ms={:.3}",
-            switch_us.len(),
-            switch_us[0],
-            switch_us[switch_us.len() / 2],
-            switch_us[switch_us.len() * 95 / 100],
-            *switch_us.last().unwrap(),
-            switch_us[switch_us.len() / 2] / 1e3,
-            switch_us[switch_us.len() * 95 / 100] / 1e3,
+        print_timing(
+            "perf_open_worktree_ui_switch_carry",
+            "changed=1000",
+            &mut switch_ms,
         );
 
         super::super::test_core::close_window(&mut visual, window);
@@ -7554,7 +7639,6 @@ mod tests {
         cx.executor().allow_parking();
         let common = PathBuf::from("/bench/scroll/.git");
         let top = PathBuf::from("/bench/scroll/main");
-        let now = now_unix_secs();
         let read_1k = build_synthetic_worktree_read(1_000);
 
         let mut paths = Vec::with_capacity(50_000);
@@ -7576,38 +7660,23 @@ mod tests {
         let visible_tree_rows = tree.visible_len();
         assert!(visible_tree_rows > 8_000);
 
-        let mut initial = BTreeMap::new();
-        initial.insert(
-            "p-perf-scroll".to_owned(),
-            vec![KnownRepository {
-                common: common.clone(),
-                name: "scroll-bench".into(),
-                default_branch: Some("main".into()),
-                last_work: now,
-                subject: "bench".into(),
-                worktrees: vec![KnownWorktree {
-                    top: top.clone(),
-                    name: "main".into(),
-                    branch: Some("main".into()),
-                    head: Some("1".repeat(40)),
-                    committer_time: now,
-                    subject: "bench".into(),
-                    is_main: true,
-                    is_default: true,
-                    last_work: now,
-                    changed_files: 1_000,
-                    total_added: 12_000,
-                    total_removed: 4_000,
-                    counts_known: true,
-                }],
-            }],
+        let (known_repo, repo_arc) = bench_known_and_repo(
+            &common,
+            "scroll-bench",
+            &[(&top, "main", true)],
+            1_000,
+            now_unix_secs(),
         );
+        let mut initial = BTreeMap::new();
+        initial.insert("p-perf-scroll".to_owned(), vec![known_repo]);
         let (repos, _) = new_test_repos("p-perf-scroll", initial, cx);
         wait_for(cx, &repos, |r| r.known_loaded);
         repos.update(cx, |r, _| {
             let state = r.repos.get_mut(&common).unwrap();
+            state.repo = Some(repo_arc);
             state.changes.insert(top.clone(), Arc::clone(&read_1k));
             state.worktree_read_at.insert(top.clone(), Instant::now());
+            assert!(r.worktree_is_fresh(&common, &top));
         });
 
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
@@ -7651,39 +7720,29 @@ mod tests {
         super::super::test_core::draw_window(&mut visual);
         super::super::test_core::draw_window(&mut visual);
 
-        // Changed list scrolling frames (1,000 rows).
+        // Changed list scrolling frames (1,000 rows): set offset without notify,
+        // then time draw_window alone so each sample is one frame.
         let changed_max_y = (1_000.0 * files::FILE_ROW_HEIGHT - 700.0).max(1.0);
-        let mut changed_us = Vec::with_capacity(100);
+        let mut changed_ms = Vec::with_capacity(100);
         for i in 0..110usize {
             let y = ((i * 192) as f32) % changed_max_y;
-            let start = Instant::now();
             window
-                .update(&mut visual, |code, _, cx| {
+                .read_with(&visual, |code, _| {
                     code.open
                         .as_ref()
                         .unwrap()
                         .files_scroll
                         .set_offset(point(px(0.0), px(-y)));
-                    cx.notify();
                 })
                 .unwrap();
+            let start = Instant::now();
             super::super::test_core::draw_window(&mut visual);
-            let elapsed = start.elapsed().as_secs_f64() * 1e6;
+            let elapsed = start.elapsed().as_secs_f64() * 1e3;
             if i >= 10 {
-                changed_us.push(elapsed);
+                changed_ms.push(elapsed);
             }
         }
-        changed_us.sort_by(f64::total_cmp);
-        println!(
-            "perf_scroll_frame_changed rows=1000 runs={} min_us={:.1} median_us={:.1} p95_us={:.1} max_us={:.1} median_ms={:.3} p95_ms={:.3}",
-            changed_us.len(),
-            changed_us[0],
-            changed_us[changed_us.len() / 2],
-            changed_us[changed_us.len() * 95 / 100],
-            *changed_us.last().unwrap(),
-            changed_us[changed_us.len() / 2] / 1e3,
-            changed_us[changed_us.len() * 95 / 100] / 1e3,
-        );
+        print_timing("perf_scroll_frame_changed", "rows=1000", &mut changed_ms);
 
         // All files list scrolling frames (50,000 total files, >8,000 visible rows).
         window
@@ -7697,36 +7756,29 @@ mod tests {
         super::super::test_core::draw_window(&mut visual);
 
         let tree_max_y = (visible_tree_rows as f32 * files::FILE_ROW_HEIGHT - 700.0).max(1.0);
-        let mut all_us = Vec::with_capacity(100);
+        let mut all_ms = Vec::with_capacity(100);
         for i in 0..110usize {
             let y = ((i * 512) as f32) % tree_max_y;
-            let start = Instant::now();
             window
-                .update(&mut visual, |code, _, cx| {
+                .read_with(&visual, |code, _| {
                     code.open
                         .as_ref()
                         .unwrap()
                         .files_scroll
                         .set_offset(point(px(0.0), px(-y)));
-                    cx.notify();
                 })
                 .unwrap();
+            let start = Instant::now();
             super::super::test_core::draw_window(&mut visual);
-            let elapsed = start.elapsed().as_secs_f64() * 1e6;
+            let elapsed = start.elapsed().as_secs_f64() * 1e3;
             if i >= 10 {
-                all_us.push(elapsed);
+                all_ms.push(elapsed);
             }
         }
-        all_us.sort_by(f64::total_cmp);
-        println!(
-            "perf_scroll_frame_all_files total_files=50000 visible_rows={visible_tree_rows} runs={} min_us={:.1} median_us={:.1} p95_us={:.1} max_us={:.1} median_ms={:.3} p95_ms={:.3}",
-            all_us.len(),
-            all_us[0],
-            all_us[all_us.len() / 2],
-            all_us[all_us.len() * 95 / 100],
-            *all_us.last().unwrap(),
-            all_us[all_us.len() / 2] / 1e3,
-            all_us[all_us.len() * 95 / 100] / 1e3,
+        print_timing(
+            "perf_scroll_frame_all_files",
+            &format!("total_files=50000 visible_rows={visible_tree_rows}"),
+            &mut all_ms,
         );
 
         super::super::test_core::close_window(&mut visual, window);
@@ -7749,28 +7801,22 @@ mod tests {
 
         // Part 1: FileTree::reveal alone on a freshly built collapsed tree
         // (worst-case last file inside a 10,000-file folder).
-        let mut reveal_us = Vec::with_capacity(40);
+        let mut reveal_ms = Vec::with_capacity(40);
         for iter in 0..45 {
             let mut tree = FileTree::from_paths(paths.clone());
             let start = Instant::now();
             let row = tree.reveal(target_path);
-            let elapsed = start.elapsed().as_secs_f64() * 1e6;
+            let elapsed = start.elapsed().as_secs_f64() * 1e3;
             assert!(row.is_some_and(|idx| idx >= 10_000));
             std::hint::black_box(row);
             if iter >= 5 {
-                reveal_us.push(elapsed);
+                reveal_ms.push(elapsed);
             }
         }
-        reveal_us.sort_by(f64::total_cmp);
-        println!(
-            "perf_tree_reveal_10k_folder files_in_folder=10000 runs={} min_us={:.1} median_us={:.1} p95_us={:.1} max_us={:.1} median_ms={:.3} p95_ms={:.3}",
-            reveal_us.len(),
-            reveal_us[0],
-            reveal_us[reveal_us.len() / 2],
-            reveal_us[reveal_us.len() * 95 / 100],
-            *reveal_us.last().unwrap(),
-            reveal_us[reveal_us.len() / 2] / 1e3,
-            reveal_us[reveal_us.len() * 95 / 100] / 1e3,
+        print_timing(
+            "perf_tree_reveal_10k_folder",
+            "files_in_folder=10000",
+            &mut reveal_ms,
         );
 
         // Part 2: full Code::apply_tree_answer on the UI thread (resolving
@@ -7794,38 +7840,18 @@ mod tests {
             total_removed: 2,
             last_work: now,
         }));
+        let (known_repo, repo_arc) =
+            bench_known_and_repo(&common, "reveal-10k", &[(&top, "main", true)], 1, now);
         let mut initial = BTreeMap::new();
-        initial.insert(
-            "p-perf-reveal-10k".to_owned(),
-            vec![KnownRepository {
-                common: common.clone(),
-                name: "reveal-10k".into(),
-                default_branch: Some("main".into()),
-                last_work: now,
-                subject: "bench".into(),
-                worktrees: vec![KnownWorktree {
-                    top: top.clone(),
-                    name: "main".into(),
-                    branch: Some("main".into()),
-                    head: Some("1".repeat(40)),
-                    committer_time: now,
-                    subject: "bench".into(),
-                    is_main: true,
-                    is_default: true,
-                    last_work: now,
-                    changed_files: 1,
-                    total_added: 5,
-                    total_removed: 2,
-                    counts_known: true,
-                }],
-            }],
-        );
+        initial.insert("p-perf-reveal-10k".to_owned(), vec![known_repo]);
         let (repos, _) = new_test_repos("p-perf-reveal-10k", initial, cx);
         wait_for(cx, &repos, |r| r.known_loaded);
         repos.update(cx, |r, _| {
             let state = r.repos.get_mut(&common).unwrap();
+            state.repo = Some(repo_arc);
             state.changes.insert(top.clone(), Arc::clone(&read_10k));
             state.worktree_read_at.insert(top.clone(), Instant::now());
+            assert!(r.worktree_is_fresh(&common, &top));
         });
 
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
@@ -7834,7 +7860,7 @@ mod tests {
             code
         });
 
-        let mut apply_us = Vec::with_capacity(40);
+        let mut apply_ms = Vec::with_capacity(40);
         for iter in 0..45u64 {
             let mut tree = FileTree::from_paths(paths.clone());
             tree.apply_changes(&read_10k.changes.files);
@@ -7882,28 +7908,22 @@ mod tests {
                     });
                     let start = Instant::now();
                     code.apply_tree_answer(TreeAnswer::Ready { token, tree }, cx);
-                    let us = start.elapsed().as_secs_f64() * 1e6;
+                    let ms = start.elapsed().as_secs_f64() * 1e3;
                     let open = code.open.as_ref().unwrap();
                     assert_eq!(open.file.as_deref(), Some(target_path));
                     assert!(open.open_dirs.contains("big"));
                     assert!(f32::from(open.files_scroll.offset().y) < 0.0);
-                    us
+                    ms
                 })
                 .unwrap();
             if iter >= 5 {
-                apply_us.push(elapsed);
+                apply_ms.push(elapsed);
             }
         }
-        apply_us.sort_by(f64::total_cmp);
-        println!(
-            "perf_apply_tree_answer_reveal_10k files_in_folder=10000 runs={} min_us={:.1} median_us={:.1} p95_us={:.1} max_us={:.1} median_ms={:.3} p95_ms={:.3}",
-            apply_us.len(),
-            apply_us[0],
-            apply_us[apply_us.len() / 2],
-            apply_us[apply_us.len() * 95 / 100],
-            *apply_us.last().unwrap(),
-            apply_us[apply_us.len() / 2] / 1e3,
-            apply_us[apply_us.len() * 95 / 100] / 1e3,
+        print_timing(
+            "perf_apply_tree_answer_reveal_10k",
+            "files_in_folder=10000",
+            &mut apply_ms,
         );
 
         super::super::test_core::close_window(&mut visual, window);
