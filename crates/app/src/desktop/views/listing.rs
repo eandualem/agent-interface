@@ -32,10 +32,14 @@ pub(super) struct Entry {
     /// That author's stable ID: two authors who had the same name at
     /// different times stay apart.
     pub author: String,
+    /// Further agents of this item, each with their own time.
+    pub others: Vec<(Agent, f64)>,
     /// When it last changed, in seconds since the epoch; 0 when unknown.
     pub at: f64,
     /// "new" or "updated" until it is opened.
     pub tag: Option<&'static str>,
+    /// Whether this item is actively being changed.
+    pub active: bool,
     pub pinned: bool,
     pub archived: bool,
     /// A sheet's rows.
@@ -220,11 +224,11 @@ impl Filter {
     /// trimmed and in lower case.
     fn passes(&self, entry: &Entry, query: &str) -> bool {
         entry.archived == (self.shelf == Shelf::Archived)
-            && (self.shelf != Shelf::Changed || entry.tag.is_some())
-            && self
-                .agent
-                .as_ref()
-                .is_none_or(|agent| agent.id == entry.author)
+            && (self.shelf != Shelf::Changed || entry.tag.is_some() || entry.active)
+            && self.agent.as_ref().is_none_or(|agent| {
+                (!entry.author.is_empty() && agent.id == entry.author)
+                    || entry.others.iter().any(|(other, _)| other.id == agent.id)
+            })
             && (query.is_empty()
                 || [&entry.title, &entry.who, &entry.about]
                     .into_iter()
@@ -291,15 +295,29 @@ pub(super) fn show(entries: &[Entry], filter: &Filter, today: NaiveDate) -> Show
     let mut writers: Vec<(Agent, f64)> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
     for entry in entries.iter().filter(|entry| !entry.archived) {
-        match index.get(entry.author.as_str()) {
-            // The name a writer has now is the one on its latest item.
-            Some(&slot) if entry.at > writers[slot].1 => {
-                writers[slot] = (Agent::of(entry), entry.at);
-            }
-            Some(_) => {}
-            None => {
-                index.insert(&entry.author, writers.len());
-                writers.push((Agent::of(entry), entry.at));
+        let primary = if entry.author.is_empty() {
+            None
+        } else {
+            Some((Agent::of(entry), entry.author.as_str(), entry.at))
+        };
+        let all = primary.into_iter().chain(
+            entry
+                .others
+                .iter()
+                .filter(|(agent, _)| !agent.id.is_empty())
+                .map(|(agent, at)| (agent.clone(), agent.id.as_str(), *at)),
+        );
+        for (agent, id, at) in all {
+            match index.get(id) {
+                // The name a writer has now is the one on its latest item.
+                Some(&slot) if at > writers[slot].1 => {
+                    writers[slot] = (agent, at);
+                }
+                Some(_) => {}
+                None => {
+                    index.insert(id, writers.len());
+                    writers.push((agent, at));
+                }
             }
         }
     }
@@ -313,7 +331,9 @@ pub(super) fn show(entries: &[Entry], filter: &Filter, today: NaiveDate) -> Show
         pinned,
         groups,
         writers,
-        changed: entries.iter().any(|e| !e.archived && e.tag.is_some()),
+        changed: entries
+            .iter()
+            .any(|e| !e.archived && (e.tag.is_some() || e.active)),
         archived: entries.iter().filter(|e| e.archived).count(),
     }
 }
@@ -1071,7 +1091,7 @@ pub(super) fn line<V: Selectable>(
         cut()
             .max_w(relative(0.74))
             .text_color(c.text)
-            .when(entry.tag.is_some(), |el| {
+            .when(entry.tag.is_some() || entry.active, |el| {
                 el.font_weight(t.text.row_selected.weight())
             })
             .child(row_text(view, &entry.title, cx))
@@ -1493,8 +1513,10 @@ mod tests {
             title: title.into(),
             who: author.into(),
             author: author.into(),
+            others: Vec::new(),
             at,
             tag: None,
+            active: false,
             pinned,
             archived,
             rows: None,
@@ -1704,5 +1726,83 @@ mod tests {
         assert_eq!(step(&order, None, -1).as_deref(), Some("c"));
         assert_eq!(step(&order, Some("a"), -5).as_deref(), Some("a"));
         assert_eq!(step(&order, Some("c"), 5).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn other_agents_are_listed_once_and_find_their_item() {
+        let today = today();
+        let alice = Agent {
+            name: "alice".into(),
+            id: "alice".into(),
+        };
+        let bob = Agent {
+            name: "bob".into(),
+            id: "bob".into(),
+        };
+        let carol = Agent {
+            name: "carol".into(),
+            id: "carol".into(),
+        };
+        let t1 = at(2026, 12, 22, 8);
+        let t2 = at(2026, 12, 22, 10);
+        let t3 = at(2026, 12, 22, 9);
+
+        let mut shared = entry("shared", "Shared", "alice", t1, false, false);
+        shared.others = vec![(bob.clone(), t2)];
+        let mut multi = entry("multi", "Multi", "", t3, false, false);
+        multi.who = "carol, bob".into();
+        multi.others = vec![(carol.clone(), t3), (bob.clone(), t1)];
+        let mut solo = entry("solo", "Solo", "", t1, false, false);
+        solo.who.clear();
+        let entries = vec![shared, multi, solo];
+
+        let shown = show(&entries, &Filter::default(), today);
+        assert_eq!(shown.order().collect::<Vec<_>>(), vec![1, 0, 2]);
+        assert_eq!(
+            shown.writers,
+            vec![(bob.clone(), t2), (carol.clone(), t3), (alice.clone(), t1)]
+        );
+
+        let mut filter = Filter::default();
+        filter.pick(Pick::Writer(alice));
+        assert_eq!(
+            show(&entries, &filter, today).order().collect::<Vec<_>>(),
+            vec![0]
+        );
+        filter.pick(Pick::Writer(bob));
+        assert_eq!(
+            show(&entries, &filter, today).order().collect::<Vec<_>>(),
+            vec![1, 0]
+        );
+        filter.pick(Pick::Writer(carol));
+        assert_eq!(
+            show(&entries, &filter, today).order().collect::<Vec<_>>(),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn active_item_without_tag_appears_on_changed_shelf() {
+        let today = today();
+        let mut active = entry("a", "Active", "alice", at(2026, 12, 22, 9), false, false);
+        active.active = true;
+        let idle = entry("b", "Idle", "bob", at(2026, 12, 22, 8), false, false);
+        let mut archived_active = entry("c", "Old", "carol", at(2026, 12, 21, 9), false, true);
+        archived_active.active = true;
+
+        let entries = vec![active, idle.clone(), archived_active.clone()];
+        let shown = show(&entries, &Filter::default(), today);
+        assert!(shown.changed);
+
+        let mut changed = Filter::default();
+        changed.pick(Pick::Shelf(Shelf::Changed));
+        assert_eq!(
+            show(&entries, &changed, today).order().collect::<Vec<_>>(),
+            vec![0]
+        );
+
+        let without_active = vec![idle, archived_active];
+        assert!(!show(&without_active, &Filter::default(), today).changed);
+        assert!(show(&without_active, &changed, today).is_empty());
     }
 }

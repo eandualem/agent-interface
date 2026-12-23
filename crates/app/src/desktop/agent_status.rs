@@ -447,6 +447,16 @@ fn build_status(value: &str, details: Option<&agent_interface_roster::AgentDetai
     status
 }
 
+/// One agent running on this machine, with its working folder and whether
+/// it is currently working.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LocalAgent {
+    pub name: String,
+    pub folder: std::path::PathBuf,
+    pub working: bool,
+}
+
 /// Clones share the same current observation, including across native windows.
 #[derive(Clone, Default)]
 pub(super) struct LiveAgents(Rc<Source>);
@@ -691,6 +701,46 @@ impl LiveAgents {
             .filter_map(|details| details.dir.as_deref())
             .filter(|dir| !dir.is_empty())
             .map(std::path::PathBuf::from)
+            .collect()
+    }
+
+    /// Agents of the current observation that run on this machine (matching
+    /// [`Self::runs_here`]) and have a folder, with whether each is working.
+    #[allow(dead_code)]
+    pub fn local_agents(&self) -> Vec<LocalAgent> {
+        let Some(local) = self
+            .0
+            .origin
+            .as_ref()
+            .map(|origin| origin.installation_id.as_str())
+        else {
+            return Vec::new();
+        };
+        let current = self.0.current.borrow();
+        let Some(snapshot) = current.snapshot.as_ref().filter(|s| s.error.is_none()) else {
+            return Vec::new();
+        };
+        snapshot
+            .details
+            .iter()
+            .filter(|(_, details)| {
+                details
+                    .machine
+                    .as_ref()
+                    .is_none_or(|machine| machine.id == local)
+            })
+            .filter_map(|(name, details)| {
+                let dir = details.dir.as_deref().filter(|dir| !dir.is_empty())?;
+                let working = current
+                    .statuses
+                    .get(name)
+                    .is_some_and(|status| status.state.working());
+                Some(LocalAgent {
+                    name: name.clone(),
+                    folder: std::path::PathBuf::from(dir),
+                    working,
+                })
+            })
             .collect()
     }
 
@@ -1617,5 +1667,51 @@ mod tests {
             br#"{"items":[{"name":"worker","state":"busy","state_source":"stale","evidence":["hook 9s ago"]}]}"#,
         );
         assert!(agents.update(snapshot));
+    }
+
+    #[test]
+    fn local_agents_lists_here_with_folder_and_working_state() {
+        let mut snapshot = Snapshot::default();
+        snapshot.update(
+            br#"{"items":[
+                {"name":"alpha","state":"busy","dir":"/work/alpha","machine":{"id":"installation","name":"here"}},
+                {"name":"beta","state":"idle","dir":"/work/beta"},
+                {"name":"gamma","state":"starting","dir":"/work/gamma","machine":{"id":"installation","name":"here"}},
+                {"name":"remote","state":"busy","dir":"/work/remote","machine":{"id":"other","name":"there"}},
+                {"name":"no-dir","state":"busy","machine":{"id":"installation","name":"here"}},
+                {"name":"empty-dir","state":"busy","dir":"","machine":{"id":"installation","name":"here"}}
+            ]}"#,
+        );
+        let agents = LiveAgents::for_identity(origin("a", "1"), snapshot.clone());
+        assert_eq!(
+            agents.local_agents(),
+            vec![
+                LocalAgent {
+                    name: "alpha".into(),
+                    folder: std::path::PathBuf::from("/work/alpha"),
+                    working: true,
+                },
+                LocalAgent {
+                    name: "beta".into(),
+                    folder: std::path::PathBuf::from("/work/beta"),
+                    working: false,
+                },
+                LocalAgent {
+                    name: "gamma".into(),
+                    folder: std::path::PathBuf::from("/work/gamma"),
+                    working: true,
+                },
+            ]
+        );
+        // folders() remains unchanged for Documents and includes remote folders.
+        let remote_dir = std::path::PathBuf::from("/work/remote");
+        assert!(agents.folders().contains(&remote_dir));
+
+        // Unavailable roster or unbound LiveAgents report no local agents.
+        let mut failed = snapshot;
+        failed.unavailable();
+        let failed_agents = LiveAgents::for_identity(origin("a", "1"), failed);
+        assert!(failed_agents.local_agents().is_empty());
+        assert!(LiveAgents::default().local_agents().is_empty());
     }
 }
