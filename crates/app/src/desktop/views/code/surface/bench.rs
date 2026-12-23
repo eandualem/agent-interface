@@ -47,6 +47,26 @@ fn code(lines: usize, every: usize) -> String {
         .collect()
 }
 
+/// Lines of 4,800 wide characters each. They come in an order of their own
+/// everywhere, or a piece would look like one that is shaped already.
+fn wide(lines: usize) -> String {
+    let common: Vec<char> = "春の海を渡る船が朝の港に着くと、町の人々は荷物を持って集まり、\
+                             遠い国から来た手紙と新しい本を読みながら、次の便を静かに待っていた。"
+        .chars()
+        .collect();
+    let mut state = 1_u32;
+    let mut any = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        common[(state >> 16) as usize % common.len()]
+    };
+    (0..lines)
+        .map(|n| {
+            let words: String = (0..4800).map(|_| any()).collect();
+            format!("// {n} {words}\n")
+        })
+        .collect()
+}
+
 struct Bench {
     cx: HeadlessAppContext,
     window: WindowHandle<Surface>,
@@ -221,12 +241,11 @@ fn frames() {
     // to the right, each line in sight shapes the pieces near its start too.
     // Going down, the one long line is in few of the frames: some 40 of the
     // small steps. So there only the 99th says what it takes.
-    let minified = code(100, 0) + &"let a=b(1);".repeat(100_000 / 11) + "\n" + &code(1000, 0);
-    let wide = |n: usize| format!("// {n} {}\n", "漢字かなの文字列".repeat(600));
-    let wide: String = (0..500).map(wide).collect();
+    let long: String = (0..5_700).map(|n| format!("let a{n}=b({n});")).collect();
+    let minified = code(100, 0) + &long + "\n" + &code(1000, 0);
     for (what, text) in [
         ("one line of 100000, down only the 99th counts", minified),
-        ("wide characters", wide),
+        ("wide characters", wide(1000)),
     ] {
         let size = sizes[1];
         println!("{what}, {size:?}");
