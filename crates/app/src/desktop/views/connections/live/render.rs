@@ -314,7 +314,13 @@ impl Pane {
                     }
                 },
             );
-            let retry = if actions {
+            let retry = retry.debug_selector(|| "connect-retry".into());
+            let ready = if invite.is_some() {
+                self.can_send_again()
+            } else {
+                actions
+            };
+            let retry = if ready {
                 self.in_view(retry, None, &scroll, window, cx)
             } else {
                 retry.opacity(0.35)
