@@ -153,8 +153,8 @@ const NOT_YET: &str = "
     solarized-dark attention_text: menu 4.12
     solarized-dark muted: menu 3.76, added line 4.01
     solarized-dark selected: hover 1.02
-    solarized-dark text: menu row 4.04, window chosen 4.45, button hover 4.42
-    solarized-dark text_2: menu row 4.00, added word 3.88
+    solarized-dark text: menu row 4.14
+    solarized-dark text_2: menu row 4.10, added word 3.88
     solarized-light muted: surface 4.30, selected 3.40, status row 3.34, tint in status row 2.94
     solarized-light muted: added line 3.73, removed line 3.78
     solarized-light text: selected 4.36, status row 4.28, tab well hover 4.30, window chosen 4.30
