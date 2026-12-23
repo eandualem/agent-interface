@@ -9,6 +9,7 @@ pub mod known;
 pub mod matcher;
 pub mod place;
 pub mod repository;
+pub mod search;
 pub mod tree;
 pub mod until;
 #[cfg(target_os = "linux")]

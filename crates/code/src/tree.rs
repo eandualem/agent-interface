@@ -206,6 +206,22 @@ impl FileTree {
         self.total_dirs
     }
 
+    /// The paths of all files, from the top down as the rows stand when every
+    /// folder is open. A changed file that is gone from disk is among them.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        let mut below = vec![NodeId(0)];
+        std::iter::from_fn(move || {
+            while let Some(id) = below.pop() {
+                let node = &self.nodes[id.0];
+                match &node.kind {
+                    NodeKind::Dir { children, .. } => below.extend(children.iter().rev()),
+                    NodeKind::File { .. } => return Some(node.path.as_str()),
+                }
+            }
+            None
+        })
+    }
+
     /// Number of currently visible rows for `uniform_list`.
     pub fn visible_len(&self) -> usize {
         self.visible.len()
@@ -843,6 +859,20 @@ mod tests {
             tree.visible_index_of(tree.find_path("src/views/code.rs").unwrap()),
             Some(row_idx)
         );
+    }
+
+    #[test]
+    fn files_come_as_the_rows_stand_whether_folders_are_open_or_not() {
+        let paths = ["b.rs", "A.rs", "src/z.rs", "src/in/a.rs", "docs/a.md"];
+        let mut tree = FileTree::from_paths(paths.map(str::to_owned).to_vec());
+        let closed: Vec<_> = tree.files().map(str::to_owned).collect();
+        for folder in ["docs", "src", "src/in"] {
+            assert!(tree.expand_dir(folder));
+        }
+        assert!(tree.files().eq(&closed));
+        let rows = (0..tree.visible_len()).map(|row| tree.visible_row(row).unwrap());
+        let files = rows.filter(|row| !row.is_dir).map(|row| row.path);
+        assert!(files.eq(&closed));
     }
 
     #[test]

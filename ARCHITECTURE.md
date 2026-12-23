@@ -3181,6 +3181,19 @@ looked at after each of them; one find alone cannot be broken off. A byte order
 mark counts as the first character of its line, so `^using` does not find the
 first line of a file that begins with one.
 
+`search::search` looks with it in many files of a worktree. The caller names
+them from the tree it already has (`FileTree::files`), so a search starts no
+Git process and looks in no ignored file. At most four threads, there only
+while it runs, read the files side by side; a file's lines are handed out in
+the order the files were named, so what is on screen only grows at its end. A
+file is opened by `changes::open_inside_worktree`, never through a link, and is
+text by the same measure as in the open file (`code-text`'s `reading`); larger
+than `git::BIG` it is left out. A search gives at most 10,000 lines and says
+when there are more, shortens a long line to the part around its first mark,
+and is cancelled through its `Until`, which is looked at before each file, for
+each MB and after each find. `cargo run --release -p agent-interface-code
+--example search_bench` measures it on 50,000 files.
+
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
 `Repositories` GPUI entity per profile (held strongly in a global map keyed by
