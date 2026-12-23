@@ -53,6 +53,14 @@ impl LiveTerminal {
         (!self.is_own(agents, name)).then_some(name)
     }
 
+    /// Whether the roster lists its agent `name` on another machine than its
+    /// session ran on, as after a move between two others, which both are
+    /// reached through the profile. A roster that names none says nothing.
+    pub(super) fn runs_elsewhere(&self, agents: &LiveAgents, name: &str) -> bool {
+        let known = self.machine.as_ref().zip(agents.machine(name));
+        known.is_some_and(|(ran, listed)| listed.id != *ran)
+    }
+
     /// A person opens or starts whichever agent has the pane's name now.
     pub(super) fn choose_listed(&mut self, cx: &mut Context<Self>) {
         self.target.wait_no_more(cx);
@@ -110,8 +118,13 @@ impl LiveTerminal {
         let here =
             placed(agents, name, connection).map(|profile| profile == attachment.remote_profile);
         // Once a session: a name that changes hands meanwhile is not its agent's.
-        if self.registration.is_none() && here == Some(true) && self.attached(cx) {
-            self.registration = agents.registration_id(name);
+        if here == Some(true) && self.attached(cx) {
+            if self.registration.is_none() {
+                self.registration = agents.registration_id(name);
+            }
+            if self.machine.is_none() {
+                self.machine = agents.machine(name).map(|machine| machine.id);
+            }
         }
         // Its own restart opens it again by itself, and is followed until then.
         if self.restarts.under_way() {

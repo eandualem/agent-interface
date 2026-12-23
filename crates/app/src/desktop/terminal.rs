@@ -370,6 +370,8 @@ pub(super) struct LiveTerminal {
     /// The registration of the agent it was last attached to, once the roster
     /// has given one.
     registration: Option<String>,
+    /// The machine that agent's session ran on, noted at the same time.
+    machine: Option<String>,
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
@@ -594,6 +596,11 @@ impl LiveTerminal {
         let status = agents.get(&name);
         self.set_stopped_detail(status.since, status.runtime.clone(), cx);
         self.roster = Some(agents.clone());
+        // No roster lists a run view. Its end, or its next open, says it is over.
+        let lost = !self.attached(cx) && !self.target.is_run_view();
+        let renamed = self.another_agent().is_some();
+        // The list says so whatever state it gives the agent.
+        self.session_over |= lost && (renamed || self.runs_elsewhere(&agents, &name));
         let Some(seen) = seen else {
             return;
         };
@@ -604,11 +611,7 @@ impl LiveTerminal {
         self.restart_step(step, cx);
         self.follow_agent(&agents, &name, &seen, cx);
         self.sync_reconnect_task(cx);
-        let renamed = self.another_agent().is_some();
-        // No roster lists a run view. Its end, or its next open, says it is over.
-        if !self.attached(cx) && !self.target.is_run_view() {
-            self.session_over |= renamed || self.restarts.under_way() || !seen.running_since(None);
-        }
+        self.session_over |= lost && (self.restarts.under_way() || !seen.running_since(None));
         if self.restarts != before || self.renamed != renamed {
             self.renamed = renamed;
             self.redraw(cx);
@@ -897,6 +900,7 @@ impl LiveTerminal {
             running: false,
             gone: None,
             registration: None,
+            machine: None,
             renamed: false,
             view: None,
             access: None,
@@ -1162,6 +1166,7 @@ impl LiveTerminal {
         // Another window of a session still shown is no new session.
         if !self.attached(cx) {
             self.registration = None;
+            self.machine = None;
         }
         self.view = Some(view);
         self.sync_reconnect_task(cx);
@@ -1608,6 +1613,7 @@ impl LiveTerminal {
             running: false,
             gone: None,
             registration: None,
+            machine: None,
             renamed: false,
             access: None,
             view: Some(view),
