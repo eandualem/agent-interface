@@ -288,6 +288,41 @@ fn past_lines_taken_out(open: &mut Open, count: usize) {
     );
 }
 
+/// Undo of lines deleted when an agent has written the file since: other lines
+/// of it, or these again, as it remembers them.
+fn past_lines_put_back(open: &mut Open, count: usize) {
+    let text: String = open.text().chunks().collect();
+    let mut remembered = text.clone();
+    remembered.replace_range(open.text().line(150_000), "    let agent = 0;");
+    let delete = |open: &mut Open| {
+        select_lines(open, 900, count);
+        press(open, |open| lines::delete(open.text(), open.selection()));
+    };
+    let (mut undone, mut told) = (Vec::new(), Vec::new());
+    for n in 0..3 {
+        delete(open);
+        // Never a line beside the place of these.
+        write(open, 10, 5, n);
+        undone.push(time(|| open.undo(HEIGHTS).unwrap()));
+        written(open, &text);
+
+        delete(open);
+        written(open, &remembered);
+        told.push(time(|| {
+            assert_eq!(open.undo(HEIGHTS), Err(Unmade::Touched));
+        }));
+        written(open, &text);
+    }
+    show(
+        &format!("Undo of {count} lines deleted past 20,000 lines of an agent"),
+        undone,
+    );
+    show(
+        &format!("Undo of {count} lines deleted refused, they are back"),
+        told,
+    );
+}
+
 /// Undo when an agent has changed the line of the last thousand steps.
 fn past_steps_that_stay(open: &mut Open) {
     let (mut told, mut passed) = (Vec::new(), Vec::new());
@@ -319,6 +354,8 @@ fn main() {
     past_an_agent(&mut open, "20,000 lines of an agent", 10);
     past_lines_taken_out(&mut open, 1_000);
     past_lines_taken_out(&mut open, 10_000);
+    past_lines_put_back(&mut open, 1_000);
+    past_lines_put_back(&mut open, 10_000);
 
     // As many lines as a function has, so that all others stay where they are.
     let long = |n| {
