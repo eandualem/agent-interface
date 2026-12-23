@@ -425,6 +425,9 @@
   let selecting = false;
   // Whether any rule or sheet depends on viewport or container size.
   let responsive = false;
+  // Whether any rule or inline style may animate a late colour write, or an
+  // unreadable sheet could hold one.
+  let fades = false;
   // Whether the document declares or uses any CSS cascade layer.
   let layered = false;
   // Walked style sheets with their active and media state for skip checks.
@@ -437,6 +440,7 @@
     interactive = false;
     selecting = false;
     responsive = false;
+    fades = false;
     layered = false;
     sheets = [];
     const walk = (rules) => {
@@ -450,7 +454,10 @@
         ) {
           layered = true;
         }
-        if (rule.style) out.push([rule.style, rule.selectorText ? rule : null]);
+        if (rule.style) {
+          if (rule.style.cssText.includes('transition')) fades = true;
+          out.push([rule.style, rule.selectorText ? rule : null]);
+        }
         if (STATES.test(rule.selectorText || '')) interactive = true;
         if ((rule.selectorText || '').includes('::selection')) selecting = true;
         if (rule.cssRules) walk(rule.cssRules);
@@ -465,8 +472,9 @@
           try {
             walk(rule.styleSheet.cssRules);
           } catch {
-            // One it may not read keeps its colours, and may hold size rules.
+            // One it may not read keeps its colours, and may hold size or transition rules.
             responsive = true;
+            fades = true;
           }
         }
       }
@@ -478,11 +486,13 @@
       try {
         walk(sheet.cssRules);
       } catch {
-        // A sheet the document may not read keeps its colours, and may hold size rules.
+        // A sheet the document may not read keeps its colours, and may hold size or transition rules.
         responsive = true;
+        fades = true;
       }
     }
     for (const element of document.querySelectorAll('[style]')) {
+      if (element.style.cssText.includes('transition')) fades = true;
       if (!element.closest('svg')) out.push([element.style, null, element]);
     }
     return out;
@@ -671,7 +681,6 @@
   // Selected text keeps its own colour over a translucent accent, as in
   // native readers; a document that styles its selection keeps that, mapped.
   const SELECTION = '::selection{background:var(--ai-selection)!important;}';
-  const settle = () => getComputedStyle(document.documentElement).color;
 
   // SVG keeps its authored colours, including those it takes from custom
   // properties set outside it: each outermost graphic whose values the
@@ -722,6 +731,7 @@
     const cache = new Map();
     const results = new Map();
     const writes = [];
+    let top = false;
     const rootStyle = getComputedStyle(document.body || document.documentElement);
     const strip = (selector) => selector.replace(ONLY, '').replace(STATE, '');
     const match = (rule, element) => {
@@ -785,7 +795,16 @@
       const key = `${fgCss}|${[...fills.keys()].sort().join(';')}`;
       if (!results.has(key)) results.set(key, readableOn(fg, [...fills.values()]));
       const next = results.get(key);
-      if (next) writes.push([style, raw, style.getPropertyPriority('color'), next]);
+      if (next) {
+        writes.push([style, raw, style.getPropertyPriority('color'), next]);
+        if (
+          Array.from(matched).some(
+            (el) => el === document.documentElement || el === document.body,
+          )
+        ) {
+          top = true;
+        }
+      }
     }
     for (const [style, before, priority, next] of writes) {
       style.setProperty('color', next, priority);
@@ -795,6 +814,7 @@
       if (entry) entry[3] = applied;
       else { saved.push(['color', before, priority, applied]); S.saved.set(style, saved); }
     }
+    return top;
   };
 
   // Mark the wrappers near the top that hold the document's text and limit
@@ -886,11 +906,11 @@
       style.textContent = HOLD + css;
       readable(document);
       column();
-      const colors = surface();
-      recontrast(all);
+      let colors = surface();
+      const top = recontrast(all);
       // Late writes share the restyle that releases the hold; flush under it
-      // only when a rule can animate the change.
-      if (all.some(([declared]) => declared.cssText.includes('transition'))) settle();
+      // only when a rule can animate the change or body/html colours changed.
+      if (top || fades) colors = surface();
       style.textContent = css;
       S.last = {
         rules: all.map(([style]) => [style, style.cssText]),
