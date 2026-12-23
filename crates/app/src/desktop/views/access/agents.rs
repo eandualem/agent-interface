@@ -730,8 +730,10 @@ impl Pane {
             if pane.fold == Some(Fold::Docker) {
                 pane.read_ssh_platforms(cx);
             }
-            if matches!(pane.fold, Some(Fold::Extras | Fold::Development | Fold::Swarms))
-                && let Some(name) = pane.selected.clone()
+            if matches!(
+                pane.fold,
+                Some(Fold::Extras | Fold::Development | Fold::Swarms)
+            ) && let Some(name) = pane.selected.clone()
             {
                 pane.read_record(name, cx);
             }

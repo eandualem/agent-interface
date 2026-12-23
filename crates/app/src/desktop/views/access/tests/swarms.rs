@@ -271,7 +271,10 @@ fn remove_all_clears_grants_that_core_refuses_every_other_change_for(
         change(&mut h, clear, FakeReply::ok(&now)),
         json!({"expected_revision": 8, "development_access": true, "grants": []})
     );
-    assert_eq!(h.lines(WHY) + h.lines("/work/one") + h.lines("/work/two"), 0);
+    assert_eq!(
+        h.lines(WHY) + h.lines("/work/one") + h.lines("/work/two"),
+        0
+    );
     assert!(!h.drawn(clear));
     h.finish();
 }

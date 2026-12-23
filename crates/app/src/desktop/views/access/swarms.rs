@@ -86,7 +86,10 @@ pub(super) fn refusal(refused: &Refusal, sent: &SwarmAccess, typed: Option<&str>
     }
     // Core checks the saved folders again too, so it may mean one of them. It
     // quotes the folder first, and then the root, which may be a saved folder.
-    let quoted = refused.message.split_once('\'').map_or("", |(_, rest)| rest);
+    let quoted = refused
+        .message
+        .split_once('\'')
+        .map_or("", |(_, rest)| rest);
     let named = sent.grants.iter().find_map(|grant| match grant.grant() {
         Grant::Folder { path, .. } => quoted
             .strip_prefix(path.as_str())
@@ -125,7 +128,10 @@ impl Pane {
 
     pub(super) fn swarm_access(&self, agent: &Agent, reading: bool, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let refused = self.swarm_error.as_ref().filter(|(of, _)| *of == agent.name);
+        let refused = self
+            .swarm_error
+            .as_ref()
+            .filter(|(of, _)| *of == agent.name);
         let refused = refused.map(|(_, message)| {
             super::inline_error(selection::text(self, message, cx))
                 .px(px(t.space.s12))
@@ -175,7 +181,11 @@ impl Pane {
             card = card.child(self.swarm_grant(agent, setting, index, grant, cx));
         }
         card = card
-            .children(writable.then(|| self.remove_all(name, setting, cx)).flatten())
+            .children(
+                writable
+                    .then(|| self.remove_all(name, setting, cx))
+                    .flatten(),
+            )
             .children(refused);
         for slot in [Slot::SwarmFolder, Slot::SwarmRepository] {
             if offers_add(agent, slot) {

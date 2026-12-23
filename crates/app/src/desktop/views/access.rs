@@ -677,6 +677,7 @@ impl Pane {
             bulk: None,
             restart: restart::State::default(),
             notice: None,
+            swarm_error: None,
             revocation_notice_agent: None,
             reg_mismatch_reread: None,
             suppress_add_changes: 0,
