@@ -8,7 +8,12 @@
 #[cfg(test)]
 mod tests;
 
-use std::{iter, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    iter,
+    ops::Range,
+};
 
 use ropey::RopeSlice;
 
@@ -33,8 +38,9 @@ impl Edited {
         let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(self.changes.len());
         let mut changes = Vec::with_capacity(others.len());
         let (mut passed, mut longer) = (0, 0);
+        let mut known = HashMap::new();
         for change in &self.changes {
-            let above = self.above(change, other)?;
+            let above = self.above(change, other, &mut known)?;
             carry(&others[passed..above], longer, &mut changes);
             let bytes = moved(&change.before, longer_below(&others[..above]));
             let with = self.after.slice(change.after.clone());
@@ -59,18 +65,26 @@ impl Edited {
     }
 
     /// How many changes of `other` are above one of this edit. `None` if one
-    /// of them meets it.
-    fn above(&self, change: &Change, other: &Self) -> Option<usize> {
+    /// of them meets it. The lines of each are kept in `known`: many changes
+    /// can be beside the same one, and it can have taken out many lines.
+    fn above(
+        &self,
+        change: &Change,
+        other: &Self,
+        known: &mut HashMap<usize, Range<usize>>,
+    ) -> Option<usize> {
         let own = Touched {
             bytes: change.before.clone(),
             lines: self.touched(change),
         };
         let others = &other.changes;
-        let touched = |at: usize| {
+        let mut touched = |at: usize| {
             let change = others.get(at)?;
+            let lines = known.entry(at);
+            let lines = lines.or_insert_with(|| other.touched_or_equal(change));
             Some(Touched {
                 bytes: change.before.clone(),
-                lines: other.touched_or_equal(change),
+                lines: lines.clone(),
             })
         };
         let text = &self.before;
@@ -79,7 +93,7 @@ impl Edited {
         if touched(at).is_some_and(|other| other.is_above(&own, text)) {
             at += 1;
         }
-        let last = at.checked_sub(1).and_then(touched);
+        let last = at.checked_sub(1).and_then(&mut touched);
         let is_apart = last.is_none_or(|other| other.is_above(&own, text))
             && touched(at).is_none_or(|other| own.is_above(&other, text));
         is_apart.then_some(at)
@@ -103,10 +117,8 @@ impl Edited {
         }
         let rope = &self.before.rope;
         let gone = rope.lines_at(start).take(end - start);
-        let is_equal = |line: usize| {
-            let line = words(rope.line(line));
-            gone.clone().any(|gone| words(gone) == line)
-        };
+        let gone: HashSet<_> = gone.map(words).collect();
+        let is_equal = |line: usize| gone.contains(&words(rope.line(line)));
         while start > 0 && is_equal(start - 1) {
             start -= 1;
         }
@@ -173,12 +185,12 @@ fn count(text: &Text, bytes: &Range<usize>) -> usize {
 }
 
 /// A line without its ending, which the last one may not have.
-fn words(line: RopeSlice<'_>) -> RopeSlice<'_> {
+fn words(line: RopeSlice<'_>) -> Cow<'_, str> {
     let mut end = line.len_bytes();
     for ending in [b'\n', b'\r'] {
         if end > 0 && line.byte(end - 1) == ending {
             end -= 1;
         }
     }
-    line.byte_slice(..end)
+    line.byte_slice(..end).into()
 }
