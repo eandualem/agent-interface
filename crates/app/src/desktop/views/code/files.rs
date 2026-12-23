@@ -17,6 +17,12 @@ use crate::desktop::{
 /// Fixed height of every file and worktree row in the files column (px).
 pub(super) const FILE_ROW_HEIGHT: f32 = 24.0;
 
+/// Width/height of the leading icon slot shared by file rows and Worktrees
+/// rows so file names and worktree names align vertically.
+fn row_lead_size() -> f32 {
+    tokens().size.icon - 1.0
+}
+
 /// Width of the files column in a slim pane (px).
 const SLIM_FILES_SIDE: f32 = 190.0;
 
@@ -426,7 +432,7 @@ impl Code {
                 })),
             &t.text.row,
         )
-        .child(ui::icon("file-text", t.size.icon - 1.0, c.muted).flex_shrink_0())
+        .child(ui::icon("file-text", row_lead_size(), c.muted).flex_shrink_0())
         .child(
             div()
                 .flex_1()
@@ -486,7 +492,7 @@ impl Code {
             )
             .flex_shrink_0()
         } else {
-            ui::icon("file-text", t.size.icon - 1.0, c.muted).flex_shrink_0()
+            ui::icon("file-text", row_lead_size(), c.muted).flex_shrink_0()
         };
 
         // Register the name's `row_text` before the trailing badge's `row_text`
@@ -590,6 +596,7 @@ impl Code {
         let state = repos.repo_state(&open.common)?;
         let common_key = open.common.to_string_lossy().into_owned();
 
+        let lead = row_lead_size();
         let mut rows = Vec::with_capacity(open.worktree_order.tops.len());
         for top in &open.worktree_order.tops {
             let Some(wt) = state.known.worktrees.iter().find(|wt| &wt.top == top) else {
@@ -680,7 +687,16 @@ impl Code {
                 &t.text.row,
             )
             .children(scroll_marker)
-            .children(working.then(|| ui::agent_symbol(ui::AgentState::Working).flex_shrink_0()))
+            .child(
+                div()
+                    .w(px(lead))
+                    .h(px(lead))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(working.then(|| ui::agent_symbol_in(ui::AgentState::Working, lead))),
+            )
             .child(
                 div()
                     .flex_1()

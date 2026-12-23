@@ -2297,16 +2297,45 @@ mod tests {
                 .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
 
-        let order_before = window
-            .read_with(&visual, |code, _| {
-                code.open.as_ref().unwrap().worktree_order.tops.clone()
+        let (order_before, last_top, last_name) = window
+            .read_with(&visual, |code, cx| {
+                let order = code.open.as_ref().unwrap().worktree_order.tops.clone();
+                let last_top = order.last().unwrap().clone();
+                let last_name = code
+                    .repos
+                    .read(cx)
+                    .repo_state(&common)
+                    .unwrap()
+                    .known
+                    .worktrees
+                    .iter()
+                    .find(|w| w.top == last_top)
+                    .unwrap()
+                    .name
+                    .clone();
+                (order, last_top, last_name)
             })
             .unwrap();
         assert_eq!(order_before.len(), 3);
-        let last_top = order_before.last().unwrap().clone();
+
+        super::super::test_core::draw_window(&mut visual);
+        let left_before = window
+            .read_with(&visual, |code, _| {
+                let sel = code.text_selection.borrow();
+                let idx = sel
+                    .texts()
+                    .iter()
+                    .rposition(|t| *t == last_name)
+                    .expect("last worktree name registered before working");
+                sel.painted_at(idx)
+                    .expect("last worktree name painted before working")
+                    .left()
+            })
+            .unwrap();
 
         // An agent starts working in the last worktree: the symbol updates,
-        // while the row order does NOT move under the pointer.
+        // while the row order does NOT move under the pointer and the name's
+        // left edge stays fixed in place.
         repos.update(cx, |r, cx| {
             r.canonical_folders
                 .insert(last_top.clone(), Some(last_top.clone()));
@@ -2319,6 +2348,7 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+        super::super::test_core::draw_window(&mut visual);
 
         window
             .read_with(&visual, |code, cx| {
@@ -2327,6 +2357,184 @@ mod tests {
                     code.open.as_ref().unwrap().worktree_order.tops,
                     order_before,
                     "Worktrees row order must not reorder when an agent starts working"
+                );
+                let sel = code.text_selection.borrow();
+                let idx = sel
+                    .texts()
+                    .iter()
+                    .rposition(|t| *t == last_name)
+                    .expect("last worktree name registered after working");
+                let left_after = sel
+                    .painted_at(idx)
+                    .expect("last worktree name painted after working")
+                    .left();
+                assert_eq!(
+                    left_after, left_before,
+                    "Worktrees row name must stay aligned when an agent starts working"
+                );
+            })
+            .unwrap();
+
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn worktrees_list_scrolls_to_open_worktree_and_responds_to_wheel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let main_top = dir.path().join("wt-scroll-repo");
+        fs::create_dir_all(main_top.join("src")).unwrap();
+        fs::write(main_top.join("README.md"), "# wt-scroll-repo\n").unwrap();
+        fs::write(main_top.join("src/lib.rs"), "pub fn main_item() {}\n").unwrap();
+        fixtures::git(&main_top, &["init", "-q", "-b", "main"]);
+        fixtures::git(&main_top, &["add", "-A"]);
+        fixtures::git(&main_top, &["commit", "-qm", "initial commit"]);
+        for idx in 1..16 {
+            let wt = dir.path().join(format!("wt-scroll-{idx:02}"));
+            fixtures::git(
+                &main_top,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &format!("branch-{idx:02}"),
+                    wt.to_str().unwrap(),
+                ],
+            );
+        }
+        let main_top = main_top.canonicalize().unwrap();
+        let common = place::find(&main_top).unwrap().common;
+
+        let (repos, _) = new_test_repos("p-wt-scroll-16", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.open_worktree(common.clone(), main_top.clone(), cx);
+            code
+        });
+        visual.simulate_resize(gpui::size(px(1200.0), px(800.0)));
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        });
+
+        let (first_name, last_top, last_name) = window
+            .read_with(&visual, |code, cx| {
+                let order = &code.open.as_ref().unwrap().worktree_order.tops;
+                assert_eq!(order.len(), 16);
+                let first_top = order.first().unwrap().clone();
+                let last_top = order.last().unwrap().clone();
+                let wts = &code
+                    .repos
+                    .read(cx)
+                    .repo_state(&common)
+                    .unwrap()
+                    .known
+                    .worktrees;
+                let name_of = |top: &Path| wts.iter().find(|w| w.top == top).unwrap().name.clone();
+                (name_of(&first_top), last_top.clone(), name_of(&last_top))
+            })
+            .unwrap();
+
+        // a) Open the worktree that is last in worktree_order.tops; after draws,
+        //    its name is painted inside the five-row code-worktrees-list bounds.
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.back(cx);
+                code.open_worktree(common.clone(), last_top.clone(), cx);
+            })
+            .unwrap();
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.top == last_top && o.is_idle() && o.tree.is_some())
+        });
+        super::super::test_core::draw_window(&mut visual);
+        super::super::test_core::draw_window(&mut visual);
+
+        let list_bounds = window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                let list_bounds = open.worktrees_scroll.bounds();
+                assert!(
+                    (list_bounds.size.height - px(5.0 * files::FILE_ROW_HEIGHT)).abs() <= px(1.0),
+                    "expected 5-row Worktrees list height, got {:?}",
+                    list_bounds.size.height
+                );
+                let sel = code.text_selection.borrow();
+                let painted_of = |name: &str| {
+                    sel.texts()
+                        .iter()
+                        .rposition(|t| t == name)
+                        .and_then(|idx| sel.painted_at(idx))
+                };
+                let inside = |bounds: Option<gpui::Bounds<gpui::Pixels>>| {
+                    bounds.is_some_and(|b| {
+                        b.top() >= list_bounds.top() - px(1.0)
+                            && b.bottom() <= list_bounds.bottom() + px(1.0)
+                    })
+                };
+                assert!(
+                    inside(painted_of(&last_name)),
+                    "opened last worktree {last_name:?} must be painted inside list bounds {list_bounds:?}: {:?}",
+                    painted_of(&last_name)
+                );
+                assert!(
+                    !inside(painted_of(&first_name)),
+                    "first worktree {first_name:?} should be scrolled above list bounds {list_bounds:?}: {:?}",
+                    painted_of(&first_name)
+                );
+                list_bounds
+            })
+            .unwrap();
+
+        // b) Wheel scroll upwards over the list: first name enters bounds, last
+        //    leaves bounds, and a further draw does not pull the open worktree back.
+        visual.simulate_event(gpui::ScrollWheelEvent {
+            position: list_bounds.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(1000.0))),
+            ..Default::default()
+        });
+        super::super::test_core::draw_window(&mut visual);
+        super::super::test_core::draw_window(&mut visual);
+
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(open.top, last_top, "scrolling must keep the open worktree");
+                let list_bounds = open.worktrees_scroll.bounds();
+                let sel = code.text_selection.borrow();
+                let painted_of = |name: &str| {
+                    sel.texts()
+                        .iter()
+                        .rposition(|t| t == name)
+                        .and_then(|idx| sel.painted_at(idx))
+                };
+                let inside = |bounds: Option<gpui::Bounds<gpui::Pixels>>| {
+                    bounds.is_some_and(|b| {
+                        b.top() >= list_bounds.top() - px(1.0)
+                            && b.bottom() <= list_bounds.bottom() + px(1.0)
+                    })
+                };
+                assert!(
+                    inside(painted_of(&first_name)),
+                    "first worktree {first_name:?} must be inside list bounds after wheel up: {:?}",
+                    painted_of(&first_name)
+                );
+                assert!(
+                    !inside(painted_of(&last_name)),
+                    "last worktree {last_name:?} must be outside list bounds after wheel up: {:?}",
+                    painted_of(&last_name)
                 );
             })
             .unwrap();
