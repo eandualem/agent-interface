@@ -762,7 +762,15 @@ HTTP POST if persistence fails. Send outcomes settle directly against the
 shared store on the worker independent of weak UI entity updates so closed
 panes still clear confirmed sends while preserving newer `edit_gen` drafts and
 uncertain sends. Live `RetainedConversations` caches remain revision-specific so
-recovery displays the original revision without silent retargeting. Replay of
+recovery displays the original revision without silent retargeting, while
+`desktop::drafts` remains the single owner of the shared draft: UI-thread
+mutations and post-settlement updates raise a `drafts::Changed` GPUI global so
+shown conversations (and retained ones on activation or reveal) reconcile their
+composer text, original revision, and notices against `(edit_gen, draft_present)`
+without moving focus, opening a closed chat, dropping local attachments, or
+interrupting IME composition (deferring reconciliation until composition ends).
+Text edits and new sends compare against `(edit_gen, draft_present)` so a stale
+pane cannot overwrite a newer edit or resend a cleared draft. Replay of
 uncertain sends requires matching installation and lifecycle origin,
 generation, request ID, target, and body within the UUIDv7 seven-day window,
 and expired or mismatched entries disable blind retry and direct the person to

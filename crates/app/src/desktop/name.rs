@@ -487,6 +487,11 @@ impl NameField {
         self.text.marked.is_some()
     }
 
+    /// Byte range of the input method's current marked text, if composing.
+    pub fn marked_range(&self) -> Option<Range<usize>> {
+        self.text.marked.clone()
+    }
+
     pub fn value(&self) -> &str {
         &self.text.value
     }
