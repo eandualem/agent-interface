@@ -19,6 +19,7 @@ use crate::desktop::{
 const SURFACE: &str = "color.surface";
 const TEXT: &str = "color.text";
 const MUTED: &str = "color.muted";
+const FIELD: &str = "color.field";
 const TERMINAL_GROUND: &str = "terminal.background";
 const TERMINAL_TEXT: &str = "terminal.text";
 /// The contrast words need on what they stand on.
@@ -53,7 +54,20 @@ const ACCENTED: Grounds = &[
     (TINTED_CARD, READS),
     (TINTED_GROUP, READS),
 ];
-/// The contrast to the pane from which a panel no longer counts as near it.
+/// Attention's tint on a group's card.
+const WARNED_GROUP: &str = "attention's tint on a group";
+/// What the words of an error stand on: the pane, a list's card, a field, and
+/// attention's own tint on the pane and on a group's card. As for the accent,
+/// not the window, and neither a field nor a panel `FAR` from the pane.
+const WARNED: Grounds = &[
+    (SURFACE, READS),
+    ("color.raised", READS),
+    (FIELD, READS),
+    ("color.attention_soft", READS),
+    (WARNED_GROUP, READS),
+];
+/// The contrast to the pane from which a panel or a field no longer counts as
+/// near it.
 const FAR: f32 = 1.3;
 /// What quiet shapes stand on, as an idle agent's ring in the panel, and a
 /// code view's line numbers, on changed lines too. These need less than a
@@ -125,10 +139,7 @@ const RULES: &[Rule] = &[
     step("color.panel", -0.02, 0.02),
     step("color.outgoing_surface", 0.03, 0.05),
     step("color.outgoing_border", 0.1, 0.14),
-    rule(
-        "color.field",
-        How::Step(Toward::Text(0.02), Toward::White(0.8)),
-    ),
+    rule(FIELD, How::Step(Toward::Text(0.02), Toward::White(0.8))),
     step("color.hover", 0.025, 0.065),
     step("color.selected", 0.055, 0.1),
     rule(
@@ -150,9 +161,9 @@ const RULES: &[Rule] = &[
     rule("color.on_accent", How::On("color.accent")),
     like("color.focus", "color.accent"),
     like("color.focus_halo", "color.accent"),
-    words(PANE, like("color.attention_text", "color.attention")),
-    rule("color.on_attention", How::On("color.attention")),
     like("color.attention_soft", "color.attention"),
+    words(WARNED, like("color.attention_text", "color.attention")),
+    rule("color.on_attention", How::On("color.attention")),
     like("color.added_wash", "color.ok"),
     like("color.added_strong", "color.ok"),
     like("color.removed_wash", "color.attention"),
@@ -196,7 +207,7 @@ impl Rule {
         let grounds = self.on.iter().flat_map(|&(ground, _)| match ground {
             FOOT => vec!["color.chrome", "color.accent", "color.chrome_fade"],
             TINTED_CARD => vec!["color.raised"],
-            TINTED_GROUP => vec!["color.panel"],
+            TINTED_GROUP | WARNED_GROUP => vec!["color.panel"],
             ground => vec![ground],
         });
         let end = (self.on == SHAPES).then_some(MUTED);
@@ -254,20 +265,23 @@ impl Rule {
             return Some(words);
         }
         let surface = colour(table, SURFACE)?;
-        let tinted = |under| {
-            let tint = written(table, "color.accent_soft")?;
-            Some(over(tint, colour(table, under)?))
-        };
-        let near = contrast(colour(table, "color.panel")?, surface) <= FAR;
+        let tinted = |tint, under| Some(over(written(table, tint)?, colour(table, under)?));
+        let near = |name| Some(contrast(colour(table, name)?, surface) <= FAR);
+        let (panel, field) = (near("color.panel")?, near(FIELD)?);
         let grounds: Vec<(Rgba, f32)> = self
             .on
             .iter()
-            .filter(|(ground, _)| near || *ground != TINTED_GROUP)
+            .filter(|(ground, _)| match *ground {
+                TINTED_GROUP | WARNED_GROUP => panel,
+                FIELD => field,
+                _ => true,
+            })
             .map(|&(ground, least)| {
                 let ground = match ground {
                     FOOT => foot(table)?,
-                    TINTED_CARD => tinted("color.raised")?,
-                    TINTED_GROUP => tinted("color.panel")?,
+                    TINTED_CARD => tinted("color.accent_soft", "color.raised")?,
+                    TINTED_GROUP => tinted("color.accent_soft", "color.panel")?,
+                    WARNED_GROUP => tinted("color.attention_soft", "color.panel")?,
                     ground => colour(table, ground)?,
                 };
                 Some((ground, least))

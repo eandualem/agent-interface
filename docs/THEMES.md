@@ -185,9 +185,11 @@ parent's own colours is made again. A theme counts as light here when its
 
 "Made to read" keeps the hue and makes the colour only as much lighter (darker
 in a light theme) as gives a contrast of 4.5:1 on `surface`, for the code
-colours on the changed lines' washes too, and for `accent_text` on
-`accent_soft` over `surface`, `raised` and `panel`. A `panel` far from
-`surface`, with a contrast of more than 1.3:1 to it, does not count there.
+colours on the changed lines' washes too, for `accent_text` on `accent_soft`
+over `surface`, `raised` and `panel`, and for `attention_text` on `raised`,
+`field`, and `attention_soft` over `surface` and `panel`. A `panel` or a
+`field` far from `surface`, with a contrast of more than 1.3:1 to it, does not
+count there.
 
 ### Terminal colours (`terminal`)
 

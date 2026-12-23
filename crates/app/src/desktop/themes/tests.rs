@@ -376,6 +376,38 @@ fn words_are_read_on_a_see_through_card_as_it_is_seen() {
 }
 
 #[test]
+fn a_themes_own_attention_reads_as_words_on_its_tint_and_on_cards() {
+    // Made to read on the pane alone, neither would on its own tint.
+    for (parent, own) in [("nord", "#d08770"), ("light", "#e5484d")] {
+        let own = format!(r##"{{ "extends": "{parent}", "color": {{ "attention": "{own}" }} }}"##);
+        let c = resolve_text("mine", &own).unwrap().colors;
+        for ground in [c.raised, c.field] {
+            assert!(made::contrast(c.attention_text, ground) >= 4.5, "{own}");
+        }
+        for under in [c.surface, c.panel] {
+            let tint = crate::desktop::components::over(c.attention_soft, under);
+            assert!(made::contrast(c.attention_text, tint) >= 4.5, "{own}");
+        }
+        let parent = resolve(parent).unwrap().colors;
+        assert_ne!(c.attention_text, parent.attention_text, "{own}");
+    }
+    // Neither a sidebar nor a field far from the pane pulls them along.
+    for far in ["panel", "field"] {
+        let text = format!(
+            r##"{{ "extends": "light", "color": {{ "surface": "#ffffff",
+                "attention": "#e5484d", "{far}": "#2c2c2c" }} }}"##
+        );
+        let c = resolve_text("mine", &text).unwrap().colors;
+        assert!(made::contrast(c.attention_text, c.surface) < 6.0, "{far}");
+    }
+    // One Dark's error words on a see-through field, as it is seen.
+    let own = r##"{ "extends": "one-dark", "color": { "field": "#ffffff10" } }"##;
+    let c = resolve_text("mine", own).unwrap().colors;
+    let field = crate::desktop::components::over(c.field, c.surface);
+    assert!(made::contrast(c.attention_text, field) >= 4.5);
+}
+
+#[test]
 fn see_through_colours_count_as_they_are_seen() {
     use crate::desktop::components::{mix, over};
     let own = |text: &str| resolve_text("mine", text).unwrap().colors;

@@ -43,7 +43,8 @@ const WORDS: &str = "
     accent_text | tint on raised, tint on outgoing_surface | 4.5 | pane
     accent_text | tint on raised_hover, tint in status row | 3.5 | pane
     accent_text | tint on hover | 3.5 | pane, quick
-    attention_text | attention tint | 4.5 | pane, quick
+    attention_text | attention tint, attention tint on panel | 4.5 | pane, quick
+    attention_text | attention tint | 3.0 | lifted
     attention_text | attention tint on hover | 3.5 | pane, quick
     on_accent | accent | 4.5 | pane
     on_attention | attention | 4.5 | pane
@@ -95,16 +96,17 @@ const APART: [&str; 2] = [
 const APART_LEAST: f32 = 5.0;
 
 /// Under their floor on purpose: Dark and Light are the measure for the other
-/// themes and do not move. Dark's dangerous menu items, its errors on their tint
-/// in a quick view and its comments put in; in Light's status row, the word whose
-/// view is open and the counts beside words that are lit. Nord's red stays the
-/// one of its palette: a disc, a bar or a dot in it shows by its hue, and words
-/// stand beside it.
+/// themes and do not move. Dark's dangerous menu items and its comments put in;
+/// both themes' errors on their tint in a quick view; in Light's status row, the
+/// word whose view is open and the counts beside words that are lit. Nord's red
+/// stays the one of its palette: a disc, a bar or a dot in it shows by its hue,
+/// and words stand beside it.
 const KEPT: &str = "
     dark attention_text: menu 4.39, quick attention tint 4.22
     dark muted: added word 2.97
     light accent_text: tint in status row 3.37
     light attention_text: tint in status row 3.11, status row hover 2.99
+    light attention_text: quick attention tint on panel 4.37
     light muted: tint in status row 3.46
     nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.11
 ";
@@ -112,9 +114,6 @@ const KEPT: &str = "
 /// Faults the bundled themes still have. A fix takes its pairs out.
 const NOT_YET: &str = "
     catppuccin-latte accent_text: tint on outgoing_surface 4.08
-    catppuccin-latte attention_text: panel 4.46, quick panel 4.50, status row 3.41
-    catppuccin-latte attention_text: tint in status row 2.95, attention tint 4.06
-    catppuccin-latte attention_text: attention tint on hover 3.37
     catppuccin-latte code: added line 4.31, removed line 4.26
     catppuccin-latte info: surface 4.34, added line 3.78, removed line 3.74, added word 2.84
     catppuccin-latte info: removed word 2.68
@@ -129,10 +128,10 @@ const NOT_YET: &str = "
     catppuccin-mocha muted: added word 2.79
     catppuccin-mocha text_2: added word 3.51, removed word 4.46
     dracula attention: menu 2.94
-    dracula attention_text: lifted surface 3.64, quick surface 3.85, raised 4.48, lifted panel 4.45
-    dracula attention_text: quick panel 4.36, lifted field 4.45, quick field 4.36, quick hover 3.38
-    dracula attention_text: tint in status row 3.45, menu 3.35, menu row 2.61, attention tint 4.47
-    dracula attention_text: quick attention tint 3.42, quick attention tint on hover 3.05
+    dracula attention_text: lifted surface 3.70, quick surface 3.92, quick panel 4.44
+    dracula attention_text: quick field 4.44, quick hover 3.45, menu 3.42, menu row 2.66
+    dracula attention_text: quick attention tint 3.49, quick attention tint on panel 3.89
+    dracula attention_text: quick attention tint on hover 3.11
     dracula code_number: added word 2.38
     dracula muted: menu 4.20, added word 2.47
     dracula text_2: added word 3.85
@@ -141,6 +140,7 @@ const NOT_YET: &str = "
     github-dark accent_text: menu 4.10, lifted accent tint 4.01, quick accent tint 4.21
     github-dark accent_text: lifted tint on panel 4.40, quick tint on panel 4.44
     github-dark attention_text: lifted surface 4.47, menu 3.97, quick attention tint 4.10
+    github-dark attention_text: quick attention tint on panel 4.33
     github-dark hover: surface 1.01
     github-dark info: lifted surface 3.99, quick surface 4.21, added line 4.40, added word 2.51
     github-dark info: removed word 2.56
@@ -148,13 +148,14 @@ const NOT_YET: &str = "
     github-dark muted: added line 4.42, added word 2.52, removed word 2.57
     github-light accent: apart from ok 2.78
     github-light accent_text: tint on outgoing_surface 4.35, tint in status row 3.43
-    github-light attention_text: tint in status row 3.27
+    github-light attention_text: tint in status row 3.48
     github-light code: added line 4.45, removed line 4.40, inline code 4.42
     github-light muted: tint in status row 3.20
     gruvbox-dark accent_text: lifted accent tint 3.76, quick accent tint 3.93
     gruvbox-dark accent_text: lifted tint on panel 4.46, quick tint on panel 4.36
     gruvbox-dark attention_text: lifted surface 3.81, quick surface 4.00, tint in status row 3.15
     gruvbox-dark attention_text: menu 3.68, menu row 2.96, quick attention tint 3.55
+    gruvbox-dark attention_text: quick attention tint on panel 3.94
     gruvbox-dark attention_text: quick attention tint on hover 3.21
     gruvbox-dark code_number: added word 2.73
     gruvbox-dark info: lifted surface 3.92, quick surface 4.12, added line 4.24, added word 2.53
@@ -166,9 +167,9 @@ const NOT_YET: &str = "
     gruvbox-dark violet: removed word 2.09, quick surface 2.62
     nord accent_text: lifted accent tint 3.77, quick accent tint 3.92, quick tint on panel 4.44
     nord accent_text: tint on outgoing_surface 4.22
-    nord attention_text: lifted surface 3.74, quick surface 3.92, field 4.27
-    nord attention_text: tint in status row 3.29, menu 3.66, menu row 2.98
-    nord attention_text: quick attention tint 3.59, quick attention tint on hover 3.27
+    nord attention_text: lifted surface 3.95, quick surface 4.14, tint in status row 3.47, menu 3.87
+    nord attention_text: quick attention tint 3.79, quick attention tint on panel 4.31
+    nord attention_text: quick attention tint on hover 3.46
     nord code_number: added word 2.82
     nord code_string: added word 2.95
     nord info: lifted surface 3.27, quick surface 3.43, added line 3.59, removed line 4.11
@@ -181,10 +182,8 @@ const NOT_YET: &str = "
     nord violet: removed word 2.98
     one-dark accent: apart from info 0.00
     one-dark accent_text: lifted accent tint 4.19, quick accent tint 4.34
-    one-dark attention_text: lifted surface 3.76, quick surface 3.91, raised 4.10, lifted panel 4.44
-    one-dark attention_text: quick panel 4.33, lifted field 4.44, quick field 4.33
-    one-dark attention_text: tint in status row 3.12, menu 3.43, menu row 2.92, attention tint 3.86
-    one-dark attention_text: quick attention tint 3.37, quick attention tint on hover 3.12
+    one-dark attention_text: lifted surface 4.43, menu 4.04, quick attention tint 3.96
+    one-dark attention_text: quick attention tint on panel 4.36
     one-dark code: added word 2.73, lifted inline code 4.47
     one-dark code_number: added word 2.70
     one-dark info: added word 2.74
@@ -198,9 +197,7 @@ const NOT_YET: &str = "
     one-dark violet: removed word 2.38
     one-light accent: status row 2.84, apart from info 3.58
     one-light accent_text: tint on outgoing_surface 4.29, tint in status row 3.49
-    one-light attention_text: panel 4.18, quick panel 4.37, status row 3.16, tint in status row 2.82
-    one-light attention_text: status row hover 2.76, attention tint 4.21
-    one-light attention_text: attention tint on hover 3.50
+    one-light attention_text: tint in status row 3.45
     one-light code: lifted panel 4.38
     one-light info: surface 3.88, added line 3.48, removed line 3.49, added word 2.79
     one-light info: removed word 2.75
@@ -209,11 +206,8 @@ const NOT_YET: &str = "
     one-light ok: added line 2.76
     solarized-dark accent_text: lifted accent tint 4.11, quick accent tint 4.23
     solarized-dark accent_text: tint on outgoing_surface 4.16
-    solarized-dark attention_text: surface 4.47, lifted surface 3.73, quick surface 3.85
-    solarized-dark attention_text: raised 4.13, lifted panel 4.32, quick panel 4.22, field 3.87
-    solarized-dark attention_text: lifted field 4.32, quick field 4.22, tint in status row 3.31
-    solarized-dark attention_text: menu 3.54, attention tint 4.13, quick attention tint 3.57
-    solarized-dark attention_text: quick attention tint on hover 3.34
+    solarized-dark attention_text: lifted surface 4.33, quick surface 4.47, menu 4.12
+    solarized-dark attention_text: quick attention tint 4.15
     solarized-dark code: added line 3.95, removed line 4.49, added word 2.73, inline code 4.32
     solarized-dark code: lifted inline code 3.60, quick inline code 3.72
     solarized-dark info: surface 4.08, lifted surface 3.40, quick surface 3.51, added line 3.45
@@ -228,9 +222,6 @@ const NOT_YET: &str = "
     solarized-dark violet: surface 3.30, added line 2.79, removed line 3.17, added word 1.93
     solarized-dark violet: removed word 2.60, quick surface 2.84
     solarized-light accent_text: tint on outgoing_surface 4.22
-    solarized-light attention_text: panel 4.07, quick panel 4.37, status row 3.47
-    solarized-light attention_text: tint in status row 3.07, attention tint 4.00
-    solarized-light attention_text: attention tint on hover 3.31
     solarized-light code: surface 4.27, added line 3.71, removed line 3.76, added word 2.76
     solarized-light code: removed word 2.83, inline code 4.00, lifted panel 3.76
     solarized-light info: surface 3.41, added line 2.96, removed line 3.00, added word 2.21
@@ -308,6 +299,7 @@ fn seen(c: &Colors, name: &str) -> Rgba {
         "tint on hover" => over(c.accent_soft, c.hover),
         "tint in status row" => over(c.accent_soft, status),
         "attention tint" => over(c.attention_soft, c.surface),
+        "attention tint on panel" => over(c.attention_soft, c.panel),
         "attention tint on hover" => over(c.attention_soft, c.hover),
         "inline code" => mix(c.surface, c.text, 0.05),
         "added line" => over(c.added_wash, c.surface),
