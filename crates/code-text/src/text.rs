@@ -170,9 +170,16 @@ impl Text {
         }
     }
 
-    /// The lines that hold some bytes, and the line they end in.
-    fn around(&self, bytes: &Range<usize>) -> Range<usize> {
-        self.line_of(bytes.start)..(self.line_of(bytes.end) + 1).min(self.lines())
+    /// The lines that hold some bytes, and the line they end in, of all
+    /// `lines` there are.
+    fn around(&self, bytes: &Range<usize>, lines: usize) -> Range<usize> {
+        let first = self.line_of(bytes.start);
+        let last = if bytes.is_empty() {
+            first
+        } else {
+            self.line_of(bytes.end)
+        };
+        first..(last + 1).min(lines)
     }
 
     /// The nearest place at or before a byte where a cursor can stand: not
@@ -455,8 +462,11 @@ impl Edited {
     /// and at least a line feed is, between two of these.
     pub fn lines(&self) -> Vec<(Range<usize>, Range<usize>)> {
         let mut lines: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+        // Asked once, as there can be a change in each of many lines.
+        let (all_old, all_new) = (self.before.lines(), self.after.lines());
         for Change { before, after } in &self.changes {
-            let (old, new) = (self.before.around(before), self.after.around(after));
+            let old = self.before.around(before, all_old);
+            let new = self.after.around(after, all_new);
             match lines.last_mut() {
                 Some(last) if last.0.end > old.start => {
                     last.0.end = old.end;
