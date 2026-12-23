@@ -1,0 +1,137 @@
+//! Keep each open pane with its agent when Agent Interface Core places the
+//! agent on another machine.
+//!
+//! A saved attachment names its agent and how the agent's session is reached:
+//! on this machine's tmux server, or through the profile from another machine.
+//! The second part is only right where the agent was when the pane was opened,
+//! so a roster read that places it elsewhere saves it anew, and the open
+//! terminal goes on there.
+
+use std::collections::HashMap;
+
+use agent_interface_model::Attachment;
+use agent_interface_roster::profiles::Connection;
+use gpui::Context;
+
+use super::{
+    Browser, LeafIndex,
+    agent_status::LiveAgents,
+    pane_open::{attached_agent, profile_attachment},
+    workspace_profiles::Route,
+};
+use crate::library::Library;
+
+/// The profile through which the agent `name` is reached where the roster
+/// places it, none on this machine. `None` while the roster cannot be read or
+/// names no machine for it, as for a session that is no registered agent.
+pub(super) fn placed(
+    agents: &LiveAgents,
+    name: &str,
+    connection: &Connection,
+) -> Option<Option<String>> {
+    let (machine, local) = (agents.machine(name)?, connection.identity());
+    (machine.is_remote(local) || machine.id == local.installation_id)
+        .then(|| machine.remote_profile(local))
+}
+
+impl Browser {
+    /// Save where each pane's agent runs now, for the panes whose agent the
+    /// roster places elsewhere than their attachment says. Like the closing of
+    /// a finished swarm's tab, it waits while the person edits or a save is
+    /// under way, and the next roster read tries again. Whether it changed what
+    /// the window shows.
+    pub(super) fn follow_moved_agents(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.saving
+            || self.save_failed
+            || self.pending_save.is_some()
+            || self.editing.is_some()
+            || self.resize.is_some()
+            || self.pane_drag.is_some()
+            || self.moved_panes(cx).is_empty()
+        {
+            return false;
+        }
+        // Another window may have saved the same already.
+        let applied = match self.library.as_ref().and_then(Library::take_update) {
+            Some(update) => {
+                self.apply(update);
+                true
+            }
+            None => false,
+        };
+        let moved = self.moved_panes(cx);
+        let Some(layout) = &self.layout else {
+            return applied;
+        };
+        let (base, mut proposed) = layout.save_snapshot();
+        if !proposed.move_attachments(&moved) {
+            return applied;
+        }
+        self.save_in_background(base, proposed, cx);
+        true
+    }
+
+    /// The attachment each moved pane needs, by pane ID.
+    fn moved_panes(&self, cx: &gpui::App) -> HashMap<String, Attachment> {
+        let mut moved = HashMap::new();
+        let Some(layout) = &self.layout else {
+            return moved;
+        };
+        for space in &layout.model().workspaces {
+            let Route::Bound(connection) = self.workspace_profiles.route(space) else {
+                continue;
+            };
+            let Some(agents) = self.workspace_agents(space) else {
+                continue;
+            };
+            for tab in &space.tabs {
+                tab.tree.for_each_leaf(&mut |leaf| {
+                    let Some((name, _)) = attached_agent(leaf, connection, agents) else {
+                        return;
+                    };
+                    let Some(profile) = placed(agents, &name, connection) else {
+                        return;
+                    };
+                    let saved = leaf.attachment.as_ref();
+                    if saved.is_some_and(|saved| saved.remote_profile == profile) {
+                        return;
+                    }
+                    // A pane not drawn yet knows its agent by name alone.
+                    if self.terminals.get(&leaf.id).is_none_or(|terminal| {
+                        let terminal = terminal.read(cx);
+                        !terminal.target.matches_leaf(leaf) || terminal.may_move(agents, &name, cx)
+                    }) {
+                        let to = profile_attachment(connection, name, profile);
+                        moved.insert(leaf.id.clone(), to);
+                    }
+                });
+            }
+        }
+        moved
+    }
+
+    /// Point each open terminal at its pane's saved attachment once that names
+    /// another way to the same agent, whichever window saved it. Before the
+    /// terminals that match no saved pane are dropped, and the keys given back.
+    pub(super) fn retarget_moved_panes(&mut self, cx: &mut Context<Self>) {
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        let revision = layout.structure_revision();
+        if self
+            .reconcile
+            .structure_key
+            .is_some_and(|(drawn, _)| drawn == revision)
+        {
+            return;
+        }
+        let index = LeafIndex::from_layout(layout.model());
+        for (id, terminal) in &self.terminals {
+            if let Some(&(space, leaf)) = index.by_id.get(id.as_str())
+                && terminal.read(cx).target.moved_to(space, leaf)
+            {
+                terminal.update(cx, |terminal, cx| terminal.retarget(leaf, cx));
+            }
+        }
+    }
+}

@@ -115,6 +115,7 @@ impl Render for Browser {
         // Before anything drawn below asks whether a quick view is open or
         // what the status row counts.
         self.sync_quick(cx);
+        self.retarget_moved_panes(cx);
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
         self.maybe_start_deferred_upgrade_onboarding(window, cx);

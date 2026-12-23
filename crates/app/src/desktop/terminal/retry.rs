@@ -59,8 +59,9 @@ pub(super) const STABLE: std::time::Duration = std::time::Duration::from_secs(30
 /// or the agent's machine was unreachable (503), the profile service did not
 /// answer or was restarting, or the connection closed or timed out during the
 /// open. Refusals and protocol errors wait for a person, except that an agent
-/// this pane `launched` has no session yet (`not_found`) while it starts.
-pub(super) fn retries_after_open(error: &std::io::Error, launched: bool) -> bool {
+/// `awaited`, as one started here or listed running, has no session yet
+/// (`not_found`) while it starts.
+pub(super) fn retries_after_open(error: &std::io::Error, awaited: bool) -> bool {
     use std::io::ErrorKind::{
         BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, HostUnreachable,
         NotConnected, NotFound, TimedOut, UnexpectedEof,
@@ -76,7 +77,7 @@ pub(super) fn retries_after_open(error: &std::io::Error, launched: bool) -> bool
             | ConnectionRefused
             | NotFound
             | TimedOut
-    ) || (launched
+    ) || (awaited
         && agent_interface_roster::profiles::terminal::refusal_code(error) == Some("not_found"))
 }
 
@@ -188,6 +189,11 @@ impl Observation {
             offline,
             restart: status.restart.clone(),
         })
+    }
+
+    /// Whether the agent is offline in this read.
+    pub(super) fn offline(&self) -> bool {
+        self.offline
     }
 }
 

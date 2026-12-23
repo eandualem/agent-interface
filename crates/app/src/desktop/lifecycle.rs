@@ -1250,13 +1250,24 @@ impl Browser {
         self.unsaved_feeds.retain(|id| feeds.contains_key(id));
         let (base, mut proposed) = layout.save_snapshot();
         if proposed.set_feeds(|pane| feeds.get(pane).copied()) {
-            self.pending_save = Some((base, proposed));
-            self.feeds_saving = true;
-            // The notice of an edit that met another window's stays.
-            let notice = self.save_notice.take();
-            self.save(cx);
-            self.save_notice = notice;
+            self.save_in_background(base, proposed, cx);
         }
+    }
+
+    /// Save an edit the person did not ask for, such as a feed switched to or
+    /// an agent's new machine: the notice of their own edit stays, and one that
+    /// meets another window's edit says nothing, as it is tried again.
+    pub(super) fn save_in_background(
+        &mut self,
+        base: Document,
+        proposed: Layout,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_save = Some((base, proposed));
+        self.background_saving = true;
+        let notice = self.save_notice.take();
+        self.save(cx);
+        self.save_notice = notice;
     }
 
     /// The tmux server of the shown workspace's own shells when it is a
@@ -1317,7 +1328,7 @@ impl Browser {
             let (base, local, result) = work.await;
             let _ = this.update(cx, |browser, cx| {
                 browser.saving = false;
-                let feeds = std::mem::take(&mut browser.feeds_saving);
+                let background = std::mem::take(&mut browser.background_saving);
                 match result {
                     Ok(result) => {
                         let drag = browser.pane_drag.take();
@@ -1355,8 +1366,9 @@ impl Browser {
                         browser.shell_to_open = if result.conflict { browser.shell_after_save = None; None } else { browser.shell_after_save.take() };
                         browser.start_reader(cx);
                         // Feeds that met another window's edit are saved
-                        // again on the latest layout below.
-                        if result.conflict && !feeds {
+                        // again on the latest layout below, a moved agent's
+                        // panes after the next roster read.
+                        if result.conflict && !background {
                             // A profile's binding that did not land left no shells.
                             browser.binding_report = None;
                             if let Some(pane) = browser.section_saving.take() {
@@ -1369,9 +1381,9 @@ impl Browser {
                             browser.bind_workspace(item, connection, &name, cx);
                         }
                         browser.first_open_saved(!result.conflict, cx);
-                        // A feeds-only save that met another window's edit
+                        // A background save that met another window's edit
                         // left no notice, so a drop made during it still lands.
-                        let reorder = if feeds && result.conflict {
+                        let reorder = if background && result.conflict {
                             browser.queued_reorder.take()
                         } else {
                             browser.finish_queued_reorder(Some(&result))
@@ -1386,8 +1398,8 @@ impl Browser {
                         // Retry succeeds or Discard drops it; a drag under way
                         // can no longer land.
                         browser.finish_queued_reorder(None);
-                        // Retry saving sends the same feeds-only save.
-                        browser.feeds_saving = feeds;
+                        // Retry saving sends the same background save.
+                        browser.background_saving = background;
                         browser.reorder_target = None;
                         browser.save_failed = true;
                         browser.pending_save = Some((base, local));
@@ -1463,7 +1475,7 @@ impl Browser {
         self.pending_creation = None;
         self.draft_choice = None;
         self.unsaved_feeds.clear();
-        self.feeds_saving = false;
+        self.background_saving = false;
         self.creation_from = None;
         self.shell_after_save = None;
         self.shell_to_open = None;
