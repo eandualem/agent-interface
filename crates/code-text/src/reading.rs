@@ -240,6 +240,18 @@ mod tests {
         assert_ne!(read_at(folder.path(), "a").unwrap().stamp, before);
     }
 
+    /// Whoever asks can have seen it while it was smaller.
+    #[test]
+    fn a_file_that_is_too_large_is_not_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("log");
+        // Its start is text, and the rest a hole.
+        fs::write(&path, "x".repeat(BINARY)).unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_len((16 << 20) + 1).unwrap();
+        assert!(read_at(folder.path(), "log").is_err());
+    }
+
     #[test]
     fn nothing_is_read_through_a_link_or_outside_the_worktree_or_from_git() {
         let folder = tempfile::tempdir().unwrap();
