@@ -437,8 +437,10 @@ tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots
 without charging the 8 MiB normal byte budget so preceding and following keys
 still fit in FIFO order (all queue/threshold sizes are unmeasured scheduling
 bounds). Input retained by an encoding request after its caller times out stays
-charged until released. Excess input is rejected visibly without blocking the
-UI.
+charged until released. Scrolls take at most half of the slots, so a trackpad
+leaves room for what is typed. Excess input is rejected visibly without
+blocking the UI, but a scroll that is not taken is dropped without a word: it
+leaves what the pane says of typed input.
 
 The focused terminal exposes its active pane and input caret through GPUI's
 native accessibility bridge. Text ranges preserve terminal grapheme clusters

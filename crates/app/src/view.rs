@@ -1181,8 +1181,12 @@ impl TerminalView {
         let scroll = matches!(operation, Input::Scroll(_));
         // Both keyboard pastes and drops use the same ordered, bounded queue.
         if self.input_queue.try_send((input, operation)).is_err() {
-            self.input_rejection = Some("Input was not sent: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
-            cx.notify();
+            // A scroll that is not taken is no loss worth a word, least of all
+            // over what is said of typed input.
+            if !scroll {
+                self.input_rejection = Some("Input was not sent: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
+                cx.notify();
+            }
             false
         } else {
             if !scroll {
@@ -1660,14 +1664,12 @@ impl Render for TerminalView {
                 let accumulated = previous - delta;
                 let rows = accumulated.trunc() as isize;
                 view.wheel = Some((pane, accumulated - rows as f32));
-                if (rows != 0 || pointer.gesture.is_some())
-                    && view
+                if rows != 0 || pointer.gesture.is_some() {
+                    // One that is not taken says nothing, as in `send_input`,
+                    // and its rows are not saved up for a later jump.
+                    let _ = view
                         .input_queue
-                        .try_send((pane, Input::Wheel(pointer, rows)))
-                        .is_err()
-                {
-                    view.input_rejection = Some("Scroll was not applied: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
-                    cx.notify();
+                        .try_send((pane, Input::Wheel(pointer, rows)));
                 }
                 cx.stop_propagation();
             }))
@@ -1838,6 +1840,11 @@ pub(crate) struct InputQueue {
 /// The least an ended session's text is scaled to fit a narrower view.
 const ENDED_SCALE: f32 = 0.8;
 
+// Queued + in-flight inputs per view, and how many of them may be scrolls: a
+// trackpad sends more than a slow terminal takes, and a key, a click or a paste
+// must still find room behind it.
+const INPUT_SLOTS: usize = 64;
+const SCROLL_SLOTS: usize = INPUT_SLOTS / 2;
 // Normal queued + in-flight byte budget per view.
 const INPUT_BYTES: usize = 8 * 1024 * 1024;
 // Pastes and dropped notes larger than this use a single separate oversized
@@ -1847,6 +1854,7 @@ const OVERSIZED_PASTE_THRESHOLD: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 struct BudgetState {
     count: usize,
+    scrolls: usize,
     bytes: usize,
     oversized: bool,
 }
@@ -1866,6 +1874,7 @@ pub(crate) struct InputReservation {
     budget: Arc<InputBudget>,
     bytes: usize,
     oversized: bool,
+    scroll: bool,
 }
 
 impl Drop for InputReservation {
@@ -1878,6 +1887,7 @@ impl Drop for InputReservation {
             state.bytes -= self.bytes;
         }
         state.count -= 1;
+        state.scrolls -= usize::from(self.scroll);
     }
 }
 
@@ -1890,15 +1900,16 @@ impl InputQueue {
     pub(crate) fn try_send(&self, event: (PaneId, Input)) -> Result<(), ()> {
         let sender = self.sender.as_ref().ok_or(())?;
         // A view owns at most one outstanding press. Its release must fit even
-        // when ordinary input has filled all 64 slots.
+        // when ordinary input has filled every slot.
         let release = matches!(event.1, Input::Mouse(_, MouseAction::Release(_)));
-        let limit = if release { 65 } else { 64 };
+        let limit = INPUT_SLOTS + usize::from(release);
+        let scroll = matches!(event.1, Input::Scroll(_) | Input::Wheel(..));
         let bytes = event.1.size();
         let is_paste = matches!(event.1, Input::Paste(_) | Input::Place(_));
         let byte_limit = INPUT_BYTES + if release { 64 } else { 0 };
         let oversized = {
             let mut state = self.budget.lock();
-            if state.count >= limit {
+            if state.count >= limit || (scroll && state.scrolls >= SCROLL_SLOTS) {
                 return Err(());
             }
             if is_paste && bytes > OVERSIZED_PASTE_THRESHOLD {
@@ -1915,6 +1926,7 @@ impl InputQueue {
                 };
                 state.bytes = total;
                 state.count += 1;
+                state.scrolls += usize::from(scroll);
                 false
             }
         };
@@ -1922,6 +1934,7 @@ impl InputQueue {
             budget: Arc::clone(&self.budget),
             bytes: if oversized { 0 } else { bytes },
             oversized,
+            scroll,
         });
         sender
             .send((event.0, event.1, reservation))
