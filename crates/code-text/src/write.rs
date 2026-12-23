@@ -72,10 +72,11 @@ pub enum Unwritten {
     /// Another program changed the file. This is what it holds now.
     #[error("another program has changed this file")]
     Changed(Working),
-    /// Other programs wrote the file while it was exchanged, and what one of
-    /// them wrote is now under this name in the same folder. It can be the
-    /// newer text or the older one, or the only one.
-    #[error("other programs were writing this file, and one version is now in {}", .0.display())]
+    /// The exchange was cut short, by other programs that wrote the file
+    /// meanwhile or by the file system. One version is now under this name in
+    /// the same folder: it can be the newer one or the older one, or the only
+    /// one that another program's text is in.
+    #[error("saving was interrupted, and one version of this file is now in {}", .0.display())]
     Kept(OsString),
     /// The file cannot even be read.
     #[error(transparent)]
@@ -130,6 +131,8 @@ pub fn write(worktree: &Path, path: &Path, shown: &Text, text: &Text) -> Written
 enum Step {
     /// The file is opened and read.
     Read,
+    /// It is asked whether the file may be replaced.
+    Ask,
     /// The file beside it is made.
     Create,
     /// What it got from the folder is looked at, while it is empty.
@@ -210,15 +213,14 @@ impl Save<'_> {
         if was.links == 0 || !holds(&old, self.shown)? {
             return Err(self.read_anew());
         }
-        if let Some(why) = like::refusal(&folder, name, &was)? {
-            return Err(why.into());
-        }
+        (self.stop)(Step::Ask)?;
+        like::may_go(&folder, name, &was).map_err(|why| self.or_anew(why))?;
 
         (self.stop)(Step::Create)?;
         let (short, new) = match create(&folder) {
             Ok(made) => made,
-            // The folder itself was deleted.
-            Err(Errno::NOENT) => return Err(Unread::Missing.into()),
+            // The folder itself was removed.
+            Err(Errno::NOENT) => return Err(self.read_anew()),
             Err(error) => return Err(io::Error::from(error).into()),
         };
         let filled = self.fill(&old, &was, &new).and_then(|()| {
@@ -236,16 +238,22 @@ impl Save<'_> {
             Ok(filled) => filled,
             Err(error) => {
                 self.take_away(&folder, &short, &new);
-                return Err(error);
+                return Err(self.or_anew(error));
             }
         };
         // Closed later, it would tell every watcher of a write to the file.
         drop(new);
 
         if let Err(error) = self.exchange(Step::Exchange, &folder, name, &short) {
+            // Interrupted, it can have happened all the same: a file system
+            // that is a program of its own does not always know. Then the only
+            // copy of what another program wrote can be under the short name.
+            if is_there(&folder, &short, &ours).is_err() {
+                return Err(Unwritten::Kept(short));
+            }
             self.take_away(&folder, &short, &ours);
             return Err(match Errno::from_io_error(&error) {
-                Some(Errno::NOENT) if is_missing(&folder, name) => Unread::Missing.into(),
+                Some(Errno::NOENT) if is_missing(&folder, name) => self.read_anew(),
                 Some(Errno::INVAL | Errno::NOSYS) => Refused::Exchange.into(),
                 Some(error) if is_unsupported(error) => Refused::Exchange.into(),
                 _ => error.into(),
@@ -358,6 +366,10 @@ impl Save<'_> {
                 Ok(is_ours.then_some(file))
             });
         let Ok(Some(ours)) = ours else {
+            // Removed by others, with the folder for one, it is nothing to name.
+            if is_missing(folder, &short) {
+                return self.read_anew();
+            }
             return Unwritten::Kept(short);
         };
         self.take_away(folder, &short, &ours);
@@ -368,13 +380,19 @@ impl Save<'_> {
             Other::Text => self.read_anew(),
             Other::Traits => {
                 let now = reading::file(folder, name)
-                    .and_then(|file| Ok(like::refusal(folder, name, &Traits::of(&file)?)?));
-                match now {
-                    Ok(Some(why)) => why.into(),
-                    Ok(None) => unsteady(),
-                    Err(error) => error.into(),
-                }
+                    .map_err(Unwritten::from)
+                    .and_then(|file| like::may_go(folder, name, &Traits::of(&file)?));
+                now.err().map_or_else(unsteady, |why| self.or_anew(why))
             }
+        }
+    }
+
+    /// What to say in the place of an answer. What was missing in the folder we
+    /// hold can be there again: an agent may have made the folder anew.
+    fn or_anew(&mut self, why: Unwritten) -> Unwritten {
+        match why {
+            Unwritten::Unread(Unread::Missing) => self.read_anew(),
+            why => why,
         }
     }
 
@@ -415,21 +433,25 @@ fn is_missing(folder: &OwnedFd, name: &OsStr) -> bool {
     statat(folder, name, AtFlags::SYMLINK_NOFOLLOW).err() == Some(Errno::NOENT)
 }
 
-/// Remove a name, if it is still that of this file. An exchange can have
-/// happened although the system says that it failed.
-fn remove(folder: &OwnedFd, name: &OsStr, file: &File) -> io::Result<()> {
-    let is_there = || match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+/// Whether there is something under a name. It is an error if that is another
+/// file than this one, or if nobody can tell.
+fn is_there(folder: &OwnedFd, name: &OsStr, file: &File) -> io::Result<bool> {
+    match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(there) if is_same_file(&there, &fstat(file)?) => Ok(true),
         Ok(_) => Err(io::Error::other("another file has this name now")),
         Err(Errno::NOENT) => Ok(false),
         Err(error) => Err(error.into()),
-    };
-    if !is_there()? || unlinkat(folder, name, AtFlags::empty()).is_ok() {
+    }
+}
+
+/// Remove a name, if it is still that of this file.
+fn remove(folder: &OwnedFd, name: &OsStr, file: &File) -> io::Result<()> {
+    if !is_there(folder, name, file)? || unlinkat(folder, name, AtFlags::empty()).is_ok() {
         return Ok(());
     }
     // On a Mac its list can forbid that.
     like::unlock(file)?;
-    if is_there()? {
+    if is_there(folder, name, file)? {
         unlinkat(folder, name, AtFlags::empty())?;
     }
     Ok(())

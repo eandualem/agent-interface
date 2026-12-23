@@ -82,13 +82,13 @@ impl Disk {
     }
 
     /// Nobody's text is lost, and nothing of ours lies about unsaid.
-    fn check(&self, written: &Written, others: &[(Step, Deed, &str)]) {
+    fn check(&self, written: &mut Written, others: &[(Step, Deed, &str)]) {
         let texts = self.texts();
         let said = match &written.result {
             Err(Unwritten::Changed(now)) => Some(now.text.clone()),
             _ => None,
         };
-        let late = written.late.as_ref().and_then(|late| late.look().unwrap());
+        let late = written.late.as_mut().and_then(|late| late.look().unwrap());
         let late = late.map(|bytes| String::from_utf8(bytes).unwrap());
         for (_, deed, text) in others {
             let is_there = texts.iter().any(|(_, there)| there == text)
@@ -147,9 +147,11 @@ enum Deed {
     Mode,
     /// Move the folder of the file out of the worktree.
     Move,
+    /// Remove that folder with all that is in it, and make it anew.
+    Remake,
 }
 
-const DEEDS: [Deed; 9] = [
+const DEEDS: [Deed; 10] = [
     Deed::Write,
     Deed::Rename,
     Deed::Delete,
@@ -159,11 +161,12 @@ const DEEDS: [Deed; 9] = [
     Deed::SecondName,
     Deed::Mode,
     Deed::Move,
+    Deed::Remake,
 ];
 
 impl Deed {
     fn writes(self) -> bool {
-        matches!(self, Self::Write | Self::Rename)
+        matches!(self, Self::Write | Self::Rename | Self::Remake)
     }
 
     fn by(self, disk: &Disk, text: &str) {
@@ -190,6 +193,11 @@ impl Deed {
             Self::SecondName => fs::hard_link(file, other).unwrap(),
             Self::Mode => fs::set_permissions(file, Permissions::from_mode(0o600)).unwrap(),
             Self::Move => fs::rename(disk.at("worktree/src"), disk.at("moved")).unwrap(),
+            Self::Remake => {
+                fs::remove_dir_all(disk.at("worktree/src")).unwrap();
+                fs::create_dir(disk.at("worktree/src")).unwrap();
+                fs::write(file, text).unwrap();
+            }
         }
     }
 }
@@ -221,13 +229,15 @@ const BEFORE: [Step; 9] = [
 
 #[test]
 fn what_another_program_does_before_the_exchange_is_never_undone() {
-    for step in [Step::Read].into_iter().chain(BEFORE) {
+    for step in [Step::Read, Step::Ask].into_iter().chain(BEFORE) {
         for deed in DEEDS {
             let others = [(step, deed, AGENT)];
             let disk = Disk::new();
-            let written = disk.save_while(&others);
+            let mut written = disk.save_while(&others);
             let word = match deed {
-                Deed::Write | Deed::Rename => "changed",
+                // Seen by the look at the folder alone, which does not read.
+                Deed::Remake if step == Step::Compare => "failed",
+                Deed::Write | Deed::Rename | Deed::Remake => "changed",
                 Deed::Delete => "missing",
                 Deed::Link => "link",
                 Deed::Pipe | Deed::Folder => "no file",
@@ -238,7 +248,7 @@ fn what_another_program_does_before_the_exchange_is_never_undone() {
                 Deed::Mode | Deed::Move => "failed",
             };
             assert_eq!(written.word(), word, "{others:?}: {:?}", written.result);
-            disk.check(&written, &others);
+            disk.check(&mut written, &others);
             if matches!(deed, Deed::SecondName | Deed::Move) {
                 assert!(disk.texts().iter().any(|(_, text)| text == SHOWN));
             }
@@ -251,6 +261,7 @@ fn what_is_seen_in_time_never_comes_to_an_exchange() {
     for (when, deed, never) in [
         (Step::Read, Deed::Write, Step::Create),
         (Step::Read, Deed::SecondName, Step::Create),
+        (Step::Ask, Deed::Delete, Step::Create),
         (Step::Compare, Deed::Move, Step::Exchange),
     ] {
         let disk = Disk::new();
@@ -271,12 +282,16 @@ fn what_another_program_does_after_the_exchange_is_a_later_change() {
         for deed in DEEDS {
             let others = [(step, deed, AGENT)];
             let disk = Disk::new();
-            let written = disk.save_while(&others);
+            let mut written = disk.save_while(&others);
             // The folder is looked at once more, and then the file goes back.
             let is_back = (step, deed) == (Step::Look, Deed::Move);
-            let word = if is_back { "failed" } else { "saved" };
+            let word = match deed {
+                Deed::Move if step == Step::Look => "failed",
+                Deed::Remake if step == Step::Look => "changed",
+                _ => "saved",
+            };
             assert_eq!(written.word(), word, "{others:?}: {:?}", written.result);
-            disk.check(&written, &others);
+            disk.check(&mut written, &others);
             let left = if is_back { SHOWN } else { TYPED };
             let is_there = disk.texts().iter().any(|(_, text)| text == left);
             let stays = matches!(deed, Deed::SecondName | Deed::Mode | Deed::Move);
@@ -292,11 +307,12 @@ fn what_a_second_program_does_on_the_way_back_is_not_lost_either() {
             for deed in DEEDS {
                 let others = [(Step::Exchange, first, AGENT), (step, deed, SECOND)];
                 let disk = Disk::new();
-                let written = disk.save_while(&others);
+                let mut written = disk.save_while(&others);
                 let word = match deed {
                     // It did this to the file of ours.
                     Deed::SecondName | Deed::Mode => "changed",
                     Deed::Move => "missing",
+                    Deed::Remake => "changed",
                     _ if step == Step::Back => "kept",
                     Deed::Write | Deed::Rename => "changed",
                     Deed::Delete => "missing",
@@ -313,14 +329,27 @@ fn what_a_second_program_does_on_the_way_back_is_not_lost_either() {
                 }
                 // The second one wrote over or removed what the first had
                 // written, by its own will.
-                let is_over = step != Step::Back
-                    && !matches!(deed, Deed::SecondName | Deed::Mode)
-                    && deed != Deed::Move;
+                let is_over = match deed {
+                    Deed::Remake => true,
+                    Deed::SecondName | Deed::Mode | Deed::Move => false,
+                    _ => step != Step::Back,
+                };
                 let others = if is_over { &others[1..] } else { &others[..] };
-                disk.check(&written, others);
+                disk.check(&mut written, others);
             }
         }
     }
+}
+
+#[test]
+fn a_file_in_a_folder_made_anew_is_not_called_missing() {
+    let disk = Disk::new();
+    let written = disk.save_while(&[(Step::Create, Deed::Remake, AGENT)]);
+    let Err(Unwritten::Changed(now)) = written.result else {
+        panic!("{:?}", written.result);
+    };
+    assert_eq!(now.text, AGENT);
+    assert_eq!(disk.texts(), [("file".to_owned(), AGENT.to_owned())]);
 }
 
 #[test]
@@ -350,7 +379,7 @@ fn a_program_that_still_writes_into_the_file_that_gave_way_is_found() {
             Ok(())
         });
         assert_eq!(written.is_saved(), first.is_none());
-        let late = written.late.unwrap();
+        let mut late = written.late.unwrap();
         assert_eq!(late.look().unwrap(), None);
         open.unwrap().write_all(b"late").unwrap();
         let gave_way = if first.is_none() { SHOWN } else { TYPED };
@@ -375,7 +404,10 @@ fn what_fails_leaves_the_file_as_it_was() {
         });
         (disk, written)
     };
-    for step in [Step::Read, Step::Look].into_iter().chain(BEFORE) {
+    for step in [Step::Read, Step::Ask, Step::Look]
+        .into_iter()
+        .chain(BEFORE)
+    {
         let (disk, written) = fail(step, Errno::IO);
         assert_eq!(written.word(), "failed", "{step:?}");
         assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
@@ -419,22 +451,42 @@ fn what_fails_leaves_the_file_as_it_was() {
 }
 
 #[test]
-fn a_name_is_only_removed_from_the_file_that_was_meant() {
-    // The exchange went, and the system says that it did not.
+fn an_exchange_that_went_though_it_is_said_to_have_failed_tells_what_came_out() {
     let disk = Disk::new();
     let src = disk.at("worktree/src");
     let written = disk.save(&mut |step| {
         if step == Step::Exchange {
+            Deed::Rename.by(&disk, AGENT);
             let folder = OwnedFd::from(File::open(&src).unwrap());
             let (ours, _) = disk.ours();
             renameat_with(&folder, &ours, &folder, "file", RenameFlags::EXCHANGE).unwrap();
-            return Err(Errno::IO.into());
+            return Err(Errno::INTR.into());
         }
         Ok(())
     });
-    assert_eq!(written.word(), "failed");
+    let Err(Unwritten::Kept(name)) = written.result else {
+        panic!("{:?}", written.result);
+    };
+    // The only copy of what the agent wrote.
+    assert_eq!(fs::read_to_string(src.join(name)).unwrap(), AGENT);
+    assert_eq!(fs::read_to_string(disk.file()).unwrap(), TYPED);
+    assert_eq!(written.left, None);
+}
+
+#[test]
+fn a_name_that_another_program_has_taken_is_not_removed() {
+    let disk = Disk::new();
+    let src = disk.at("worktree/src");
+    let written = disk.save(&mut |step| {
+        if step == Step::Remove {
+            fs::write(src.join("other"), AGENT).unwrap();
+            fs::rename(src.join("other"), src.join(disk.ours().0)).unwrap();
+        }
+        Ok(())
+    });
+    assert!(written.is_saved());
     let left = src.join(written.left.unwrap());
-    assert_eq!(fs::read_to_string(left).unwrap(), SHOWN);
+    assert_eq!(fs::read_to_string(left).unwrap(), AGENT);
 }
 
 #[test]

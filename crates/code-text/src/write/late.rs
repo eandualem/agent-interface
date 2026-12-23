@@ -30,8 +30,9 @@ impl Late {
     }
 
     /// Every byte of the file, if another program has written into it since.
-    /// It may still be writing then, so another look can find more.
-    pub fn look(&self) -> io::Result<Option<Vec<u8>>> {
+    /// It may still be writing then, so another look can find more. Only one at
+    /// a time: two would share the place in the file and each miss a part.
+    pub fn look(&mut self) -> io::Result<Option<Vec<u8>>> {
         if holds(&self.file, &self.held)? {
             return Ok(None);
         }

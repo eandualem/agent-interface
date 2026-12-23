@@ -3404,7 +3404,13 @@ person's was made, and whether it did is found out from the file that gave way:
    removed and the folder synced.
 6. If not, the two change back, once, and the person's text is not saved. If that
    fails, or something else than our file comes out, nothing is removed and the
-   answer names the file that lies beside the other.
+   answer names the file that lies beside the other. So it does if the system
+   calls the exchange in 5 failed and our file is no longer under its name: a
+   file system in a program of its own can be interrupted and not know.
+
+Wherever something turns out to be gone, the path is read once more before that
+is said: an agent can have removed the folder and made it anew, with its text in
+the file.
 
 So nothing is removed that holds neither the text shown nor the one written. A
 program that opened the old file before can still write into it when its name is

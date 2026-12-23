@@ -24,6 +24,7 @@ use rustix::{
 };
 
 use super::{Refused, Unwritten, list};
+use crate::reading::Unread;
 
 /// The attribute that is the access list on Linux.
 pub(super) const LIST: &CStr = c"system.posix_acl_access";
@@ -49,18 +50,18 @@ impl Traits {
     }
 }
 
-/// Why the file of that name may not be replaced.
-pub(super) fn refusal(folder: &OwnedFd, name: &OsStr, is: &Traits) -> io::Result<Option<Refused>> {
+/// Whether the file of that name may be replaced.
+pub(super) fn may_go(folder: &OwnedFd, name: &OsStr, is: &Traits) -> Result<(), Unwritten> {
     if is.links > 1 {
-        return Ok(Some(Refused::Links));
+        return Err(Refused::Links.into());
     }
     // Asked by name: opened for writing and closed again, the file would tell
     // every watcher that it was written.
     match accessat(folder, name, Access::WRITE_OK, AtFlags::EACCESS) {
-        Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => Ok(Some(Refused::ReadOnly)),
-        // The exchange finds out what became of a file that is gone.
-        Ok(()) | Err(Errno::NOENT) => Ok(None),
-        Err(error) => Err(error.into()),
+        Ok(()) => Ok(()),
+        Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => Err(Refused::ReadOnly.into()),
+        Err(Errno::NOENT) => Err(Unread::Missing.into()),
+        Err(error) => Err(io::Error::from(error).into()),
     }
 }
 
