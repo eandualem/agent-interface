@@ -3521,9 +3521,10 @@ frames less than 250 ms apart by Chrome's own times. The first frame after a
 start does not count for that: it is sent for the start. So a caret blinking
 every half second leaves the page in PNG, and a page that changes about three
 times a second keeps the format it has. The input that ends a rest is sent right
-behind the stop and the start as JPEG and waits for no answer. A PNG that
-still comes after that is acknowledged and dropped undecoded; a JPEG that
-comes after the start as PNG is drawn. Every new connection starts as JPEG.
+behind the stop and the start as JPEG and waits for no answer; no rest begins
+while input waits to be sent. A frame that still comes in the format no longer
+asked for is acknowledged and dropped undecoded, so it never takes the place
+of a newer one. Every new connection starts as JPEG.
 
 The switch costs the first input nothing. Measured on 23 Dec 2026 with Chrome
 159 on a Mac, for a key and a wheel turn after a rest, on a text page and a

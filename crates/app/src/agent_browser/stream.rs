@@ -1003,13 +1003,18 @@ fn watch(
             send(socket, Outgoing::Stop);
             return Ended::Lost;
         }
-        let (wanted, idle) = {
+        let (wanted, idle, input) = {
             let latest = lock(shared);
-            (latest.asked(), latest.frame.is_none())
+            (
+                latest.asked(),
+                latest.frame.is_none(),
+                !latest.input.is_empty(),
+            )
         };
         let now = Instant::now();
-        // Neither a hidden page nor a view that is not painting needs a PNG.
-        if idle && hidden.is_none() {
+        // Neither a hidden page nor a view that is not painting needs a PNG,
+        // and input about to be sent would end the rest at once.
+        if idle && !input && hidden.is_none() {
             cast.settle(now);
         }
         if (refresh.due(now) || wanted != cast.limit || cast.outdated())
@@ -1138,7 +1143,7 @@ fn watch(
                             lock(&undrawn).acks.push(id);
                         }
                     }
-                    Received::Late | Received::Shot | Received::Stale => wake(),
+                    Received::Shot | Received::Stale => wake(),
                     Received::Shown(true) => {
                         hidden = None;
                         lock(shared).hidden = false;
@@ -1321,8 +1326,6 @@ enum Received {
     Frame(f64),
     /// One came as PNG, which is decoded on a thread of its own.
     Png(Arrived),
-    /// A JPEG frame came that Chrome sent before it was asked for PNG.
-    Late,
     /// The screenshot asked for came, to show while the page is hidden.
     Shot,
     /// Repeated failures mean the picture can no longer be trusted.
@@ -1419,18 +1422,19 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
         };
         (frame, latest.png)
     };
+    // Sent before Chrome was asked for the other format: a newer picture is on
+    // its way, whose place this one must not take.
+    if frame.png() != png {
+        lock(shared).acks.push(id);
+        return Received::Nothing;
+    }
     let at = frame.at();
-    match (frame.png(), png) {
-        (true, true) => Received::Png(frame),
-        // Sent before Chrome was asked for JPEG again: a newer picture is on
-        // its way, so this one is not worth decoding.
-        (true, false) => {
-            lock(shared).acks.push(id);
-            Received::Nothing
-        }
-        (false, _) if !frame.show(shared) => Received::Nothing,
-        (false, true) => Received::Late,
-        (false, false) => Received::Frame(at),
+    if png {
+        Received::Png(frame)
+    } else if frame.show(shared) {
+        Received::Frame(at)
+    } else {
+        Received::Nothing
     }
 }
 
@@ -1916,28 +1920,33 @@ mod tests {
         lock(&stream.shared).png = true;
         assert!(png(1).show(&stream.shared));
         assert_eq!((drawn(), acks()), (Some(1), vec![1]));
-        // A newer frame came while it was decoded.
+        // A newer frame came while it was decoded, after input.
         let late = png(2);
-        assert_eq!(heard(3, &jpeg()), Received::Late);
+        lock(&stream.shared).png = false;
+        assert_eq!(heard(3, &jpeg()), Received::Frame(0.));
         late.show(&stream.shared);
         assert_eq!((drawn(), acks()), (Some(3), vec![2, 3]));
         // The page was hidden, and shows again.
+        lock(&stream.shared).png = true;
         let late = png(4);
         hide(&mut lock(&stream.shared));
         lock(&stream.shared).hidden = false;
         late.show(&stream.shared);
         assert!(drawn().is_none() && stream.still());
         assert_eq!(acks(), [4]);
+        // A JPEG that was still on its way is not drawn over the PNG.
+        assert_eq!(heard(5, &jpeg()), Received::Nothing);
+        assert_eq!((drawn(), acks()), (None, vec![5]));
         // Its connection ended: its number means nothing on the next.
-        let late = png(5);
+        let late = png(6);
         restart(&stream.shared);
         assert!(!late.show(&stream.shared));
         assert_eq!((drawn(), acks()), (None, vec![]));
         assert_eq!(stream.state(), State::Connecting);
         // One that comes once JPEG is asked for is not even decoded.
         let png = picture(4, 2, image::ImageFormat::Png);
-        assert_eq!(heard(6, &png), Received::Nothing);
-        assert_eq!((drawn(), acks()), (None, vec![6]));
+        assert_eq!(heard(7, &png), Received::Nothing);
+        assert_eq!((drawn(), acks()), (None, vec![7]));
     }
 
     #[test]
