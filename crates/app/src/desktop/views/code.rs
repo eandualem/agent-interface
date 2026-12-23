@@ -878,8 +878,9 @@ impl Repositories {
     }
 
     /// Called when the live roster updates: keeps existing agents when `None`,
-    /// rescans only when the agents' own folder set changed (so a working-state
-    /// change after closing another pane never starts a scan), and prunes/saves
+    /// rescans only when replacing `local_agents` changes [`Self::folder_union`]
+    /// (so an agent appearing in an already-open folder or toggling working
+    /// state after closing another pane never starts a scan), and prunes/saves
     /// once agents become known for the first time after an earlier scan.
     pub(super) fn update_agents(
         &mut self,
@@ -890,12 +891,12 @@ impl Repositories {
             return;
         };
         let was_known = self.agents_known;
-        let old_folders = Self::agent_folders(&self.local_agents);
+        let old_union = self.folder_union();
         let agents_changed = self.local_agents != agents;
         self.agents_known = true;
         self.local_agents = agents;
-        let new_folders = Self::agent_folders(&self.local_agents);
-        let agent_folders_changed = old_folders != new_folders;
+        let new_union = self.folder_union();
+        let union_changed = old_union != new_union;
 
         if !agents_changed && was_known {
             return;
@@ -909,10 +910,9 @@ impl Repositories {
             return;
         }
 
-        if agent_folders_changed {
+        if union_changed {
             if self.scanned_once || self.scanning || !self.pane_folders.is_empty() {
-                let union = self.folder_union();
-                self.start_scan(union);
+                self.start_scan(new_union);
             }
             self.rebuild_entries();
             cx.notify();
@@ -920,15 +920,14 @@ impl Repositories {
         }
 
         if !was_known && self.scanned_once && !self.scanning {
-            if self.folder_union() == self.scanned_union {
+            if new_union == self.scanned_union {
                 self.repos
                     .retain(|common, _| self.discovered_commons.contains(common));
                 self.rebuild_entries();
                 self.save_known();
                 cx.notify();
             } else {
-                let union = self.folder_union();
-                self.start_scan(union);
+                self.start_scan(new_union);
                 if agents_changed {
                     self.rebuild_entries();
                 }
@@ -941,14 +940,6 @@ impl Repositories {
             self.rebuild_entries();
             cx.notify();
         }
-    }
-
-    fn agent_folders(agents: &[LocalAgent]) -> BTreeSet<PathBuf> {
-        agents
-            .iter()
-            .filter(|agent| !agent.folder.as_os_str().is_empty())
-            .map(|agent| agent.folder.clone())
-            .collect()
     }
 
     /// Remove a closed pane's registered folders without starting a scan.
@@ -1891,5 +1882,44 @@ mod tests {
         assert_eq!(repos.read_with(cx, |r, _| r.active_gen), gen_before);
         assert!(!repos.read_with(cx, |r, _| r.scanning));
         assert_eq!(git::spawned_count(), git_before);
+    }
+
+    #[gpui::test]
+    fn agent_in_already_open_folder_does_not_restart_running_scan(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let repo_a = root.path().join("repo-open-a");
+        init_repo(&repo_a, "open-a commit");
+
+        let (repos, store) = new_test_repos("p-open-agent", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![repo_a.clone()], None, cx);
+            assert_eq!(r.active_gen, 1);
+            assert!(r.scanning);
+        });
+
+        // Roster arrives with an agent in the already-open folder while scan 1 runs.
+        repos.update(cx, |r, cx| {
+            r.update_agents(
+                Some(vec![LocalAgent {
+                    name: "alpha".into(),
+                    folder: repo_a.clone(),
+                    working: true,
+                }]),
+                cx,
+            );
+            assert_eq!(r.active_gen, 1);
+            assert!(r.scanning);
+        });
+
+        wait_for(cx, &repos, |r| r.scanned_once && !r.scanning);
+        repos.read_with(cx, |r, _| {
+            assert_eq!(r.active_gen, 1);
+            assert_eq!(r.entries().len(), 1);
+            assert_eq!(r.entries()[0].who, "alpha");
+        });
+        assert_eq!(store.lock().unwrap()["p-open-agent"].len(), 1);
     }
 }
