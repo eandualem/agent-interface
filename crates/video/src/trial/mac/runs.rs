@@ -34,7 +34,7 @@ const LIMIT: Duration = Duration::from_secs(90);
 
 /// Write the clips into `out`, then measure each case in a process of its
 /// own. `vp9` is the folder with the clips made on Linux.
-pub fn every(out: &Path, vp9: Option<&Path>) {
+pub fn every(out: &Path, vp9: Option<&Path>) -> Result<(), String> {
     println!(
         "Measures the empty window, writes its clips, then measures for about 4 minutes; a measurement that hangs is \
          ended after {} s. It opens one window after another, which must stay in sight. {} \
@@ -54,9 +54,11 @@ pub fn every(out: &Path, vp9: Option<&Path>) {
     // time.
     println!("\n== empty");
     if let Err(error) = alone(&["empty".to_owned()]) {
-        println!("FAILED: {error}\nThe whole run ends here: nothing can be measured.");
-        return;
+        return Err(format!(
+            "{error}\nThe whole run ends here: nothing can be measured."
+        ));
     }
+    let mut failed = 0;
     let clip = Clip {
         size: (1920, 1080),
         rate: RATE,
@@ -103,7 +105,10 @@ pub fn every(out: &Path, vp9: Option<&Path>) {
         let _ = std::fs::remove_file(&path);
         match write(&path, clip) {
             Ok(()) => println!("wrote {name}, {}", megabytes(&path)),
-            Err(error) => println!("FAILED to write {name}: {error}"),
+            Err(error) => {
+                println!("FAILED to write {name}: {error}");
+                failed += 1;
+            }
         }
     }
     let at = |name: &str| out.join(name).to_string_lossy().into_owned();
@@ -145,10 +150,15 @@ pub fn every(out: &Path, vp9: Option<&Path>) {
         println!("\n== {}", named(&words));
         if let Err(error) = alone(&words) {
             println!("FAILED: {error}");
+            failed += 1;
         }
     }
     for (name, _) in clips {
         let _ = std::fs::remove_file(out.join(name));
+    }
+    match failed {
+        0 => Ok(()),
+        _ => Err(format!("{failed} of its parts, named above")),
     }
 }
 

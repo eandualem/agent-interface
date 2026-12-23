@@ -15,7 +15,10 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::time::Instant;
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Instant,
+    };
 
     use agent_interface_video::trial::{Picture, RATE, sound};
     use gstreamer as gst;
@@ -31,6 +34,8 @@ mod linux {
         println!("{}", gst::version_string());
         // Each file by itself, so a container that refuses the stream does
         // not take the others with it.
+        let failed = AtomicBool::new(false);
+        let missed = &failed;
         std::thread::scope(|scope| {
             for (container, muxer) in [("mp4", "mp4mux faststart=true"), ("webm", "webmmux")] {
                 for with_sound in [false, true] {
@@ -44,12 +49,18 @@ mod linux {
                                 std::fs::metadata(&file).map_or(0, |file| file.len()),
                                 began.elapsed().as_secs_f64()
                             ),
-                            Err(error) => println!("{file}: FAILED, {error}"),
+                            Err(error) => {
+                                println!("{file}: FAILED, {error}");
+                                missed.store(true, Ordering::Relaxed);
+                            }
                         }
                     });
                 }
             }
         });
+        if failed.into_inner() {
+            std::process::exit(1);
+        }
     }
 
     fn write(file: &str, muxer: &str, with_sound: bool) -> Result<(), String> {

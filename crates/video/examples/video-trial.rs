@@ -223,7 +223,10 @@ mod system {
                 };
                 let out = whole(out);
                 std::fs::create_dir_all(&out).expect("the folder OUT");
-                every(&out, vp9.first().map(whole).as_deref());
+                if let Err(error) = every(&out, vp9.first().map(whole).as_deref()) {
+                    println!("\nFAILED: {error}");
+                    std::process::exit(1);
+                }
             }
             _ => println!("usage: video-trial OUT [VP9]"),
         }
