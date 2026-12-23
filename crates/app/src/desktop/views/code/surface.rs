@@ -41,8 +41,8 @@ pub(super) enum SurfaceEvent {
     NextFile,
     /// A step went back past the first change.
     PreviousFile,
-    /// The last change was in the view for a moment. Said once, and only where
-    /// the changes are shown.
+    /// The last change was in the view for a moment. Said only where the
+    /// changes are shown, once for each text from the disk.
     Seen,
 }
 

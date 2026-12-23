@@ -89,6 +89,11 @@ impl Text {
         self.rope.byte_slice(bytes).into()
     }
 
+    /// Whether both have the same bytes. This can take all of both texts.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.version == other.version || self.rope == other.rope
+    }
+
     /// All of the text in pieces, to be written or looked through.
     pub fn chunks(&self) -> impl Iterator<Item = &str> {
         self.rope.chunks()

@@ -932,6 +932,69 @@ fn a_file_is_seen_once_its_last_change_was_in_the_view_for_a_moment(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_file_an_agent_wrote_is_to_be_seen_again(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let events = told(&surface, cx);
+    let write = |cx: &mut VisualTestContext, from: &str, to: &str| {
+        surface.update(cx, |surface, cx| {
+            let text: String = surface.open.text().chunks().collect();
+            surface.arrived(Text::new(&text.replace(from, to)), cx);
+        });
+        cx.run_until_parked();
+    };
+    wheel(0.0, 1e6, cx);
+    assert!(is_seen_after(800, &events, cx));
+    // The same lines are changed as before.
+    let before = surface.read_with(cx, |surface, _| surface.open.rows().changes().to_vec());
+    write(cx, "other_220", "apart_220");
+    surface.read_with(cx, |surface, _| {
+        assert_eq!(surface.open.rows().changes(), before);
+    });
+    assert!(!is_seen_after(600, &events, cx));
+    write(cx, "apart_220", "third_220");
+    assert!(!is_seen_after(600, &events, cx), "it was written meanwhile");
+    assert!(is_seen_after(200, &events, cx));
+    write(cx, "nothing like this", "");
+    assert!(!is_seen_after(2000, &events, cx), "it is what it was");
+}
+
+#[gpui::test(iterations = 20)]
+fn the_last_of_many_writes_is_shown(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(unread(300), cx);
+    let text: String = unread(300).text().chunks().collect();
+    let write = |lines: usize, surface: &mut Surface, cx: &mut Context<Surface>| {
+        let text = "call();\n".repeat(lines) + &text;
+        surface.arrived(Text::new(&text), cx);
+    };
+    surface.update(cx, |surface, cx| {
+        for lines in 1..5 {
+            write(lines, surface, cx);
+        }
+    });
+    // Some of the jobs are done by then, and the reader moves.
+    for _ in 0..3 {
+        cx.executor().tick();
+    }
+    surface.update(cx, |surface, cx| {
+        surface.scroll(500.0, cx);
+        write(7, surface, cx);
+    });
+    cx.run_until_parked();
+    is_settled(&surface, cx);
+    surface.read_with(cx, |surface, _| {
+        assert_eq!(surface.open.text().lines(), unread(300).text().lines() + 7);
+        assert!(
+            surface
+                .open
+                .place()
+                .scrolled(surface.open.rows(), surface.heights())
+                .0
+                > 0.0
+        );
+    });
+}
+
+#[gpui::test]
 fn a_file_is_not_seen_while_its_view_is_not_shown(cx: &mut TestAppContext) {
     let open = file(300, Mode::Changed);
     let (pane, cx) = cx.add_window_view(|_, cx| Pane {

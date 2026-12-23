@@ -3074,8 +3074,9 @@ The changed words of a change in sight are found once and kept until the file
 changes. Another theme throws all of it away. `surface/bench.rs` measures frames
 with the system's own fonts.
 
-The background compares the text with its base and then looks for its longest
-line, and beside that reads the colours, of the text before those of the base.
+The background takes the newest text from the disk (`Surface::arrived`), compares
+the text with its base and then looks for its longest line, and beside that
+reads the colours, of the text before those of the base.
 Each of the two does one job at a time. An answer carries the version of its
 text and is dropped when that has changed: a comparison cannot be stopped, so
 the next one waits for it, while colours stop at once.
@@ -3098,10 +3099,10 @@ view, and past the last or first one ask for another file (`NextFile`,
 The reader is at the change last gone to until they scroll, and then at the last
 one that starts in the upper four tenths of the view or above it. `Moved` says
 which, after a frame in which that or the number of changes is another. `Seen`
-comes once for a file: when, in the view of its changes, the last row of the
-last one was wholly in sight for 700 ms without a break. Scrolling it away or
-another last change starts that again, and a view that is not drawn never says
-it.
+comes once, when, in the view of its changes, the last row of the last one was
+wholly in sight for 700 ms without a break. Scrolling it away or another last
+change starts that again, and a view that is not drawn never says it. Once other
+bytes come from the disk it has to be seen anew, and is told again.
 
 ### Agent Plans
 

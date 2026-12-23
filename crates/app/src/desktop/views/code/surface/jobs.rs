@@ -1,22 +1,25 @@
 //! What the background does for an open file.
 //!
-//! Two things go on side by side. One compares the text with its base and then
-//! looks for the longest line, the other reads the colours. Each does one job
-//! at a time, and an answer for a text that has changed meanwhile is dropped.
+//! Two things go on side by side. One takes a new text from the disk, compares
+//! the text with its base and then looks for the longest line, the other reads
+//! the colours. Each does one job at a time, and an answer for a text that has
+//! changed meanwhile is dropped.
 
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-use agent_interface_code_text::{columns::widest, diff, rows::Hunk};
+use agent_interface_code_text::{columns::widest, diff, open::Arrived, rows::Hunk, text::Text};
 use gpui::{Context, Task};
 
-use super::Surface;
+use super::{Surface, seen::Seen};
 
 #[derive(Default)]
 pub(super) struct Jobs {
-    /// Compares or measures the text. A comparison cannot be stopped, so there
+    /// The newest text from the disk, until it is shown.
+    arriving: Option<Text>,
+    /// Takes, compares or measures a text. A comparison cannot be stopped, so there
     /// is never another one beside it.
     comparing: Option<Task<()>>,
     reading: Option<Reading>,
@@ -48,11 +51,60 @@ impl Surface {
         self.read_colours(cx);
     }
 
+    /// Show what the file holds now. Of several that come while one is taken,
+    /// only the last one is.
+    pub(super) fn arrived(&mut self, text: Text, cx: &mut Context<Self>) {
+        self.jobs.arriving = Some(text);
+        self.work(cx);
+    }
+
+    /// Prepare the text from the disk to be shown. `None` stands for the same
+    /// bytes as before.
+    fn take_text(&mut self, text: Text, cx: &mut Context<Self>) {
+        let (base, left) = (self.open.base().clone(), self.open.left().clone());
+        let before = self.open.text().clone();
+        let version = before.version();
+        self.jobs.comparing = Some(cx.spawn(async move |surface, cx| {
+            let taken = text.version();
+            let arrived = cx.background_executor().spawn(async move {
+                (!before.is_same(&text)).then(|| Arrived::new(&base, &left, &text))
+            });
+            let arrived = arrived.await;
+            let _ = surface.update(cx, |surface, cx| {
+                // Else it is prepared again, for the text there is by now.
+                if version == surface.open.text().version() {
+                    surface.show_text(taken, arrived, cx);
+                }
+                surface.jobs.comparing = None;
+                surface.work(cx);
+            });
+        }));
+    }
+
+    fn show_text(&mut self, version: u64, arrived: Option<Arrived>, cx: &mut Context<Self>) {
+        if let Some(arrived) = arrived {
+            if !self.change(cx, |open, heights| open.arrived(heights, arrived)) {
+                // The reader has moved meanwhile.
+                return;
+            }
+            // Also where it changed no more than a word of a line that was
+            // changed before: nobody has looked at that yet.
+            self.seen = Seen::No;
+        }
+        let arriving = self.jobs.arriving.take();
+        self.jobs.arriving = arriving.filter(|text| text.version() != version);
+    }
+
     fn compare(&mut self, cx: &mut Context<Self>) {
+        if self.jobs.comparing.is_some() {
+            return;
+        }
+        if let Some(text) = self.jobs.arriving.clone() {
+            return self.take_text(text, cx);
+        }
         let version = self.open.text().version();
         let compares = self.open.wants_comparison();
-        let owed = compares || self.jobs.measured != Some(version);
-        if self.jobs.comparing.is_some() || !owed {
+        if !compares && self.jobs.measured == Some(version) {
             return;
         }
         let (base, text) = (self.open.base().clone(), self.open.text().clone());

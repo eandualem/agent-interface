@@ -2,7 +2,8 @@
 //!
 //! They have once the last row of the last change was in the view, all of it,
 //! for a moment without a break. Only where the changes are shown: the whole
-//! file does not show the lines taken out. It is said once for a file.
+//! file does not show the lines taken out. It is said once, and again after a
+//! program has written something else into the file.
 
 use std::time::{Duration, Instant};
 
