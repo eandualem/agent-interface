@@ -62,6 +62,20 @@ fn a_theme_without_menu_colours_takes_them_from_its_own() {
 }
 
 #[test]
+fn a_dark_menu_comes_down_to_where_its_words_read() {
+    // At 14 %, as the menu above, this theme's labels would have 4.28:1.
+    let soft = resolve_text(
+        "mine",
+        r##"{ "color": { "surface": "#1c1c1c", "text": "#dcdcdc" } }"##,
+    );
+    let c = soft.unwrap().colors;
+    assert_eq!(design::to_hex(c.menu), "#333333");
+    for words in [c.text, c.text_2, c.muted, c.accent_text, c.attention_text] {
+        assert!(contrast(words, c.menu) >= 4.5, "{}", design::to_hex(words));
+    }
+}
+
+#[test]
 fn a_theme_without_raised_colours_takes_them_from_its_own() {
     let own = resolve_text(
         "mine",

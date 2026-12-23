@@ -21,6 +21,7 @@ const SURFACE: &str = "color.surface";
 const TEXT: &str = "color.text";
 const MUTED: &str = "color.muted";
 const FIELD: &str = "color.field";
+const WASH_STRONG: &str = "color.wash_strong";
 const TERMINAL_GROUND: &str = "terminal.background";
 const TERMINAL_TEXT: &str = "terminal.text";
 /// The contrast words need on what they stand on.
@@ -95,6 +96,20 @@ const CHANGED_CODE: &[(&str, f32)] = &[
 /// taken out keep theirs, also where code does not read on it yet.
 const CHANGE_SHOWS: f32 = 7.0;
 
+/// How far a dark theme's menu is from the surface toward the text, in
+/// hundredths, and how near it may come where its words do not read on it.
+const MENU_STEP: u8 = 14;
+const MENU_LEAST: u8 = 5;
+/// The words on a menu, the contrast they need there, and what they need on
+/// a row that is washed because it is pointed at or chosen.
+const ON_MENU: &[(&str, f32, f32)] = &[
+    (TEXT, READS, READS),
+    ("color.text_2", READS, READS),
+    (MUTED, READS, 3.0),
+    ("color.accent_text", READS, 3.0),
+    ("color.attention_text", READS, 3.0),
+];
+
 /// How one colour is made.
 pub(super) struct Rule {
     /// Its token, such as `color.menu`.
@@ -122,6 +137,10 @@ enum How {
     /// The surface or the text, whichever reads better on this fill, or black
     /// or white where neither reads.
     On(&'static str),
+    /// A menu's ground: the surface, a step toward white in a light theme,
+    /// and toward the text in a dark one, less where its words need it (see
+    /// `menu`).
+    Menu,
     /// The window behind the panes: a light theme's ground, when that stands
     /// apart from its surface, otherwise a step from the surface.
     Window,
@@ -166,10 +185,6 @@ const RULES: &[Rule] = &[
         How::Step(Toward::Text(0.05), Toward::White(0.8)),
     ),
     step("color.raised_hover", 0.08, 0.03),
-    rule(
-        "color.menu",
-        How::Step(Toward::Text(0.14), Toward::White(0.8)),
-    ),
     step("color.menu_line", 0.22, 0.17),
     step("color.line", 0.05, 0.11),
     step("color.line_strong", 0.11, 0.18),
@@ -182,6 +197,7 @@ const RULES: &[Rule] = &[
     like("color.focus_halo", "color.accent"),
     like("color.attention_soft", "color.attention"),
     words(WARNED, like("color.attention_text", "color.attention")),
+    rule("color.menu", How::Menu),
     rule("color.on_attention", How::On("color.attention")),
     like("color.added_wash", "color.ok"),
     like("color.removed_wash", "color.attention"),
@@ -219,6 +235,11 @@ impl Rule {
             }
             How::Between(one, other) => vec![one, other],
             How::On(fill) => vec![fill, SURFACE, TEXT],
+            How::Menu if light => vec![SURFACE, TEXT],
+            How::Menu => {
+                let words = ON_MENU.iter().map(|&(name, ..)| name);
+                [SURFACE, WASH_STRONG].into_iter().chain(words).collect()
+            }
             How::Window => vec!["color.ground", SURFACE, TEXT],
         };
         // A step follows the surface and the text alone: text_2 must read on
@@ -278,6 +299,8 @@ impl Rule {
                     better(gpui::rgb(0x000000), gpui::rgb(0xffffff))
                 }
             }
+            How::Menu if light => mix(surface, gpui::rgb(0xffffff), 0.8),
+            How::Menu => menu(table)?,
             How::Window => {
                 let ground = colour(table, "color.ground")?;
                 if light && contrast(ground, surface) >= 1.1 {
@@ -364,6 +387,29 @@ fn behind(table: &Table, tint: Rgba, line: Rgba) -> Option<Rgba> {
         }
     }
     Some(made)
+}
+
+/// A dark theme's menu, `MENU_STEP` from the surface or the first step back
+/// from there on which its words read, but never nearer than `MENU_LEAST`.
+fn menu(table: &Table) -> Option<Rgba> {
+    let (surface, text) = (colour(table, SURFACE)?, colour(table, TEXT)?);
+    let wash = Rgba {
+        a: number(table, WASH_STRONG)?,
+        ..text
+    };
+    let words: Vec<(Rgba, f32, f32)> = ON_MENU
+        .iter()
+        .map(|&(name, least, lit)| Some((colour(table, name)?, least, lit)))
+        .collect::<Option<_>>()?;
+    let at = |step: u8| design::byte_exact(mix(surface, text, f32::from(step) / 100.0));
+    let reads = |ground: &Rgba| {
+        let row = over(wash, *ground);
+        words.iter().all(|&(word, least, lit)| {
+            contrast(word, *ground) >= least && contrast(word, row) >= lit
+        })
+    };
+    let mut steps = (MENU_LEAST..=MENU_STEP).rev().map(at);
+    Some(steps.find(reads).unwrap_or(at(MENU_LEAST)))
 }
 
 /// The rules a theme over `parent` leaves open. `set` holds the colours the
@@ -519,16 +565,20 @@ fn is_light(table: &Table, ground: &str, text: &str) -> bool {
 /// The window's colour at its foot, as `components::window_at` draws it: from
 /// both colours without their alpha.
 fn foot(table: &Table) -> Option<Rgba> {
-    let fade = table.get("color")?.get("chrome_fade")?;
-    let fade = fade
-        .as_float()
-        .or(fade.as_integer().map(|fade| fade as f64))?;
     let (chrome, accent) = ("color.chrome", "color.accent");
     Some(mix(
         written(table, chrome)?,
         written(table, accent)?,
-        fade as f32,
+        number(table, "color.chrome_fade")?,
     ))
+}
+
+/// The number a theme's table holds at a dotted name.
+fn number(table: &Table, name: &str) -> Option<f32> {
+    let (group, name) = name.split_once('.')?;
+    let number = table.get(group)?.get(name)?;
+    let whole = || number.as_integer().map(|whole| whole as f64);
+    number.as_float().or_else(whole).map(|number| number as f32)
 }
 
 fn put(table: &mut Table, name: &str, colour: Rgba) {
@@ -703,7 +753,7 @@ mod tests {
                 let made = rule.make(base).expect(rule.name);
                 // The built-in themes' words and dots are picked by eye.
                 let near = match rule.how {
-                    How::Step(..) | How::Window => 6.5,
+                    How::Step(..) | How::Menu | How::Window => 6.5,
                     _ => 24.5,
                 };
                 for (own, made) in [(own.r, made.r), (own.g, made.g), (own.b, made.b)] {

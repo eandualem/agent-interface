@@ -294,7 +294,10 @@ out never shows the built-in theme's. A new colour token gets a rule there
 unless every theme must choose it; a test holds each rule close to what Dark
 and Light themselves use. Settings and quick views have a page of their own in
 a dark theme (`design/pages.rs`), and a theme's words are made to read there in
-the same way; Dark's own stay as they are.
+the same way; Dark's own stay as they are. A dark theme's menu lies 14 % from
+its pane toward its text, and nearer, down to 5 %, where its words would not
+read on it. With soft words it is then darker than the window and Settings'
+page, and its edge and shadow set it off.
 
 The code view colours what a word is, with these tokens and no others:
 
