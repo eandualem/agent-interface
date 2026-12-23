@@ -185,8 +185,7 @@ impl Rule {
         };
         // Checked as the theme gets them: in whole bytes, as `to_hex` writes.
         (0..=100u8)
-            .map(|percent| mix(made, end, f32::from(percent) / 100.0))
-            .filter_map(|colour| design::hex(&design::to_hex(colour)))
+            .map(|percent| design::byte_exact(mix(made, end, f32::from(percent) / 100.0)))
             .find(|colour| {
                 grounds
                     .iter()
