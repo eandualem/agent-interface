@@ -546,7 +546,7 @@ impl Code {
             return;
         }
 
-        self.save_open_memory();
+        self.save_open_memory(cx);
         let prev = self.open.take();
         let same_repo = prev.as_ref().is_some_and(|p| p.common == common);
         let carry = prev
@@ -605,7 +605,7 @@ impl Code {
 
         // Initial immediate display from what the store already has; the tree
         // stays `None` until `sync_from_repos` delivers it.
-        let (mut mode, mut file, first_line, open_dirs, intent) = match memory {
+        let (mut mode, mut file, mut first_line, open_dirs, intent) = match memory {
             Some(mem) => {
                 let intent = OpenIntent::Keep {
                     mode: mem.mode,
@@ -626,16 +626,17 @@ impl Code {
             if read.changes.files.is_empty() {
                 mode = FilesMode::AllFiles;
             } else if file.is_none() {
-                file = carry
-                    .as_ref()
-                    .and_then(|(p, _)| {
-                        read.changes
-                            .files
-                            .iter()
-                            .any(|f| &f.path == p && f.status != ChangeStatus::Deleted)
-                            .then(|| p.clone())
-                    })
-                    .or_else(|| read.changes.files.first().map(|f| f.path.clone()));
+                if let Some((p, line)) = carry.as_ref().filter(|(p, _)| {
+                    read.changes
+                        .files
+                        .iter()
+                        .any(|f| &f.path == p && f.status != ChangeStatus::Deleted)
+                }) {
+                    file = Some(p.clone());
+                    first_line = *line;
+                } else {
+                    file = read.changes.files.first().map(|f| f.path.clone());
+                }
             }
         } else if known_clean {
             mode = FilesMode::AllFiles;
@@ -674,6 +675,7 @@ impl Code {
             self.start_read_job(cx);
         }
         self.sync_from_repos(cx);
+        self.sync_stand_in(cx);
         self.text_selection.borrow_mut().forget();
         cx.notify();
     }
@@ -693,10 +695,16 @@ impl Code {
             .unwrap_or_default()
     }
 
-    pub(super) fn save_open_memory(&mut self) {
-        let Some(open) = self.open.as_ref() else {
+    pub(super) fn save_open_memory(&mut self, cx: &App) {
+        let Some(open) = self.open.as_mut() else {
             return;
         };
+        if let Some(path) = open.file.as_deref() {
+            let stand_in = self.stand_in.read(cx);
+            if stand_in.is_showing(&open.top, path) {
+                open.first_line = stand_in.position();
+            }
+        }
         self.last_worktree
             .insert(open.common.clone(), open.top.clone());
         if open.pending_intent.is_some() && !open.user_touched {
@@ -713,18 +721,85 @@ impl Code {
         );
     }
 
+    /// Synchronize [`StandIn`] with the currently opened worktree, file, and
+    /// error/empty states without disturbing unrelated worktree reads.
+    pub(super) fn sync_stand_in(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref() else {
+            self.stand_in.update(cx, StandIn::clear);
+            return;
+        };
+        if open.worktree_gone {
+            self.stand_in.update(cx, |s, cx| {
+                s.show_message("This worktree is no longer there", cx);
+            });
+            return;
+        }
+        if let Some(err) = open.store_error.as_deref() {
+            let msg = err.to_owned();
+            self.stand_in.update(cx, |s, cx| s.show_message(msg, cx));
+            return;
+        }
+        if let Some(err) = open.error.as_deref() {
+            let msg = err.to_owned();
+            self.stand_in.update(cx, |s, cx| s.show_message(msg, cx));
+            return;
+        }
+        if let Some(path) = open.file.as_deref() {
+            let is_deleted = open.read.as_ref().is_some_and(|read| {
+                read.changes
+                    .files
+                    .iter()
+                    .any(|f| f.path == path && f.status == ChangeStatus::Deleted)
+            });
+            if is_deleted {
+                self.stand_in.update(cx, |s, cx| {
+                    s.show_message("Deleted in this worktree", cx);
+                });
+                return;
+            }
+            if open.file_gone {
+                let msg = if path.contains('\u{FFFD}') {
+                    "This file's name cannot be read"
+                } else {
+                    "This file is no longer there"
+                };
+                self.stand_in.update(cx, |s, cx| s.show_message(msg, cx));
+                return;
+            }
+            if !self.stand_in.read(cx).is_showing(&open.top, path) {
+                let top = open.top.clone();
+                let rel = PathBuf::from(path);
+                let line = open.first_line;
+                self.stand_in
+                    .update(cx, |s, cx| s.open(top, rel, Some(line), cx));
+            }
+            return;
+        }
+        if open.tree.is_some() {
+            self.stand_in.update(cx, |s, cx| {
+                s.show_message("Choose a file", cx);
+            });
+        } else {
+            self.stand_in.update(cx, StandIn::clear);
+        }
+    }
+
     /// Select a file in the open worktree without cancelling any worktree read
     /// or tree job.
     pub(super) fn select_file(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_mut() else {
             return;
         };
+        let same_file = open.file.as_deref() == Some(path.as_str()) && !open.file_gone;
         open.file = Some(path);
-        open.first_line = 0;
+        if !same_file {
+            open.first_line = 0;
+        }
         open.file_gone = false;
         open.user_picked_file = true;
         open.user_touched = true;
-        self.save_open_memory();
+        self.sync_stand_in(cx);
+        self.save_open_memory(cx);
         cx.notify();
     }
 
@@ -764,7 +839,7 @@ impl Code {
                 open.scroll_file_row.set(None);
             }
         }
-        self.save_open_memory();
+        self.save_open_memory(cx);
         cx.notify();
     }
 
@@ -789,7 +864,7 @@ impl Code {
         }
         open.dirs_rev = open.dirs_rev.wrapping_add(1);
         open.user_touched = true;
-        self.save_open_memory();
+        self.save_open_memory(cx);
         cx.notify();
     }
 
@@ -992,74 +1067,77 @@ impl Code {
             )
         };
 
-        let start_for = {
-            let Some(open) = self.open.as_mut() else {
-                return;
-            };
-            open.read = store_read.clone();
-            open.store_error = store_error.clone();
-            open.worktree_gone = !listed;
-            if open.worktree_gone {
-                open.tree = None;
-                open.tree_job = None;
-                return;
-            }
-            if store_error.is_some() {
-                return;
-            }
-            if !store_fresh && open.read_job.is_some() {
-                return;
-            }
-            let Some(target_read) = store_read else {
-                return;
-            };
-            if let Some(job) = open.tree_job.as_ref() {
-                if WorktreeRead::same_changes(&job.of, &target_read) {
+        let start_for =
+            {
+                let Some(open) = self.open.as_mut() else {
                     return;
+                };
+                open.read = store_read.clone();
+                open.store_error = store_error.clone();
+                open.worktree_gone = !listed;
+                if open.worktree_gone {
+                    open.tree = None;
+                    open.tree_job = None;
+                    None
+                } else if store_error.is_some() || (!store_fresh && open.read_job.is_some()) {
+                    None
+                } else if let Some(target_read) = store_read {
+                    let already_building = if let Some(job) = open.tree_job.as_ref() {
+                        if WorktreeRead::same_changes(&job.of, &target_read) {
+                            true
+                        } else {
+                            open.tree_job = None;
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if already_building {
+                        None
+                    } else if open.tree.as_ref().is_some_and(|standing| {
+                        WorktreeRead::same_changes(&standing.of, &target_read)
+                    }) {
+                        open.error = None;
+                        open.failed_tree_of = None;
+                        None
+                    } else if open
+                        .failed_tree_of
+                        .as_ref()
+                        .is_some_and(|failed| WorktreeRead::same_changes(failed, &target_read))
+                    {
+                        None
+                    } else {
+                        Some((target_read, open.open_dirs.clone(), open.dirs_rev))
+                    }
+                } else {
+                    None
                 }
-                open.tree_job = None;
-            }
-            if open
-                .tree
-                .as_ref()
-                .is_some_and(|standing| WorktreeRead::same_changes(&standing.of, &target_read))
-            {
-                open.error = None;
-                open.failed_tree_of = None;
-                return;
-            }
-            if open
-                .failed_tree_of
-                .as_ref()
-                .is_some_and(|failed| WorktreeRead::same_changes(failed, &target_read))
-            {
-                return;
-            }
-            (target_read, open.open_dirs.clone(), open.dirs_rev)
-        };
+            };
 
-        let (target_read, snapshot_dirs, dirs_rev) = start_for;
-        let token = self.alloc_token();
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        spawn_tree_worker(
-            token,
-            top,
-            Arc::clone(&target_read),
-            snapshot_dirs.clone(),
-            Arc::clone(&cancel_flag),
-            self.open_tx.clone(),
-            #[cfg(test)]
-            self.tree_hook.clone(),
-        );
-        if let Some(open) = self.open.as_mut() {
-            open.tree_job = Some(TreeJob {
+        if let Some((target_read, snapshot_dirs, dirs_rev)) = start_for {
+            let token = self.alloc_token();
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            spawn_tree_worker(
                 token,
-                of: target_read,
-                dirs_rev,
-                snapshot_dirs,
-                _cancel: CancelOnDrop(cancel_flag),
-            });
+                top,
+                Arc::clone(&target_read),
+                snapshot_dirs.clone(),
+                Arc::clone(&cancel_flag),
+                self.open_tx.clone(),
+                #[cfg(test)]
+                self.tree_hook.clone(),
+            );
+            if let Some(open) = self.open.as_mut() {
+                open.tree_job = Some(TreeJob {
+                    token,
+                    of: target_read,
+                    dirs_rev,
+                    snapshot_dirs,
+                    _cancel: CancelOnDrop(cancel_flag),
+                });
+            }
         }
+        self.sync_stand_in(cx);
     }
 
     pub(super) fn apply_tree_answer(&mut self, answer: TreeAnswer, cx: &mut Context<Self>) {
@@ -1098,68 +1176,84 @@ impl Code {
 
         match answer {
             TreeAnswer::Ready { mut tree, .. } => {
-                let Some(open) = self.open.as_mut() else {
-                    return;
-                };
-                if open.dirs_rev != job.dirs_rev {
-                    for dir in job
-                        .snapshot_dirs
-                        .iter()
-                        .rev()
-                        .filter(|dir| !open.open_dirs.contains(*dir))
-                    {
-                        tree.collapse_dir(dir);
+                let resolved_line_for_same_file = {
+                    let Some(open) = self.open.as_mut() else {
+                        return;
+                    };
+                    let prev_file = open.file.clone();
+                    let prev_line = open.first_line;
+                    if open.dirs_rev != job.dirs_rev {
+                        for dir in job
+                            .snapshot_dirs
+                            .iter()
+                            .rev()
+                            .filter(|dir| !open.open_dirs.contains(*dir))
+                        {
+                            tree.collapse_dir(dir);
+                        }
+                        for dir in &open.open_dirs {
+                            tree.expand_dir(dir);
+                        }
                     }
-                    for dir in &open.open_dirs {
-                        tree.expand_dir(dir);
-                    }
-                }
-                if let Some(intent) = open.pending_intent.take() {
-                    let (mode, file, first_line, file_gone) =
-                        resolve_open_selection(intent, &job.of.changes, &tree);
-                    if !open.user_picked_mode || job.of.changes.files.is_empty() {
-                        open.mode = mode;
-                    }
-                    if open.user_picked_file {
+                    let mut resolved_intent = false;
+                    if let Some(intent) = open.pending_intent.take() {
+                        resolved_intent = true;
+                        let (mode, file, first_line, file_gone) =
+                            resolve_open_selection(intent, &job.of.changes, &tree);
+                        if !open.user_picked_mode || job.of.changes.files.is_empty() {
+                            open.mode = mode;
+                        }
+                        if open.user_picked_file {
+                            open.file_gone = open
+                                .file
+                                .as_deref()
+                                .is_some_and(|path| tree.find_file(path).is_none());
+                        } else {
+                            open.file = file;
+                            open.first_line = first_line;
+                            open.file_gone = file_gone;
+                        }
+                        if let Some(path) = open.file.clone()
+                            && let Some(row_idx) = tree.reveal(&path)
+                        {
+                            record_ancestor_dirs(&path, &mut open.open_dirs);
+                            if open.mode == FilesMode::AllFiles {
+                                let total = tree.visible_len();
+                                let viewport_h = open.files_height.get();
+                                if viewport_h > 0.0 {
+                                    let y =
+                                        files::scroll_offset_for_row(row_idx, total, viewport_h);
+                                    open.files_scroll.set_offset(point(px(0.0), px(-y)));
+                                    open.scroll_file_row.set(None);
+                                } else {
+                                    open.scroll_file_row.set(Some(row_idx));
+                                }
+                            }
+                        }
+                    } else {
+                        if job.of.changes.files.is_empty() {
+                            open.mode = FilesMode::AllFiles;
+                        }
                         open.file_gone = open
                             .file
                             .as_deref()
                             .is_some_and(|path| tree.find_file(path).is_none());
-                    } else {
-                        open.file = file;
-                        open.first_line = first_line;
-                        open.file_gone = file_gone;
                     }
-                    if let Some(path) = open.file.clone()
-                        && let Some(row_idx) = tree.reveal(&path)
-                    {
-                        record_ancestor_dirs(&path, &mut open.open_dirs);
-                        if open.mode == FilesMode::AllFiles {
-                            let total = tree.visible_len();
-                            let viewport_h = open.files_height.get();
-                            if viewport_h > 0.0 {
-                                let y = files::scroll_offset_for_row(row_idx, total, viewport_h);
-                                open.files_scroll.set_offset(point(px(0.0), px(-y)));
-                                open.scroll_file_row.set(None);
-                            } else {
-                                open.scroll_file_row.set(Some(row_idx));
-                            }
-                        }
-                    }
-                } else {
-                    if job.of.changes.files.is_empty() {
-                        open.mode = FilesMode::AllFiles;
-                    }
-                    open.file_gone = open
-                        .file
-                        .as_deref()
-                        .is_some_and(|path| tree.find_file(path).is_none());
+                    open.read = Some(Arc::clone(&job.of));
+                    open.tree = Some(TreeStanding { of: job.of, tree });
+                    open.failed_tree_of = None;
+                    open.error = None;
+                    (resolved_intent
+                        && open.file == prev_file
+                        && open.first_line != prev_line
+                        && !open.file_gone)
+                        .then_some(open.first_line)
+                };
+                self.sync_stand_in(cx);
+                if let Some(line) = resolved_line_for_same_file {
+                    self.stand_in.update(cx, |s, cx| s.go_to(line, cx));
                 }
-                open.read = Some(Arc::clone(&job.of));
-                open.tree = Some(TreeStanding { of: job.of, tree });
-                open.failed_tree_of = None;
-                open.error = None;
-                self.save_open_memory();
+                self.save_open_memory(cx);
                 cx.notify();
             }
             TreeAnswer::Error { message, .. } => {
@@ -1168,6 +1262,7 @@ impl Code {
                 };
                 open.failed_tree_of = Some(job.of);
                 open.error = Some(message);
+                self.sync_stand_in(cx);
                 cx.notify();
             }
         }
@@ -1322,6 +1417,19 @@ mod tests {
         fixtures::git(&wt_c, &["commit", "-qm", "gamma work"]);
         let wt_c = wt_c.canonicalize().unwrap();
 
+        // Make src/shared.rs long enough in wt_a and wt_b so line 42 is real.
+        let long_shared = |tag: &str| -> String {
+            (1..=60)
+                .map(|i| format!("pub fn shared_{tag}_{i}() {{}}\n"))
+                .collect()
+        };
+        fs::write(wt_a.join("src/shared.rs"), long_shared("a")).unwrap();
+        fixtures::git(&wt_a, &["add", "-A"]);
+        fixtures::git(&wt_a, &["commit", "-qm", "expand shared a"]);
+        fs::write(wt_b.join("src/shared.rs"), long_shared("b")).unwrap();
+        fixtures::git(&wt_b, &["add", "-A"]);
+        fixtures::git(&wt_b, &["commit", "-qm", "expand shared b"]);
+
         let (repos, _) = new_test_repos("p-switch-memory", BTreeMap::new(), cx);
         wait_for(cx, &repos, |r| r.known_loaded);
         repos.update(cx, |r, cx| {
@@ -1350,8 +1458,8 @@ mod tests {
             .update(&mut visual, |code, _, cx| {
                 code.set_files_mode(FilesMode::AllFiles, cx);
                 code.select_file("src/shared.rs".into(), cx);
-                code.open.as_mut().unwrap().first_line = 42;
-                code.save_open_memory();
+                code.stand_in.update(cx, |s, cx| s.go_to(42, cx));
+                code.save_open_memory(cx);
                 // First visit to B where src/shared.rs also changed -> keeps src/shared.rs at line 42.
                 code.open_worktree(common.clone(), wt_b.clone(), cx);
             })
@@ -2314,11 +2422,18 @@ mod tests {
                 wt_c.to_str().unwrap(),
             ],
         );
-        fs::write(
-            wt_c.join("src/shared.rs"),
-            "pub fn shared() { let c = 3; }\n",
-        )
-        .unwrap();
+        let long_shared = |tag: &str| -> String {
+            (1..=60)
+                .map(|i| format!("pub fn shared_{tag}_{i}() {{}}\n"))
+                .collect()
+        };
+        fs::write(wt_a.join("src/shared.rs"), long_shared("a")).unwrap();
+        fixtures::git(&wt_a, &["add", "-A"]);
+        fixtures::git(&wt_a, &["commit", "-qm", "expand shared a"]);
+        fs::write(wt_b.join("src/shared.rs"), long_shared("b")).unwrap();
+        fixtures::git(&wt_b, &["add", "-A"]);
+        fixtures::git(&wt_b, &["commit", "-qm", "expand shared b"]);
+        fs::write(wt_c.join("src/shared.rs"), long_shared("c")).unwrap();
         fixtures::git(&wt_c, &["add", "-A"]);
         fixtures::git(&wt_c, &["commit", "-qm", "gamma work"]);
         let wt_c = wt_c.canonicalize().unwrap();
@@ -2413,8 +2528,8 @@ mod tests {
         window
             .update(&mut visual, |code, _, cx| {
                 code.select_file("src/shared.rs".into(), cx);
-                code.open.as_mut().unwrap().first_line = 42;
-                code.save_open_memory();
+                code.stand_in.update(cx, |s, cx| s.go_to(42, cx));
+                code.save_open_memory(cx);
                 code.read_gate = Some(Arc::new(move |top: &Path| {
                     if top == target_b {
                         gb.pause();

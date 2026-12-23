@@ -71,42 +71,41 @@ impl Code {
             .flex()
             .child(listing::measure(&self.width, &cx.entity()))
             .child(self.files_column(cx))
-            .child(self.file_placeholder(cx))
+            .child(self.file_area(cx))
             .into_any_element()
     }
 
-    /// Right-hand file area placeholder for Commit 2 (replaced by `stand_in.rs`
-    /// in Commit 3). Shows explicit muted messages when the worktree vanished,
-    /// when reading the worktree or tree failed, when the open file vanished
-    /// after a reread, or when no file is chosen.
-    fn file_placeholder(&self, cx: &Context<Self>) -> gpui::Div {
+    /// Right-hand file area backed by [`StandIn`]. Muted notices (including
+    /// `"Reading…"` after 150 ms, `"Choose a file"`, deleted/missing/binary/
+    /// too-large/symlink notices, and worktree/tree errors) render through
+    /// `selection::row_text` so they remain copyable (Principle 9).
+    fn file_area(&self, cx: &Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let message = self.open.as_ref().and_then(|open| {
-            if open.worktree_gone {
-                Some("This worktree is no longer there".to_owned())
-            } else if let Some(err) = open.store_error.as_deref() {
-                Some(err.to_owned())
-            } else if let Some(err) = open.error.as_deref() {
-                Some(err.to_owned())
-            } else if open.file_gone {
-                Some("This file is no longer there".to_owned())
-            } else if open.file.is_none() && open.tree.is_some() {
-                Some("Choose a file".to_owned())
-            } else {
-                None
-            }
-        });
-        div()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(message.map(|words| {
-                ui::text(div().text_color(c.muted), &t.text.body)
-                    .child(super::super::selection::row_text(self, &words, cx))
-            }))
+        let stand_in = self.stand_in.read(cx);
+        if let Some(words) = stand_in.message() {
+            let words = words.to_owned();
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    ui::text(div().text_color(c.muted), &t.text.body)
+                        .child(super::super::selection::row_text(self, &words, cx)),
+                )
+        } else if stand_in.has_document() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .child(self.stand_in.clone())
+        } else {
+            div().flex_1().min_w_0().min_h_0().h_full()
+        }
     }
 
     /// Left column of an open repository: Changed / All files segments, the

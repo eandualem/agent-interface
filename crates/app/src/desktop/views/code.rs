@@ -25,6 +25,7 @@ mod files;
 mod list;
 mod open;
 mod repositories;
+mod stand_in;
 #[cfg(test)]
 mod test_support;
 
@@ -32,6 +33,7 @@ use list::format_count;
 use open::*;
 use repositories::*;
 pub(super) use repositories::{Repositories, shared};
+use stand_in::StandIn;
 
 // ---------------------------------------------------------------- Code pane
 
@@ -50,6 +52,7 @@ pub(super) struct Code {
     width: listing::Width,
     reveal: listing::Reveal,
     open: Option<Opened>,
+    stand_in: Entity<StandIn>,
     /// Last opened worktree per repository (common -> top) while the pane lives.
     last_worktree: HashMap<PathBuf, PathBuf>,
     /// Remembered per-worktree state ((common, top) -> mode, file, line, open dirs).
@@ -96,6 +99,12 @@ impl Code {
                 cx.notify();
             }
         });
+        let stand_in = cx.new(StandIn::new);
+        let observed_file = cx.observe(&stand_in, |code: &mut Self, _, cx| {
+            if code.shown && code.visible.get() && code.is_open() {
+                cx.notify();
+            }
+        });
         let (open_tx, mut open_rx) = mpsc::unbounded::<OpenEvent>();
         let open_pump = cx.spawn(async move |this, cx| {
             while let Some(event) = open_rx.next().await {
@@ -120,6 +129,7 @@ impl Code {
             width: listing::Width::default(),
             reveal: listing::Reveal::default(),
             open: None,
+            stand_in,
             last_worktree: HashMap::new(),
             worktree_memory: HashMap::new(),
             next_job_token: 0,
@@ -129,7 +139,7 @@ impl Code {
             #[cfg(test)]
             tree_hook: None,
             _open_pump: open_pump,
-            _subscriptions: vec![searched, observed],
+            _subscriptions: vec![searched, observed, observed_file],
         }
     }
 
@@ -168,8 +178,9 @@ impl Code {
     /// Close the open repository and return to the list, keeping the list's
     /// search, choice, order, and scroll position.
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
-        self.save_open_memory();
+        self.save_open_memory(cx);
         if self.open.take().is_some() {
+            self.stand_in.update(cx, StandIn::clear);
             self.text_selection.borrow_mut().forget();
             cx.notify();
         }
