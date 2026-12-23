@@ -204,8 +204,8 @@ mod tests {
         fs::write(root.join("empty"), "").unwrap();
         fs::write(root.join("image"), b"\x89PNG\0\0").unwrap();
 
-        let read = read_at(root, "src/a.rs").unwrap();
-        assert_eq!((read.text.as_str(), read.damaged), (mixed, false));
+        let source = read_at(root, "src/a.rs").unwrap();
+        assert_eq!((source.text.as_str(), source.damaged), (mixed, false));
         let latin = read_at(root, "latin").unwrap();
         assert_eq!(
             (latin.text.as_str(), latin.damaged),
