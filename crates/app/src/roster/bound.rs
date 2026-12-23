@@ -11,9 +11,8 @@ use std::{
     time::Duration,
 };
 
-/// Between reads without the push stream. Tests that wait for the next read
-/// wait less, because the time itself is not the claim.
-const POLL: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 2_000 });
+/// Between reads without the push stream.
+const POLL: Duration = Duration::from_secs(2);
 /// From the start of one read to the next while the push stream is open and
 /// the last roster, swarms, machines and runs reads succeeded: the service's
 /// heartbeat, and half the 30 seconds after which a roster or runs list is no
