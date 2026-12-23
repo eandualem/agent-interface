@@ -982,7 +982,11 @@ never starts an agent or creates a session on its own. A pane showing an agent o
 another machine retries in the same way after a dropped connection, after its
 access ended, and while its agent restarts, and opens again once Agent Interface
 Core lists its agent running. Meanwhile it keeps its last screen, and shows
-**Reconnecting…** at its top right once that takes more than a moment.
+**Reconnecting…** at its top right once that takes more than a moment. When the
+agent's machine is out of reach, it says that there, and when the machine was last
+seen. **No report from its machine yet** means that Agent Interface Core has
+restarted and has not heard from that machine since. In both cases nobody knows
+whether the agent runs, so the pane does not call it stopped.
 If Agent Interface Core refuses the access, or fails
 five times in a row to open the terminal, the pane shows the reason and waits for
 **Open again**. On a machine that is not the profile's home, it does so whenever

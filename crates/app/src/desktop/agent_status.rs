@@ -18,6 +18,8 @@ use agent_interface_roster::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, BorrowAppContext, Global, Task};
 
+use super::silence::{Silence, Silences};
+
 /// How an agent is doing, as Agent Interface Core reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentState {
@@ -190,6 +192,8 @@ struct Current {
     active: Option<Rc<HashMap<String, AgentState>>>,
     unknown: Rc<Status>,
     unavailable: Rc<Status>,
+    /// Why nothing is known of some of the agents.
+    silences: Silences,
     /// Background runs from the profile's book.
     runs: Runs,
     /// Active runs by the name of the agent that started them.
@@ -238,6 +242,7 @@ impl Default for Current {
             active: None,
             unknown: Rc::new(Status::new(AgentState::Unknown)),
             unavailable: Rc::new(Status::new(AgentState::Unavailable)),
+            silences: Silences::default(),
             runs: Runs::default(),
             activity: HashMap::new(),
             background: None,
@@ -566,6 +571,17 @@ impl LiveAgents {
         })
     }
 
+    /// Why nothing is known of the agent `name`, which its state does not say:
+    /// the home may list one as stopped that runs.
+    pub fn silence(&self, name: &str) -> Option<Silence> {
+        self.0.current.borrow().silences.get(name).cloned()
+    }
+
+    /// Whether the agent `name` is known to have stopped.
+    pub fn stopped(&self, name: &str) -> bool {
+        self.get(name).state == AgentState::Offline && self.silence(name).is_none()
+    }
+
     /// The hosting machine from the current profile observation.
     pub fn machine(&self, name: &str) -> Option<agent_interface_roster::Machine> {
         let current = self.0.current.borrow();
@@ -886,6 +902,7 @@ impl LiveAgents {
     /// A missed read is not yet an outage: the last roster stays shown while
     /// the worker retries, so a slow provider does not flicker.
     pub fn update(&self, mut snapshot: Snapshot) -> bool {
+        let missed = snapshot.error.is_some();
         if snapshot
             .observed_at
             .is_some_and(|read| read.elapsed() < TOLERANCE)
@@ -894,7 +911,12 @@ impl LiveAgents {
             // than the one shown when an unread success was replaced.
             snapshot.error = None;
         }
-        self.replace(snapshot)
+        let changed = self.replace(snapshot);
+        if missed {
+            // After the roster it kept, which is older than the failure.
+            self.0.current.borrow_mut().silences.missed();
+        }
+        changed
     }
 
     fn replace(&self, snapshot: Snapshot) -> bool {
@@ -932,8 +954,15 @@ impl LiveAgents {
                 .label()
             })
             .collect();
+        let local = self.0.origin.as_ref();
+        let local = local.map(|origin| origin.installation_id.as_str());
         let mut guard = self.0.current.borrow_mut();
         let current = &mut *guard;
+        // Neither where a state comes from nor a heartbeat is drawn, but both
+        // may change what is known of an agent.
+        let silences_changed = current
+            .silences
+            .read(&snapshot, local, now.timestamp() as f64);
         let swarms_changed = current
             .snapshot
             .as_ref()
@@ -1085,7 +1114,7 @@ impl LiveAgents {
                 }
             }
         }
-        let any_change = changed || tick_changed;
+        let any_change = changed || tick_changed || silences_changed;
         if any_change {
             current.revision = current.revision.wrapping_add(1);
         }
@@ -1704,6 +1733,35 @@ mod tests {
             br#"{"items":[{"name":"worker","state":"busy","state_source":"stale","evidence":["hook 9s ago"]}]}"#,
         );
         assert!(agents.update(snapshot));
+    }
+
+    #[test]
+    fn a_heartbeat_changes_the_roster_only_once_it_proves_that_an_agent_stopped() {
+        let agents = LiveAgents::default();
+        let start = std::time::Instant::now();
+        let read = |second: u8| {
+            let mut snapshot = Snapshot::default();
+            snapshot.update(
+                br#"{"items":[{"name":"worker","state":"offline","state_source":"default",
+                     "machine":{"id":"b","name":"laptop"}}]}"#,
+            );
+            let machines = format!(
+                r#"{{"machines":[{{"id":"b","name":"laptop","home":false,"state":"online","last_seen":"2026-11-22T12:00:{second:02}Z"}}]}}"#
+            );
+            snapshot.update_machines(Some(machines.as_bytes()));
+            snapshot.observed_at = Some(start + std::time::Duration::from_secs(second.into()));
+            snapshot
+        };
+        assert!(agents.update(read(1)));
+        assert!(!agents.update(read(2)), "a heartbeat");
+        assert!(!agents.stopped("worker"));
+        assert!(agents.update(read(3)), "nothing else came");
+        assert!(agents.stopped("worker"));
+
+        let mut missed = read(3);
+        missed.unavailable();
+        assert!(!agents.update(missed));
+        assert!(agents.stopped("worker"));
     }
 
     #[test]

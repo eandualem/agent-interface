@@ -378,9 +378,8 @@ pub(super) struct LiveTerminal {
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
-    /// Whether it last waited for the roster to say what became of its agent,
-    /// which it draws until the roster has been read.
-    unheard: bool,
+    /// What the roster last left open about its agent, which the pane draws.
+    doubt: calm::Doubt,
     access: Option<agent_interface_roster::profiles::terminal::Access>,
     view: Option<Entity<TerminalView>>,
     error: Option<String>,
@@ -610,9 +609,9 @@ impl LiveTerminal {
         let renamed = self.another_agent().is_some();
         // The list says so whatever state it gives the agent.
         self.session_over |= lost && (renamed || self.runs_elsewhere());
-        let unheard = self.unheard();
-        if (self.unheard, self.renamed) != (unheard, renamed) {
-            (self.unheard, self.renamed) = (unheard, renamed);
+        let doubt = self.doubt(cx);
+        if self.doubt != doubt || self.renamed != renamed {
+            (self.doubt, self.renamed) = (doubt, renamed);
             // Another agent of its name ends the tries to open it again.
             self.sync_reconnect_task(cx);
             self.redraw(cx);
@@ -918,7 +917,7 @@ impl LiveTerminal {
             registration: None,
             machine: None,
             renamed: false,
-            unheard: false,
+            doubt: calm::Doubt::default(),
             view: None,
             access: None,
             error: None,
@@ -1641,7 +1640,7 @@ impl LiveTerminal {
             registration: None,
             machine: None,
             renamed: false,
-            unheard: false,
+            doubt: calm::Doubt::default(),
             access: None,
             view: Some(view),
             error: None,
@@ -1749,15 +1748,23 @@ impl Render for LiveTerminal {
             restart,
             Some(RestartShown::Pending | RestartShown::Restarting { .. })
         );
-        let calm = card.is_none() && !renamed && !restarting && self.calm(cx);
+        let explained = card.is_some() || renamed || restarting;
+        let doubt = self.doubt(cx);
+        let calm = !explained && self.calm(&doubt, cx);
+        // An agent that exited and was not seen since needs nobody either, but it
+        // may never come back, so the pane says why and leaves the way in.
+        let quiet = calm || (!explained && doubt.unknown);
         // One whose session never sent a screen has nothing to keep.
         let view = self.view.as_ref();
         let keeps_screen = calm && view.is_some_and(|view| view.read(cx).has_screen());
         let reconnecting = self.marked(keeps_screen, cx);
         let mark = if drawn.pending {
-            Some(("restart-pending", "Restart pending"))
+            Some(("restart-pending", "Restart pending".to_owned()))
         } else {
-            reconnecting.then_some(("reconnecting", "Reconnecting…"))
+            reconnecting.then(|| match &doubt.silence {
+                Some(silence) => ("machine-silent", silence.clone()),
+                None => ("reconnecting", "Reconnecting…".to_owned()),
+            })
         };
         // A stopped agent's ended session is no error either, and a remote
         // pane says under its terminal why it ended, if it says so.
@@ -1841,20 +1848,24 @@ impl Render for LiveTerminal {
                 el.child(
                     div()
                         .id("ended-message")
+                        .when(quiet, |el| {
+                            el.debug_selector(|| "ended-without-alarm".into())
+                        })
                         .min_h_0()
                         .scrolls_y()
                         // A remote failure is said whole, even after a restart.
                         .children(
                             if remote {
-                                self.error.clone()
+                                let silence = doubt.silence.filter(|_| quiet);
+                                silence.or_else(|| self.error.clone())
                             } else {
                                 ended.error
                             }
                             .map(|error| {
-                                line(error, if calm { c.muted } else { c.attention_text })
+                                line(error, if quiet { c.muted } else { c.attention_text })
                             }),
                         )
-                        .when(!remote || calm || view_ended || renamed, |el| {
+                        .when(!remote || quiet || view_ended || renamed, |el| {
                             el.child(line(ended.message, c.muted))
                         })
                         // Shown whole, wrapping, as the service wrote it.
@@ -1876,7 +1887,7 @@ impl Render for LiveTerminal {
                                     ui::button(
                                         "reopen-remote",
                                         "Open again",
-                                        if (remote && !calm) || renamed {
+                                        if (remote && !quiet) || renamed {
                                             ui::Button::Primary
                                         } else {
                                             ui::Button::Secondary
@@ -1924,11 +1935,21 @@ impl Render for LiveTerminal {
             // Last, so it paints over the terminal, whose size it leaves alone.
             .children(mark.map(|(id, said)| {
                 div()
-                    .debug_selector(move || id.into())
                     .absolute()
                     .top(gpui::px(t.space.s8))
+                    .left(gpui::px(t.space.s12))
                     .right(gpui::px(t.space.s12))
-                    .child(ui::tag(said, ui::Tone::Plain))
+                    .flex()
+                    .justify_end()
+                    .child(
+                        ui::tag(said, ui::Tone::Plain)
+                            .debug_selector(move || id.into())
+                            // A machine's name may be wider than the pane.
+                            .flex_shrink_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    )
             }))
     }
 }

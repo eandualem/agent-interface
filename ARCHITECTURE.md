@@ -140,6 +140,16 @@ refusal, or an end that waits for a person, leaves the reason and an explicit
 reopen action in the pane. While the pane opens its session again by itself, and
 after its agent's process exited until the roster has been read again, it keeps
 its last screen and says only that it reconnects (`terminal/calm.rs`).
+An agent on another machine than the home may be listed as stopped although
+nobody knows: after a restart the home lists each of them so, with `default` as
+the source, until its machine has reported it, and of a machine out of reach it
+lists what it last heard. `silence.rs` decides for `LiveAgents` what such a read is
+worth. Said by any other source, the agent has stopped. By `default`, it has only
+once its machine's `last_seen` differs from the one in the first read that listed
+it so, and five seconds have passed for the machine's report. A failed read begins
+that wait anew. What is proven stays until the agent runs, its machine is out of
+reach, or the roster is reported unavailable. Until then a pane shows no stopped
+card, says why nothing is known, and goes on opening the terminal.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each

@@ -7,7 +7,7 @@ use gpui::{App, Context, Entity, Task};
 use std::time::Duration;
 
 use super::{LiveTerminal, Observation};
-use crate::view::TerminalView;
+use crate::{desktop::silence::Silence, view::TerminalView};
 
 /// How long a pane is without its session before it says so.
 const MOMENT: Duration = Duration::from_millis(1_500);
@@ -19,11 +19,44 @@ pub(super) struct Mark {
     wait: Option<Task<()>>,
 }
 
+/// What the roster leaves open about the agent of a remote pane that shows no
+/// session.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Doubt {
+    /// Its session is over, and the roster has not been read since: the next
+    /// read says whether its agent stopped or runs again.
+    unheard: bool,
+    /// Its session is over, and the roster cannot say what became of its agent,
+    /// which may run again or never come back.
+    pub(super) unknown: bool,
+    /// What the pane says of its agent's machine, when nothing is known of the
+    /// agent because of that.
+    pub(super) silence: Option<String>,
+}
+
 impl LiveTerminal {
+    pub(super) fn doubt(&self, cx: &App) -> Doubt {
+        let read = || {
+            let attachment = self.target.leaf.attachment.as_ref()?;
+            let (agents, name) = (self.roster.as_ref()?, &attachment.session);
+            Some((Observation::of(agents, name), agents.silence(name)))
+        };
+        let shows_none = self.target.remote().is_some() && !self.attached(cx);
+        let Some((read, silence)) = shows_none.then(read).flatten() else {
+            return Doubt::default();
+        };
+        let since = read.as_ref().map(|read| read.is_since(self.gone));
+        Doubt {
+            unheard: self.remote_restarting && since == Some(false),
+            unknown: self.remote_restarting && since.is_none(),
+            silence: silence.as_ref().map(words),
+        }
+    }
+
     /// Whether the pane may stay calm. What it says of a stopped or another
     /// agent, or of a restart, comes before this. An open that a person began
     /// is calm only over a last screen: without one it is like any first open.
-    pub(super) fn calm(&self, cx: &App) -> bool {
+    pub(super) fn calm(&self, doubt: &Doubt, cx: &App) -> bool {
         // Once open, the session still has to send its own screen.
         let opens = |view: &Entity<TerminalView>| {
             let view = view.read(cx);
@@ -32,18 +65,8 @@ impl LiveTerminal {
         };
         self.target.remote().is_some()
             && (self.maintenance().reconnect
-                || self.unheard()
+                || doubt.unheard
                 || self.view.as_ref().is_some_and(opens))
-    }
-
-    /// Whether its session is gone, and the roster has not been read since: the
-    /// next read says whether its agent stopped or runs again.
-    pub(super) fn unheard(&self) -> bool {
-        let read = || {
-            let attachment = self.target.leaf.attachment.as_ref()?;
-            Observation::of(self.roster.as_ref()?, &attachment.session)
-        };
-        self.remote_restarting && read().is_some_and(|read| !read.is_since(self.gone))
     }
 
     /// Whether the mark is due, asked at each draw with whether there is a last
@@ -61,6 +84,21 @@ impl LiveTerminal {
             }));
         }
         self.mark.due
+    }
+}
+
+/// What a pane says of its agent's machine while nothing is known of the agent.
+fn words(silence: &Silence) -> String {
+    match silence {
+        Silence::Away {
+            machine,
+            seen: Some(seen),
+        } => format!("{machine} is out of reach, last seen {seen}"),
+        Silence::Away {
+            machine,
+            seen: None,
+        } => format!("{machine} is out of reach"),
+        Silence::Unreported => "No report from its machine yet".into(),
     }
 }
 
@@ -83,5 +121,18 @@ mod tests {
         assert_eq!(bar(Access::Type, true), "Remote terminal · Can type");
         assert_eq!(bar(Access::Type, false), "Remote terminal");
         assert_eq!(bar(Access::Watch, false), "Remote terminal");
+    }
+
+    #[test]
+    fn a_machine_out_of_reach_is_named_with_when_it_was_last_seen() {
+        let away = |seen: Option<&str>| Silence::Away {
+            machine: "build-box".into(),
+            seen: seen.map(Into::into),
+        };
+        assert_eq!(
+            words(&away(Some("5m ago"))),
+            "build-box is out of reach, last seen 5m ago"
+        );
+        assert_eq!(words(&away(None)), "build-box is out of reach");
     }
 }

@@ -196,8 +196,9 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                              for n, (m, s, r) in ELSEWHERE.items()]
                 body = dict(items=items)
             elif path == "/api/status/services":
-                body = dict(machines=[dict(served["machine"], name="linux-build-1", state="online"), dict(ONLINE, state="online"),
-                                      dict(OFFLINE, state="offline", last_seen=iso(NOW - 2 * 3600))])
+                body = dict(machines=[dict(served["machine"], name="linux-build-1", home=True, state="online"),
+                                      dict(ONLINE, home=False, state="online"),
+                                      dict(OFFLINE, home=False, state="offline", last_seen=iso(NOW - 2 * 3600))])
             elif path == "/api/swarms":
                 body = dict(items=[] if elsewhere else SWARMS)
             elif path == "/api/runtime-accounts":

@@ -202,8 +202,8 @@ pub(in super::super) struct Observation {
 impl Observation {
     /// Agent `name` in the newest roster read. An agent the roster no longer
     /// lists, as once it is forgotten, is offline with no restart. None
-    /// while the roster cannot be read, or lists the agent in a state it
-    /// cannot place, which leaves a restart as it was.
+    /// while the roster cannot be read, or cannot say what the agent's state
+    /// is, which leaves a restart as it was.
     pub(in super::super) fn of(
         agents: &super::super::agent_status::LiveAgents,
         name: &str,
@@ -216,6 +216,9 @@ impl Observation {
                 offline: true,
                 restart: None,
             });
+        }
+        if agents.silence(name).is_some() {
+            return None;
         }
         let status = agents.get(name);
         let offline = match status.state {
