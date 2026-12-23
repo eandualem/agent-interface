@@ -55,7 +55,7 @@ use std::{
 use base64::Engine as _;
 use gpui::RenderImage;
 use serde_json::Value;
-use tungstenite::{Message, WebSocket};
+use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
 
 mod endpoint;
 
@@ -70,6 +70,10 @@ pub fn watchable(endpoint: &str) -> bool {
 /// JPEG quality of the frames and screenshots. 80 leaves marks around letters;
 /// 95 looks the same on text but slows a moving page (ARCHITECTURE.md).
 const QUALITY: u32 = 90;
+/// The largest WebSocket frame the client reads, as large as a whole message
+/// may be. tungstenite's own 16 MiB would end the connection at the PNG of a
+/// 2880x1800 page that hardly compresses, over 20 MB in base64.
+const LARGEST: usize = 64 << 20;
 /// How long a read waits before the client checks for an acknowledgement
 /// to send or a request to stop. Short, so the next frame is asked for soon
 /// after the view draws one.
@@ -807,6 +811,11 @@ fn page_id(target: &str) -> bool {
     !target.is_empty() && target.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
+/// How large a frame a connection to Chrome takes.
+fn sizes() -> WebSocketConfig {
+    WebSocketConfig::default().max_frame_size(Some(LARGEST))
+}
+
 fn connect(port: u16, target: &str) -> Option<WebSocket<TcpStream>> {
     if !page_id(target) {
         return None;
@@ -814,7 +823,7 @@ fn connect(port: u16, target: &str) -> Option<WebSocket<TcpStream>> {
     let stream = local(port)?;
     stream.set_nodelay(true).ok()?;
     let url = format!("ws://127.0.0.1:{port}/devtools/page/{target}");
-    let (socket, _) = tungstenite::client(url, stream).ok()?;
+    let (socket, _) = tungstenite::client::client_with_config(url, stream, Some(sizes())).ok()?;
     socket.get_ref().set_read_timeout(Some(IDLE)).ok()?;
     Some(socket)
 }
@@ -1271,13 +1280,16 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
     Received::Frame
 }
 
-/// A frame's JPEG, decoded into the BGRA pixels the renderer draws, with
-/// the page's CSS size from its `metadata`, else its own size.
+/// A frame's JPEG or PNG, decoded into the BGRA pixels the renderer draws,
+/// with the page's CSS size from its `metadata`, else its own size.
 fn decode(id: Option<i64>, data: &str, metadata: &Value) -> Option<Frame> {
-    let jpeg = base64::engine::general_purpose::STANDARD
+    let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
-    let mut pixels = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+    let format = image::guess_format(&bytes)
+        .ok()
+        .filter(|format| matches!(format, image::ImageFormat::Jpeg | image::ImageFormat::Png))?;
+    let mut pixels = image::load_from_memory_with_format(&bytes, format)
         .ok()?
         .into_rgba8();
     let css = |key: &str, pixels: u32| {

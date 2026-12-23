@@ -11,7 +11,7 @@ use std::time::Instant;
 use serde_json::Value;
 use tungstenite::Message;
 
-use super::{ANSWER, Connected, Found, IDLE, Over, first_page, found, local};
+use super::{ANSWER, Connected, Found, IDLE, Over, first_page, found, local, sizes};
 
 /// The port and path of a browser endpoint on this machine's loopback, with
 /// a token that can lead nowhere else, such as Chrome's hyphenated browser
@@ -46,8 +46,9 @@ fn connect(endpoint: &str, hint: Option<&str>, strict: bool) -> Option<Result<Co
     let (port, path) = parse(endpoint)?;
     let stream = local(port)?;
     stream.set_nodelay(true).ok()?;
+    let url = format!("ws://127.0.0.1:{port}{path}");
     let (mut socket, _) =
-        tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), stream).ok()?;
+        tungstenite::client::client_with_config(url, stream, Some(sizes())).ok()?;
     socket.get_ref().set_read_timeout(Some(IDLE)).ok()?;
     let until = Instant::now() + ANSWER;
     let mut ask = |id: u64, method: &str, params: Value| {
