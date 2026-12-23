@@ -26,7 +26,7 @@ enum Line {
 }
 
 /// The heights a view works with, in pixels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Heights {
     /// Of a row with a line on it.
     pub row: f64,
@@ -88,20 +88,33 @@ impl Place {
         }
     }
 
-    /// Bring a row into sight, a third down the view, unless all of it is.
+    /// Bring a row into sight, a third down the view, unless all of it is. Of a
+    /// line that is broken this is the first screen line.
     pub fn show(&mut self, walk: &Walk, row: usize) {
+        self.show_part(walk, walk.part(row, 0, Side::After));
+    }
+
+    /// Bring a screen line into sight as [`Place::show`] does.
+    pub(crate) fn show_part(&mut self, walk: &Walk, wanted: Part) {
         let view = walk.heights.view;
         let is_in_sight = self.in_sight(walk).any(|(part, top)| {
-            part.row == row && top >= -FLUSH && top + part.height <= view + FLUSH
+            part == wanted && top >= -FLUSH && top + part.height <= view + FLUSH
         });
         if !is_in_sight {
-            self.put(walk, row, view / 3.0);
+            self.put_part(walk, wanted, view / 3.0);
         }
     }
 
     /// The pixels above the view, and how many there can be: for the thumb.
+    ///
+    /// Where lines are broken, this comes from the last count of their screen
+    /// lines, so nothing but the thumb is to stand where it says. Whether the
+    /// view is at an end is right in any case.
     pub fn scrolled(&self, walk: &Walk) -> (f64, f64) {
         let (rows, heights) = (walk.rows, walk.heights);
+        if rows.is_wrapped() {
+            return self.estimated(walk);
+        }
         let most = most(rows, heights);
         let row = self.line.map(|line| line.row(rows));
         // An `f64` holds every row of any file to far less than a pixel.
@@ -109,19 +122,45 @@ impl Place {
         (top.min(most), most)
     }
 
+    /// The same by the last count, but at an end only where the text is.
+    fn estimated(&self, walk: &Walk) -> (f64, f64) {
+        let Some(spot) = self.spot(walk) else {
+            return (0.0, 0.0);
+        };
+        let (rows, heights) = (walk.rows, walk.heights);
+        let top_of = |row| top_of(rows, heights, row) + rows.more_above(row) as f64 * heights.row;
+        let most = over(top_of(rows.count_rows()), heights);
+        // No line is broken for this: its bytes say how far down it that is.
+        let (row, line) = (spot.part.row, walk.bytes(spot.part.row));
+        let part = (spot.part.bytes.start - line.start) as f64 / line.len().max(1) as f64;
+        let top = top_of(row) + (top_of(row + 1) - top_of(row)) * part + spot.above;
+        match walk.last() == Some(spot) {
+            // All of the text is in the view.
+            true if top <= 0.0 => (0.0, 0.0),
+            true => (most.max(top), most.max(top)),
+            false => (top, most.max(top.next_up())),
+        }
+    }
+
     /// Whether any of a row is in the view.
     pub fn sees(&self, walk: &Walk, row: usize) -> bool {
         self.in_sight(walk).any(|(part, _)| part.row == row)
     }
 
+    /// Whether any of a screen line is.
+    pub(crate) fn sees_part(&self, walk: &Walk, wanted: &Part) -> bool {
+        self.in_sight(walk).any(|(part, _)| part == *wanted)
+    }
+
     /// Start the view so that a row begins `below` pixels under its edge, or
     /// as near to that as there is text.
     pub fn put(&mut self, walk: &Walk, row: usize, below: f64) {
+        self.put_part(walk, walk.part(row, 0, Side::After), below);
+    }
+
+    fn put_part(&mut self, walk: &Walk, part: Part, below: f64) {
         let has_rows = walk.rows.count_rows() > 0;
-        let spot = has_rows.then(|| {
-            let part = walk.part(row, 0, Side::After);
-            walk.scrolled(Spot { part, above: 0.0 }, -below)
-        });
+        let spot = has_rows.then(|| walk.scrolled(Spot { part, above: 0.0 }, -below));
         self.stand(walk, spot);
     }
 
@@ -143,7 +182,7 @@ impl Place {
     }
 
     /// The screen line at the top. `None` in a file without a row.
-    fn spot(&self, walk: &Walk) -> Option<Spot> {
+    pub(crate) fn spot(&self, walk: &Walk) -> Option<Spot> {
         let first = walk.first()?;
         let Some(line) = self.line else {
             return Some(first);
@@ -151,7 +190,7 @@ impl Place {
         let row = line.row(walk.rows);
         // In a line that only stands in its place, the byte says nothing.
         let byte = if self.byte > 0 && line.is_on(walk.rows, row) {
-            walk.start_of(row) + self.byte
+            walk.bytes(row).start + self.byte
         } else {
             0
         };
@@ -167,7 +206,7 @@ impl Place {
         let place = spot.and_then(|Spot { part, above }| {
             Some(Self {
                 line: Some(line_on(walk.rows, part.row)?),
-                byte: part.bytes.start - walk.start_of(part.row),
+                byte: part.bytes.start - walk.bytes(part.row).start,
                 above,
             })
         });
@@ -282,8 +321,12 @@ pub(crate) fn split(rows: &Rows, heights: Heights, top: f64) -> (usize, f64) {
 
 /// How many pixels there can be above the view, where no line is broken.
 pub(crate) fn most(rows: &Rows, heights: Heights) -> f64 {
-    let end = top_of(rows, heights, rows.count_rows()) + heights.below;
-    let over = (end - heights.view).max(0.0);
+    over(top_of(rows, heights, rows.count_rows()), heights)
+}
+
+/// The same for rows that end some pixels from the top.
+fn over(end: f64, heights: Heights) -> f64 {
+    let over = (end + heights.below - heights.view).max(0.0);
     over + over.min(heights.foot)
 }
 
@@ -320,6 +363,7 @@ mod tests {
             text: &NOTHING,
             room: None,
             heights,
+            end: None,
         }
     }
 
@@ -682,6 +726,7 @@ mod tests {
                 text: now,
                 room: Some(&room),
                 heights: SMALL,
+                end: None,
             };
             let Spot { part, above } = place.spot(&walk).unwrap();
             assert_eq!(above, 5.0);

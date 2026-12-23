@@ -66,6 +66,7 @@ fn each(heights: Heights, mut check: impl FnMut(Walk)) {
                 text: &text,
                 room,
                 heights,
+                end: None,
             });
         }
     }
@@ -209,6 +210,7 @@ fn a_room_that_breaks_no_line_draws_the_same_as_none() {
                 text: &text,
                 room,
                 heights,
+                end: None,
             };
             let ways = [walk(None), walk(Some(&wide))];
             let mut spots = ways.map(|walk| walk.first().unwrap());
@@ -244,6 +246,7 @@ fn a_step_is_no_longer_than_some_views_and_the_end_is_held() {
         text: &text,
         room: Some(&wide),
         heights,
+        end: None,
     };
     let rows = Rows::new(Mode::Whole, Vec::new(), 1000);
     let long = walk(&rows, HEIGHTS);
@@ -312,6 +315,7 @@ fn where_no_line_is_broken_the_sums_end_where_the_search_does() {
                         text: &text,
                         room: None,
                         heights: heights(view),
+                        end: None,
                     };
                     let found = walk.searched();
                     assert_eq!(found.is_some(), rows.count_rows() > 0);

@@ -36,6 +36,17 @@ pub struct Room {
     pub widths: Widths,
 }
 
+impl Room {
+    /// Whether both break every line at the same places. Widths that were put
+    /// together anew can be equal without this: comparing them takes longer
+    /// than it saves.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        self.columns == other.columns
+            && self.wide == other.wide
+            && Arc::ptr_eq(&self.widths.0, &other.widths.0)
+    }
+}
+
 /// How wide characters are drawn that are neither ASCII nor as wide as Chinese
 /// ones, in columns. Most come from other fonts. In some scripts, as in Tamil,
 /// they are far wider than the columns Unicode suggests, and emoji a little.
@@ -128,6 +139,13 @@ pub(crate) fn screen_lines(
 pub struct Wraps {
     /// One more than there are lines.
     above: Vec<usize>,
+}
+
+impl Default for Wraps {
+    /// Before anything is counted, each line has a single one.
+    fn default() -> Self {
+        Self { above: vec![0] }
+    }
 }
 
 impl Wraps {

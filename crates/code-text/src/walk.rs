@@ -14,6 +14,10 @@ use crate::{
     wraps::{Room, Side, screen_line, screen_lines},
 };
 
+mod end;
+
+pub(crate) use end::End;
+
 /// The views that one step passes at most. Nobody sees what a longer one goes
 /// past.
 const FAR: f64 = 8.0;
@@ -31,6 +35,8 @@ pub struct Walk<'a> {
     pub room: Option<&'a Room>,
     /// How high everything is.
     pub heights: Heights,
+    /// The last place, if it is kept from one walk to the next.
+    pub(crate) end: Option<&'a End>,
 }
 
 /// One screen line.
@@ -138,6 +144,15 @@ impl Walk<'_> {
         Some(self.scrolled(first, f64::INFINITY))
     }
 
+    /// The last place where lines are broken, as it was found before if nothing
+    /// is another one since.
+    fn end(&self) -> Option<Spot> {
+        match (self.end, self.room) {
+            (Some(end), Some(room)) => end.of(self, room),
+            _ => self.searched(),
+        }
+    }
+
     /// The last place, found from the end up.
     fn searched(&self) -> Option<Spot> {
         let Heights {
@@ -182,7 +197,7 @@ impl Walk<'_> {
         }
         if pixels.is_infinite() {
             let end = if pixels > 0.0 {
-                self.searched()
+                self.end()
             } else {
                 self.first()
             };
@@ -196,7 +211,7 @@ impl Walk<'_> {
             return to;
         }
         let order = |spot: &Spot| (spot.part.row, spot.part.bytes.start, spot.above);
-        match self.searched() {
+        match self.end() {
             Some(last) if order(&last) < order(&to) => last,
             _ => to,
         }
@@ -242,9 +257,9 @@ impl Walk<'_> {
         }
     }
 
-    /// Where the line on a row starts, in the text it is of.
-    pub(crate) fn start_of(&self, row: usize) -> usize {
-        self.line(row).bytes.start
+    /// The bytes of the line on a row, in the text it is of. None for a fold.
+    pub(crate) fn bytes(&self, row: usize) -> Range<usize> {
+        self.line(row).bytes
     }
 
     fn line(&self, row: usize) -> Line<'_> {

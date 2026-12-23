@@ -4,7 +4,7 @@
 //! Every edit goes through here, so the rows, the reader's place and the
 //! cursor always speak of the same text.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use crate::{
     colour::Language,
@@ -13,11 +13,12 @@ use crate::{
     motion::{self, Motion},
     pairs::Pairs,
     place::{Heights, Place},
-    rows::{Hunk, Mode, Row, Rows},
+    rows::{Hunk, Mode, Row, Rows, Wrapped},
     syntax::Syntax,
     text::{Edited, Selection, Text},
     undo::{Steps, Typed, Unmade},
-    walk::Walk,
+    walk::{End, Part, Walk},
+    wraps::{Room, Side, Wraps},
 };
 
 /// One open file.
@@ -34,6 +35,12 @@ pub struct Open {
     /// which of them are to be folded away.
     rows: Rows,
     mode: Mode,
+    /// What lines are broken for. This is the only one there is, for the place
+    /// as for the drawing. `None` where no line is broken.
+    room: Option<Room>,
+    /// The text and the room that the screen lines were counted for last.
+    counted: Option<(u64, Room)>,
+    end: End,
     place: Place,
     selection: Selection,
     /// The column Up and Down keep to, until the person does something else.
@@ -84,6 +91,39 @@ impl Arrived {
     }
 }
 
+/// What the background is to count, from [`Open::wants_counting`]: the screen
+/// lines that every line of both texts takes.
+#[derive(Clone, Debug)]
+pub struct Counting {
+    base: Text,
+    text: Text,
+    room: Room,
+    /// Those of the base text, which stays as it is, if they are counted.
+    of_base: Option<Arc<Wraps>>,
+}
+
+/// The screen lines, for [`Open::counted`].
+#[derive(Debug)]
+pub struct Counted {
+    text: u64,
+    room: Room,
+    screen_lines: Wrapped,
+}
+
+impl Counting {
+    /// Count them. This looks at all of both texts.
+    pub fn count(self) -> Counted {
+        let count = |text: &Text| Arc::new(Wraps::new(text, &self.room));
+        let base = self.of_base.unwrap_or_else(|| count(&self.base));
+        let current = count(&self.text);
+        Counted {
+            text: self.text.version(),
+            screen_lines: Wrapped { base, current },
+            room: self.room,
+        }
+    }
+}
+
 impl Open {
     /// Show a file from its first row on. Its changes come through
     /// [`Open::compared`], at once or later. Until then every line is shown.
@@ -95,6 +135,9 @@ impl Open {
             colours: language.map(|language| Coloured::new(language, &text)),
             rows: Rows::new(Mode::Whole, Vec::new(), text.lines()),
             mode,
+            room: None,
+            counted: None,
+            end: End::default(),
             base,
             text,
             place: Place::default(),
@@ -170,9 +213,60 @@ impl Open {
             rows: &self.rows,
             base: &self.base,
             text: &self.text,
-            room: None,
+            room: self.room.as_ref(),
             heights,
+            end: Some(&self.end),
         }
+    }
+
+    /// Break lines that have more columns than this, or none. What is read
+    /// stays at the top. The thumb goes by the lines, or by what was counted
+    /// for another room, until the background has counted again.
+    pub fn set_room(&mut self, room: Option<Room>) {
+        match (&self.room, &room) {
+            (None, None) => return,
+            (Some(before), Some(room)) if before.is(room) => return,
+            (Some(_), Some(_)) => {}
+            (None, Some(_)) => self.rows.wrap(Some(Wrapped::default())),
+            (Some(_), None) => {
+                self.rows.wrap(None);
+                self.counted = None;
+            }
+        }
+        self.room = room;
+    }
+
+    /// What is to be counted in the background, for [`Open::counted`]. As with
+    /// [`Open::wants_comparison`], never more than once at a time.
+    pub fn wants_counting(&self) -> Option<Counting> {
+        let room = self.room.as_ref()?;
+        let (version, same_room) = match &self.counted {
+            Some((version, counted)) => (Some(*version), counted.is(room)),
+            None => (None, false),
+        };
+        (!same_room || version != Some(self.text.version())).then(|| Counting {
+            base: self.base.clone(),
+            text: self.text.clone(),
+            room: room.clone(),
+            of_base: self.rows.wrapped_base().filter(|_| same_room),
+        })
+    }
+
+    /// Take the screen lines that were counted. Returns `false` if they are of
+    /// another text or room by now.
+    pub fn counted(&mut self, counted: Counted) -> bool {
+        let Counted {
+            text,
+            room,
+            screen_lines,
+        } = counted;
+        let is_room = self.room.as_ref().is_some_and(|now| now.is(&room));
+        if text != self.text.version() || !is_room {
+            return false;
+        }
+        self.rows.wrap(Some(screen_lines));
+        self.counted = Some((text, room));
+        true
     }
 
     /// What is selected, and the cursor.
@@ -211,8 +305,8 @@ impl Open {
         let in_sight = self.cursor_in_sight();
         self.take_changes(changes, 0, in_sight);
         if keep && !self.cursor_in_view(heights) {
-            let row = self.cursor_row();
-            self.move_place(heights, |place, walk| place.show(walk, row));
+            let cursor = self.cursor_part(heights);
+            self.move_place(heights, |place, walk| place.show_part(walk, cursor));
         }
         true
     }
@@ -422,8 +516,14 @@ impl Open {
         self.rows.row_of(self.text.line_of(self.selection.head))
     }
 
+    fn cursor_part(&self, heights: Heights) -> Part {
+        let walk = self.walk(heights);
+        walk.part(self.cursor_row(), self.selection.head, Side::After)
+    }
+
     fn cursor_in_view(&self, heights: Heights) -> bool {
-        self.place.sees(&self.walk(heights), self.cursor_row())
+        let cursor = self.cursor_part(heights);
+        self.place.sees_part(&self.walk(heights), &cursor)
     }
 
     fn cursor_in_sight(&self) -> bool {
@@ -439,6 +539,9 @@ impl Open {
         }
     }
 }
+
+#[cfg(test)]
+mod broken;
 
 #[cfg(test)]
 mod tests {

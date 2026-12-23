@@ -11,7 +11,7 @@
 
 use std::{cmp::Ordering, ops::Range, sync::Arc};
 
-use crate::wraps::Wraps;
+use crate::{text::next_version, wraps::Wraps};
 
 /// Unchanged lines that stay in sight on each side of a change.
 const AROUND: usize = 3;
@@ -84,12 +84,14 @@ pub struct Rows {
     lines: usize,
     /// `None` where no line is broken.
     wrapped: Option<Wrapped>,
+    /// Another one after every change of the rows.
+    version: u64,
 }
 
 /// The screen lines that the lines of both texts take, as they were counted
 /// last. Lines can have been typed in since then, so what is made of it is
 /// only right enough for the thumb.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Wrapped {
     /// Of the base text.
     pub base: Arc<Wraps>,
@@ -128,6 +130,7 @@ impl Rows {
             changes,
             lines,
             wrapped: None,
+            version: next_version(),
         };
         rows.count(0, usize::MAX);
         rows
@@ -139,6 +142,22 @@ impl Rows {
         self.count(0, usize::MAX);
     }
 
+    /// Whether lines can take more than one screen line. What is counted of
+    /// those is then only as good as the last count.
+    pub(crate) fn is_wrapped(&self) -> bool {
+        self.wrapped.is_some()
+    }
+
+    /// The count of the base text, which is right as long as the room is.
+    pub(crate) fn wrapped_base(&self) -> Option<Arc<Wraps>> {
+        self.wrapped.as_ref().map(|wrapped| wrapped.base.clone())
+    }
+
+    /// Rows of the same version are the same.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
     /// What is shown of the file.
     pub fn mode(&self) -> Mode {
         self.mode
@@ -147,6 +166,7 @@ impl Rows {
     /// Show the file the other way. Opened folds stay open.
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
+        self.version = next_version();
     }
 
     /// The changes, in order.
@@ -385,6 +405,7 @@ impl Rows {
     /// changed. Nor has any change from number `same` on, so past those before
     /// it, counting ends as soon as a sum comes out as it was.
     fn count(&mut self, from: usize, same: usize) {
+        self.version = next_version();
         for gap in from..=self.changes.len() {
             let mut above = self.gaps[gap];
             above.rows += self.gap(gap).len() + self.changes.get(gap).map_or(0, Hunk::rows);
