@@ -561,9 +561,10 @@ impl Dialog {
     /// Applying post-sign-in default/pins could not be sent because the
     /// machine's accounts are still updating or couldn't be read.
     pub(super) fn apply_waits(&mut self, cx: &mut Context<Self>) {
-        self.note = Some(
-            "Accounts on this machine are still updating. Try again in a moment, or close.".into(),
-        );
+        self.note = Some(format!(
+            "Accounts on {} are still updating. Try again in a moment, or close.",
+            words::on_machine(&self.place.name, self.place.local)
+        ));
         cx.notify();
     }
 
@@ -1523,7 +1524,10 @@ impl Dialog {
         let mut card = card.child(title(self, cx, heading)).child(line(
             self,
             cx,
-            "Your first account becomes the default for this CLI on this machine. To use an existing account, choose it in Agents.",
+            format!(
+                "Your first account becomes the default for this CLI on {}. To use an existing account, choose it in Agents.",
+                words::on_machine(&self.place.name, self.place.local)
+            ),
         ));
         if self.machines.len() > 1 {
             card = card.child(self.machine_list(cx));

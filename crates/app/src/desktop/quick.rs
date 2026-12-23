@@ -336,9 +336,9 @@ const GRIPS: [(&str, Grip, CursorStyle); 8] = [
 ];
 
 /// What the status row counts beside Decisions, Responses and Usage for one
-/// profile: its open decisions, its newest responses and what this
-/// machine's accounts need of you, read every half minute while the window
-/// shows, and the accounts at once when Core says they changed. The
+/// profile: its open decisions, its newest responses and what the accounts
+/// on every online machine need of you, read every half minute while the
+/// window shows, and the accounts at once when Core says they changed. The
 /// accounts' read also names each agent pane's account and shows its
 /// running-low card.
 struct Counts {
@@ -356,7 +356,8 @@ struct Counts {
     /// failed: the count stands, but panes name no account from it.
     accounts: Rc<RefCell<Option<Rc<Snapshot>>>>,
     accounts_failed: Rc<Cell<bool>>,
-    /// Only machines hosting a visible pane. Never used for Usage or actions.
+    /// The profile's other online machines and any hosting a visible pane:
+    /// counted in the status row, never used for actions.
     remote: HashMap<String, RemoteAccounts>,
     /// Whether the accounts are read, and a nudge to read them at once.
     accounts_active: Rc<Cell<bool>>,
@@ -1152,8 +1153,9 @@ impl Browser {
             .clone()
     }
 
-    /// Keep one independent reader per visible remote host. Dropping its
-    /// task also discards its snapshot when the last pane leaves the tab.
+    /// Keep one independent reader per other online machine of the profile
+    /// and per visible remote host. Dropping its task also discards its
+    /// snapshot.
     pub(super) fn follow_remote_accounts(
         &mut self,
         drawn: &[agent_interface_model::Leaf],
@@ -1179,6 +1181,18 @@ impl Browser {
                     hosts.insert(machine.id);
                 }
             }
+            let local = agents.local_machine_id();
+            hosts.extend(
+                agents
+                    .machines()
+                    .0
+                    .into_iter()
+                    .filter(|machine| {
+                        machine.state == agent_interface_roster::MachineState::Online
+                            && Some(&machine.id) != local.as_ref()
+                    })
+                    .map(|machine| machine.id),
+            );
         }
         if let Some(counts) = &mut self.quick.counts {
             counts.remote.retain(|machine, _| hosts.contains(machine));
@@ -1259,11 +1273,19 @@ impl Browser {
                 counts.open + joining + asking
             }
             Quick::Responses => counts.unread(),
-            Quick::Usage => counts
-                .accounts
-                .borrow()
-                .as_ref()
-                .map_or(0, |snapshot| snapshot.attention_count as usize),
+            Quick::Usage => {
+                let local = counts.accounts.borrow();
+                let remote = counts
+                    .remote
+                    .values()
+                    .filter_map(|remote| remote.shown.as_deref());
+                local
+                    .as_deref()
+                    .into_iter()
+                    .chain(remote)
+                    .map(|snapshot| snapshot.attention_count as usize)
+                    .sum()
+            }
             _ => 0,
         }
     }
