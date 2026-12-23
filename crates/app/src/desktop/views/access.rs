@@ -3070,11 +3070,6 @@ fn refused_words(refused: Refusal) -> String {
         ("outside_authority", Some(AuthorityReason::RootOwnerOnly)) => {
             "Only the profile's owner can change this.".into()
         }
-        ("outside_workspace_root", _) => {
-            "That file or folder is outside the profile's Dedicated Workspace Root, so it \
-             can't be granted."
-                .into()
-        }
         ("invalid_request", _) => format!(
             "Agent Interface Core can't take this change: {}.",
             message.trim_end_matches('.')
