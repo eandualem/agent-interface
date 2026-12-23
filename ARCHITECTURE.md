@@ -899,6 +899,21 @@ access or a CLI extra. A manager with revocation authority over the agent can
 also disable either. Both changes take effect at the next start. The restart
 guard echoes Core's pending changes, including the category for each extra.
 
+`swarm_access_v1` adds `swarm_access` to the agent's own record and mutation
+replies: the Development access, folders to read and repositories that the
+members of the swarms it starts from now on begin with. `access/swarms.rs`
+reads and sends it. The setting says nothing of the agent itself and takes no
+part in the restart guard. `PUT /api/agents/{name}/swarm-access` replaces all of
+it, so each grant keeps the JSON it came as beside what was read of it, and
+goes back so, less the machine name a reply adds: a grant or field of a later
+Core survives a change of another part. A setting that is missing, or whose
+switch or list is unreadable, is not known and never sent. The setting keeps
+the revision of the record it came in, and a change names that one, not the
+record's: `GET /api/agents` raises the record's revision without carrying the
+setting, and an old setting sent at the newer revision would overwrite a
+change made elsewhere with no `409 stale_revision`. Without the token the
+client refuses the write locally.
+
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),

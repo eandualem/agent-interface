@@ -1,0 +1,18 @@
+{
+  "expected_revision": 8,
+  "development_access": true,
+  "grants": [
+    {
+      "kind": "folder",
+      "entry": "folder",
+      "path": "/home/user/work/handbook",
+      "access": "read",
+      "external_read_only": false
+    },
+    {
+      "kind": "repository",
+      "repo": "example/handbook",
+      "access": "read_issues"
+    }
+  ]
+}

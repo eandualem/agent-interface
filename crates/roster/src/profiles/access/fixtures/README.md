@@ -38,3 +38,6 @@ Also from that crate:
   the PUT body `agent-development-access-set.json` and the refusals
   `error-outside-authority-development-access.json` and
   `error-development-access-unsandboxed.json`.
+- `agent-access-swarm-access.json`, a record with what the agent's swarms
+  begin with, and `agent-swarm-access-set.json`, the PUT body that sets it, are
+  from Core's development branch, before a release has them.

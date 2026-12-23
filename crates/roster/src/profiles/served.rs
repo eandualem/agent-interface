@@ -239,6 +239,8 @@ pub(super) struct LocalMachine {
     pub runtime_extras_listed: bool,
     /// Whether it listed `development_access_v1` there.
     pub development_access_listed: bool,
+    /// Whether it listed `swarm_access_v1` there.
+    pub swarm_access_listed: bool,
     pub runtime_skills_listed: bool,
     /// Whether it listed `setup_agent_mode_v1` there.
     pub setup_agent_mode_listed: bool,
@@ -285,6 +287,7 @@ pub(super) fn verify(
         conversations_changed_listed: listed("conversations_changed_v1"),
         runtime_extras_listed: listed("runtime_extras_v1"),
         development_access_listed: listed("development_access_v1"),
+        swarm_access_listed: listed("swarm_access_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),
         setup_agent_mode_listed: listed("setup_agent_mode_v1"),
     })
