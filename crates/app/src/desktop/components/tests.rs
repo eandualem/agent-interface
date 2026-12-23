@@ -1,0 +1,53 @@
+use gpui::{
+    Context, CursorStyle, Div, Modifiers, Pixels, Point, Render, Stateful, TestAppContext,
+    VisualTestContext, Window, div, prelude::*,
+};
+
+use super::menu_item_if;
+
+/// What can be `ready` or not, by name.
+fn parts(ready: bool) -> [(&'static str, Stateful<Div>); 1] {
+    [(
+        "menu item",
+        menu_item_if(ready, "item", None, "Rename", None),
+    )]
+}
+
+struct Parts {
+    ready: bool,
+}
+
+impl Render for Parts {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().p_8().children(
+            parts(self.ready).map(|(name, part)| part.debug_selector(move || name.into())),
+        )
+    }
+}
+
+/// Every fill and border of the window with the pointer at `at`.
+fn painted(at: Point<Pixels>, cx: &mut VisualTestContext) -> String {
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.update(|window, _| format!("{:?}", window.painted_quads()))
+}
+
+/// The ready ones show that an answer to the pointer would be seen here.
+#[gpui::test]
+fn only_what_is_ready_answers_the_pointer(cx: &mut TestAppContext) {
+    let (shown, cx) = cx.add_window_view(|_, _| Parts { ready: true });
+    for ready in [true, false] {
+        shown.update(cx, |shown, cx| {
+            shown.ready = ready;
+            cx.notify();
+        });
+        for (name, mut part) in parts(ready) {
+            let rest = painted(Point::default(), cx);
+            let at = cx.debug_bounds(name).unwrap().center();
+            assert_eq!(painted(at, cx) != rest, ready, "{name}, ready: {ready}");
+            let hand = part.style().mouse_cursor == Some(CursorStyle::PointingHand);
+            assert_eq!(hand, ready, "{name}, ready: {ready}");
+        }
+    }
+}

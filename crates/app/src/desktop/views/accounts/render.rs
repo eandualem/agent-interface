@@ -1388,9 +1388,9 @@ impl Pane {
         let signed_out = account.quota.state == QuotaState::SignedOut;
         let renewable = snapshot.renewable(&account.runtime, snapshot.machine == self.local());
         let item = |id: &'static str, label: &'static str| {
-            ui::menu_item(id, None, label, None)
+            ui::menu_item_if(writable, id, None, label, None)
                 .debug_selector(move || id.into())
-                .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
+                .when(!writable, |el| el.opacity(c.pane_dim))
         };
         let mut menu = self.popup_menu(Popup::Account(account.id.clone()), cx);
         if pool.default_account_id.as_deref() != Some(account.id.as_str()) && !signed_out {

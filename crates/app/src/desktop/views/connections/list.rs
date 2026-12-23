@@ -934,7 +934,8 @@ impl Pane {
             })
         };
         let closing = |id: &str, icon: &str, label: &str| {
-            ui::menu_item(
+            ui::menu_item_if(
+                can_send,
                 SharedString::from(format!("{prefix}-{id}")),
                 Some(ui::icon(icon, t.size.icon, c.attention_text)),
                 label.to_owned(),
