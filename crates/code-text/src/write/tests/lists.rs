@@ -38,19 +38,20 @@ mod linux {
 
     use super::*;
     use crate::write::like::{LIST, attribute};
-    use rustix::fs::{XattrFlags, fsetxattr};
+    use rustix::fs::{XattrFlags, fremovexattr, fsetxattr};
 
-    /// A list that lets in the owner, the group and others as this mode says,
-    /// and one user, ourselves, not at all.
-    fn list(mode: u16) -> Vec<u8> {
+    /// What the owner may do, one user by name, who is ourselves, the group,
+    /// all but the owner at most, and others. The fourth is what the mode shows
+    /// for the group.
+    fn list([owner, user, group, most, others]: [u16; 5]) -> Vec<u8> {
         let us = fs::metadata("/proc/self").unwrap().uid();
         let none = u32::MAX;
         let entries = [
-            (0x01, mode >> 6 & 7, none),
-            (0x02, 0, us),
-            (0x04, mode >> 3 & 7, none),
-            (0x10, mode >> 3 & 7, none),
-            (0x20, mode & 7, none),
+            (0x01, owner, none),
+            (0x02, user, us),
+            (0x04, group, none),
+            (0x10, most, none),
+            (0x20, others, none),
         ];
         let mut bytes = 2_u32.to_le_bytes().to_vec();
         for (kind, may, id) in entries {
@@ -97,11 +98,11 @@ mod linux {
             let disk = Disk::new();
             fs::set_permissions(disk.file(), Permissions::from_mode(0o600)).unwrap();
             if own {
-                set(&disk.file(), LIST, &list(0o644));
+                set(&disk.file(), LIST, &list([6, 0, 4, 4, 4]));
             }
             if handed {
                 let folder = disk.at("worktree/src");
-                set(&folder, c"system.posix_acl_default", &list(0o777));
+                set(&folder, c"system.posix_acl_default", &list([7, 0, 7, 7, 7]));
                 // A new file in it gets one.
                 let new = disk.at("worktree/src/new");
                 File::create(&new).unwrap();
@@ -112,6 +113,34 @@ mod linux {
             assert!(save_and_watch(&disk).is_saved());
             let mode = fs::metadata(disk.file()).unwrap().mode() & 0o777;
             assert_eq!(mode, if own { 0o644 } else { 0o600 });
+        }
+    }
+
+    /// As `setfacl -b` does it, and `setfacl -m m::-`.
+    #[test]
+    fn a_mode_is_never_set_without_the_list_it_stood_beside() {
+        for smaller in [None, Some(list([6, 4, 0, 0, 0]))] {
+            let disk = Disk::new();
+            let file = disk.file();
+            // The group may not read it, though the mode says so.
+            set(&file, LIST, &list([6, 4, 0, 4, 0]));
+            assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
+            let written = disk.save(&mut |step| {
+                assert_ne!(step, Step::Exchange);
+                if BEFORE[1..].contains(&step) {
+                    assert_eq!(open_to(&disk).0 & 0o077, 0, "{step:?}, {smaller:?}");
+                }
+                if step == Step::List {
+                    match &smaller {
+                        Some(list) => set(&file, LIST, list),
+                        None => fremovexattr(File::open(&file).unwrap(), LIST).unwrap(),
+                    }
+                    fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+                }
+                Ok(())
+            });
+            assert_eq!(written.word(), "failed", "{:?}", written.result);
+            assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
         }
     }
 }
@@ -134,6 +163,8 @@ mod mac {
         let given = [
             ("com.apple.FinderInfo", finder),
             ("com.example.note", "6120746578742C20C3A9"),
+            // On Linux this is the access list. Here it is a name like any.
+            ("system.posix_acl_access", "00"),
             (
                 "com.apple.quarantine",
                 "303038313B30303030303030303B746573743B",

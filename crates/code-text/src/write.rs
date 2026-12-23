@@ -223,7 +223,7 @@ impl Save<'_> {
             Err(Errno::NOENT) => return Err(self.read_anew()),
             Err(error) => return Err(io::Error::from(error).into()),
         };
-        let filled = self.fill(&old, &was, &new).and_then(|()| {
+        let filled = self.fill(&folder, name, &old, &was, &new).and_then(|()| {
             // Taken after the exchange, the stamp could be that of a write by
             // somebody else.
             let ours = (reading::file(&folder, &short)?, Stamp::of(&new)?);
@@ -277,7 +277,14 @@ impl Save<'_> {
     /// who may not read or write that one may do so with this one, at no
     /// moment. So the order counts, and each step only follows if the one
     /// before it went.
-    fn fill(&mut self, old: &File, was: &Traits, new: &File) -> Result<(), Unwritten> {
+    fn fill(
+        &mut self,
+        folder: &OwnedFd,
+        name: &OsStr,
+        old: &File,
+        was: &Traits,
+        new: &File,
+    ) -> Result<(), Unwritten> {
         (self.stop)(Step::Unshare)?;
         like::unshare(old, new)?;
         (self.stop)(Step::Fill)?;
@@ -290,6 +297,13 @@ impl Save<'_> {
         like::own(old, was, new)?;
         (self.stop)(Step::List)?;
         like::share(old, new)?;
+        // The list is the same before and after this look at the mode, so the
+        // two stood side by side. Of two moments they could let in somebody
+        // whom the file let in at neither.
+        if Traits::of(old)? != *was {
+            return Err(self.unlike(folder, name));
+        }
+        like::check_list(old, new)?;
         (self.stop)(Step::Mode)?;
         like::open_up(was, new)?;
         (self.stop)(Step::Settle)?;
@@ -378,13 +392,22 @@ impl Save<'_> {
         match other {
             Other::Folder => moved(),
             Other::Text => self.read_anew(),
-            Other::Traits => {
-                let now = reading::file(folder, name)
-                    .map_err(Unwritten::from)
-                    .and_then(|file| like::may_go(folder, name, &Traits::of(&file)?));
-                now.err().map_or_else(unsteady, |why| self.or_anew(why))
-            }
+            Other::Traits => self.unlike(folder, name),
         }
+    }
+
+    /// Say what is at the path now, if it is no longer as it was when it was
+    /// looked at.
+    fn unlike(&mut self, folder: &OwnedFd, name: &OsStr) -> Unwritten {
+        let why = self.read_anew();
+        if !matches!(why, Unwritten::Failed(_)) {
+            return why;
+        }
+        // The same text: somebody has locked it, for one.
+        let now = reading::file(folder, name)
+            .map_err(Unwritten::from)
+            .and_then(|file| like::may_go(folder, name, &Traits::of(&file)?));
+        now.err().map_or(why, |now| self.or_anew(now))
     }
 
     /// What to say in the place of an answer. What was missing in the folder we

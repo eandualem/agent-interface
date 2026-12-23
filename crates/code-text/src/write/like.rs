@@ -104,11 +104,11 @@ pub(super) fn own(old: &File, was: &Traits, new: &File) -> Result<(), Unwritten>
 
 /// Give the new file the access list of the old one. On Linux that lets in its
 /// group as well, so it has to be the right one by now.
-pub(super) fn share(old: &File, new: &File) -> Result<(), Unwritten> {
+pub(super) fn share(old: &File, new: &File) -> io::Result<()> {
     if list::of(old)? != list::of(new)? {
         list::copy(old, new).ok();
     }
-    check_list(old, new)
+    Ok(())
 }
 
 /// Give the new file the mode of the old one. A list that keeps somebody out
@@ -145,7 +145,7 @@ fn check_attributes(old: &File, new: &File) -> Result<(), Unwritten> {
     }
 }
 
-fn check_list(old: &File, new: &File) -> Result<(), Unwritten> {
+pub(super) fn check_list(old: &File, new: &File) -> Result<(), Unwritten> {
     if list::of(old)? == list::of(new)? {
         Ok(())
     } else {
@@ -162,7 +162,7 @@ fn is_mark(name: &CStr) -> bool {
     }
 }
 
-/// Every attribute of a file but its access list.
+/// Every attribute of a file but the one that is its access list.
 fn attributes(file: &File) -> io::Result<BTreeMap<CString, Vec<u8>>> {
     let names = match whole(|| flistxattr_query(file), |bytes| flistxattr(file, bytes)) {
         Ok(names) => names,
@@ -173,7 +173,8 @@ fn attributes(file: &File) -> io::Result<BTreeMap<CString, Vec<u8>>> {
     let mut attributes = BTreeMap::new();
     for name in names.split_inclusive(|byte| *byte == 0) {
         let name = CStr::from_bytes_with_nul(name).map_err(io::Error::other)?;
-        if name != LIST {
+        // On a Mac this is a name like any other.
+        if cfg!(target_os = "macos") || name != LIST {
             attributes.insert(name.to_owned(), attribute(file, name)?);
         }
     }

@@ -599,6 +599,22 @@ fn a_file_keeps_its_mode_and_group_and_is_never_open_to_more() {
 }
 
 #[test]
+fn another_text_is_told_before_the_lock_that_came_with_it() {
+    for when in [Step::List, Step::Exchange] {
+        let disk = Disk::new();
+        let mut written = disk.save(&mut |step| {
+            if step == when {
+                Deed::Rename.by(&disk, AGENT);
+                fs::set_permissions(disk.file(), Permissions::from_mode(0o440)).unwrap();
+            }
+            Ok(())
+        });
+        assert_eq!(written.word(), "changed", "{when:?}: {:?}", written.result);
+        disk.check(&mut written, &[(when, Deed::Rename, AGENT)]);
+    }
+}
+
+#[test]
 fn a_file_with_two_names_or_a_locked_one_is_refused() {
     let disk = Disk::new();
     Deed::SecondName.by(&disk, "");

@@ -3392,11 +3392,14 @@ person's was made, and whether it did is found out from the file that gave way:
    an access list on to the files in it. On Linux that one is taken off and lets
    in nobody before. On macOS it counts at once, so if the old file has another
    one, or none, saving is refused before the text is written. Then the new file
-   gets the text, the owner, group and attributes of the old one, its access list
-   and last its mode, so that at no moment more people can read it than could
-   read that one. That the system took a value says nothing, so all is read back,
-   and what differs is refused by name, but for the marks that the system sets as
-   it likes (`com.apple.provenance`, `com.apple.macl`, `security.*`). Then it is
+   gets the text, the owner, group and attributes of the old one, its access
+   list and last its mode, so that at no moment more people can read it than
+   could read that one. The mode is only set if the old file still has it and
+   has the same list before and after that look, so the two stood side by side:
+   of two moments they could let in somebody whom the file let in at neither.
+   That the system took a value says nothing, so all is read back, and what
+   differs is refused by name, but for the marks that the system sets as it
+   likes (`com.apple.provenance`, `com.apple.macl`, `security.*`). Then it is
    synced.
 4. The folder is opened again. If it was moved meanwhile, nothing is exchanged.
 5. The two files exchange their names in one step, and what came out is read. If
