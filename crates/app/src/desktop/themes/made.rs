@@ -253,9 +253,15 @@ impl Rule {
         if self.on.is_empty() {
             return Some(words);
         }
-        let surface = colour(table, SURFACE)?;
-        let tinted = |under| Some(over(colour(table, "color.accent_soft")?, under));
-        let near = contrast(colour(table, "color.panel")?, surface) <= FAR;
+        let surface = Rgba {
+            a: 1.0,
+            ..colour(table, SURFACE)?
+        };
+        // A theme may set a see-through panel or card: words stand on what is
+        // seen of it on the pane.
+        let seen = |name| Some(over(colour(table, name)?, surface));
+        let tinted = |under| Some(over(colour(table, "color.accent_soft")?, seen(under)?));
+        let near = contrast(seen("color.panel")?, surface) <= FAR;
         let grounds: Vec<(Rgba, f32)> = self
             .on
             .iter()
@@ -263,9 +269,9 @@ impl Rule {
             .map(|&(ground, least)| {
                 let ground = match ground {
                     FOOT => foot(table)?,
-                    TINTED_CARD => tinted(colour(table, "color.raised")?)?,
-                    TINTED_GROUP => tinted(colour(table, "color.panel")?)?,
-                    ground => over(colour(table, ground)?, surface),
+                    TINTED_CARD => tinted("color.raised")?,
+                    TINTED_GROUP => tinted("color.panel")?,
+                    ground => seen(ground)?,
                 };
                 Some((ground, least))
             })

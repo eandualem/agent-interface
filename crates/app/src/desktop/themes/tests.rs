@@ -365,6 +365,17 @@ fn a_themes_own_accent_reads_as_words_on_its_tint() {
 }
 
 #[test]
+fn words_are_read_on_a_see_through_card_as_it_is_seen() {
+    // Dark's gold reads on its tint on either of these.
+    for own in [r##""panel": "#00000010""##, r##""raised": "#ffffff10""##] {
+        let text = format!(r##"{{ "color": {{ {own} }} }}"##);
+        let c = resolve_text("mine", &text).unwrap().colors;
+        let dark = &design::builtin(false).colors;
+        assert_eq!(c.accent_text, dark.accent_text, "{own}");
+    }
+}
+
+#[test]
 fn a_button_on_a_see_through_field_is_washed_as_it_is_seen() {
     use crate::desktop::components::over;
     let own = r##"{ "color": { "field": "#ffffff10" } }"##;
