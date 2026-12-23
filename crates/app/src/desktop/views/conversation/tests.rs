@@ -4808,8 +4808,8 @@ mod view_tests {
                 draw_window(visual);
             }
         };
-        let read_bounds = |visual: &VisualTestContext| {
-            let get = |name: &str| {
+        let read_bounds = |visual: &mut VisualTestContext| {
+            let mut get = |name: &'static str| {
                 visual
                     .debug_bounds(name)
                     .unwrap_or_else(|| panic!("missing debug bounds for {name}"))
@@ -4834,7 +4834,7 @@ mod view_tests {
         });
         settle(&mut visual);
 
-        let (card, header, close, thread, composer, send) = read_bounds(&visual);
+        let (card, header, close, thread, composer, send) = read_bounds(&mut visual);
         let tol = px(1.0);
         assert!(
             header.top() >= card.top() - tol && header.bottom() <= card.bottom() + tol,
@@ -4897,7 +4897,7 @@ mod view_tests {
             .unwrap();
         settle(&mut visual);
 
-        let (card, header, close, thread, composer, send) = read_bounds(&visual);
+        let (card, header, close, thread, composer, send) = read_bounds(&mut visual);
         assert!(
             header.size.height >= px(t.size.conversation_header) - tol
                 && close.bottom() <= card.bottom() + tol,
