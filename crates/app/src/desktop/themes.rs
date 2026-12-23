@@ -368,6 +368,9 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<Read, Error>
     }
     made::fill(&mut table, &open, &own);
     set.extend(own);
+    if !set.contains("terminal.palette") {
+        made::palette(&mut table);
+    }
     let name = name.unwrap_or_else(|| {
         if id.is_empty() {
             base_name

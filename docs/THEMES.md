@@ -176,6 +176,7 @@ parent's own colours is made again. A theme counts as light here when its
 | `code_number` | `code`, `attention` | Halfway between them, made to read |
 | `well` | `ground` (`text`) | The same colour at the built-in theme's opacity |
 | `terminal.background`, `terminal.text`, `terminal.cursor` | `surface`, `text`, `accent` | The same colour |
+| `terminal.palette` | `terminal.background`, `terminal.text` | Dark's 16 colours when the ground is darker than the text, otherwise Light's |
 
 "Made to read" keeps the hue and makes the colour only as much lighter (darker
 in a light theme) as gives a contrast of 4.5:1 on `surface`, and for the code

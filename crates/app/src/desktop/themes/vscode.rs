@@ -470,12 +470,14 @@ fn found(
         "terminal.ansiBrightCyan",
         "terminal.ansiBrightWhite",
     ];
-    let palette = ANSI
-        .iter()
-        .zip(base.terminal.palette)
-        .map(|(&key, base)| design::to_hex(own(&[key]).unwrap_or(base)).into())
-        .collect();
-    terminal.insert("palette".into(), Value::Array(palette));
+    if own(&ANSI).is_some() {
+        let palette = ANSI
+            .iter()
+            .zip(base.terminal.palette)
+            .map(|(&key, base)| design::to_hex(own(&[key]).unwrap_or(base)).into())
+            .collect();
+        terminal.insert("palette".into(), Value::Array(palette));
+    }
     (color, terminal)
 }
 
@@ -611,7 +613,9 @@ mod tests {
             design::to_hex(dark.colors.removed_wash)
         );
         // Nothing drawn off the pane is the built-in theme's grey.
-        for token in ["ground", "chrome", "panel", "field", "raised", "line", "well"] {
+        for token in [
+            "ground", "chrome", "panel", "field", "raised", "line", "well",
+        ] {
             let made = design::hex(color[token].as_str().unwrap()).unwrap();
             assert!(made.b > made.r + 0.05, "{token}: {}", color[token]);
         }

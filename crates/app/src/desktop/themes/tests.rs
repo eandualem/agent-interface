@@ -166,11 +166,20 @@ fn a_theme_of_a_few_colours_gets_the_rest_from_them() {
 
 #[test]
 fn a_theme_whose_type_does_not_fit_its_colours_still_reads() {
-    for text in [
-        r##"{ "color": { "surface": "#ffffff", "text": "#222222" } }"##,
-        r##"{ "extends": "light", "color": { "surface": "#1e1e2e", "text": "#dddddd" } }"##,
+    let palette = |light: bool| design::builtin(light).terminal.palette;
+    for (text, light) in [
+        (
+            r##"{ "color": { "surface": "#ffffff", "text": "#222222" } }"##,
+            true,
+        ),
+        (
+            r##"{ "extends": "light", "color": { "surface": "#1e1e2e", "text": "#dddddd" } }"##,
+            false,
+        ),
     ] {
-        let c = resolve_text("mine", text).unwrap().colors;
+        let theme = resolve_text("mine", text).unwrap();
+        assert_eq!(theme.terminal.palette, palette(light), "{text}");
+        let c = theme.colors;
         for (name, words, ground) in [
             ("accent_text", c.accent_text, c.surface),
             ("attention_text", c.attention_text, c.surface),
@@ -185,6 +194,18 @@ fn a_theme_whose_type_does_not_fit_its_colours_still_reads() {
             assert!(ratio >= 4.5, "{text}: {name} {ratio:.2}");
         }
     }
+    // A dark terminal beside light panes keeps the dark colours, and a palette
+    // the theme or its parent sets is kept anywhere.
+    let dark_terminal = r##"{ "color": { "surface": "#ffffff", "text": "#222222" },
+        "terminal": { "background": "#101010", "text": "#eeeeee" } }"##;
+    let theme = resolve_text("mine", dark_terminal).unwrap();
+    assert_eq!(theme.terminal.palette, palette(false));
+    let child = r##"{ "extends": "nord", "terminal": { "background": "#ffffff", "text": "#222222" } }"##;
+    let theme = resolve_text("mine", child).unwrap();
+    assert_eq!(
+        theme.terminal.palette,
+        resolve("nord").unwrap().terminal.palette
+    );
 }
 
 #[test]

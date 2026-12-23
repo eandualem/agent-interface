@@ -145,7 +145,7 @@ impl Rule {
     /// The colour as `table`'s others make it.
     fn make(&self, table: &Table) -> Option<Rgba> {
         let (surface, text) = (colour(table, SURFACE)?, colour(table, TEXT)?);
-        let light = is_light(table);
+        let light = is_light(table, SURFACE, TEXT);
         let made = match self.how {
             How::Step(dark, bright) => match if light { bright } else { dark } {
                 Toward::Text(by) => mix(surface, text, by),
@@ -214,11 +214,11 @@ pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> 
 /// Make the `open` colours a theme did not set (`own` holds those it did)
 /// wherever one they are made from changed.
 pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
-    let light = is_light(table);
+    let light = is_light(table, SURFACE, TEXT);
     let mut changed: HashSet<&str> = own.iter().map(String::as_str).collect();
     for rule in open {
-        if own.contains(rule.name) || !rule.sources(light).iter().any(|from| changed.contains(from))
-        {
+        let sources = rule.sources(light);
+        if own.contains(rule.name) || !sources.iter().any(|from| changed.contains(from)) {
             continue;
         }
         if let Some(made) = rule.make(table)
@@ -231,11 +231,22 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
     }
 }
 
-/// Whether the panes are lighter than their text. The theme's `type` does not
-/// decide it: a theme over Dark may set a white surface and leave it out.
-fn is_light(table: &Table) -> bool {
-    match (colour(table, SURFACE), colour(table, TEXT)) {
-        (Some(surface), Some(text)) => luminance(surface) > luminance(text),
+/// Give a theme whose files set no terminal palette the one of Dark or Light
+/// that fits its terminal, whose ground may follow a surface of the other kind.
+pub(super) fn palette(table: &mut Table) {
+    let light = is_light(table, "terminal.background", "terminal.text");
+    if let Some(fitting) = design::base(light)["terminal"].get("palette")
+        && let Some(Value::Table(terminal)) = table.get_mut("terminal")
+    {
+        terminal.insert("palette".into(), fitting.clone());
+    }
+}
+
+/// Whether `ground` is lighter than the `text` on it. The theme's `type` does
+/// not decide it: a theme over Dark may set a white surface and leave it out.
+fn is_light(table: &Table, ground: &str, text: &str) -> bool {
+    match (colour(table, ground), colour(table, text)) {
+        (Some(ground), Some(text)) => luminance(ground) > luminance(text),
         _ => false,
     }
 }
