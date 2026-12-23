@@ -15,7 +15,7 @@ use std::{
 
 use block2::RcBlock;
 use objc2::{
-    AnyThread, DefinedClass,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
     rc::Retained,
     runtime::{AnyObject, Bool, ProtocolObject},
 };
@@ -102,7 +102,7 @@ impl Drop for Open {
     }
 }
 
-/// Plays one video. It belongs to the thread that made it.
+/// Plays one video. It belongs to the main thread, as the system's player does.
 pub struct Player {
     player: Retained<AVPlayer>,
     bytes: Arc<dyn Bytes>,
@@ -168,10 +168,15 @@ fn output(drawn: Drawn) -> Option<Retained<AVPlayerItemVideoOutput>> {
 
 impl Player {
     /// A closed player of `bytes`; [`Self::show`] opens it.
+    ///
+    /// # Panics
+    ///
+    /// Anywhere but on the main thread.
     pub fn new(bytes: Arc<dyn Bytes>, drawn: Drawn, wake: Wake) -> Self {
-        // SAFETY: made and used on one thread.
+        let main = MainThreadMarker::new().expect("a player is made on the main thread");
+        // SAFETY: made and used on the main thread.
         let player = unsafe {
-            let player = AVPlayer::new();
+            let player = AVPlayer::new(main);
             // The system would wait for more bytes than it needs to begin.
             player.setAutomaticallyWaitsToMinimizeStalling(false);
             player
@@ -208,7 +213,7 @@ impl Player {
                 Some(ProtocolObject::from_ref(&*loader)),
                 Some(&loader.ivars().queue),
             );
-            let item = AVPlayerItem::initWithAsset(AVPlayerItem::alloc(), &asset);
+            let item = AVPlayerItem::initWithAsset(AVPlayerItem::alloc(self.player.mtm()), &asset);
             watcher.follow(&item);
             if let Some(output) = &output {
                 item.addOutput(output);
