@@ -2343,6 +2343,7 @@ mod tests {
                 name: "swift".into(),
                 folder: last_top.clone(),
                 working: true,
+                swarm: false,
             }];
             r.rebuild_entries();
             cx.notify();

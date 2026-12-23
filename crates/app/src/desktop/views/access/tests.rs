@@ -15,8 +15,6 @@ use serde_json::{Value, json};
 
 const AGENTS_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/access/fixtures/agents.json");
-const SWARMS_FIXTURE: &str =
-    include_str!("../../../../../roster/src/profiles/access/fixtures/swarms.json");
 const ROLE_COORDINATOR_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/access/fixtures/agent-role-coordinator.json");
 const BROWSERS_FIXTURE: &str =
@@ -120,7 +118,6 @@ impl AccessHarness {
         let reviewer_access = agent_access_from_fixture(&agents_json, "reviewer");
 
         core.route("GET", "/api/agents", FakeReply::ok(&agents_json));
-        core.route("GET", "/api/swarms", FakeReply::raw(200, SWARMS_FIXTURE));
         core.route("GET", "/api/browsers", FakeReply::raw(200, browsers_body));
         core.route(
             "GET",
@@ -223,7 +220,15 @@ impl AccessHarness {
     }
 
     fn open_browsers_on_youtube(cx: &mut gpui::TestAppContext, label: &str) -> Self {
-        let mut harness = Self::open(cx, label, BROWSERS_FIXTURE);
+        Self::open_on_youtube_with(cx, label, |_| {})
+    }
+
+    fn open_on_youtube_with(
+        cx: &mut gpui::TestAppContext,
+        label: &str,
+        mutate_agents: impl FnOnce(&mut Value),
+    ) -> Self {
+        let mut harness = Self::open_with(cx, label, BROWSERS_FIXTURE, mutate_agents);
         let instagram =
             browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
         harness
@@ -384,38 +389,6 @@ fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) 
     assert_eq!(selected(&mut h).as_deref(), Some("worker"));
     bulk(&mut h);
     assert_eq!(selected(&mut h).as_deref(), Some("reviewer"));
-
-    h.finish();
-}
-
-#[gpui::test]
-fn a_read_keeps_a_swarm_closed_over_the_chosen_agent(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open_with(cx, "closed-swarm", r#"{"items":[]}"#, |agents| {
-        let mut member = agents["items"][0].clone();
-        member["name"] = json!("research-coder");
-        member["role"] = json!("swarm_member");
-        agents["items"].as_array_mut().unwrap().push(member);
-    });
-    // Its swarm opened, the member chosen, then the swarm closed again.
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.open_swarms.insert("research".into());
-            pane.select_agent("research-coder".into(), window, cx);
-            pane.open_swarms.clear();
-        })
-        .unwrap();
-    h.window
-        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
-        .unwrap();
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.reading
-    });
-    h.window
-        .read_with(&h.visual, |pane, _| {
-            assert_eq!(pane.selected.as_deref(), Some("research-coder"));
-            assert!(pane.open_swarms.is_empty());
-        })
-        .unwrap();
 
     h.finish();
 }
@@ -1259,6 +1232,69 @@ fn revoking_a_grant_surfaces_pending_revocation_notice(cx: &mut gpui::TestAppCon
         })
         .unwrap();
 
+    h.finish();
+}
+
+/// A swarm's agent is not managed here, but a browser it was given is the
+/// person's to take back.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_swarms_agent_is_not_listed_and_its_browser_can_still_be_taken_away(
+    cx: &mut gpui::TestAppContext,
+) {
+    let grant = "019c0000000070008000000000000021";
+    let mut h = AccessHarness::open_on_youtube_with(cx, "swarm-browser", |agents| {
+        // The agent the browser's own record says may use it.
+        let mut member = agents["items"][1].clone();
+        member["name"] = json!("poster");
+        member["registration_id"] = json!("abcdef1234567890abcdef1234567891");
+        member["role"] = json!("swarm_member");
+        member["tags"] = json!(["swarm:research"]);
+        member["execution_access"]["grants"] = json!([{
+            "id": grant,
+            "grant": {
+                "kind": "browser",
+                "machine": "5f2c9e0d1b7a4e38",
+                "machine_name": "laptop",
+                "browser": "youtube"
+            },
+            "status": "active_in_launch",
+            "agent_machine": "5f2c9e0d1b7a4e38",
+            "agent_machine_name": "laptop",
+            "granted_at": "2026-11-21T09:05:00Z",
+            "granted_by": null,
+            "status_detail": null
+        }]);
+        agents["items"].as_array_mut().unwrap().push(member);
+    });
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            let model = pane.model.as_ref().unwrap();
+            assert!(model.agent("poster").is_some());
+            let listing = pane.listing(model, cx);
+            let rows: Vec<_> = listing.rows().map(|agent| agent.name.as_str()).collect();
+            assert_eq!(rows, ["worker", "reviewer"]);
+            assert!(browsers::offered(model).is_empty());
+        })
+        .unwrap();
+
+    h.visual.simulate_resize(gpui::size(px(1000.0), px(2400.0)));
+    draw_window(&mut h.visual);
+    let remove = h
+        .visual
+        .debug_bounds("access-browser-grant-poster-remove")
+        .expect("the browser can be taken from it");
+    let cursor = h.core.request_cursor();
+    h.visual
+        .simulate_click(remove.center(), gpui::Modifiers::none());
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        &format!("/api/agents/poster/grants/{grant}"),
+        TEST_TIMEOUT,
+    );
     h.finish();
 }
 

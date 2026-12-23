@@ -417,11 +417,7 @@ impl Pane {
             return;
         }
         self.save_add_draft(cx);
-        let agents = self
-            .model
-            .as_ref()
-            .map(|model| model.overview.agents.as_slice())
-            .unwrap_or_default();
+        let offered = self.model.as_ref().map(offered).unwrap_or_default();
         let draft_id = self.browsing.allocate_draft_id();
         self.browsing.watch_asked += 1;
         self.browsing.new = Some(NewBrowser {
@@ -430,7 +426,7 @@ impl Pane {
             renaming: false,
             before_rename: None,
             opens_given: String::new(),
-            offered: offered(agents),
+            offered,
             chosen: Vec::new(),
             keep_on_sites: true,
             error: None,
@@ -470,11 +466,7 @@ impl Pane {
         }
         // Its detail is read for the sheet, as for the new browser's.
         self.browsing.choose(Some(browser.id.clone()));
-        let agents = self
-            .model
-            .as_ref()
-            .map(|model| model.overview.agents.as_slice())
-            .unwrap_or_default();
+        let offered = self.model.as_ref().map(offered).unwrap_or_default();
         let draft_id = self.browsing.allocate_draft_id();
         self.browsing.watch_asked += 1;
         self.browsing.new = Some(NewBrowser {
@@ -483,7 +475,7 @@ impl Pane {
             renaming: false,
             before_rename: None,
             opens_given: String::new(),
-            offered: offered(agents),
+            offered,
             chosen: Vec::new(),
             keep_on_sites: true,
             error: None,
@@ -1241,9 +1233,9 @@ pub(super) fn browser_entry<'a>(agent: &'a Agent, id: &str) -> Option<&'a GrantE
 
 /// The agents a new browser's sheet offers: those already given another
 /// browser, whose records this version writes.
-pub(super) fn offered(agents: &[Agent]) -> Vec<String> {
-    agents
-        .iter()
+pub(super) fn offered(model: &model::Model) -> Vec<String> {
+    model
+        .listed()
         .filter(|agent| {
             agent.access.writable()
                 && agent
