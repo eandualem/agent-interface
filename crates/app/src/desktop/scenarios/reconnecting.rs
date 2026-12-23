@@ -16,7 +16,7 @@ use super::{
 use crate::{
     desktop::{
         Browser,
-        tests::{FakeCore, write_test_script},
+        tests::{FakeCore, FakeReply, write_test_script},
         workspace_profiles::Route,
     },
     view::remote::ACCESS_ENDED,
@@ -29,7 +29,16 @@ fn find_profile_at(
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
 ) -> tempfile::TempDir {
-    let mut entry = core.identity_json();
+    find_profile_as(core.identity_json(), core, window, vcx)
+}
+
+/// [`find_profile_at`], where the profile's service says `entry` of itself.
+fn find_profile_as(
+    mut entry: serde_json::Value,
+    core: &FakeCore,
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+) -> tempfile::TempDir {
     entry["state"] = json!("serving");
     entry["socket"] = json!(core.socket_path());
     entry["tmux_socket"] = json!(core.connection().tmux_socket());
@@ -141,11 +150,14 @@ fn a_profile_served_from_another_socket_is_chosen_again_in_the_menu(cx: &mut Tes
     close_browser(window, &mut vcx);
 }
 
-/// The service may answer again, where it was, before the person has chosen.
-/// The binding was right all along, and so is every pane on it.
-#[gpui::test]
-fn choosing_a_workspaces_own_profile_again_closes_no_pane(cx: &mut TestAppContext) {
-    let mut panes = Beside::new("core-same", cx);
+/// Choose the workspace's own profile again, once `core` says `identity` of
+/// itself, and see that nothing the workspace shows is made anew.
+fn choose_the_own_profile_again(
+    label: &str,
+    identity: impl FnOnce(&FakeCore) -> serde_json::Value,
+    cx: &mut TestAppContext,
+) {
+    let mut panes = Beside::new(label, cx);
     let (window, remote) = (panes.window, panes.remote.clone());
     let core = &panes.core;
     core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
@@ -153,7 +165,10 @@ fn choosing_a_workspaces_own_profile_again_closes_no_pane(cx: &mut TestAppContex
     wait_for_terminal_text(window, &mut panes.vcx, &remote, "FIRST_SCREEN");
     let before = (panes.terminals(), binding(window, &panes.vcx));
 
-    let _cli = find_profile_at(&panes.core, window, &mut panes.vcx);
+    let identity = identity(&panes.core);
+    let answer = FakeReply::ok(identity.clone());
+    panes.core.route("GET", "/api/profile", answer);
+    let _cli = find_profile_as(identity, &panes.core, window, &mut panes.vcx);
     window
         .update(&mut panes.vcx, |browser, _, cx| {
             let origin = browser.selected_navigation_origin();
@@ -165,6 +180,27 @@ fn choosing_a_workspaces_own_profile_again_closes_no_pane(cx: &mut TestAppContex
     assert!(after == before, "the panes and their connection stay");
     assert_eq!(panes.notice(), None);
     close_browser(window, &mut panes.vcx);
+}
+
+/// The service may answer again, where it was, before the person has chosen.
+/// The binding was right all along, and so is every pane on it.
+#[gpui::test]
+fn choosing_a_workspaces_own_profile_again_closes_no_pane(cx: &mut TestAppContext) {
+    choose_the_own_profile_again("core-same", FakeCore::identity_json, cx);
+}
+
+/// Mostly it was silent because it restarted. It then names a new run of itself,
+/// which says nothing against the binding.
+#[gpui::test]
+fn choosing_a_workspaces_own_profile_after_a_restart_of_core_closes_no_pane(
+    cx: &mut TestAppContext,
+) {
+    let restarted = |core: &FakeCore| {
+        let mut identity = core.identity_json();
+        identity["instance_id"] = json!("instance-after-the-restart");
+        identity
+    };
+    choose_the_own_profile_again("core-restarted", restarted, cx);
 }
 
 /// Resolve the workspace's profile anew, as after a refused check of any of its
