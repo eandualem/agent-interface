@@ -32,8 +32,8 @@
 //! `Page.captureScreenshot`, and for what the person does in the view,
 //! `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent` and
 //! `Input.insertText`. No script or emulation reaches the page. Input goes on the same connection, so it never waits
-//! behind the agent's commands. At most one mouse move and one wheel turn
-//! wait for Chrome's answer: newer ones join the one waiting, also when moves
+//! behind the agent's commands. At most one mouse move and [`TURNS`] wheel
+//! turns wait for Chrome's answer: newer ones join the next one, also when moves
 //! and turns interleave, so a fast trackpad never builds a backlog. Otherwise
 //! the page's address and title are read from Chrome's target list. After some
 //! navigations Chrome sends no frame of the new page until it changes again,
@@ -122,6 +122,10 @@ const REFRESH: Duration = Duration::from_millis(1500);
 /// How long a mouse move or wheel turn waits for Chrome's answer before the
 /// next is sent anyway.
 const ANSWER: Duration = Duration::from_secs(1);
+/// How many wheel turns wait for Chrome's answer at most. Chrome answers one
+/// about two pictures after it, so a client that waits for each answer scrolls
+/// at half the page's rate (ARCHITECTURE.md).
+const TURNS: usize = 4;
 /// How often a hidden page's screenshot is taken.
 const SHOT: Duration = Duration::from_secs(1);
 /// How long a screenshot is awaited before the page is connected to anew.
@@ -346,8 +350,8 @@ fn push(waiting: &mut VecDeque<Input>, input: Input) {
 }
 
 /// The next input to send: none while the first waiting is a move or wheel
-/// turn and one of its kind waits for Chrome's answer, so what follows it
-/// waits too and nothing is reordered.
+/// turn and as many of its kind as may do wait for Chrome's answer, so what
+/// follows it waits too and nothing is reordered.
 fn next(waiting: &mut VecDeque<Input>, moving: bool, wheeling: bool) -> Option<Input> {
     match waiting.front()? {
         Input::Moved(_) if moving => None,
@@ -1370,10 +1374,10 @@ enum Pending {
 #[derive(Default)]
 struct Inputs {
     unanswered: HashSet<u64>,
-    /// The mouse move and wheel turn sent last, until answered or `ANSWER`
+    /// The mouse move sent last and the wheel turns, until answered or `ANSWER`
     /// has passed.
     moving: Option<(u64, Instant)>,
-    wheeling: Option<(u64, Instant)>,
+    wheeling: Vec<(u64, Instant)>,
     /// Whether a refused input has been logged.
     refused: bool,
 }
@@ -1383,29 +1387,24 @@ impl Inputs {
         self.unanswered.insert(id);
         match kind {
             Some(Pending::Move) => self.moving = Some((id, now)),
-            Some(Pending::Wheel) => self.wheeling = Some((id, now)),
+            Some(Pending::Wheel) => self.wheeling.push((id, now)),
             None => {}
         }
     }
 
-    /// Whether a move and a wheel turn wait for Chrome's answer at `now`.
+    /// Whether a move, and as many wheel turns as may, wait for Chrome's answer
+    /// at `now`.
     fn in_flight(&mut self, now: Instant) -> (bool, bool) {
-        let waits = |sent: &mut Option<(u64, Instant)>| {
-            if sent.is_some_and(|(_, at)| now.duration_since(at) >= ANSWER) {
-                *sent = None;
-            }
-            sent.is_some()
-        };
-        (waits(&mut self.moving), waits(&mut self.wheeling))
+        let waits = |(_, at): &(u64, Instant)| now.duration_since(*at) < ANSWER;
+        self.moving = self.moving.filter(waits);
+        self.wheeling.retain(waits);
+        (self.moving.is_some(), self.wheeling.len() >= TURNS)
     }
 
     /// Chrome answered request `id`: whether it was an input request.
     fn answered(&mut self, id: u64) -> bool {
-        for sent in [&mut self.moving, &mut self.wheeling] {
-            if sent.is_some_and(|(sent, _)| sent == id) {
-                *sent = None;
-            }
-        }
+        self.moving = self.moving.filter(|(sent, _)| *sent != id);
+        self.wheeling.retain(|(sent, _)| *sent != id);
         self.unanswered.remove(&id)
     }
 }
@@ -2387,6 +2386,36 @@ mod tests {
         restart(&stream.shared);
         assert!(show(9, &mut inputs));
         assert!(stream.take_frame().is_some() && !stream.still());
+    }
+
+    #[test]
+    fn wheel_turns_go_on_before_chrome_answers_and_then_join() {
+        let (mut waiting, mut inputs) = (VecDeque::new(), Inputs::default());
+        let now = Instant::now();
+        let mut turn = |inputs: &mut Inputs, id: u64, dy: f32, now: Instant| {
+            push(&mut waiting, wheel(5., dy));
+            let (moving, wheeling) = inputs.in_flight(now);
+            let sent = next(&mut waiting, moving, wheeling);
+            if sent.is_some() {
+                inputs.sent(id, Some(Pending::Wheel), now);
+            }
+            sent
+        };
+        for id in 0..TURNS as u64 {
+            assert_eq!(turn(&mut inputs, id, 1., now), Some(wheel(5., 1.)));
+        }
+        // As many as may wait for an answer: the next ones become one turn,
+        // which goes with any answer.
+        assert_eq!(turn(&mut inputs, 10, 2., now), None);
+        assert_eq!(turn(&mut inputs, 10, 3., now), None);
+        assert!(inputs.answered(2));
+        assert_eq!(turn(&mut inputs, 10, 4., now), Some(wheel(5., 9.)));
+        assert_eq!(turn(&mut inputs, 11, 5., now), None);
+        // Answers that never come hold nothing back for longer than `ANSWER`.
+        assert_eq!(
+            turn(&mut inputs, 11, 6., now + ANSWER),
+            Some(wheel(5., 11.))
+        );
     }
 
     #[test]

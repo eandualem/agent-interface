@@ -3929,12 +3929,25 @@ key repeats in the page, as in a browser, rather than opening macOS's accent
 menu, which needs text the view does not have; accents come from dead keys
 and input methods.
 
-The client keeps the input waiting in order. At most one mouse move and one
-wheel turn wait for Chrome's answer: while one waits, a newer move replaces
+The client keeps the input waiting in order. At most one mouse move and four
+wheel turns wait for Chrome's answer: beyond that a newer move replaces
 the next one waiting and wheel turns add up, also when moves and turns
 interleave, each turn keeping its own point, so moving while scrolling or a
 fast trackpad never builds a backlog in Chrome, and an answer not heard
-within a second counts as one.
+within a second counts as one. Chrome answers a wheel turn after about 33 ms,
+two pictures of a page that draws 60 a second, so a client that waits for each
+answer halves the rate. Measured over DevTools without the app, Chrome 159 on a
+Mac, 60 turns a second for two seconds on a long public page, JPEG 90, pictures
+a second in which the page had moved, at 1x (one run) and at 2x (two runs):
+
+| Turns waiting at most | 1x | 2x |
+| --- | --- | --- |
+| 1 | 28 | 27, 27 |
+| 2 | 38 | 38, 45 |
+| 3 | 53 | 48, 53 |
+| 4 | 57 | 49, 52 |
+| no limit | 57 | 52, 53 |
+
 Presses, keys and text are never joined or reordered, so a move waiting is
 sent before a later press. The platform repeats a drag held still every 16
 ms; the view sends a repeated point once. The client waits in `poll(2)` for
