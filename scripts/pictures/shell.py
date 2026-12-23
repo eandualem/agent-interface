@@ -257,7 +257,12 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
 
     try:
         with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
-            # The stopped agents' sessions end once their panes have drawn them.
+            PANEL = 270
+            upper, lower = dict(min_x=PANEL, max_y=H // 2), dict(min_x=PANEL, min_y=H // 2)
+            # The stopped agents' sessions end once the two panes on screen have
+            # drawn them, to the last word.
+            ui.wait("builds", tries=60, **upper)
+            ui.wait("running", tries=60, **lower)
             for name in STOPPED:
                 tmux("kill-session", "-t", name, check=False)
             time.sleep(4)
@@ -285,8 +290,6 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                     close_popover()
                 return None
 
-            PANEL = 270
-            upper, lower = dict(min_x=PANEL, max_y=H // 2), dict(min_x=PANEL, min_y=H // 2)
             ui.shot("17-stopped")
             # Start new opens the CLI menu of the focused (lower) stopped pane.
             if ui.click("Start", **lower):
