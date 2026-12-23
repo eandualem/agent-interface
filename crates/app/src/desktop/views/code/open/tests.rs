@@ -2787,10 +2787,13 @@ fn different_repo_at_removed_worktree_path_reports_gone_once_without_looping(
         }
     });
 
+    // Each job takes a token, and the one read begins with the opening.
+    let mut token = 0;
     let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
         let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
         code.set_shown(true, cx);
         code.open_worktree(common.clone(), wt_a.clone(), cx);
+        token = code.next_job_token;
         code
     });
     wait_code(cx, &window, |c| {
@@ -2798,7 +2801,7 @@ fn different_repo_at_removed_worktree_path_reports_gone_once_without_looping(
             .as_ref()
             .is_some_and(|o| o.is_idle() && o.store_error.is_some())
     });
-    let tokens_after = window
+    let token_after = window
         .read_with(&visual, |code, _| {
             assert_eq!(
                 code.open.as_ref().unwrap().store_error.as_deref(),
@@ -2808,7 +2811,7 @@ fn different_repo_at_removed_worktree_path_reports_gone_once_without_looping(
         })
         .unwrap();
     assert_eq!(
-        tokens_after, 1,
+        token_after, token,
         "replaced worktree path must be read once and stop"
     );
     super::super::test_core::close_window(&mut visual, window);
@@ -3306,15 +3309,17 @@ fn open_file_is_read_again_in_place_and_keeps_its_line_through_a_store_error(
         .unwrap();
 
     // 2. The open file is clicked, and its old bytes are read. Before they
-    //    are taken, a newer store read has the file read anew: the old
-    //    answer, which comes last, changes nothing.
-    let late = window
+    //    are taken, the store has a newer read. The read of the file goes to
+    //    its end, and then one more brings what the file holds by now.
+    let (late, read_before) = window
         .update(&mut visual, |code, _, cx| {
             code.file
                 .update(cx, |file, _| file.by_hand = Some(Vec::new()));
             code.select_file("src/live.rs".into(), cx);
-            code.file
-                .update(cx, |file, _| file.by_hand.take().unwrap().remove(0).0)
+            let late = code
+                .file
+                .update(cx, |file, _| file.by_hand.take().unwrap().remove(0).0);
+            (late, code.open.as_ref().unwrap().read.clone().unwrap())
         })
         .unwrap();
 
@@ -3330,17 +3335,21 @@ fn open_file_is_read_again_in_place_and_keeps_its_line_through_a_store_error(
         .update(&mut visual, |code, _, cx| code.wake(cx))
         .unwrap();
     wait_code_cx(cx, &window, |c, app| {
-        c.open.as_ref().is_some_and(Opened::is_idle)
-            && c.file.read(app).is_idle()
+        let open = c.open.as_ref().unwrap();
+        let read = open.read.as_ref().unwrap();
+        open.is_idle() && !Arc::ptr_eq(read, &read_before) && !c.file.read(app).is_idle()
+    });
+    let text = |marker| agent_interface_code_text::text::Text::new(&make_body(marker));
+    let _ = late.unbounded_send(reading::Answer::Text(text("v3-old")));
+    let _ = late.unbounded_send(reading::Answer::Base(Some(text("base"))));
+    wait_code_cx(cx, &window, |c, app| {
+        c.file.read(app).is_idle()
             && c.file
                 .read(app)
                 .text()
                 .is_some_and(|t| t.starts_with("// marker: v4-new\n"))
     });
-    let old = agent_interface_code_text::text::Text::new(&make_body("v3-old"));
-    let _ = late.unbounded_send(reading::Answer::Text(old.clone()));
-    let _ = late.unbounded_send(reading::Answer::Base(Some(old)));
-    cx.run_until_parked();
+    super::super::test_core::draw_window(&mut visual);
     window
         .read_with(&visual, |code, cx| {
             assert!(

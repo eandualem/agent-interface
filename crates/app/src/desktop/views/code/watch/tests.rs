@@ -14,7 +14,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle, px, size};
 
 use super::*;
 use crate::desktop::views::{
-    code::{test_support::*, *},
+    code::{surface::SurfaceEvent, test_support::*, *},
     test_core,
 };
 
@@ -244,28 +244,30 @@ fn the_first_change_of_a_file_comes_with_its_marks(cx: &mut TestAppContext) {
         code.select_file("b.rs".to_owned(), cx);
     });
     pane.settle(cx);
-    let before = (pane.view(), lines(&[]));
-    let seen = Rc::new(RefCell::new(vec![before.clone()]));
+    let view = pane.view();
+    let marks = Rc::new(Cell::new(0));
     pane.code(|code, cx| {
-        let seen = Rc::clone(&seen);
-        cx.observe(&code.file, move |_, file, cx| {
-            let file = file.read(cx);
-            let view = file.surface().map(|surface| surface.entity_id());
-            let shown = (view.unwrap(), file.text().unwrap());
-            if seen.borrow().last() != Some(&shown) {
-                seen.borrow_mut().push(shown);
+        let marks = Rc::clone(&marks);
+        let surface = code.file.read(cx).surface().unwrap().clone();
+        cx.subscribe(&surface, move |_, _, event: &SurfaceEvent, _| {
+            if let SurfaceEvent::Moved { of, .. } = event {
+                marks.set(*of);
             }
         })
         .detach();
     });
 
+    let gate = pane.hold();
     pane.write("b.rs", &lines(&[2]));
     pane.tell(&["b.rs"]);
+    gate.wait_entered(cx);
+    wait_code_cx(cx, &pane.window, |code, cx| code.file.read(cx).is_idle());
+    let before = Some(lines(&[]));
+    assert_eq!(pane.text(), before, "nobody knows yet what changed in it");
+    gate.release();
     pane.settle(cx);
-    // Without marks first, there would be a third view.
-    let after = (pane.view(), lines(&[2]));
-    assert_ne!(after.0, before.0);
-    assert_eq!(*seen.borrow(), [before, after]);
+    assert_eq!(pane.text(), Some(lines(&[2])));
+    assert_eq!((pane.view(), marks.get()), (view, 1));
 }
 
 #[gpui::test]
@@ -507,9 +509,11 @@ fn a_file_written_by_another_program_shows_by_itself(cx: &mut TestAppContext) {
     let mut pane = Pane::closed(cx);
     pane.code(|code, _| code.watches = true);
     pane.open(cx);
-    wait_code(cx, &pane.window, |code| {
-        code.open.as_ref().unwrap().watched.is_complete()
-    });
+    // The first call has everything read. Only what comes after it shows that
+    // the watch told of the write.
+    let reads = Arc::clone(&pane.reads);
+    wait_code(cx, &pane.window, |_| reads.load(Ordering::SeqCst) == 1);
+    pane.settle(cx);
     pane.write("a.rs", &lines(&[3, 90]));
     let text = Some(lines(&[3, 90]));
     wait_code_cx(cx, &pane.window, |code, cx| {
