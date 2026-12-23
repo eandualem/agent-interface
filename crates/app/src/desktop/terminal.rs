@@ -1271,6 +1271,10 @@ impl LiveTerminal {
                         } else if terminal.window_hidden {
                             view.update(cx, |view, _| view.pause_for_window_hide());
                         }
+                        // Its own comes once the whole of it has been sent.
+                        if let Some(lost) = &terminal.view {
+                            view.update(cx, |view, cx| view.keep_last_screen(lost.read(cx)));
+                        }
                         // Keep the backoff across a stream that opens and drops
                         // at once; reset it after one that stayed up.
                         let opened = std::time::Instant::now();

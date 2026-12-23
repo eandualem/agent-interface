@@ -234,6 +234,11 @@ pub(crate) struct Disconnected(pub Option<String>);
 /// buffer.
 fn apply_screen_update(grid: &mut Grid, update: Update) -> Vec<Screen> {
     grid.text_rows = None;
+    // Another session numbers its history anew, so a selection in the last
+    // one's would be on other rows of this.
+    if std::mem::take(&mut grid.last_screen) {
+        grid.selection = None;
+    }
     if grid.layout != update.layout {
         grid.selection = None;
         grid.layout = update.layout;
@@ -383,6 +388,9 @@ impl GridPaintCache {
 struct Grid {
     layout: Vec<PaneLayout>,
     screens: HashMap<PaneId, Screen>,
+    /// Whether these are still those of the view this one took the place of;
+    /// see [`TerminalView::keep_last_screen`].
+    last_screen: bool,
     appearance: Appearance,
     appearance_gen: u64,
     cell: Size<Pixels>,
@@ -504,7 +512,7 @@ impl TerminalView {
                     if view.embedded {
                         if !view.first_screen_reported {
                             view.take_update();
-                            if !view.grid.borrow().screens.is_empty() {
+                            if view.has_own_screen() {
                                 view.first_screen_reported = true;
                                 cx.emit(FirstScreen);
                             }
@@ -552,6 +560,7 @@ impl TerminalView {
             grid: Rc::new(RefCell::new(Grid {
                 layout,
                 screens: HashMap::new(),
+                last_screen: false,
                 original_font_size: appearance.font_size,
                 appearance,
                 appearance_gen: 1,
@@ -613,6 +622,29 @@ impl TerminalView {
     pub(crate) fn replace(&mut self, lost: &Self) {
         self.focus = lost.focus.clone();
         self.input_rejection = lost.unsent().map(until_clicked);
+    }
+
+    /// Show the screen of the `lost` view, at its size, until this session has
+    /// sent its own, as a remote one does some time after it opens. What is
+    /// typed meanwhile waits in the backend for that screen. Only a lone pane
+    /// of the same ID: another's screen would take the keys of this one's.
+    pub(crate) fn keep_last_screen(&mut self, lost: &Self) {
+        let lost = lost.grid.borrow();
+        if let [pane] = lost.layout.as_slice()
+            && pane.id == self.initial_input
+            && let Some(screen) = lost.screens.get(&pane.id)
+        {
+            let mut grid = self.grid.borrow_mut();
+            grid.screens.insert(pane.id, screen.clone());
+            grid.layout = lost.layout.clone();
+            grid.last_screen = true;
+        }
+    }
+
+    /// Whether its session has sent a screen.
+    fn has_own_screen(&self) -> bool {
+        let grid = self.grid.borrow();
+        !grid.screens.is_empty() && !grid.last_screen
     }
 
     /// What it says of typed input that was not sent, or only in part.
@@ -2951,6 +2983,61 @@ mod tests {
             vcx.refresh().unwrap();
             vcx.simulate_keystrokes("up");
             assert_eq!(backend.wait_sent(1)[0].0, pane);
+        }
+
+        #[gpui::test]
+        fn a_view_keeps_the_lost_ones_screen_until_its_own_first_one(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let (lost, vcx) = mount_terminal(TestBackend::with_text(pane, b"old text"), cx);
+            let backend = TestBackend::with_text(pane, b"new text");
+            let own = backend.take_update().unwrap();
+            let (wake, woken) = futures::channel::mpsc::unbounded();
+            let panes = Arc::clone(&backend);
+            // The size a stream opens with is not the last screen's.
+            let opened = vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 80,
+                rows: 24,
+            }];
+            let view = vcx.update(|_, cx| {
+                cx.new(|cx| {
+                    let mut view =
+                        TerminalView::embedded(panes, opened, pane, test_appearance(), woken, cx);
+                    view.keep_last_screen(lost.read(cx));
+                    view
+                })
+            });
+            let arrived = std::rc::Rc::new(std::cell::Cell::new(0));
+            let counted = arrived.clone();
+            let _events = vcx.update(|_, cx| {
+                cx.subscribe(&view, move |_, _: &FirstScreen, _| {
+                    counted.set(counted.get() + 1)
+                })
+            });
+            view.update(vcx, |view, _| {
+                let mut grid = view.grid.borrow_mut();
+                assert_eq!((grid.layout[0].cols, grid.layout[0].rows), (40, 10));
+                let selection = Selection::new(pane, &grid.screens[&pane], 0, 0, 2);
+                grid.selection = Some(selection);
+            });
+            wake.unbounded_send(()).unwrap();
+            vcx.run_until_parked();
+            assert_eq!(arrived.get(), 0, "the last screen is not its first");
+            assert!(view.read_with(vcx, |view, _| view.screen_text().contains("old text")));
+
+            *backend.pending.lock().unwrap() = Some(own);
+            for _ in 0..2 {
+                wake.unbounded_send(()).unwrap();
+                vcx.run_until_parked();
+            }
+            assert_eq!(arrived.get(), 1);
+            view.read_with(vcx, |view, _| {
+                assert!(view.screen_text().contains("new text"));
+                // The same rows, by number, now hold another session's text.
+                assert!(view.grid.borrow().selection.is_none());
+            });
         }
 
         #[gpui::test]
