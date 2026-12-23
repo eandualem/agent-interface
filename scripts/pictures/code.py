@@ -713,6 +713,25 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     scroll_horiz(PANEL + 600, H // 2, left=True, times=30)
                     ui.still()
 
+                    # 09c: The end of its changes, with the row that names the
+                    #      next file. 09d: That file, after a click on the row.
+                    ui.key("End")
+                    ui.still()
+                    ui.shot("09c-code-open-next-row")
+                    if require_click(
+                        "backpressure.rs",
+                        "09d-code-open-next-file",
+                        tries=8,
+                        min_x=PANEL + 280,
+                        min_y=80,
+                    ):
+                        ui.still()
+                        ui.shot("09d-code-open-next-file")
+                        # Back to the last change of the file before, and up.
+                        ui.key("shift+F7")
+                        ui.still()
+                    ui.key("Home")
+
                 # 10: All files with a deep file revealed (indent guides, folder
                 #     change dots, M/A/D/R badges).
                 if require_click(
