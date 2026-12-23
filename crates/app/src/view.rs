@@ -2885,6 +2885,43 @@ mod tests {
     }
 
     #[test]
+    fn scrolls_leave_room_for_a_key_a_click_and_a_paste() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let queue = InputQueue {
+            sender: Some(sender),
+            drained: None,
+            budget: Arc::new(InputBudget::default()),
+            unanswered: Default::default(),
+        };
+        let pane = PaneId(1);
+        let scroll = |turn: usize| {
+            let input = if turn.is_multiple_of(2) {
+                Input::Wheel(Pointer::default(), -1)
+            } else {
+                Input::Scroll(Scroll::Lines(-1))
+            };
+            queue.try_send((pane, input))
+        };
+        let taken = (0..64).filter(|turn| scroll(*turn).is_ok()).count();
+        for input in [
+            Input::Key(KeyPress {
+                key: "a".into(),
+                ..Default::default()
+            }),
+            Input::Mouse(Pointer::default(), MouseAction::Press(Button::Left)),
+            Input::Paste("text".into()),
+        ] {
+            let said = format!("no room behind {taken} scrolls for {input:?}");
+            queue.try_send((pane, input)).expect(&said);
+        }
+        assert_eq!(taken, 32);
+        // One that was applied makes room for one more.
+        drop(receiver.recv().unwrap());
+        assert!(scroll(0).is_ok());
+        assert!(scroll(1).is_err());
+    }
+
+    #[test]
     fn keys_become_the_bytes_a_terminal_sends() {
         let key = |text: &str| Keystroke::parse(text).unwrap();
         let typed = |text: &str, char: &str| Keystroke {
@@ -3207,6 +3244,43 @@ mod tests {
                 let sent = backend.wait_sent(3);
                 assert!(matches!(&sent[2].1, Input::Paste(text) if text == "pasted text"));
             }
+        }
+
+        #[gpui::test]
+        fn a_scroll_that_is_not_taken_leaves_what_is_said_of_typed_input(cx: &mut TestAppContext) {
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
+            let focus = |vcx: &mut gpui::VisualTestContext| {
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+            };
+            let message = |vcx: &mut gpui::VisualTestContext| {
+                view.read_with(vcx, |view, _| view.message())
+                    .unwrap_or_default()
+            };
+            focus(vcx);
+            // As while its agent's terminal is opened again.
+            view.update(vcx, |view, _| view.suspend_input());
+            vcx.simulate_keystrokes("a");
+            let said = until_clicked(remote::NOT_SENT);
+            assert_eq!(message(vcx), said);
+
+            let (bounds, cell) = view
+                .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                .unwrap();
+            vcx.simulate_event(gpui::ScrollWheelEvent {
+                position: bounds.origin + point(cell.width * 1.5, cell.height * 1.5),
+                delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+                modifiers: Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            assert_eq!(message(vcx), said);
+            // With the keys back in it, Page Up is a scroll too.
+            focus(vcx);
+            vcx.simulate_keystrokes("shift-pageup");
+            assert_eq!(message(vcx), said);
+            // A key says that it was lost.
+            vcx.simulate_keystrokes("b");
+            assert!(message(vcx).starts_with("Input was not sent"));
         }
 
         #[gpui::test]
