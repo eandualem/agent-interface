@@ -199,9 +199,7 @@ impl Cover {
                 .last()
                 .is_some_and(|above| folder.starts_with(above));
             let above = folder.parent().unwrap_or(Path::new(""));
-            if !below
-                && self.hub.holds(self.id, &Folder::of_files(above))
-                && self.is_folder(folder)
+            if !below && self.hub.holds(self.id, &Folder::of_files(above)) && self.is_folder(folder)
             {
                 outermost.push(folder.clone());
             }
