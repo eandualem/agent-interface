@@ -80,7 +80,7 @@ fn sent_in_part() -> io::Error {
     io::Error::new(io::ErrorKind::NotConnected, SENT_IN_PART)
 }
 
-pub(super) const NOT_SENT: &str = "The terminal was not ready, so this input was not sent.";
+pub(crate) const NOT_SENT: &str = "The terminal was not ready, so this input was not sent.";
 pub(super) const SENT_IN_PART: &str =
     "The connection was lost while sending. A part of this input may have arrived.";
 

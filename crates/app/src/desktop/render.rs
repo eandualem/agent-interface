@@ -115,6 +115,7 @@ impl Render for Browser {
         // Before anything drawn below asks whether a quick view is open or
         // what the status row counts.
         self.sync_quick(cx);
+        self.retarget_moved_panes(cx);
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
         self.maybe_start_deferred_upgrade_onboarding(window, cx);
@@ -405,6 +406,11 @@ impl Render for Browser {
                     window,
                     move |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
+                        // A view that took the place of the one with the keys
+                        // has them, and types once it has a screen.
+                        if terminal.read(cx).has_focus(window, cx) {
+                            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
+                        }
                         // Under Settings, a quick view with the keys, or active
                         // onboarding it waits: closing them focuses it.
                         let onboarding_active = browser

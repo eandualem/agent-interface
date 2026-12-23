@@ -78,6 +78,17 @@ For a remote agent, the roster and new-pane chooser use the agent's machine ID
 and the verified profile's local machine ID to select the transport. The layout
 retains the agent name and profile ID. On restore, the client verifies the selected
 service instance. The profile home resolves the agent's current machine.
+When a roster read places a pane's agent elsewhere than its attachment says,
+each window saves the attachment that reaches it there and points the open
+terminal at it. That terminal keeps its last screen until the next session
+opens. The move is no new input, so whichever window saved it, the keys stay
+where they are in the tab. A session that still runs is never taken away: the
+first read after its end decides. An open terminal follows only the
+registration it was attached to; one not attached since the app started knows
+its agent by name alone, as the layout saves no registration. All windows share
+the saved attachment, so a pane moves only if every window with a terminal for
+it allows it by these rules, and by name alone only if none has one. Shells,
+sign-ins, run views and sessions on another tmux server stay where they are.
 The roster crate authenticates the Unix peer and upgrades a profile-scoped
 HTTP request to `agent-interface-terminal-v1`. The service grants watch or type access.
 A reader decodes bounded newline-delimited JSON frames and preserves output bytes
@@ -95,6 +106,12 @@ repaint, so that it never arrives long after it was typed.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.
+Once a roster read after the agent's process exited, or after an open found no
+session, lists the same registration running, the pane opens again by itself, and
+goes on trying while the agent has no session yet. A pane takes its agent's
+registration once per attached session. While the roster lists another one under
+the name, no pane, local or remote, opens by itself: it says so, and only a
+person's **Open again** goes to the agent that has the name now.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact

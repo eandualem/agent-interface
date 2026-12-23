@@ -166,6 +166,9 @@ and a clock counts queued runs. A ring with pause bars means the agent waits on
 its own runs between turns, and its row says how many. Under an agent, a running
 script shows a prompt with a blinking cursor and a running review a pulsing dot. If the panel is too narrow for a count, hover
 over the state symbol to read both counts. Offline rows and agents with no runs show neither count.
+An agent on another machine has that machine's name beside its own. In a narrow panel
+the agent's name shortens before the machine's: hover over the row for the whole
+name, and over the machine for its whole name and when it was last seen.
 What an agent started sits under it: its reviews, running or queued, its
 other runs that Agent Interface Core keeps a view of, such as research, its
 browser by its page's site, and its swarms with their members, each member
@@ -972,7 +975,12 @@ source server. A pane tries at once, then less often after each failure, until i
 waits 30 seconds between tries while shown or two minutes while hidden; a try
 never starts an agent or creates a session on its own. A pane showing an agent on
 another machine retries in the same way after a dropped connection, and while
-its agent restarts. When the pane shows a stopped
+its agent restarts, and opens again once Agent Interface Core lists its agent
+running. When Agent Interface Core moves an agent to another machine, its open
+panes follow it there, and back, and show its last screen until then. What you
+type while a pane has no session is not sent, and the pane says so. If another agent
+has been registered under the name since, the pane says that instead of trying, and
+**Open again** opens that agent. When the pane shows a stopped
 Agent Interface Core agent, a card over its last output says how long ago it stopped.
 **Resume** asks Agent Interface Core to continue its saved conversation with the
 agent's saved runtime and model. **Start new** starts a new conversation in the

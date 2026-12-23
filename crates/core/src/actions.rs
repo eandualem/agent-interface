@@ -2,6 +2,8 @@
 //! not persist records or start/stop processes. Rename operations normalize
 //! proposed names; creation methods expect caller-validated values.
 
+use std::collections::HashMap;
+
 use crate::{Attachment, Direction, Feed, Layout, Leaf, Node, Tab, View, ViewKind, Workspace};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
@@ -331,6 +333,32 @@ impl Layout {
         let mut changed = false;
         for tab in self.workspaces.iter_mut().flat_map(|space| &mut space.tabs) {
             changed |= visit(&mut tab.tree, &feed);
+        }
+        changed
+    }
+
+    /// Replace the attachment of each pane `moved` names, by pane ID, in every
+    /// workspace; whether one changed. Selection, focus and each pane's own
+    /// directory stay, and a pane with no attachment gets none.
+    pub fn move_attachments(&mut self, moved: &HashMap<String, Attachment>) -> bool {
+        fn visit(node: &mut Node, moved: &HashMap<String, Attachment>) -> bool {
+            match node {
+                Node::Leaf(leaf) => match (&mut leaf.attachment, moved.get(&leaf.id)) {
+                    (Some(attachment), Some(to)) if attachment != to => {
+                        *attachment = to.clone();
+                        true
+                    }
+                    _ => false,
+                },
+                Node::Split { first, second, .. } => {
+                    let first = visit(first, moved);
+                    visit(second, moved) || first
+                }
+            }
+        }
+        let mut changed = false;
+        for tab in self.workspaces.iter_mut().flat_map(|space| &mut space.tabs) {
+            changed |= visit(&mut tab.tree, moved);
         }
         changed
     }

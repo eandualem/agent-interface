@@ -915,3 +915,47 @@ fn tabs_dragged_into_the_pinned_well_are_pinned_and_dragged_out_unpinned(
     ]);
     harness.close(&mut vcx);
 }
+
+/// As the panel narrows, an agent's row gives up its counts and then the end
+/// of its name before anything of the machine it runs on.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_narrow_panel_keeps_the_machine_an_agent_runs_on(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::{AgentDetails, Background, Machine};
+    let mut snapshot = agent_interface_roster::Snapshot::default();
+    for (agent, machine) in [
+        ("release-notes-and-changelog", "box-2"),
+        ("ada", "linux-build-2"),
+    ] {
+        snapshot.states.insert(agent.into(), "busy".into());
+        snapshot.details.insert(
+            agent.into(),
+            AgentDetails {
+                machine: Some(Machine {
+                    id: format!("machine-{machine}"),
+                    name: machine.into(),
+                }),
+                background: Some(Background {
+                    running: 2,
+                    ..Background::default()
+                }),
+                ..AgentDetails::default()
+            },
+        );
+    }
+    let (harness, mut vcx) =
+        crate::desktop::tests::BrowserHarness::start(Some("machines"), true, snapshot, cx);
+    let mut tags = |panel: u32| {
+        crate::desktop::settings::set_sidebar_width(panel);
+        settle(&mut vcx);
+        [
+            "machine-agent-release-notes-and-changelog",
+            "machine-agent-ada",
+        ]
+        .map(|tag| vcx.debug_bounds(tag).expect(tag).size.width)
+    };
+    let whole = tags(600);
+    assert_eq!(tags(220), whole);
+    harness.close(&mut vcx);
+}
