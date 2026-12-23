@@ -1035,7 +1035,8 @@ impl Browser {
         let Some(layout) = &self.layout else {
             return;
         };
-        // Its own profile answers again: connect it instead.
+        // Its own profile answers again: it goes on with the connection just
+        // verified, or with the one it has if that is no other.
         let chosen = &selected.item().profile_id;
         if previous == Some(chosen.as_str()) {
             match layout
@@ -1044,7 +1045,11 @@ impl Browser {
                 .iter()
                 .find(|space| space.id == id && space.profile_id.as_deref() == previous)
             {
-                Some(space) => self.workspace_profiles.retry(space),
+                Some(space) => {
+                    self.workspace_profiles.remember_name(selected.item());
+                    let connection = selected.connection().clone();
+                    self.workspace_profiles.bind(space, connection);
+                }
                 None => self.save_notice = Some(CHANGED.into()),
             }
             return;
