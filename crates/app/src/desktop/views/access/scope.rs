@@ -104,9 +104,7 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let members = &agent.access.target_scope.agents;
         let choices: Vec<String> = model
-            .overview
-            .agents
-            .iter()
+            .listed()
             .map(|other| other.name.clone())
             .filter(|other| *other != agent.name && !members.contains(other))
             .collect();

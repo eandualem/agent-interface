@@ -75,9 +75,9 @@ const POLICY_LIMIT: &str = "Agent Interface Core's policies exceed this view's l
 /// What a view asks Core for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// Every agent and the active swarms.
+    /// The agents a person keeps, without those swarms brought.
     Team,
-    /// Agent chooser rows from the roster independently of swarm discovery.
+    /// Every agent, those of swarms too, for the agent chooser.
     Members,
     /// When agents worked and what they ran over a span of time.
     Activity(Span),
@@ -250,12 +250,8 @@ fn read_using(
     match request {
         bound::Request::Members => Ok(Data::Team(Team {
             members: Team::members(&api.get("/api/agents")?)?,
-            swarms: Vec::new(),
         })),
-        bound::Request::Team => Ok(Data::Team(Team::decode(
-            &api.get("/api/agents")?,
-            &api.get("/api/swarms")?,
-        )?)),
+        bound::Request::Team => Ok(Data::Team(Team::standing(&api.get("/api/agents")?)?)),
         bound::Request::Activity(span) => Ok(Data::Activity(activity::read(api, *span, known)?)),
         bound::Request::Skills => Ok(Data::Skills(Box::new(SkillLibrary::read(api)?))),
         bound::Request::Policies => {
@@ -281,13 +277,11 @@ fn read_part(api: &Api<'_>, name: &str, part: &Part, agent: &mut Agent) {
     }
 }
 
-/// Agents and the swarms they work in.
+/// Configured agents.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Team {
-    /// Configured agents in Core's order.
+    /// In Core's order.
     pub members: Vec<Member>,
-    /// Swarms that are still running.
-    pub swarms: Vec<Swarm>,
 }
 
 /// One agent in the team.
@@ -336,19 +330,6 @@ pub struct Member {
     pub configured: Option<bool>,
 }
 
-/// A running swarm.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Swarm {
-    /// Swarm name.
-    pub name: String,
-    /// Its repository, or empty.
-    pub repo: String,
-    /// The issue it works on.
-    pub issue: Option<u64>,
-    /// Member agent names.
-    pub members: Vec<String>,
-}
-
 impl Team {
     fn members(agents: &[u8]) -> Result<Vec<Member>, &'static str> {
         Ok(items::<Member>(&document(agents)?)?
@@ -361,33 +342,12 @@ impl Team {
             .collect())
     }
 
-    fn decode(agents: &[u8], swarms: &[u8]) -> Result<Self, &'static str> {
-        #[derive(Deserialize, Default)]
-        #[serde(default)]
-        struct RawSwarm {
-            name: String,
-            // `null` for a swarm with neither an issue nor a GitHub remote.
-            repo: Option<String>,
-            issue_number: Option<u64>,
-            status: String,
-            members: Vec<Box<RawValue>>,
-        }
-        let members = Self::members(agents)?;
-        let swarms = items::<RawSwarm>(&document(swarms)?)?
-            .into_iter()
-            .filter(|swarm| !matches!(swarm.status.as_str(), "done" | "disbanded" | "failed"))
-            .map(|swarm| Swarm {
-                name: swarm.name,
-                repo: swarm.repo.unwrap_or_default(),
-                issue: swarm.issue_number,
-                members: swarm
-                    .members
-                    .iter()
-                    .filter_map(|m| member_name(m))
-                    .collect(),
-            })
-            .collect();
-        Ok(Self { members, swarms })
+    /// The agents that stand on their own, not those a swarm brought: they
+    /// come and go with its work.
+    fn standing(agents: &[u8]) -> Result<Self, &'static str> {
+        let mut members = Self::members(agents)?;
+        members.retain(|member| !crate::is_swarm_agent(member.role.as_deref(), &member.tags));
+        Ok(Self { members })
     }
 }
 
@@ -1373,33 +1333,23 @@ pub(crate) mod tests {
         );
     }
 
+    /// Agents of swarms are in the chooser alone, and no one else is left out.
     #[test]
-    fn the_team_lists_the_active_swarms_issue_and_members() {
-        let team = super::Team::decode(
-            br#"{"items":[]}"#,
-            include_bytes!("profiles/access/fixtures/swarms.json"),
-        )
-        .unwrap();
-        assert_eq!(team.swarms.len(), 1);
-        let swarm = &team.swarms[0];
-        assert_eq!(swarm.name, "research");
-        assert_eq!(swarm.repo, "example/app");
-        assert_eq!(swarm.issue, Some(42));
-        assert_eq!(swarm.members, ["research-coder", "research-coordinator"]);
-    }
-
-    /// A swarm with neither an issue nor a GitHub remote has a `null`
-    /// repository, and is still listed.
-    #[test]
-    fn a_swarm_without_a_repository_is_kept() {
-        let team = super::Team::decode(
-            br#"{"items":[]}"#,
-            br#"{"items":[{"name":"s1","repo":null,"issue_number":null,"status":"active","members":["worker"]}]}"#,
-        )
-        .unwrap();
-        assert_eq!(team.swarms.len(), 1);
-        assert_eq!(team.swarms[0].repo, "");
-        assert_eq!(team.swarms[0].members, ["worker"]);
+    fn the_team_has_every_agent_but_those_swarms_brought() {
+        let agents = br#"{"items":[
+            {"name":"lead","role":"main","tags":["rust"]},
+            {"name":"fix-coordinator","role":"swarm_coordinator","tags":["swarm:fix"]},
+            {"name":"fix-coder","role":"swarm_member","tags":["swarm:fix"]},
+            {"name":"placed","role":"swarm_member","tags":[]},
+            {"name":"later","role":"auditor","tags":["swarm:fix"]},
+            {"name":"roleless"}
+        ]}"#;
+        let names = |members: Vec<super::Member>| -> Vec<String> {
+            members.into_iter().map(|member| member.name).collect()
+        };
+        let team = super::Team::standing(agents).unwrap();
+        assert_eq!(names(team.members), ["lead", "placed", "later", "roleless"]);
+        assert_eq!(names(super::Team::members(agents).unwrap()).len(), 6);
     }
 
     use super::*;

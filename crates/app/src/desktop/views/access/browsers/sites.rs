@@ -530,9 +530,7 @@ impl Pane {
             });
         }
         let candidates: Vec<String> = model
-            .overview
-            .agents
-            .iter()
+            .listed()
             .filter(|agent| {
                 // Core grants a site only to an agent placed on its machine.
                 agent

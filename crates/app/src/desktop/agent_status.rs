@@ -451,9 +451,28 @@ fn build_status(value: &str, details: Option<&agent_interface_roster::AgentDetai
 /// it is currently working.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LocalAgent {
+    /// Its name; a swarm's agent goes by the agent that started the swarm,
+    /// and by none when that is not known.
     pub name: String,
     pub folder: std::path::PathBuf,
     pub working: bool,
+    /// Whether a swarm brought it.
+    pub swarm: bool,
+}
+
+/// The agent `name` works for: itself, or for a swarm's agent the first
+/// standing one above it. None when the roster does not say.
+fn works_for<'a>(snapshot: &'a Snapshot, name: &'a str) -> Option<&'a str> {
+    let mut at = name;
+    // No more steps than agents, so one placed under itself ends too.
+    for _ in 0..snapshot.details.len() {
+        let agent = snapshot.details.get(at)?;
+        if !agent.swarm_agent {
+            return Some(at);
+        }
+        at = agent.superior.as_deref()?;
+    }
+    None
 }
 
 /// Whether `details` describes an agent that runs on `local` (the connected
@@ -559,6 +578,17 @@ impl LiveAgents {
         let current = self.0.current.borrow();
         let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
         snapshot.details.get(name)?.registration_id.clone()
+    }
+
+    /// Whether the agent registered as `registration` is a swarm's, by the
+    /// newest roster read. A later failed read does not change what it is.
+    pub fn is_swarm_agent(&self, registration: &str) -> bool {
+        let current = self.0.current.borrow();
+        current.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.details.values().any(|details| {
+                details.swarm_agent && details.registration_id.as_deref() == Some(registration)
+            })
+        })
     }
 
     /// Whether the agent's clean browser is recorded open: none while no
@@ -735,9 +765,10 @@ impl LiveAgents {
                             .get(name)
                             .is_some_and(|status| status.state.working() && !status.stale);
                     Some(LocalAgent {
-                        name: name.clone(),
+                        name: works_for(snapshot, name).unwrap_or_default().to_owned(),
                         folder: std::path::PathBuf::from(dir),
                         working,
+                        swarm: details.swarm_agent,
                     })
                 })
                 .collect(),
@@ -1098,6 +1129,8 @@ fn drawn_details_alike(
 ) -> bool {
     let agent_interface_roster::AgentDetails {
         registration_id: a_registration_id,
+        swarm_agent: a_swarm_agent,
+        superior: a_superior,
         machine: a_machine,
         online: a_online,
         runtime: a_runtime,
@@ -1121,6 +1154,8 @@ fn drawn_details_alike(
     } = a;
     let agent_interface_roster::AgentDetails {
         registration_id: b_registration_id,
+        swarm_agent: b_swarm_agent,
+        superior: b_superior,
         machine: b_machine,
         online: b_online,
         runtime: b_runtime,
@@ -1143,6 +1178,8 @@ fn drawn_details_alike(
         browser: b_browser,
     } = b;
     if !(a_registration_id == b_registration_id
+        && a_swarm_agent == b_swarm_agent
+        && a_superior == b_superior
         && a_machine == b_machine
         && a_online == b_online
         && a_runtime == b_runtime
@@ -1670,6 +1707,44 @@ mod tests {
     }
 
     #[test]
+    fn a_swarms_agents_work_under_the_name_of_the_one_that_started_it() {
+        let mut snapshot = Snapshot::default();
+        snapshot.update(
+            br#"{"items":[
+                {"name":"lead","state":"idle","dir":"/work/atlas","role":"main","superior":"boss"},
+                {"name":"fix-coordinator","state":"idle","dir":"/work/fix","role":"swarm_coordinator","tags":["swarm:fix"],"superior":"lead"},
+                {"name":"fix-coder","state":"busy","dir":"/work/fix","role":"swarm_member","tags":["swarm:fix"],"superior":"fix-coordinator"},
+                {"name":"lost-coder","state":"busy","dir":"/work/lost","role":"swarm_member","tags":["swarm:lost"],"superior":"gone"},
+                {"name":"round-a","state":"idle","dir":"/work/round","role":"swarm_member","tags":["swarm:round"],"superior":"round-b"},
+                {"name":"round-b","state":"idle","dir":"/work/round","role":"swarm_member","tags":["swarm:round"],"superior":"round-a"}
+            ]}"#,
+        );
+        let agents = LiveAgents::for_identity(origin("a", "1"), snapshot);
+        let listed: Vec<_> = agents
+            .local_agents()
+            .unwrap()
+            .into_iter()
+            .map(|agent| (agent.name, agent.folder, agent.working, agent.swarm))
+            .collect();
+        let row = |name: &str, folder: &str, working: bool, swarm: bool| {
+            let folder = std::path::PathBuf::from(folder);
+            (name.to_owned(), folder, working, swarm)
+        };
+        assert_eq!(
+            listed,
+            [
+                row("lead", "/work/fix", true, true),
+                row("lead", "/work/fix", false, true),
+                row("lead", "/work/atlas", false, false),
+                // Who started these is not known, so they have no name.
+                row("", "/work/lost", true, true),
+                row("", "/work/round", false, true),
+                row("", "/work/round", false, true),
+            ]
+        );
+    }
+
+    #[test]
     fn local_agents_lists_here_with_folder_and_working_state() {
         let mut snapshot = Snapshot::default();
         snapshot.update(
@@ -1690,16 +1765,19 @@ mod tests {
                     name: "alpha".into(),
                     folder: std::path::PathBuf::from("/work/alpha"),
                     working: true,
+                    swarm: false,
                 },
                 LocalAgent {
                     name: "beta".into(),
                     folder: std::path::PathBuf::from("/work/beta"),
                     working: false,
+                    swarm: false,
                 },
                 LocalAgent {
                     name: "gamma".into(),
                     folder: std::path::PathBuf::from("/work/gamma"),
                     working: true,
+                    swarm: false,
                 },
             ])
         );
@@ -1719,16 +1797,19 @@ mod tests {
                     name: "alpha".into(),
                     folder: std::path::PathBuf::from("/work/alpha"),
                     working: false,
+                    swarm: false,
                 },
                 LocalAgent {
                     name: "beta".into(),
                     folder: std::path::PathBuf::from("/work/beta"),
                     working: false,
+                    swarm: false,
                 },
                 LocalAgent {
                     name: "gamma".into(),
                     folder: std::path::PathBuf::from("/work/gamma"),
                     working: false,
+                    swarm: false,
                 },
             ])
         );

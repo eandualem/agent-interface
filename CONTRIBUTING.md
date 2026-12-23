@@ -101,10 +101,11 @@ cargo build -p agent-interface-app
 scripts/pictures/draw.sh /tmp/pictures views:usage writing:sheets
 ```
 
-Without a part it draws them all. `browser:2x` and `browser:1x` draw a Browser
-view of a stand-in browser at that scale; add `ZOOM=200` to see them as on a 2x
-screen. From another computer, run either in a copy
-of your checkout on a Linux host with `scripts/on-linux.sh HOST FOLDER COMMAND`.
+Without a part it draws them all, in Dark and Light; `THEMES="nord one-light"`
+draws those bundled themes instead, by their ids. `browser:2x` and `browser:1x`
+draw a Browser view of a stand-in browser at that scale; add `ZOOM=200` to see
+them as on a 2x screen. From another computer, run either in a copy of your
+checkout on a Linux host with `scripts/on-linux.sh HOST FOLDER COMMAND`.
 
 ### Before you submit
 
