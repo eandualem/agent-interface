@@ -101,7 +101,8 @@ The bundled themes were made the same way, from each project's own VS Code
 theme or published palette (Dracula, One Dark Pro, Tokyo Night, Catppuccin
 Mocha and Latte, Nord, Gruvbox, Solarized Dark and Light, GitHub Dark and
 Light, One Light), with an accent chosen where the original's buttons are
-grey. Their sources and MIT licences are listed in
+grey, and a string or number colour made lighter or darker, its hue kept, where
+it would not read on a changed line. Their sources and MIT licences are listed in
 [`packaging/extra-notices.txt`](../packaging/extra-notices.txt).
 
 ## Tokens

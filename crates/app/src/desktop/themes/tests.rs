@@ -42,8 +42,9 @@ fn every_shipped_theme_keeps_its_words_readable_on_the_window() {
 
 #[test]
 fn code_is_readable_on_the_pane_and_on_changed_lines() {
-    for light in [false, true] {
-        let c = &design::builtin(light).colors;
+    let ids = ["dark", "light"].into_iter();
+    for id in ids.chain(BUNDLED.iter().map(|(id, _)| *id)) {
+        let c = &resolve(id).unwrap().colors;
         let washed = |wash: Rgba| {
             let full = Rgba { a: 1.0, ..wash };
             crate::desktop::components::mix(c.surface, full, wash.a)
@@ -57,9 +58,13 @@ fn code_is_readable_on_the_pane_and_on_changed_lines() {
             ("code_string", c.code_string),
             ("code_number", c.code_number),
         ] {
+            // The bundled themes' other colours are their projects' own.
+            if !name.starts_with("code_") && !matches!(id, "dark" | "light") {
+                continue;
+            }
             for ground in [c.surface, washed(c.added_wash), washed(c.removed_wash)] {
                 let ratio = made::contrast(colour, ground);
-                assert!(ratio >= 4.5, "light {light}, {name}: {ratio:.2}");
+                assert!(ratio >= 4.5, "{id}, {name}: {ratio:.2}");
             }
         }
     }

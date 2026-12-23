@@ -309,7 +309,8 @@ The code view colours what a word is, with these tokens and no others:
 | Behind a line taken out, and the words taken out there | `removed_wash`, `removed_strong` |
 
 In the built-in themes each colour of the text keeps 4.5:1 on the pane and on
-both washes, which a test checks.
+both washes, and in every bundled theme strings and numbers do, which a test
+checks.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal
