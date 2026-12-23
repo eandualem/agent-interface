@@ -68,18 +68,20 @@ fn only_the_newest_text_takes_the_place_of_what_was_typed() {
 #[test]
 fn the_new_text_stays_out_once_there_is_nothing_to_choose() {
     let cases: [(fn(&mut File), &str, &str); 4] = [
-        (|file| file.undo(), "a\n", "show x\n"),
         (|file| file.hears(Err(Unread::Missing)), "a\nb", "ask: gone"),
         (|file| file.holds("a\n"), "a\nb", "unsaved"),
         (|file| assert!(file.keep_mine()), "a\nb", "unsaved"),
+        (|file| file.undo(), "a\n", "show x\n"),
     ];
     for (happens, text, stand) in cases {
         let mut file = File::new("a\n");
         file.type_in("b");
         file.holds("x\n");
-        let new = file.prepare();
+        let (on_disk, reading) = file.new_text();
         happens(&mut file);
         let now = file.open.text().clone();
+        // Made with the text there is now, so that is not what keeps it out.
+        let new = Prepared::new(file.open.base(), file.open.left(), on_disk, reading);
         assert!(!file.use_new(new, &now), "{stand}");
         assert_eq!((&*file.text(), &*file.stand()), (text, stand));
     }

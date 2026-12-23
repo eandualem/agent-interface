@@ -343,11 +343,12 @@ impl Disk {
     /// they have. Nothing brings that back, and all steps end with it. So
     /// `put_away` is the text that was written into a file of its own before.
     ///
-    /// Returns `false` if nothing has gone in, and nothing has moved then. Ask
-    /// [`Disk::weigh`] how to go on. If [`Question::Changed`] stands no longer
-    /// there is nothing to choose, and that file can go. If the person has
-    /// another text by now, that is to be put away and the new one prepared
-    /// again, and else only the latter: a newer one has come.
+    /// Returns `false` if nothing has gone in. Then what the person has and its
+    /// steps are as they were, and [`Disk::weigh`] says how to go on. If
+    /// [`Question::Changed`] stands no longer there is nothing to choose, and
+    /// that file can go. If the person has another text by now, that is to be
+    /// put away and the new one prepared again, and else only the latter: a
+    /// newer one has come.
     pub fn use_new(
         &mut self,
         open: &mut Open,

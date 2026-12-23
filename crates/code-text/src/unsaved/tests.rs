@@ -248,6 +248,19 @@ fn a_text_that_reads_like_the_persons_leaves_nothing_unsaved() {
     assert_eq!(file.stand(), "unsaved");
 }
 
+/// The steps end only where the person takes a text in the place of theirs.
+#[test]
+fn undo_still_takes_back_what_was_typed_before_a_new_text_was_shown() {
+    let mut file = File::new("a\n");
+    file.type_in("b");
+    file.holds("a\nb");
+    assert_eq!(file.stand(), "even");
+    file.holds("x\nb");
+    file.follow();
+    file.undo();
+    assert_eq!((&*file.text(), &*file.stand()), ("x\n", "unsaved"));
+}
+
 #[test]
 fn a_comparison_counts_only_for_the_text_it_was_made_with() {
     let mut file = File::new("a\n");
