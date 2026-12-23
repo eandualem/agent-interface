@@ -578,11 +578,11 @@ impl Pane {
             card = card.child(inline_error(error));
         }
         let Some(form) = form.filter(|f| !matches!(f.step, Step::ProbeFailed)) else {
-            let add = ui::button("ssh-open", "Add a server", ui::Button::Secondary);
+            let add = ui::button_if(enabled, "ssh-open", "Add a server", ui::Button::Secondary);
             return card.child(div().flex().child(if enabled {
                 add.on_click(cx.listener(|pane, _, window, cx| pane.open_ssh(window, cx)))
             } else {
-                add.opacity(colors().pane_dim).cursor_default()
+                add.opacity(colors().pane_dim)
             }));
         };
         if matches!(form.step, Step::Probing) {
@@ -593,8 +593,8 @@ impl Pane {
         let field = form.field.read(cx);
         let text = field.value().to_owned();
         let composing = field.composing();
-        let check_button = ui::button("ssh-check", "Check", ui::Button::Secondary);
         let can_check = enabled && form.step.can_check() && !text.trim().is_empty() && !composing;
+        let check_button = ui::button_if(can_check, "ssh-check", "Check", ui::Button::Secondary);
         card = card
             .child(line(format!("Add a server for {name}")))
             .child(line(
@@ -614,7 +614,7 @@ impl Pane {
                     .child(if can_check {
                         check_button.on_click(cx.listener(|pane, _, _, cx| pane.check_ssh(cx)))
                     } else {
-                        check_button.opacity(colors().pane_dim).cursor_default()
+                        check_button.opacity(colors().pane_dim)
                     }),
             );
         let mut actions = div().flex().gap(px(tokens().space.s8));
@@ -631,35 +631,39 @@ impl Pane {
                     ));
                 }
                 card = card.child(line(format!("{name} can do anything {} can do on that server, including reaching other systems from it. The key stays in your SSH agent. The server is recognised by its key, not its name.", token(&review.check.server.user))));
-                let submit = ui::button(
+                let can_submit = enabled
+                    && !composing
+                    && review
+                        .request(&text, &target.machine, replaced.is_some())
+                        .is_some();
+                let submit = ui::button_if(
+                    can_submit,
                     "ssh-submit",
                     format!("Let {name} sign in"),
                     ui::Button::Primary,
                 );
-                actions =
-                    actions.child(
-                        if enabled
-                            && !composing
-                            && review
-                                .request(&text, &target.machine, replaced.is_some())
-                                .is_some()
-                        {
-                            submit.on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send_ssh(seq, Action::Grant, cx)
-                            }))
-                        } else {
-                            submit.opacity(colors().pane_dim).cursor_default()
-                        },
-                    );
+                actions = actions.child(if can_submit {
+                    submit.on_click(
+                        cx.listener(move |pane, _, _, cx| pane.send_ssh(seq, Action::Grant, cx)),
+                    )
+                } else {
+                    submit.opacity(colors().pane_dim)
+                });
             }
             Step::RetryRead(_) => {
-                actions = actions.child(self.busy(
-                    ui::button("ssh-read", "Read again", ui::Button::Secondary).on_click(
-                        cx.listener(move |pane, _, _, cx| {
+                actions = actions.child(
+                    self.busy(
+                        ui::button_if(
+                            self.sending.is_none(),
+                            "ssh-read",
+                            "Read again",
+                            ui::Button::Secondary,
+                        )
+                        .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.send_ssh(seq, Action::ReadAgain, cx)
-                        }),
+                        })),
                     ),
-                ));
+                );
             }
             _ => {}
         }

@@ -67,13 +67,49 @@ fn a_machine_that_cannot_sandbox_the_tool_says_why_and_is_not_sent_again() {
         Some("the agent's machine cannot sandbox codex: Landlock is not supported".into());
     s.first_result = Some(refused);
     assert!(!Command::Retry.allowed(Some(&s)));
-    let (said, code) = outcome(&s).unwrap();
-    assert_eq!(code, "sandbox_unavailable");
+    let said = outcome(&s).unwrap();
     assert!(
         said.contains("cannot sandbox codex: Landlock is not supported"),
         "{said}"
     );
-    assert!(said.contains("Only a new request can follow"), "{said}");
+    assert!(said.ends_with("then start again."), "{said}");
+}
+#[test]
+fn setups_own_reason_is_shown_for_every_refusal_and_its_code_never() {
+    let mut s = snapshot();
+    let mut refused = event(&s);
+    refused.status = "failed".into();
+    refused.retry = Some("new_request".into());
+    s.first_result = Some(refused);
+    for (code, own) in [
+        ("agent_conflict", "The name, its folder or its terminal"),
+        ("runtime_missing", "This tool isn't installed"),
+        (
+            "invalid_request",
+            "Setup refused the request as it was sent",
+        ),
+        (
+            "service_unavailable",
+            "The profile's service, or the computer",
+        ),
+    ] {
+        let result = s.first_result.as_mut().unwrap();
+        result.code = Some(code.into());
+        result.message = Some("this launch requires a verified managed account mode".into());
+        // The reason setup gives, not a guess at one, and what to do next.
+        assert_eq!(
+            outcome(&s).unwrap(),
+            "This launch requires a verified managed account mode. Change what's needed, then start again.",
+            "{code}"
+        );
+        // Without a reason the app's own words stand in for it.
+        for none in [None, Some(" ".to_owned())] {
+            s.first_result.as_mut().unwrap().message = none;
+            let said = outcome(&s).unwrap();
+            assert!(said.starts_with(own), "{code}: {said}");
+            assert!(!said.contains(code), "{code}: {said}");
+        }
+    }
 }
 /// A Rust-service profile socket that answers each connection in turn and
 /// returns the requests it read, lower-cased.
@@ -258,12 +294,11 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
     old_core.retry = Some("new_request".into());
     old_core.message = Some("unknown field `orchestrator`".into());
     s.first_result = Some(old_core);
-    let (text, code) = outcome(&s).unwrap();
-    assert_eq!(code, "invalid_request");
+    let text = outcome(&s).unwrap();
     assert!(text.contains("agent-interface upgrade"), "{text}");
     assert_eq!(
         main_button(None, Some(&s)),
-        Some(("Start a new request", Then::Fresh))
+        Some(("Start again", Then::Fresh))
     );
 
     // Unknown retry token keeps request open without offering replay (Then::Wait -> None button).
@@ -275,7 +310,7 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
     assert!(!s.closed());
     assert_eq!(then(Some(&s)), Then::Wait);
     assert_eq!(main_button(None, Some(&s)), None);
-    let (text, _) = outcome(&s).unwrap();
+    let text = outcome(&s).unwrap();
     assert!(text.contains("agent-interface up --detach"), "{text}");
     assert!(text.contains("kept open and not sent again"), "{text}");
 
@@ -699,28 +734,28 @@ fn a_cli_that_did_not_start_says_why_and_what_may_follow() {
     failed.retry = Some("none".into());
     s.first_result = Some(failed);
     // Where Agent Interface Core could not forget the agent: look at it.
-    let (said, _) = outcome(&s).unwrap();
+    let said = outcome(&s).unwrap();
     assert!(said.starts_with("The agent's CLI didn't start. "), "{said}");
     assert!(said.contains("listed under Agents"), "{said}");
     // One that removes it again says why and allows a new request.
     let result = s.first_result.as_mut().unwrap();
     result.retry = Some("new_request".into());
     result.message = Some("the agent's CLI did not start: no Landlock".into());
-    let (said, _) = outcome(&s).unwrap();
+    let said = outcome(&s).unwrap();
     assert!(
         said.starts_with("The agent's CLI did not start: no Landlock. "),
         "{said}"
     );
-    assert!(said.contains("Only a new request can follow"), "{said}");
+    assert!(said.ends_with("then start again."), "{said}");
     // A message setup cut short keeps its ellipsis without a stop after it.
     let result = s.first_result.as_mut().unwrap();
     result.message = Some("the agent's CLI did not start: orchestrator is reg\u{2026}".into());
-    let (said, _) = outcome(&s).unwrap();
-    assert!(said.contains("is reg\u{2026} Only"), "{said}");
+    let said = outcome(&s).unwrap();
+    assert!(said.contains("is reg\u{2026} Change"), "{said}");
     // A blank message from a code this app doesn't know says nothing more.
     let result = s.first_result.as_mut().unwrap();
     result.code = Some("something_new".into());
     result.message = Some(" ".into());
-    let (said, _) = outcome(&s).unwrap();
+    let said = outcome(&s).unwrap();
     assert!(said.starts_with("Setup said nothing more. "), "{said}");
 }

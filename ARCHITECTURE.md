@@ -70,7 +70,21 @@ its tab. An attached session retains its own lifetime policy, including tmux's
 A displayed terminal, profile agent or ordinary shell, declares the native viewport dimensions, so a narrow tile reflows at its own width. When a profile agent is hidden or detached, its control client withdraws using the session’s configured default dimensions, at least 80 columns, so a background prompt stays usable. tmux applies its window sizing policy if other clients are present. Hidden
 clients keep their connections with `ignore-size`; their next paint restores
 sizing participation at the current viewport dimensions. Resizing a viewport can
-change the geometry seen by other clients of the same window. Choosing a tmux
+change the geometry seen by other clients of the same window. With tmux's default
+`window-size latest` the client used last decides, and tmux counts neither a control
+client's size nor its keys as use, only a change of session: so a declaration first
+switches the client to the session it is already in, with `-E`, as without it tmux
+takes the variables this client lacks out of the session's environment. A view whose
+session another client has sized since, in another window or on another machine,
+declares its size again when it is used: a key, a paste, the wheel or a click that
+half a second later has not become a double click
+(`TerminalView::take_size_back`), or its window coming to the front while the view has
+the keys (`declare_size_again`). Use asks at most once a second while the session
+keeps a size, and not while text is selected, which a new size clears. tmux counts the
+switch only for the session's current window: a leaf showing another one of its
+windows keeps the size that window has while other clients are there. For a remote
+terminal the same size is sent to Agent Interface Core again, which sizes the
+session on the agent's machine. Choosing a tmux
 window within an attachment is local to that native leaf; it does not switch
 another client's selected window.
 
@@ -684,13 +698,26 @@ global settings.
 A save writes where a settings symlink leads, so the link stays, and creates
 the target when it is missing; a target whose folder is missing, a target
 that is not a file, or a chain of links the system refuses to follow fails
-the save. A save that replaces a settings file the settings in memory were
-not read from, as a returning symlink target, a mended file or a link, or
-a folder on its path, pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`.
-The file is compared by its device, inode, modification time and size as well
-as its path, so a file another tool replaced at the same path, or rewrote in
-place, is kept too. Where no file was, it publishes without replacing one that
-appears meanwhile, then keeps that one; on a filesystem that cannot rename
+the save. A save changes only what this copy of the app changed since it last
+read or saved the file, setting by setting, on top of the file as it is now
+(`Settings::bring_changes`; what only makes sense together, as a window's width
+and height, is brought together): the
+app can be open twice, and a save of everything in memory took back what the
+other copy had saved. A shortcut whose key the file gives to another command
+is not saved, and the person is told: with one key for two commands in it, the
+next read of the file would put these and others back to their defaults. Of two
+acceptances of the terms the one of the newer version counts, and of the same
+version the later one, as this copy's may be the older one from the earlier
+folders. What a save does not change stays as it is written in the file, whether
+this version of the app knows it or not, as a newer one or another tool may
+write it; comments do not, and a list it changes is written as this version
+knows it. The same holds for what a person or another tool wrote
+there, for a returning symlink target, a mended file and a link pointed
+elsewhere. Where the file is gone, all settings in memory are written. A running copy does not take up what
+another one saves; two saves in the same instant are not serialized, so the
+later one can miss the earlier one's change. Where no file was, a save
+publishes without replacing one that appears meanwhile, then saves on top of
+that one; on a filesystem that cannot rename
 without replacing, it links the new file into place, which never replaces
 either, and where it cannot link, the save fails. A save that replaces a settings file it cannot
 read, or that is not valid TOML, keeps it as
@@ -713,7 +740,12 @@ merged over the TOML table of the theme it extends, so one checked reader
 path, which the JSON lexer turns into a line and column. A colour the theme
 leaves out is then made from the theme's own (`themes/made.rs`, one table of
 rules) when one it follows from changed; one that a theme in the chain chose
-is kept. Dark and Light never pass through the rules. The theme in use is
+is kept. A colour written see-through counts there as it is seen on what it
+lies on, but for a terminal's text a theme chose: its ground is made for the
+text without its alpha. Dark and Light never pass through the rules. What
+Settings and quick views make of a theme for their own page is in
+`design/pages.rs`, made once a theme and kept; there too only a theme whose
+files set a colour has its words made to read. The theme in use is
 an interned `&'static` design behind a lock read once per lookup: views keep
 calling `tokens()` and `colors()` as before, and a theme switch repaints every
 window. The cost is that each distinct theme applied stays in memory until
@@ -3097,6 +3129,9 @@ memory monitoring can overshoot between samples and is not a hard allocation san
 
 ### Videos
 
+A player does not exist yet. It is to play MP4 smoothly and nothing else:
+agents can produce MP4, so other formats are out of scope.
+
 `agent-interface-roster::videos` reads the videos agents made through the same
 authenticated private Unix socket. Agent Interface Core keeps the files and
 their metadata; the app stores neither. A page holds up to 200 records, each
@@ -4708,18 +4743,24 @@ and a Pro page that says so.
 Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
 adds this machine to a profile another machine is home to. The join itself runs
 as `agent-interface setup` requests, which the roster crate's `profiles::setup::join`
-module builds and reads: `discover_profiles` lists the profiles announced on the
-local network, `join_profile` names one by its profile, home and the addresses
-discovery listed (`"by": "headless"`), or by a join code, and
+module builds and reads: `join_profile` names the profile by a join code
+(`{"by":"code","code":…}`), and
 `cancel_join_profile` is the same request with only its action changed. The
 request's ID is the join's ID on this machine: retries repeat the join request
 under the same ID, while cancellation reuses that ID and fields with action
-`cancel_join_profile`. A join may carry `join.root`, the folder the profile's
-work lives in on this machine, which every send of the request repeats. Core
+`cancel_join_profile`. A join from this page always carries `join.root`, the
+folder the profile's work lives in on this machine, which every send of the
+request repeats: the page suggests `agent-interface/<name>` in the home folder,
+from the profile's name in the code (`named_in`, base64url of a JSON object with
+`v` 2; a code of another form is sent as it is), until the person types or
+chooses one, even the suggested one. A chosen folder whose path can't be sent
+exactly (not UTF-8, a space at its end, a control character) is refused with a
+note, as setup cuts the space around a root off. The app never makes that
+folder. Core
 refuses a join over a root with the result codes `dedicated_root_required`
 (`data.profile` is the profile that lacks one on `data.machine_name`, or null
 when it is the joined profile here), `workspace_root_invalid` and
-`core_internal_path`, each failed with `new_request`: the page asks for a
+`core_internal_path`, each failed with `new_request`: the page asks for another
 folder, or says where a root is missing, and starts the join anew under a new
 ID with what was typed. Each result is read by its code, and its
 `data` only as that code defines it; a fingerprint for another join, or a
@@ -4727,7 +4768,8 @@ cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
 joins alike and checks the process's exit against the result's status.
 
-A join from discovery stops once for people. Setup answers
+The code approves the join. A join that names its profile without one stops once
+for people, and the page handles that answer too: setup answers
 `approval_required` with this machine's fingerprint (`SHA256:…`), which the page
 shows while an approver on the profile checks it and decides; setup is asked
 again for the answer. The page follows the join on this machine's own service,
@@ -4761,20 +4803,25 @@ its own a few times. Quitting
 the app, or closing its last window, first waits up to three seconds for those
 cancellations' first attempt. After a broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
-across restarts: one left behind lapses at its deadline. A join code typed on
-the page starts the same request with `{"by":"code","code":…}` instead; the
-code approves the join, so it has no fingerprint to check.
+across restarts: one left behind lapses at its deadline. The page asks for
+nothing on the local network; first run alone sends `discover_profiles`, for its
+service step.
 
 ### Where profile terminals start
 
-A served profile's page in Settings › Profiles has a Terminals section
+A served profile's page in Settings › Profiles has a section **Folder for this
+profile's work**
 (`crates/app/src/desktop/profile_management/terminals.rs`), read through the
 roster crate's `profiles::workspace` module. It shows `GET
 /api/profile/workspace-roots` (`{revision, workspace_mode, roots}`, one entry
 per machine with its `root`, whether one is required and why, and a folder
 Core suggests): a Dedicated profile's new terminals start in the root of the
 machine they are on (the home folder while it has none or its folder is
-missing), and the section shows this machine's root. The module also checks a
+missing), and the section shows the root of every machine of the profile, this
+one first, and sets any of them, so a server with nobody at its screen needs no
+command line; the machine must be connected. The page ties it to **Machines**:
+a list read again there (`Listed`) reads the folders again, and a folder
+changed here (`Folders`) updates the warning beside a join code. The module also checks a
 root before it is set (`POST /api/profile/workspace-roots/preflight` with
 `{machine_id, root}`: whether the folder exists or can be made, the agents,
 grants and settings it would leave outside with the answers Core takes for
@@ -4782,8 +4829,8 @@ each, and other profiles' roots it overlaps) and sets it (`POST
 /api/profile/workspace-roots` with the checked `revision` and one answer per
 conflict; `preflight_stale` means check again, as does any failure, since
 Core applies the answers one by one). Choosing a different root is an answer
-made in the app, never sent. The section's **Set a root** or **Change** opens
-a field holding this machine's root, or the folder Core suggests; what Core
+made in the app, never sent. A machine's **Set the folder** or **Change** opens
+a field holding its root, or the folder Core suggests; what Core
 said of a folder stands until the field holds another, and a reply for a
 folder the field has left is dropped. No answer is picked for the person, and
 the root can be set once Core said `ok`, or the folder exists or can be made,

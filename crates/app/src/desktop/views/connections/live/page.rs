@@ -341,10 +341,13 @@ impl Pane {
                             .track_focus(&self.rename_focus),
                         )
                         .child(
-                            self.live_button(
-                                "header-withdraw",
-                                "Withdraw request",
-                                ui::Button::Secondary,
+                            self.live_control(
+                                ui::button_if(
+                                    actions,
+                                    "header-withdraw",
+                                    "Withdraw request",
+                                    ui::Button::Secondary,
+                                ),
                                 cx,
                                 move |pane, window, cx| {
                                     if actions {
@@ -495,7 +498,7 @@ impl Pane {
                 return None;
             }
             let mut notice = notice_frame(&format!("The request wasn’t sent. {error}"), false);
-            if self.live.stream_ok && !self.live.sending {
+            if self.can_send_again() {
                 let (id, name) = (id.clone(), name.clone());
                 notice = notice.child(self.live_button(
                     "retry-request",
@@ -531,7 +534,7 @@ impl Pane {
                         },
                     ));
                 }
-            } else if self.live.stream_ok && !self.live.sending {
+            } else if self.can_send_again() {
                 notice = notice.child(self.live_button(
                     "retry-action",
                     "Retry action",
@@ -1074,10 +1077,8 @@ impl Pane {
                     .gap(px(t.space.s8))
                     .pt(px(t.space.s4))
                     .child(
-                        self.live_button(
-                            "live-confirm",
-                            confirm,
-                            ui::Button::Danger,
+                        self.live_control(
+                            ui::button_if(actions, "live-confirm", confirm, ui::Button::Danger),
                             cx,
                             move |pane, window, cx| {
                                 if actions {
@@ -1111,10 +1112,13 @@ impl Pane {
         }
         let selection = selection.clone();
         Some(
-            self.live_button(
-                "remove-from-list",
-                "Remove from list",
-                ui::Button::Secondary,
+            self.live_control(
+                ui::button_if(
+                    actions,
+                    "remove-from-list",
+                    "Remove from list",
+                    ui::Button::Secondary,
+                ),
                 cx,
                 move |pane, window, cx| {
                     if actions {

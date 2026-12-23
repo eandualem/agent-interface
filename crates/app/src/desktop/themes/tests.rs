@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::reads::contrast;
 
 mod contrast;
 
@@ -61,6 +62,38 @@ fn a_theme_without_menu_colours_takes_them_from_its_own() {
 }
 
 #[test]
+fn a_dark_menu_comes_down_to_where_its_words_read() {
+    // At 14 %, as the menu above, this theme's labels would have 4.28:1.
+    let soft = resolve_text(
+        "mine",
+        r##"{ "color": { "surface": "#1c1c1c", "text": "#dcdcdc" } }"##,
+    );
+    let c = soft.unwrap().colors;
+    assert_eq!(design::to_hex(c.menu), "#333333");
+    for words in [c.text, c.text_2, c.muted, c.accent_text, c.attention_text] {
+        assert!(contrast(words, c.menu) >= 4.5, "{}", design::to_hex(words));
+    }
+}
+
+#[test]
+fn a_menus_words_read_on_a_row_washed_with_a_see_through_text() {
+    use crate::desktop::components::over;
+    let c = resolve_text(
+        "mine",
+        r##"{ "color": { "text": "#ffffffaa", "text_2": "#a0a0a0", "muted": "#999999" } }"##,
+    )
+    .unwrap()
+    .colors;
+    // As `components::wash` paints it: the text's alpha is replaced.
+    let wash = gpui::Rgba {
+        a: c.wash_strong,
+        ..c.text
+    };
+    let ratio = contrast(c.text_2, over(wash, c.menu));
+    assert!(ratio >= 4.5, "{ratio:.2} on {}", design::to_hex(c.menu));
+}
+
+#[test]
 fn a_theme_without_raised_colours_takes_them_from_its_own() {
     let own = resolve_text(
         "mine",
@@ -102,7 +135,7 @@ fn a_theme_of_a_few_colours_gets_the_rest_from_them() {
     assert_eq!(c.removed_wash, dark.removed_wash);
     // An accent too dark to read is only lightened as text.
     let deep = read(r##"{ "color": { "accent": "#0000ff" } }"##).colors;
-    assert!(made::contrast(deep.accent_text, deep.surface) >= 4.5);
+    assert!(contrast(deep.accent_text, deep.surface) >= 4.5);
     assert!(deep.accent_text.b > 0.99 && deep.accent_text.r == deep.accent_text.g);
 }
 
@@ -132,7 +165,7 @@ fn a_theme_whose_type_does_not_fit_its_colours_still_reads() {
             ("text on raised", c.text, c.raised),
             ("text on menu", c.text, c.menu),
         ] {
-            let ratio = made::contrast(words, ground);
+            let ratio = contrast(words, ground);
             assert!(ratio >= 4.5, "{text}: {name} {ratio:.2}");
         }
     }
@@ -182,12 +215,12 @@ fn a_terminal_with_one_half_chosen_stays_readable() {
             "#f8f8f8",
             "#2f3033",
         ),
-        // but nothing moves in a theme that leaves the pair alone, not even
-        // Solarized Light's own, which reads at 4.1:1,
+        // but nothing moves in a theme that leaves the pair alone, as here over
+        // Solarized Dark, whose terminal has a text of its own,
         (
-            r##"{ "extends": "solarized-light", "color": { "accent": "#000000" } }"##,
-            "#fdf6e3",
-            "#657b83",
+            r##"{ "extends": "solarized-dark", "color": { "accent": "#000000" } }"##,
+            "#002b36",
+            "#839496",
         ),
         // nor beside a dim text chosen on purpose, 4.1:1,
         (
@@ -199,6 +232,24 @@ fn a_terminal_with_one_half_chosen_stays_readable() {
             r##"{ "terminal": { "background": "#101010" } }"##,
             "#101010",
             "#ffffff",
+        ),
+        // nor for a see-through text's alpha: it gets the ground its colour
+        // needs, and keeps it,
+        (
+            r##"{ "extends": "dark", "terminal": { "text": "#00000060" } }"##,
+            "#f8f7f4",
+            "#00000060",
+        ),
+        (
+            r##"{ "extends": "light", "terminal": { "text": "#00000060" } }"##,
+            "#f8f7f4",
+            "#00000060",
+        ),
+        // and a pair chosen whole stays as written,
+        (
+            r##"{ "terminal": { "background": "#00000080", "text": "#ffffff30" } }"##,
+            "#00000080",
+            "#ffffff30",
         ),
         // and the other half follows where it reads.
         (
@@ -219,18 +270,18 @@ fn words_read_where_the_themes_own_colours_give_little_contrast() {
     // Neither a middle grey nor white reads on Dark's accent or attention.
     let grey = r##"{ "color": { "surface": "#555555", "text": "#ffffff" } }"##;
     let c = resolve_text("mine", grey).unwrap().colors;
-    assert!(made::contrast(c.on_accent, c.accent) >= 4.5);
-    assert!(made::contrast(c.on_attention, c.attention) >= 4.5);
+    assert!(contrast(c.on_accent, c.accent) >= 4.5);
+    assert!(contrast(c.on_attention, c.attention) >= 4.5);
     // Text that only just reads leaves nothing to dim.
     let dim = r##"{ "color": { "text": "#888888" } }"##;
     let c = resolve_text("mine", dim).unwrap().colors;
-    assert!(made::contrast(c.text_2, c.surface) >= 4.5);
+    assert!(contrast(c.text_2, c.surface) >= 4.5);
     // Unselected tab names stand on the window, down to its foot.
     let dim = r##"{ "color": { "text": "#999999" } }"##;
     let c = resolve_text("mine", dim).unwrap().colors;
     let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
     for ground in [c.surface, c.chrome, foot] {
-        assert!(made::contrast(c.text_2, ground) >= 4.5);
+        assert!(contrast(c.text_2, ground) >= 4.5);
     }
     // They follow the text, not the accent the foot fades toward.
     let accent = r##"{ "color": { "accent": "#ffffff" } }"##;
@@ -244,12 +295,12 @@ fn quiet_shapes_show_on_the_window_but_never_outshine_muted_words() {
     let low = r##"{ "color": { "surface": "#1a1b26", "text": "#a9b1d6" } }"##;
     let c = resolve_text("mine", low).unwrap().colors;
     let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
-    assert!(made::contrast(c.faint, c.surface) >= 3.0);
-    assert!(made::contrast(c.faint, foot) >= 2.4);
+    assert!(contrast(c.faint, c.surface) >= 3.0);
+    assert!(contrast(c.faint, foot) >= 2.4);
     // A changed line's number is drawn in it too.
     for wash in [c.added_wash, c.removed_wash] {
         let line = crate::desktop::components::over(wash, c.surface);
-        assert!(made::contrast(c.faint, line) >= 2.9);
+        assert!(contrast(c.faint, line) >= 2.9);
     }
     // On a window of a middle tone no quiet colour shows.
     let middle =
@@ -280,7 +331,7 @@ fn colours_a_theme_inherits_show_on_the_grounds_it_changes() {
         ("text_2 on chrome", c.text_2, c.chrome, 4.5),
         ("text_2 at the foot", c.text_2, foot, 4.5),
     ] {
-        let ratio = made::contrast(colour, ground);
+        let ratio = contrast(colour, ground);
         assert!(ratio >= least, "{name}: {ratio:.2} < {least}");
     }
     // One that still shows stays, and so does one a file chose.
@@ -315,7 +366,7 @@ fn a_child_theme_remakes_what_its_parent_did_not_choose() {
     )
     .unwrap()
     .colors;
-    assert!(made::contrast(child.on_accent, child.accent) >= 4.5);
+    assert!(contrast(child.on_accent, child.accent) >= 4.5);
 }
 
 #[test]
@@ -323,7 +374,7 @@ fn a_label_a_parent_chose_is_made_again_where_it_no_longer_reads() {
     // Nord's own is dark, for its red. This red is darker.
     let deep = r##"{ "extends": "nord", "color": { "attention": "#8f3040" } }"##;
     let child = resolve_text("mine", deep).unwrap().colors;
-    assert!(made::contrast(child.on_attention, child.attention) >= 4.5);
+    assert!(contrast(child.on_attention, child.attention) >= 4.5);
 }
 
 #[test]
@@ -345,7 +396,7 @@ fn a_themes_own_accent_reads_as_words_on_its_tint() {
     );
     for under in [c.surface, c.raised, c.panel] {
         let tint = crate::desktop::components::over(c.accent_soft, under);
-        assert!(made::contrast(c.accent_text, tint) >= 4.5);
+        assert!(contrast(c.accent_text, tint) >= 4.5);
     }
     // A title bar or a sidebar far from the pane does not pull them along.
     for far in [
@@ -359,8 +410,8 @@ fn a_themes_own_accent_reads_as_words_on_its_tint() {
         );
         let c = resolve_text("mine", &text).unwrap().colors;
         let tint = crate::desktop::components::over(c.accent_soft, c.surface);
-        assert!(made::contrast(c.accent_text, tint) >= 4.5, "{far}");
-        assert!(made::contrast(c.accent_text, c.surface) < 6.0, "{far}");
+        assert!(contrast(c.accent_text, tint) >= 4.5, "{far}");
+        assert!(contrast(c.accent_text, c.surface) < 6.0, "{far}");
     }
 }
 
@@ -373,6 +424,101 @@ fn words_are_read_on_a_see_through_card_as_it_is_seen() {
         let dark = &design::builtin(false).colors;
         assert_eq!(c.accent_text, dark.accent_text, "{own}");
     }
+}
+
+#[test]
+fn a_themes_own_attention_reads_as_words_on_its_tint_and_on_cards() {
+    // Made to read on the pane alone, neither would on its own tint.
+    for (parent, own) in [("nord", "#d08770"), ("light", "#e5484d")] {
+        let own = format!(r##"{{ "extends": "{parent}", "color": {{ "attention": "{own}" }} }}"##);
+        let c = resolve_text("mine", &own).unwrap().colors;
+        for ground in [c.raised, c.field] {
+            assert!(contrast(c.attention_text, ground) >= 4.5, "{own}");
+        }
+        for under in [c.surface, c.panel] {
+            let tint = crate::desktop::components::over(c.attention_soft, under);
+            assert!(contrast(c.attention_text, tint) >= 4.5, "{own}");
+        }
+        let parent = resolve(parent).unwrap().colors;
+        assert_ne!(c.attention_text, parent.attention_text, "{own}");
+    }
+    // Neither a sidebar nor a field far from the pane pulls them along.
+    for far in ["panel", "field"] {
+        let text = format!(
+            r##"{{ "extends": "light", "color": {{ "surface": "#ffffff",
+                "attention": "#e5484d", "{far}": "#2c2c2c" }} }}"##
+        );
+        let c = resolve_text("mine", &text).unwrap().colors;
+        assert!(contrast(c.attention_text, c.surface) < 6.0, "{far}");
+    }
+    // One Dark's error words on a see-through field, as it is seen.
+    let own = r##"{ "extends": "one-dark", "color": { "field": "#ffffff10" } }"##;
+    let c = resolve_text("mine", own).unwrap().colors;
+    let field = crate::desktop::components::over(c.field, c.surface);
+    assert!(contrast(c.attention_text, field) >= 4.5);
+}
+
+#[test]
+fn code_reads_on_changed_words_and_they_still_show_on_their_line() {
+    use crate::desktop::{components::over, reads::distance};
+    let own = |text: &str| resolve_text("mine", text).unwrap().colors;
+    let word = |c: &design::Colors| {
+        let line = over(c.added_wash, c.surface);
+        (over(c.added_strong, line), line)
+    };
+    // At Dark's strength this green leaves comments 2.5:1.
+    let c = own(r##"{ "color": { "ok": "#a6e3a1" } }"##);
+    let (ground, line) = word(&c);
+    assert!(contrast(c.text_2, ground) >= 4.5);
+    for code in [
+        c.muted,
+        c.violet,
+        c.info,
+        c.code,
+        c.code_string,
+        c.code_number,
+    ] {
+        assert!(contrast(code, ground) >= 3.0);
+    }
+    assert!(distance(ground, line) >= 7.0);
+    // Code too dim for any ground there does not wipe the mark out.
+    let c = own(r##"{ "color": { "ok": "#a6e3a1", "text_2": "#777777" } }"##);
+    let (ground, line) = word(&c);
+    assert!(distance(ground, line) >= 7.0);
+    // One a file chose stays.
+    let c = own(r##"{ "color": { "ok": "#a6e3a1", "added_strong": "#a6e3a180" } }"##);
+    assert_eq!(design::to_hex(c.added_strong), "#a6e3a180");
+}
+
+#[test]
+fn see_through_colours_count_as_they_are_seen() {
+    use crate::desktop::components::{mix, over};
+    let own = |text: &str| resolve_text("mine", text).unwrap().colors;
+    let foot = |c: &design::Colors| mix(c.chrome, c.accent, c.chrome_fade);
+    let on_pane = |c: &design::Colors, words| contrast(over(words, c.surface), c.surface);
+
+    // A shade laid over Light's pane is no black window.
+    let c = own(r##"{ "extends": "light", "color": { "ground": "#00000010" } }"##);
+    for ground in [c.chrome, foot(&c)] {
+        assert!(contrast(c.text, ground) >= 4.5);
+    }
+    // The foot takes the accent without its alpha.
+    let c = own(r##"{ "extends": "light", "color": { "accent": "#00000080" } }"##);
+    assert!(contrast(c.faint, foot(&c)) >= 2.4);
+    // The label is the text's colour, then the pane's.
+    for text in [
+        r##"{ "color": { "text": "#ffffffcc", "accent": "#707070" } }"##,
+        r##"{ "color": { "surface": "#18191d20" } }"##,
+    ] {
+        let c = own(text);
+        let label = over(c.on_accent, c.accent);
+        assert!(contrast(label, c.accent) >= 4.5, "{text}");
+    }
+    let c = own(r##"{ "color": { "text": "#ffffffcc" } }"##);
+    assert!(on_pane(&c, c.text_2) < on_pane(&c, c.text));
+    let c = own(r##"{ "color": { "muted": "#ffffff50" } }"##);
+    let muted = over(c.muted, c.surface);
+    assert_eq!(design::to_hex(c.faint), design::to_hex(muted));
 }
 
 #[test]

@@ -10,13 +10,11 @@ use std::path::{Path, PathBuf};
 use gpui::Rgba;
 use serde_json::{Map, Value};
 
-use super::{
-    Error, jsonc,
-    made::{self, contrast, luminance},
-};
+use super::{Error, jsonc, made};
 use crate::desktop::{
     components::over,
     design::{self, Design},
+    reads::{contrast, luminance},
 };
 
 /// The largest VS Code file read: a theme, a settings file or an

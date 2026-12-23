@@ -618,7 +618,8 @@ impl SettingsWindow {
         cx.spawn(async move |this, cx| {
             if let Ok(result) = saved.await {
                 let _ = this.update(cx, |view, cx| {
-                    view.error = result.err().map(|error| format!("Not saved: {error}"));
+                    let unsaved = result.unwrap_or_else(|error| Some(error.to_string()));
+                    view.error = unsaved.map(|what| format!("Not saved: {what}"));
                     cx.notify();
                 });
             }
@@ -1270,16 +1271,19 @@ impl SettingsWindow {
                             ),
                     )
                     .child(
-                        ui::button("theme-revert", "Revert", ui::Button::Quiet)
+                        ui::button_if(unsaved, "theme-revert", "Revert", ui::Button::Quiet)
+                            .debug_selector(|| "theme-revert".into())
                             .when(!unsaved, |el| el.opacity(0.5))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(editing) = &view.editing {
-                                    let saved = editing.saved.clone();
-                                    editing
-                                        .editor
-                                        .update(cx, |editor, cx| editor.set_value(&saved, cx));
-                                }
-                            })),
+                            .when(unsaved, |el| {
+                                el.on_click(cx.listener(|view, _, _, cx| {
+                                    if let Some(editing) = &view.editing {
+                                        let saved = editing.saved.clone();
+                                        editing
+                                            .editor
+                                            .update(cx, |editor, cx| editor.set_value(&saved, cx));
+                                    }
+                                }))
+                            }),
                     )
                     .child(
                         ui::button("theme-save", "Save", ui::Button::Primary)
@@ -2130,16 +2134,21 @@ impl Render for SettingsWindow {
             .when(editing, |el| el.flex_1().flex().flex_col())
             .when(!editing, |el| el.flex_initial())
             .scrolls_when(!editing)
-            .child(content)
-            .when_some(self.error.clone(), |el, error| {
-                el.child(
-                    ui::text(
-                        div().pt(px(t.space.s12)).text_color(c.attention_text),
-                        &t.text.status,
-                    )
-                    .child(error),
-                )
-            });
+            .child(content);
+        // Below the page and not on it: a long one would scroll it away.
+        let error = self.error.clone().map(|error| {
+            ui::text(
+                div()
+                    .flex_shrink_0()
+                    .px(px(t.space.s20))
+                    .pt(px(t.space.s12))
+                    .pb(px(t.space.s20))
+                    .text_color(c.attention_text),
+                &t.text.status,
+            )
+            .debug_selector(|| "settings-error".into())
+            .child(error)
+        });
         ui::text(
             div()
                 .size_full()
@@ -2196,7 +2205,8 @@ impl Render for SettingsWindow {
                 .flex()
                 .flex_col()
                 .child(header)
-                .child(body),
+                .child(body)
+                .children(error),
         )
     }
 }
@@ -2318,6 +2328,22 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         (view, cx)
+    }
+
+    /// A change at the top of a long page says there that it was not saved.
+    #[gpui::test]
+    fn what_was_not_saved_is_said_in_sight_of_a_long_page(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_settings(cx);
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        view.update(cx, |view, cx| {
+            view.page = Page::Shortcuts;
+            view.error = Some("Not saved: Ctrl+J for Next pane".into());
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let said = cx.debug_bounds("settings-error").expect("it is drawn");
+        assert!(said.bottom() <= px(500.), "{said:?}");
     }
 
     #[gpui::test]
@@ -2639,6 +2665,56 @@ mod tests {
             assert_eq!(editing.problem, None);
             assert!(!editing.discarding);
         });
+    }
+
+    #[gpui::test]
+    fn revert_with_nothing_unsaved_leaves_an_undone_edit_to_redo(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_settings(cx);
+        view.update_in(cx, |settings, window, cx| {
+            settings.customize_theme(window, cx);
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+        };
+        settle(cx);
+        let (editor, saved) = view.read_with(cx, |settings, _| {
+            let editing = settings.editing.as_ref().unwrap();
+            (editing.editor.clone(), editing.saved.clone())
+        });
+        let text =
+            |cx: &mut gpui::VisualTestContext| editor.read_with(cx, |e, _| e.value().to_owned());
+        // The press on Revert may have taken the keys from the text.
+        let command = |key: &str, cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| window.focus(&editor.focus, cx));
+            settle(cx);
+            let held = if cfg!(target_os = "macos") {
+                "cmd"
+            } else {
+                "ctrl"
+            };
+            cx.simulate_keystrokes(&format!("{held}-{key}"));
+            settle(cx);
+        };
+        let revert = |cx: &mut gpui::VisualTestContext| {
+            let at = cx.debug_bounds("theme-revert").unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            settle(cx);
+        };
+
+        cx.simulate_input("x");
+        settle(cx);
+        let edited = text(cx);
+        assert_ne!(edited, saved);
+        command("z", cx);
+        assert_eq!(text(cx), saved);
+
+        revert(cx);
+        command("shift-z", cx);
+        assert_eq!(text(cx), edited, "the edit can still be redone");
+        // Unsaved again, it goes with Revert.
+        revert(cx);
+        assert_eq!(text(cx), saved);
     }
 
     #[gpui::test]

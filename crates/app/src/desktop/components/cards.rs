@@ -14,7 +14,7 @@ use gpui::{
 
 use super::super::design::{colors, tokens};
 use super::super::icons;
-use super::{Button, Tone, button, button_frame, icon, tag, text};
+use super::{Button, Tone, button, button_frame, button_if, icon, tag, text};
 
 // ---------------------------------------------------------------- records
 //
@@ -844,10 +844,9 @@ pub fn setup_button(
     } else if enabled {
         button(id, label, Button::Primary)
     } else {
-        button(id, label, Button::Secondary)
+        button_if(false, id, label, Button::Secondary)
             .bg(c.field)
             .text_color(c.muted)
-            .cursor_default()
     };
     frame
         .w_full()
@@ -881,6 +880,15 @@ pub fn setup_field(focused: bool) -> Div {
 /// A quiet action: a few muted words that take the text colour and a hover
 /// fill under the pointer, such as Change, More options or Skip.
 pub fn text_action(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+    text_action_if(true, id, label)
+}
+
+/// A [`text_action`] that is `ready` or not, as [`button_if`].
+pub fn text_action_if(
+    ready: bool,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -892,9 +900,18 @@ pub fn text_action(id: impl Into<SharedString>, label: impl Into<SharedString>) 
             .h(px(t.size.revision_step))
             .px(px(t.space.s6))
             .rounded(px(t.radius.icon_button))
-            .cursor_pointer()
+            .when(ready, |el| el.cursor_pointer())
+            .when(!ready, |el| el.cursor_default())
             .text_color(c.muted)
-            .hover(|el| el.bg(colors().hover).text_color(colors().text)),
+            // As in `choice_pill`: always registered, so the hover stays
+            // tracked.
+            .hover(|el| {
+                if ready {
+                    el.bg(colors().hover).text_color(colors().text)
+                } else {
+                    el
+                }
+            }),
         &t.text.meta,
     )
     .child(label.into())
@@ -905,8 +922,7 @@ pub fn text_action(id: impl Into<SharedString>, label: impl Into<SharedString>) 
 pub fn busy_button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
     let id = id.into();
     let spin = spinner(format!("{id}-arc"), colors().on_accent);
-    button_frame(id, Button::Primary)
-        .cursor_default()
+    button_frame(false, id, Button::Primary)
         .pl(px(tokens().space.s10))
         .child(spin)
         .child(label.into())

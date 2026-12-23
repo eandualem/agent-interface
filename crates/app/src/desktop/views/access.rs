@@ -2790,13 +2790,18 @@ impl Pane {
                     .py(px(t.space.s2))
                     .child(super::selection::text(self, &cleanup_words(notice), cx)),
             )
-            .child(self.busy(
-                ui::icon_button(gpui::SharedString::from(key.clone()), "x").on_click(cx.listener(
-                    move |pane, _, _, cx| {
+            .child(
+                self.busy(
+                    ui::icon_button_if(
+                        self.sending.is_none(),
+                        gpui::SharedString::from(key.clone()),
+                        "x",
+                    )
+                    .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.send(key.clone(), Change::DismissCleanup(id.clone()), cx);
-                    },
-                )),
-            ))
+                    })),
+                ),
+            )
         });
         // Many machines' notices scroll, leaving the agents their room.
         Some(

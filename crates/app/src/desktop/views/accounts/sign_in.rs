@@ -2247,8 +2247,13 @@ impl Dialog {
                             .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
                     )
                     .child(
-                        ui::button("sign-in-continue", "Continue in browser", Button::Primary)
-                            .opacity(c.pane_dim),
+                        ui::button_if(
+                            false,
+                            "sign-in-continue",
+                            "Continue in browser",
+                            Button::Primary,
+                        )
+                        .opacity(c.pane_dim),
                     ),
             );
         }
@@ -2329,13 +2334,16 @@ impl Dialog {
                         .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
                 )
                 .child(
-                    ui::button("sign-in-continue", "Continue in browser", Button::Primary)
-                        .when(!can, |el| el.opacity(c.pane_dim))
-                        .when(can, |el| {
-                            el.on_click(
-                                cx.listener(|dialog, _, _, cx| dialog.continue_in_browser(cx)),
-                            )
-                        }),
+                    ui::button_if(
+                        can,
+                        "sign-in-continue",
+                        "Continue in browser",
+                        Button::Primary,
+                    )
+                    .when(!can, |el| el.opacity(c.pane_dim))
+                    .when(can, |el| {
+                        el.on_click(cx.listener(|dialog, _, _, cx| dialog.continue_in_browser(cx)))
+                    }),
                 ),
         )
     }
@@ -2531,6 +2539,7 @@ impl Dialog {
             for agent in &self.agents {
                 let ticked = users.chosen.contains(&agent.registration_id);
                 let id = agent.registration_id.clone();
+                let name = id.clone();
                 agents = agents.child(
                     div()
                         .id(SharedString::from(format!("sign-in-user-{id}")))
@@ -2539,16 +2548,19 @@ impl Dialog {
                         .gap(px(t.space.s8))
                         .py(px(t.space.s2))
                         .cursor_pointer()
-                        .on_click(
-                            cx.listener(move |dialog, _, _, cx| dialog.tick_agent(id.clone(), cx)),
-                        )
+                        .on_click(cx.listener(move |dialog, event, _, cx| {
+                            if !dialog.selection.borrow().dragged(event) {
+                                dialog.tick_agent(id.clone(), cx);
+                            }
+                        }))
                         .child(if ticked {
                             ui::tick(t.size.icon)
                         } else {
                             ui::icon("square", t.size.icon, c.muted)
                         })
                         .child(
-                            ui::mono_with(selection::text(self, &agent.name, cx))
+                            ui::mono_with(selection::row_text(self, &agent.name, cx))
+                                .debug_selector(move || format!("sign-in-user-name-{name}"))
                                 .text_color(c.text),
                         ),
                 );
@@ -2754,13 +2766,18 @@ impl Dialog {
                                         })),
                                 )
                                 .child(
-                                    ui::button("sign-in-send-picked", "Send code", Button::Primary)
-                                        .when(self.busy, |el| el.opacity(c.pane_dim))
-                                        .when(!self.busy, |el| {
-                                            el.on_click(cx.listener(move |dialog, _, _, cx| {
-                                                dialog.send_code(send.clone(), cx)
-                                            }))
-                                        }),
+                                    ui::button_if(
+                                        !self.busy,
+                                        "sign-in-send-picked",
+                                        "Send code",
+                                        Button::Primary,
+                                    )
+                                    .when(self.busy, |el| el.opacity(c.pane_dim))
+                                    .when(!self.busy, |el| {
+                                        el.on_click(cx.listener(move |dialog, _, _, cx| {
+                                            dialog.send_code(send.clone(), cx)
+                                        }))
+                                    }),
                                 ),
                         ),
                 );
@@ -2777,14 +2794,19 @@ impl Dialog {
                                 .child(ui::field_frame(true).child(field.clone())),
                         )
                         .child(
-                            ui::button("sign-in-send-typed", "Send code", Button::Primary)
-                                .when(self.busy, |el| el.opacity(c.pane_dim))
-                                .when(!self.busy, |el| {
-                                    el.on_click(cx.listener(move |dialog, _, _, cx| {
-                                        let code = field.read(cx).value().trim().to_owned();
-                                        dialog.send_code(code, cx)
-                                    }))
-                                }),
+                            ui::button_if(
+                                !self.busy,
+                                "sign-in-send-typed",
+                                "Send code",
+                                Button::Primary,
+                            )
+                            .when(self.busy, |el| el.opacity(c.pane_dim))
+                            .when(!self.busy, |el| {
+                                el.on_click(cx.listener(move |dialog, _, _, cx| {
+                                    let code = field.read(cx).value().trim().to_owned();
+                                    dialog.send_code(code, cx)
+                                }))
+                            }),
                         ),
                 );
             } else {

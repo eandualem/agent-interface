@@ -763,7 +763,8 @@ fn action(
     }
     let under_way = tree.pane.team_actions_in_flight.contains(&name);
     Some(
-        ui::button(
+        ui::button_if(
+            !under_way,
             format!("plans-resume-{}", plan.author_id),
             if under_way { "Resuming…" } else { "Resume" },
             ui::Button::Quiet,

@@ -1854,7 +1854,8 @@ impl GitHub {
         }
         let segment = |choice: Choice, label: &'static str| {
             let on = identity.default_choice == choice;
-            ui::segment(
+            ui::segment_if(
+                !self.sending,
                 SharedString::from(format!("access-github-default-{label}")),
                 label,
                 on,
@@ -1940,8 +1941,13 @@ impl GitHub {
                 .child(field(&form.email, "EMAIL"));
             let buttons = actions()
                 .child(
-                    ui::button("access-github-author-save", "Save", Button::Primary)
-                        .on_click(cx.listener(|view, _, window, cx| view.save_author(window, cx))),
+                    ui::button_if(
+                        !self.sending,
+                        "access-github-author-save",
+                        "Save",
+                        Button::Primary,
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| view.save_author(window, cx))),
                 )
                 .child(
                     ui::button("access-github-author-cancel", "Cancel", Button::Secondary)
@@ -1969,8 +1975,13 @@ impl GitHub {
         );
         if set {
             buttons = buttons.child(
-                ui::button("access-github-author-remove", "Remove", Button::Quiet)
-                    .on_click(cx.listener(|view, _, _, cx| view.remove_author(cx))),
+                ui::button_if(
+                    !self.sending,
+                    "access-github-author-remove",
+                    "Remove",
+                    Button::Quiet,
+                )
+                .on_click(cx.listener(|view, _, _, cx| view.remove_author(cx))),
             );
         }
         column.child(buttons.when(self.sending, |el| el.opacity(c.pane_dim)))
@@ -2079,7 +2090,8 @@ impl GitHub {
         let buttons = if configured {
             actions()
                 .child(
-                    ui::icon_label_button(
+                    ui::icon_label_button_if(
+                        !busy,
                         "access-github-verify",
                         "refresh-cw",
                         "Verify again",
@@ -2117,13 +2129,17 @@ impl GitHub {
         } else {
             actions()
                 .child(
-                    ui::button("access-github-create", "Set up a new App", Button::Primary)
-                        .on_click(
-                            cx.listener(|view, _, _, cx| view.start(Source::Create, false, cx)),
-                        ),
+                    ui::button_if(
+                        !busy,
+                        "access-github-create",
+                        "Set up a new App",
+                        Button::Primary,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.start(Source::Create, false, cx))),
                 )
                 .child(
-                    ui::button(
+                    ui::button_if(
+                        !busy,
                         "access-github-existing",
                         "Connect an existing App",
                         Button::Secondary,
@@ -2284,8 +2300,13 @@ impl GitHub {
             }
         }
         buttons = buttons.child(
-            ui::button("access-github-cancel", "Cancel setup", Button::Danger)
-                .on_click(cx.listener(move |view, _, _, cx| view.cancel(id.clone(), cx))),
+            ui::button_if(
+                !self.sending,
+                "access-github-cancel",
+                "Cancel setup",
+                Button::Danger,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| view.cancel(id.clone(), cx))),
         );
         parts.push(buttons.when(self.sending, |el| el.opacity(c.pane_dim)));
         parts
@@ -2371,10 +2392,15 @@ impl GitHub {
                 .child(
                     actions()
                         .child(
-                            ui::button("access-github-token-save", "Save", Button::Primary)
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.save_token(window, cx)
-                                })),
+                            ui::button_if(
+                                !self.sending,
+                                "access-github-token-save",
+                                "Save",
+                                Button::Primary,
+                            )
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.save_token(window, cx)
+                            })),
                         )
                         .child(
                             ui::icon_label_button(
@@ -2446,7 +2472,8 @@ impl GitHub {
             return column;
         }
         let mut buttons = actions().child(
-            ui::button(
+            ui::button_if(
+                !self.sending,
                 "access-github-token-paste",
                 "Paste a token",
                 Button::Primary,
@@ -2461,9 +2488,15 @@ impl GitHub {
                 "Sign in with GitHub"
             };
             buttons = buttons.child(
-                ui::icon_label_button("access-github-sign-in", "user", label, Button::Secondary)
-                    .debug_selector(|| "access-github-sign-in".into())
-                    .on_click(cx.listener(|view, _, _, cx| view.sign_in(false, cx))),
+                ui::icon_label_button_if(
+                    !self.sending,
+                    "access-github-sign-in",
+                    "user",
+                    label,
+                    Button::Secondary,
+                )
+                .debug_selector(|| "access-github-sign-in".into())
+                .on_click(cx.listener(|view, _, _, cx| view.sign_in(false, cx))),
             );
         }
         if stored_at(read.identity.as_ref()).is_some() {
@@ -2776,7 +2809,8 @@ fn installations(setup: &Setup, confirming: Option<bool>, cx: &mut Context<GitHu
             && !installation.reference.is_empty()
         {
             let (id, reference) = (setup.id.clone(), installation.reference.clone());
-            let button = ui::button(
+            let button = ui::button_if(
+                !busy,
                 SharedString::from(format!("access-github-confirm-{index}")),
                 "Confirm",
                 Button::Primary,
