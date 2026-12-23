@@ -3498,7 +3498,11 @@ acknowledged. From the moment the page is hidden the
 header marks the view **View only** and the client drops the person's input,
 but a release, since a picture up to a second old is no safe target for a
 click; this holds across reconnections, and only the view drawing a
-screencast frame of the page ends it.
+screencast frame of the page ends it. A known limit: a screenshot does not
+tell the page's scale, so a page of a 2x browser that is hidden when the view
+opens fills a pane both wider and taller than the page (1440x900 points)
+until its first live frame, larger than its own size and, on a 2x screen,
+slightly soft.
 
 Core runs the browsers it watches through its endpoint at a desktop size (a
 1440x900 page), which the view never changes: it draws the whole page scaled
