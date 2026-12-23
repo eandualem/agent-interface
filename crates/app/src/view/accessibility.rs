@@ -447,6 +447,7 @@ mod tests {
             selection: None,
             requested: None,
             contributes_size: false,
+            asked_back: false,
             hold_size: false,
             ended: false,
             clear_foot: px(0.),
