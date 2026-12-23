@@ -199,6 +199,42 @@ fn press_open_again(vcx: &mut VisualTestContext) {
     vcx.simulate_click(again.center(), Modifiers::none());
 }
 
+/// The machine an agent runs on ends its terminals when it stops, as for an
+/// update, and refuses the next opens as if the one that asks had been removed.
+/// The home knows better, and its pane goes on trying.
+#[gpui::test]
+fn a_pane_at_the_home_outlasts_a_restart_of_its_agents_machine(cx: &mut TestAppContext) {
+    let core = FakeCore::start("machine-restarts");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    let before = terminal_opens(&core);
+
+    core.withdraw_remote_terminal("worker");
+    core.route(
+        "POST",
+        "/api/terminals/open",
+        FakeReply::refused(403, "machine_removed", "This machine was removed."),
+    );
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("access_ended");
+    });
+    pass_a_minute(&mut vcx);
+    assert_eq!(
+        pane_error(window, &vcx, &pane).as_deref(),
+        Some("The agent's machine is not answering.")
+    );
+    assert!(terminal_opens(&core) > before + 1, "it goes on trying");
+
+    core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
+    pass_a_minute(&mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    close_browser(window, &mut vcx);
+}
+
 /// A home that is stopping ends every terminal and takes a machine that asks for
 /// one then for a machine that was removed from the profile, which costs that
 /// machine all its agents. So a pane asks for nothing while the home does not

@@ -39,12 +39,14 @@ fn request(socket: &mut UnixStream, expected: &str) {
 }
 
 /// What a service is asked for, in order, when `agent`'s terminal is opened, and
-/// the kind of error that comes of it. Its profile says `home`, if anything, and
-/// it answers the list of agents with `status`.
+/// the kind of error that comes of it. Its profile says `home`, if anything. It
+/// answers the list of agents with `status`, and opens the terminal unless it
+/// has a code to refuse that with.
 fn asked_to_open(
     home: Option<serde_json::Value>,
     status: u16,
     agent: &'static str,
+    refusal: Option<&'static str>,
 ) -> (Vec<String>, Option<io::ErrorKind>) {
     use agent_interface_test_support::unix_http;
     let (directory, connection, listener) = crate::transport::tests::served_connection();
@@ -71,6 +73,10 @@ fn asked_to_open(
             let (status, body) = match route.as_str() {
                 "GET /api/profile" => (200, profile.to_string()),
                 "GET /api/agents" => (status, r#"{"items":[]}"#.to_owned()),
+                "POST /api/terminals/open" if refusal.is_some() => {
+                    let detail = serde_json::json!({"code": refusal, "message": "No."});
+                    (403, serde_json::json!({"detail": detail}).to_string())
+                }
                 "POST /api/terminals/open" => {
                     write!(
                         socket,
@@ -114,13 +120,13 @@ fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() 
             asked.chain(then.iter().copied()).map(Into::into).collect()
         };
         assert_eq!(
-            asked_to_open(Some(json!(true)), 503, agent),
+            asked_to_open(Some(json!(true)), 503, agent, None),
             (after_the_check(&[OPEN, CHECK]), None),
             "{agent} at home"
         );
         for home in [Some(json!(false)), None, Some(json!("true"))] {
             assert_eq!(
-                asked_to_open(home.clone(), 503, agent),
+                asked_to_open(home.clone(), 503, agent, None),
                 (
                     after_the_check(&[HOME]),
                     Some(io::ErrorKind::HostUnreachable)
@@ -128,10 +134,31 @@ fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() 
                 "{agent}, home {home:?}, which does not answer"
             );
             assert_eq!(
-                asked_to_open(home.clone(), 200, agent),
+                asked_to_open(home.clone(), 200, agent, None),
                 (after_the_check(&[HOME, OPEN, CHECK]), None),
                 "{agent}, home {home:?}, which answers"
             );
+        }
+    }
+}
+
+/// The home cannot be removed from its own profile. Told so, it was the agent's
+/// machine that is stopping, and it may be back in a moment.
+#[test]
+fn only_the_home_takes_a_removal_for_a_machine_out_of_reach() {
+    use serde_json::json;
+    for (home, removed) in [
+        (Some(json!(true)), io::ErrorKind::HostUnreachable),
+        (Some(json!(false)), io::ErrorKind::Other),
+        (None, io::ErrorKind::Other),
+    ] {
+        for (code, kind) in [
+            ("machine_removed", removed),
+            ("forbidden", io::ErrorKind::Other),
+        ] {
+            let (asked, error) = asked_to_open(home.clone(), 200, "worker", Some(code));
+            assert_eq!(asked.last().unwrap(), "POST /api/terminals/open");
+            assert_eq!(error, Some(kind), "home {home:?}, {code}");
         }
     }
 }
