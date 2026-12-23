@@ -10,5 +10,7 @@ pub mod place;
 pub mod repository;
 pub mod tree;
 pub mod until;
+#[cfg(unix)]
+pub mod watch;
 
 pub use until::Until;
