@@ -54,6 +54,19 @@ let left = quay.distance / 2; // Metres.
 | Ferry | snake_case_name |
 ";
 
+const YAML: &str = "# The board of one quay.
+quay: &north
+  name: It's the north quay
+  open: true
+  crossings: [6, 7.5, \"on demand\"]
+  notice: |
+    Mind the gap: it
+    moves with the tide.
+  berths:
+    - ferry: *north
+      since: 2026-01-02
+";
+
 #[derive(Default)]
 struct Kept {
     spans: usize,
@@ -177,6 +190,7 @@ fn main() {
         ("Rust", Language::Rust, RUST),
         ("TypeScript", Language::TypeScript, SCRIPT),
         ("Markdown", Language::Markdown, MARKDOWN),
+        ("YAML", Language::Yaml, YAML),
     ] {
         for megabytes in [1, 10] {
             let text = repeated(unit, megabytes << 20);
@@ -228,6 +242,7 @@ fn main() {
         ("stars that never close", Language::Markdown, "a *b "),
         ("brackets that never close", Language::Markdown, "a [b "),
         ("backticks that never close", Language::Markdown, &backticks),
+        ("one value", Language::Yaml, "a b "),
     ] {
         let mut line = repeated(unit, 1 << 20);
         if name == "one string" {
