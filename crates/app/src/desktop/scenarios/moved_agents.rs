@@ -430,3 +430,143 @@ fn another_window_moves_a_pane_only_as_the_window_that_shows_it_allows(cx: &mut 
     close_browser(other, &mut other_vcx);
     close_browser(window, &mut vcx);
 }
+
+/// A pane that showed the worker's session on another machine.
+struct Away {
+    tmux: TmuxServer,
+    core: FakeCore,
+    _dir: tempfile::TempDir,
+    window: WindowHandle<Browser>,
+    vcx: VisualTestContext,
+    pane: String,
+}
+
+impl Away {
+    fn open(label: &str, cx: &mut TestAppContext) -> Self {
+        let tmux = TmuxServer::start().expect("start tmux server");
+        start_tmux_session(&tmux, "keeper", "KEEPER");
+        let core = FakeCore::start_with_tmux(label, Some(tmux.socket().expect("tmux socket")));
+        route_default_core(&core);
+        place_worker(&core, "first-machine", "busy");
+        core.enable_remote_terminal("worker", "type", 80, 20, b"ON_THE_FIRST".to_vec());
+        let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+        let pane = open_worker(window, &mut vcx);
+        wait_for_terminal_text(window, &mut vcx, &pane, "ON_THE_FIRST");
+        Self {
+            tmux,
+            core,
+            _dir: dir,
+            window,
+            vcx,
+            pane,
+        }
+    }
+
+    /// Its session ends, and an open there finds none.
+    fn end(&mut self) {
+        self.core.route(
+            "POST",
+            "/api/terminals/open",
+            FakeReply::refused(404, "not_found", "The agent has no running session."),
+        );
+        self.core.stop_remote_terminal("worker");
+        wait_until(&mut self.vcx, self.window, |browser, cx| {
+            browser.terminals[&self.pane].read(cx).end_handled()
+        });
+    }
+
+    /// The name is another agent's, which runs on `machine`.
+    fn rename(&mut self, machine: &str) {
+        list_worker(&self.core, machine, "busy", Some("another-registration"));
+        wait_for_another_worker(self.window, &mut self.vcx);
+    }
+
+    /// A remote open by the name now gets the other agent's session.
+    fn serve_someone_else(&self) {
+        let core = &self.core;
+        core.enable_remote_terminal("worker", "type", 80, 20, b"SOMEONE_ELSE".to_vec());
+    }
+
+    fn wait_for_next_read(&mut self) {
+        let read = |browser: &Browser| browser.active_agents().unwrap().observed_at();
+        let before = self
+            .window
+            .read_with(&self.vcx, |browser, _| read(browser))
+            .unwrap();
+        wait_until(&mut self.vcx, self.window, |browser, _| {
+            read(browser) > before
+        });
+    }
+
+    /// Past the next roster read and the pane's next try.
+    fn shows_no_one_else(&mut self) {
+        self.wait_for_next_read();
+        self.vcx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(4));
+        self.wait_for_next_read();
+        let ended = self
+            .window
+            .read_with(&self.vcx, |browser, cx| {
+                let view = browser.terminals[&self.pane].read(cx).terminal_view();
+                view.is_some_and(|view| view.read(cx).ended())
+            })
+            .unwrap();
+        assert!(ended, "no session opened by itself");
+        let screen = terminal_screen_text(self.window, &self.vcx, &self.pane);
+        assert!(!screen.contains("SOMEONE_ELSE"));
+    }
+}
+
+#[gpui::test]
+fn a_pane_stops_trying_once_its_agents_name_is_another_agents(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-renamed", cx);
+    away.end();
+    // It runs on the second machine, with no session there yet.
+    let core = &away.core;
+    let opens = || {
+        let asked = core.requests();
+        let opens = asked.iter().filter(|r| r.path == "/api/terminals/open");
+        opens.count()
+    };
+    let before = opens();
+    place_worker(core, "second-machine", "busy");
+    wait_until(&mut away.vcx, away.window, |_, _| opens() > before);
+    away.rename("second-machine");
+    away.serve_someone_else();
+    away.shows_no_one_else();
+    close_browser(away.window, &mut away.vcx);
+}
+
+#[gpui::test]
+fn a_name_that_changed_hands_during_a_session_is_not_followed_after_it(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-renamed-live", cx);
+    away.rename("second-machine");
+    away.end();
+    away.serve_someone_else();
+    away.shows_no_one_else();
+    close_browser(away.window, &mut away.vcx);
+}
+
+/// Here too, where only a person's Open again goes to the other agent.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_pane_moved_here_leaves_another_agent_of_its_name_to_a_person(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-renamed-here", cx);
+    let here = away.core.connection().identity().installation_id.clone();
+    away.end();
+    place_worker(&away.core, &here, "offline");
+    // The open here found no session.
+    wait_until(&mut away.vcx, away.window, |browser, cx| {
+        !browser.terminals[&away.pane].read(cx).end_handled()
+    });
+    away.rename(&here);
+    start_tmux_session(&away.tmux, "worker", "SOMEONE_ELSE");
+    away.shows_no_one_else();
+    let again = away.vcx.debug_bounds("reopen-remote").expect("Open again");
+    away.vcx
+        .simulate_click(again.center(), gpui::Modifiers::none());
+    wait_for_terminal_text(away.window, &mut away.vcx, &away.pane, "SOMEONE_ELSE");
+    close_browser(away.window, &mut away.vcx);
+}
