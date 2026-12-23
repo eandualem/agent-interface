@@ -2794,4 +2794,5 @@ moves to another folder is seen the next time Code is shown. A second pane
 joins a scan that is already running when it brings no new folders (with new
 folders, a new scan replaces it); once a scan finishes, unchanged repositories
 start no Git and a worktree is read again only when its last read is older than
-30 seconds, while a repository whose stamp changed is read again at once.
+30 seconds, while a repository with new commits, branches or worktrees is read
+again at once.
