@@ -28,6 +28,7 @@ use agent_interface_code_text::{
 };
 use gpui::{Font, FontWeight, Pixels, Rgba, ShapedLine, SharedString, TextRun, Window, px};
 
+use super::next::Next;
 use crate::{
     desktop::{
         design::{Colors, Design, TextStyle, colors, tokens},
@@ -318,16 +319,28 @@ impl Lines {
     }
 
     /// The words on the row that leads to the next file, as those of a fold.
-    pub(super) fn next(&self, name: &str, window: &Window) -> [ShapedLine; 2] {
+    pub(super) fn next(&self, next: &Next, window: &Window) -> [ShapedLine; 2] {
         let (c, style) = (self.colours, &self.design.text.status);
         let (plain, strong) = (style.weight(), self.design.text.row_selected.weight());
         // A name can hold any character, and only a line without a break is shaped.
-        let name = name.chars().take(NAME);
+        let name = next.name.chars().take(NAME);
         let name = name.map(|c| if c.is_control() { ' ' } else { c }).collect();
         [
             shape("Next".into(), &self.plain(plain), style, c.muted, window),
             shape(name, &self.plain(strong), style, c.text, window),
         ]
+    }
+
+    /// The lines added and removed in the next file, as its row in the list of
+    /// files shows them.
+    pub(super) fn counts(&self, next: &Next, window: &Window) -> Vec<ShapedLine> {
+        let (c, style) = (self.colours, &self.design.text.label);
+        let mut font = self.font.clone();
+        font.weight = style.weight();
+        let counts = next.counts().into_iter().zip([c.ok, c.attention_text]);
+        counts
+            .filter_map(|(count, colour)| Some(shape(count?, &font, style, colour, window)))
+            .collect()
     }
 
     /// The font of the app, not that of the code.

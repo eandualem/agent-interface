@@ -13,8 +13,8 @@ use agent_interface_code_text::{
 };
 use gpui::{
     Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HitboxBehavior,
-    IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, SharedString, Window, canvas, div,
-    prelude::*, px,
+    IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, Window, canvas, div, prelude::*,
+    px,
 };
 
 use crate::desktop::{Copy, SelectAll, design::tokens};
@@ -87,8 +87,8 @@ pub(super) struct Surface {
     /// the current text is kept by `open`.
     removed: Option<Range<usize>>,
     drag: Option<select::Drag>,
-    /// The name of the file after this one.
-    next: Option<SharedString>,
+    /// The file after this one.
+    next: Option<next::Next>,
     /// Since when the next frame is waited for, to scroll on under a pointer
     /// held past an edge.
     past_edge: Option<Instant>,

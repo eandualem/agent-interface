@@ -6,27 +6,46 @@ use agent_interface_code_text::{place::top_of, rows::Mode};
 use gpui::{App, Bounds, Context, Pixels, SharedString, Window, fill, px};
 
 use super::{Surface, element::paint, lines::Lines};
-use crate::desktop::{components::wash, design::tokens};
+use crate::desktop::{components::wash, design::tokens, views::code::list::format_count};
 
 /// The space between the last row of the code and this one.
 pub(super) fn above() -> f32 {
     tokens().space.s14
 }
 
+/// The file after this one, with the lines added and removed in it. A count that
+/// is not known, or 0, is not drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Next {
+    pub(super) name: SharedString,
+    pub(super) added: Option<u64>,
+    pub(super) removed: Option<u64>,
+}
+
+impl Next {
+    /// The words for the lines added and for those removed.
+    pub(super) fn counts(&self) -> [Option<String>; 2] {
+        [("+", self.added), ("−", self.removed)].map(|(sign, count)| {
+            let count = count.filter(|count| *count > 0)?;
+            Some(format!("{sign}{}", format_count(count)))
+        })
+    }
+}
+
 impl Surface {
     /// Name the file after this one, or say that there is none. Among the
-    /// changes a row below the last one shows the name, and a click on it asks
-    /// for that file as a step past the last change does.
-    pub(super) fn set_next(&mut self, name: Option<SharedString>, cx: &mut Context<Self>) {
-        if self.next != name {
-            self.next = name;
+    /// changes a row below the last one shows it, and a click on it asks for
+    /// that file as a step past the last change does.
+    pub(super) fn set_next(&mut self, next: Option<Next>, cx: &mut Context<Self>) {
+        if self.next != next {
+            self.next = next;
             cx.notify();
         }
     }
 
-    /// The name of the next file where the changes are shown. Before the first
-    /// comparison every line is, and nobody knows what is the last change.
-    pub(super) fn leads_on(&self) -> Option<&SharedString> {
+    /// The next file where the changes are shown. Before the first comparison
+    /// every line is, and nobody knows what is the last change.
+    pub(super) fn leads_on(&self) -> Option<&Next> {
         let next = self.next.as_ref();
         next.filter(|_| self.open.rows().mode() == Mode::Changed)
     }
@@ -44,7 +63,7 @@ impl Surface {
 
 pub(super) fn draw(
     row: Bounds<Pixels>,
-    name: &str,
+    next: &Next,
     pointed: bool,
     lines: &Lines,
     window: &mut Window,
@@ -55,8 +74,12 @@ pub(super) fn draw(
         window.paint_quad(fill(row, wash(false)));
     }
     let mut x = row.left() + px(t.space.s14);
-    for words in lines.next(name, window) {
+    for words in lines.next(next, window) {
         paint(&words, x, row.top(), row.size.height, window, cx);
         x += words.width + px(t.space.s8);
+    }
+    for count in lines.counts(next, window) {
+        paint(&count, x, row.top(), row.size.height, window, cx);
+        x += count.width + px(t.space.s4);
     }
 }

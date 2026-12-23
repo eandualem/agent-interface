@@ -244,7 +244,7 @@ impl Surface {
                 });
                 ends = ends.max(x + lines.rest(&words, piece));
             }
-            if let Some((name, row)) = self.leads_on().zip(self.next_row())
+            if let Some((next, row)) = self.leads_on().zip(self.next_row())
                 && row.start < heights.view
             {
                 let ground = Bounds::from_corners(
@@ -252,7 +252,7 @@ impl Surface {
                     point(bounds.right(), edge(row.end)),
                 );
                 let pointed = self.last.pointed == Some(Button::Next);
-                next::draw(ground, name, pointed, &lines, window, cx);
+                next::draw(ground, next, pointed, &lines, window, cx);
             }
         });
 
