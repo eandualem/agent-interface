@@ -361,19 +361,19 @@ fn an_agents_pane_opens_again_after_its_access_ended_until_core_refuses(cx: &mut
 
 /// A tab with a session of this machine in one pane, and beside it a pane for
 /// `worker`, which runs on another machine.
-struct Beside {
-    core: FakeCore,
+pub(super) struct Beside {
+    pub(super) core: FakeCore,
     _tmux: TmuxServer,
     _dir: tempfile::TempDir,
-    window: WindowHandle<Browser>,
-    vcx: VisualTestContext,
+    pub(super) window: WindowHandle<Browser>,
+    pub(super) vcx: VisualTestContext,
     local: String,
-    remote: String,
+    pub(super) remote: String,
 }
 
 impl Beside {
     /// The local session is shown, the other pane still empty.
-    fn new(label: &str, cx: &mut TestAppContext) -> Self {
+    pub(super) fn new(label: &str, cx: &mut TestAppContext) -> Self {
         let tmux = TmuxServer::start().expect("start tmux server");
         start_tmux_session(&tmux, "local-session", "LOCAL_SCREEN");
         let core = FakeCore::start_with_tmux(label, Some(tmux.socket().expect("tmux socket")));
@@ -410,13 +410,13 @@ impl Beside {
         wait_for_save(self.window, &mut self.vcx);
     }
 
-    fn attach_worker(&mut self) {
+    pub(super) fn attach_worker(&mut self) {
         let (pane, profile) = (self.remote.clone(), self.core.profile_id().to_owned());
         self.attach(&pane, "worker", Some(profile));
     }
 
     /// The terminals of both panes, each the same for as long as its pane stays.
-    fn terminals(&self) -> [Option<gpui::EntityId>; 2] {
+    pub(super) fn terminals(&self) -> [Option<gpui::EntityId>; 2] {
         self.window
             .read_with(&self.vcx, |browser, _| {
                 [&self.local, &self.remote].map(|pane| {
@@ -428,7 +428,7 @@ impl Beside {
     }
 
     /// What the status bar says, as when panes were closed.
-    fn notice(&self) -> Option<String> {
+    pub(super) fn notice(&self) -> Option<String> {
         self.window
             .read_with(&self.vcx, |browser, _| browser.save_notice.clone())
             .unwrap()

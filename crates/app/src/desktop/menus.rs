@@ -451,14 +451,14 @@ impl Browser {
             )
             .when_some(profile, |menu, label| {
                 menu.child(
-                    ui::menu_item("change-profile", mark("users", c.muted), label, None).on_click(
-                        cx.listener(move |browser, _, _, cx| {
+                    ui::menu_item("change-profile", mark("users", c.muted), label, None)
+                        .debug_selector(|| "change-profile".into())
+                        .on_click(cx.listener(move |browser, _, _, cx| {
                             if !browser.workspace_menu_is_current(&profile_ticket) {
                                 return;
                             }
                             browser.request_profile_change(profile_origin.as_ref(), cx)
-                        }),
-                    ),
+                        })),
                 )
             })
             .child(delete)
