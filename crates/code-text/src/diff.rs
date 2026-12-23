@@ -28,11 +28,13 @@ pub fn compare(base: &Text, current: &Text) -> Vec<Hunk> {
     lines(&whole(base), &whole(current))
 }
 
-/// What leads from one text to another that was read on its own. In the
-/// background too.
+/// What leads from one text to another that was read on its own. One with the
+/// same bytes is no other text, and keeps its version. In the background too.
 pub fn between(before: &Text, after: &Text) -> Edited {
     let (old, new) = (whole(before), whole(after));
-    let changes = lines(&old, &new).into_iter().map(|hunk| {
+    let hunks = lines(&old, &new);
+    let after = if hunks.is_empty() { before } else { after };
+    let changes = hunks.into_iter().map(|hunk| {
         let old_bytes = before.start_of(hunk.base.start)..before.start_of(hunk.base.end);
         let new_bytes = after.start_of(hunk.current.start)..after.start_of(hunk.current.end);
         let (old, new) = (&old[old_bytes.clone()], &new[new_bytes.clone()]);

@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     marked::{read, write},
     motion::Motion,
-    open::Open,
+    open::{Arrived, Open},
     place::Heights,
     rows::Mode,
 };
@@ -110,6 +110,17 @@ fn only_a_sign_that_came_by_itself_is_typed_over() {
 }
 
 #[test]
+fn a_save_in_the_middle_of_a_pair_does_not_break_it() {
+    let mut typist = Typist::at("|", RUST);
+    typist.keys("f(");
+    // What was saved is read again.
+    let open = &mut typist.open;
+    let arrived = Arrived::new(open.base(), open.left(), &Text::new("f()"));
+    assert!(open.arrived(HEIGHTS, arrived));
+    assert_eq!(typist.keys(")"), "f()|");
+}
+
+#[test]
 fn backspace_takes_an_empty_pair_that_closed_itself() {
     assert_eq!(Typist::at("f|", RUST).keys("(<"), "f|");
     assert_eq!(Typist::at("f|", RUST).keys("([a<<"), "f(|)");
@@ -133,8 +144,8 @@ fn a_pair_goes_around_what_is_selected() {
 fn a_pair_is_taken_back_with_what_was_typed_into_it() {
     let mut typist = Typist::at("|", RUST);
     typist.keys("f(quay");
-    assert!(typist.open.undo(HEIGHTS));
+    typist.open.undo(HEIGHTS).unwrap();
     assert_eq!(typist.keys(""), "|");
-    assert!(typist.open.redo(HEIGHTS));
+    typist.open.redo(HEIGHTS).unwrap();
     assert_eq!(typist.keys(""), "f(quay|)");
 }

@@ -15,7 +15,7 @@ use crate::{
     place::{Heights, Place},
     rows::{Hunk, Mode, Row, Rows},
     text::{Edited, Selection, Text},
-    undo::{Steps, Typed},
+    undo::{Steps, Typed, Unmade},
 };
 
 /// One open file.
@@ -207,26 +207,18 @@ impl Open {
         self.pairs.put(typed);
     }
 
-    /// Take the last step back. Returns `false` if there is none, or if the
-    /// text is no longer the one it led to.
-    pub fn undo(&mut self, heights: Heights) -> bool {
-        let step = self.steps.undo(&self.text);
-        self.step(heights, step)
-    }
-
-    /// Do the step again that was taken back last. Returns `false` as
-    /// [`Open::undo`] does.
-    pub fn redo(&mut self, heights: Heights) -> bool {
-        let step = self.steps.redo(&self.text);
-        self.step(heights, step)
-    }
-
-    fn step(&mut self, heights: Heights, step: Option<(Edited, Selection)>) -> bool {
-        let Some((edited, selection)) = step else {
-            return false;
-        };
+    /// Take the last step back. What an agent wrote since stays.
+    pub fn undo(&mut self, heights: Heights) -> Result<(), Unmade> {
+        let (edited, selection) = self.steps.undo(&self.text)?;
         self.take(heights, &edited, selection);
-        true
+        Ok(())
+    }
+
+    /// Do the step again that was taken back last.
+    pub fn redo(&mut self, heights: Heights) -> Result<(), Unmade> {
+        let (edited, selection) = self.steps.redo(&self.text)?;
+        self.take(heights, &edited, selection);
+        Ok(())
     }
 
     /// Edit the text for the person, as [`Text::edit`] does, and put the
@@ -275,11 +267,15 @@ impl Open {
     /// Show a new text from the disk, in the place of one that holds nothing
     /// unsaved. The person stays where they are. Returns `false` if they have
     /// moved to another text since [`Open::left`] was asked.
+    ///
+    /// One with the bytes of that text is the same one again and keeps its
+    /// version, so ask [`Open::text`] for the version that is on the disk.
     pub fn arrived(&mut self, heights: Heights, arrived: Arrived) -> bool {
         let Arrived { edited, changes } = arrived;
         if edited.before().version() != self.left().version() {
             return false;
         }
+        self.steps.arrived(&edited, self.left.is_some());
         let left = self.left.take().unwrap_or_else(|| {
             self.place.settle(&self.rows, heights);
             self.place.hold(&self.rows, heights);
@@ -295,13 +291,13 @@ impl Open {
         self.place = left.place;
         self.place.follow(self.rows.mode(), &edited);
         self.selection = left.selection.follow(&edited).within(edited.after());
-        self.pairs = Pairs::default();
         self.colours.clone_from(&left.colours);
         if let Some(colours) = &mut self.colours {
             colours.follow(&edited);
         }
         if !edited.is_nothing() {
             self.left = Some(left);
+            self.pairs = Pairs::default();
         }
         let longer = edited.after().lines() as isize - self.text.lines() as isize;
         self.text = edited.after().clone();

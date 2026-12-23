@@ -324,7 +324,7 @@ impl Edited {
     }
 
     /// This edit and the next one as if they were one. What the next one takes
-    /// out again was never there.
+    /// out again was never there, and what it puts back was never gone.
     pub fn then(&self, next: &Self) -> Self {
         debug_assert_eq!(self.after.version, next.before.version);
         let mut first = self.changes.iter().peekable();
@@ -360,7 +360,10 @@ impl Edited {
                 before: before..end.strict_add_signed(-longer),
                 after: after..end.strict_add_signed(longer_next),
             };
-            if !change.before.is_empty() || !change.after.is_empty() {
+            let is_same = change.before.len() == change.after.len()
+                && self.before.slice(change.before.clone())
+                    == next.after.slice(change.after.clone());
+            if !is_same {
                 changes.push(change);
             }
         }
@@ -708,6 +711,11 @@ mod tests {
         assert!(!typed.then(&text.edit(&[(2..3, "")])).is_nothing());
         text = typed.after().clone();
         assert!(typed.then(&text.edit(&[(1..3, "")])).is_nothing());
+        // And what was taken out and put in again.
+        let mut text = Text::new("a\nferry\n");
+        let gone = text.edit(&[(0..0, "x"), (2..7, "quay\nb")]);
+        let back = text.edit(&[(3..9, "ferry")]);
+        assert_eq!(gone.then(&back).lines(), [(0..1, 0..1)]);
     }
 
     #[test]
@@ -741,10 +749,10 @@ mod tests {
         );
     }
 
-    struct Dice(u64);
+    pub(super) struct Dice(pub(super) u64);
 
     impl Dice {
-        fn below(&mut self, end: usize) -> usize {
+        pub(super) fn below(&mut self, end: usize) -> usize {
             self.0 ^= self.0 << 13;
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
@@ -753,7 +761,7 @@ mod tests {
     }
 
     /// The text after an edit, made from the one before by the ranges alone.
-    fn replayed(edited: &Edited) -> String {
+    pub(super) fn replayed(edited: &Edited) -> String {
         let apart = |above: &Change, below: &Change| {
             above.before.end < below.before.start && above.after.end < below.after.start
         };

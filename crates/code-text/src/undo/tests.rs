@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     diff,
+    marked::write,
     open::{Arrived, Open},
     place::Heights,
     rows::{Mode, Row},
@@ -22,6 +23,21 @@ fn open(text: &str) -> Open {
 
 fn all(open: &Open) -> String {
     open.text().chunks().collect()
+}
+
+/// The text with the cursor in it.
+fn now(open: &Open) -> String {
+    write(open.text(), open.selection())
+}
+
+fn arrive(open: &mut Open, text: &str) {
+    let arrived = Arrived::new(open.base(), open.left(), &Text::new(text));
+    assert!(open.arrived(HEIGHTS, arrived));
+}
+
+fn type_at(open: &mut Open, byte: usize, text: &str) {
+    open.select(HEIGHTS, Selection::at(byte));
+    type_in(open, text);
 }
 
 /// Letter by letter, at the cursor or over what is selected.
@@ -52,24 +68,24 @@ fn a_word_is_one_step_and_a_blank_begins_the_next() {
     let mut open = open("");
     type_in(&mut open, "let quay  = 1");
     for text in ["let quay  =", "let quay", "let", ""] {
-        assert!(open.undo(HEIGHTS));
+        open.undo(HEIGHTS).unwrap();
         assert_eq!(all(&open), text);
         assert_eq!(open.selection(), Selection::at(text.len()));
     }
-    assert!(!open.undo(HEIGHTS));
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::NoStep));
     for text in ["let", "let quay", "let quay  =", "let quay  = 1"] {
-        assert!(open.redo(HEIGHTS));
+        open.redo(HEIGHTS).unwrap();
         assert_eq!(all(&open), text);
         assert_eq!(open.selection(), Selection::at(text.len()));
     }
-    assert!(!open.redo(HEIGHTS));
+    assert_eq!(open.redo(HEIGHTS), Err(Unmade::NoStep));
 }
 
 #[test]
 fn a_step_ends_where_the_person_does_something_else() {
     let mut open = open("");
     let undone = |open: &mut Open| {
-        assert!(open.undo(HEIGHTS));
+        open.undo(HEIGHTS).unwrap();
         all(open)
     };
     type_in(&mut open, "ferry");
@@ -105,7 +121,7 @@ fn a_step_ends_where_the_person_does_something_else() {
     delete_back(&mut open);
     assert_eq!(undone(&mut open), "ab");
     type_in(&mut open, "c");
-    assert!(!open.redo(HEIGHTS));
+    assert_eq!(open.redo(HEIGHTS), Err(Unmade::NoStep));
     assert_eq!(undone(&mut open), "ab");
 }
 
@@ -116,7 +132,7 @@ fn what_was_typed_over_is_selected_again() {
     open.select(HEIGHTS, selection);
     type_in(&mut open, "quay");
     assert_eq!(all(&open), "a quay b");
-    assert!(open.undo(HEIGHTS));
+    open.undo(HEIGHTS).unwrap();
     assert_eq!(
         (all(&open).as_str(), open.selection()),
         ("a ferry b", selection)
@@ -131,7 +147,7 @@ fn undo_gives_the_same_text_back_and_shows_the_line_it_was_in() {
     open.select(HEIGHTS, Selection::at(open.text().line(50).end));
     type_in(&mut open, "\nferry");
     assert_eq!(open.rows().changes().len(), 1);
-    while open.undo(HEIGHTS) {
+    while open.undo(HEIGHTS).is_ok() {
         let changes = diff::compare(open.base(), open.text());
         assert_eq!(open.rows().changes(), changes);
     }
@@ -142,15 +158,195 @@ fn undo_gives_the_same_text_back_and_shows_the_line_it_was_in() {
 }
 
 #[test]
-fn a_text_from_the_disk_is_never_taken_back() {
+fn what_an_agent_wrote_stays_when_a_step_is_taken_back() {
+    let mut open = open("a\nb\nc\n");
+    type_at(&mut open, 3, "xy");
+    arrive(&mut open, "new\na\nnew\nbxy\nnew\nc\nnew\n");
+    let version = open.text().version();
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "new\na\nnew\nb|\nnew\nc\nnew\n");
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::NoStep));
+    open.redo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "new\na\nnew\nbxy|\nnew\nc\nnew\n");
+    assert_eq!(open.text().version(), version);
+}
+
+#[test]
+fn texts_from_the_disk_come_between_steps_and_beside_those_taken_back() {
+    let mut open = open("a\nb\nc\n");
+    type_at(&mut open, 1, "x");
+    arrive(&mut open, "ax\nb\nc\n1\n");
+    type_at(&mut open, 4, "y");
+    arrive(&mut open, "ax\nby\nc\n1\n2\n");
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "ax\nb|\nc\n1\n2\n");
+    arrive(&mut open, "0\nax\nb\nc\n1\n2\n");
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "0\na|\nb\nc\n1\n2\n");
+    open.redo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "0\nax|\nb\nc\n1\n2\n");
+    open.redo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "0\nax\nby|\nc\n1\n2\n");
+    assert_eq!(open.redo(HEIGHTS), Err(Unmade::NoStep));
+}
+
+#[test]
+fn lines_changed_on_the_disk_are_told_once_and_then_passed() {
+    let mut open = open("a\nb\nc\n");
+    type_at(&mut open, 1, "x");
+    type_at(&mut open, 4, "1 2");
+    type_at(&mut open, 9, "y");
+    arrive(&mut open, "ax\nB1 2\ncy\n");
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::Touched));
+    assert_eq!(now(&open), "ax\nB1 2\nc|\n");
+    // Neither Redo nor an Undo that works makes it news again.
+    open.redo(HEIGHTS).unwrap();
+    open.undo(HEIGHTS).unwrap();
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "a|\nB1 2\nc\n");
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::NoStep));
+    open.redo(HEIGHTS).unwrap();
+    open.redo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "ax\nB1 2\ncy|\n");
+
+    // A new step does.
+    let mut open = self::open("a\nb\n");
+    type_at(&mut open, 3, "x");
+    arrive(&mut open, "a\nBx\n");
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::Touched));
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::NoStep));
+    type_at(&mut open, 1, "y");
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::Touched));
+}
+
+#[test]
+fn a_step_that_stays_keeps_those_before_it_in_its_lines() {
+    let mut open = open("a\nb\nc\n");
+    type_at(&mut open, 1, "x");
+    type_at(&mut open, 4, "y");
+    let both = Typed {
+        edits: vec![(3..3, "# ".to_owned()), (6..6, "# ".to_owned())],
+        selection: Selection::at(0),
+        kind: Kind::Command,
+    };
+    open.change(HEIGHTS, &both);
+    assert_eq!(all(&open), "ax\n# by\n# c\n");
+    // Only the last line, but the step before was made in the other one.
+    arrive(&mut open, "ax\n# by\n# C\n");
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::Touched));
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "a|\n# by\n# C\n");
+}
+
+#[test]
+fn a_file_written_in_two_steps_does_not_stop_undo() {
     let mut open = open("a\nb\n");
-    type_in(&mut open, "x");
-    let arrived = Arrived::new(open.base(), open.left(), &Text::new("xa\nb\nagent\n"));
-    assert!(open.arrived(HEIGHTS, arrived));
-    assert!(!open.undo(HEIGHTS));
+    type_at(&mut open, 1, "x");
+    arrive(&mut open, "");
+    arrive(&mut open, "new\nax\nb\n");
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "new\na|\nb\n");
+
+    // And one that was as before in the end is the same text.
+    let mut open = self::open("a\nb\n");
+    let before = open.text().version();
+    type_at(&mut open, 1, "x");
+    let typed = open.text().version();
+    arrive(&mut open, "");
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::Touched));
+    arrive(&mut open, "ax\nb\n");
+    assert_eq!(open.text().version(), typed);
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "a|\nb\n");
+    assert_eq!(open.text().version(), before);
+}
+
+#[test]
+fn an_agent_that_puts_a_line_back_has_not_changed_it() {
+    let mut open = open("a\nb\n");
+    type_at(&mut open, 3, "x");
+    // The person looks around in between, so each text counts.
+    for text in ["a\nBx\n", "a\nbx\n", "new\na\nbx\n"] {
+        arrive(&mut open, text);
+        open.select(HEIGHTS, Selection::at(0));
+    }
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "new\na\nb|\n");
+}
+
+#[test]
+fn a_text_that_was_saved_and_is_read_again_changes_nothing() {
+    let mut open = open("a\nb\n");
+    type_at(&mut open, 1, "x");
+    let version = open.text().version();
+    arrive(&mut open, "ax\nb\n");
+    assert_eq!(open.text().version(), version);
     type_in(&mut open, "y");
-    assert_eq!(all(&open), "xya\nb\nagent\n");
-    assert!(open.undo(HEIGHTS));
-    assert!(!open.undo(HEIGHTS));
-    assert_eq!(all(&open), "xa\nb\nagent\n");
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "a|\nb\n");
+}
+
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % end as u64) as usize
+    }
+
+    /// Something in the place of up to four bytes.
+    fn edit(&mut self, end: usize) -> (Range<usize>, String) {
+        let pieces = ["x", "", "\n", "ferry\n", "a\n", " quay"];
+        let start = self.below(end + 1);
+        let bytes = start..(start + self.below(5)).min(end);
+        (bytes, pieces[self.below(pieces.len())].to_owned())
+    }
+}
+
+#[test]
+fn redo_leads_back_to_where_undo_began() {
+    let mut dice = Dice(17);
+    let (mut undone, mut told) = (0, 0);
+    for _ in 0..300 {
+        let mut open = open("a\nb\nc\nd\ne\nf\ng\nh\n");
+        for _ in 0..12 {
+            let (bytes, with) = dice.edit(open.text().end());
+            match dice.below(8) {
+                0 => _ = open.undo(HEIGHTS),
+                1 => _ = open.redo(HEIGHTS),
+                2 => open.select(HEIGHTS, Selection::at(bytes.start)),
+                3 | 4 => {
+                    let mut text = all(&open);
+                    text.replace_range(bytes, &with);
+                    arrive(&mut open, &text);
+                }
+                _ => {
+                    let typed = Typed {
+                        selection: Selection::at(bytes.start + with.len()),
+                        edits: vec![(bytes, with)],
+                        kind: Kind::Command,
+                    };
+                    open.change(HEIGHTS, &typed);
+                }
+            }
+        }
+        let mut versions = vec![open.text().version()];
+        loop {
+            match open.undo(HEIGHTS) {
+                Ok(()) => versions.push(open.text().version()),
+                Err(Unmade::Touched) => told += 1,
+                Err(Unmade::NoStep) => break,
+            }
+        }
+        undone += versions.len() - 1;
+        for version in versions.iter().rev().skip(1) {
+            open.redo(HEIGHTS).unwrap();
+            assert_eq!(open.text().version(), *version);
+        }
+    }
+    assert!(undone > 300 && told > 30, "{undone} undone, {told} told");
 }
