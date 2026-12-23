@@ -85,7 +85,12 @@ fn states(language: Language, text: &str) -> Vec<State> {
     let mut states = vec![state];
     let mut from = 0;
     for end in memchr::memchr_iter(b'\n', text.as_bytes()) {
-        state = language.line(state, &text.as_bytes()[from..end], &mut out);
+        state = language.line(
+            state,
+            &text.as_bytes()[from..end],
+            &text.as_bytes()[end + 1..],
+            &mut out,
+        );
         states.push(state);
         from = end + 1;
     }
@@ -96,7 +101,7 @@ fn states(language: Language, text: &str) -> Vec<State> {
 fn main() {
     for (name, language, unit) in [
         ("Rust", Language::Rust, RUST),
-        ("TypeScript", Language::Script, SCRIPT),
+        ("TypeScript", Language::TypeScript, SCRIPT),
     ] {
         for megabytes in [1, 10] {
             let text = repeated(unit, megabytes << 20);
@@ -114,7 +119,7 @@ fn main() {
             for _ in 0..100 {
                 for line in &lines {
                     let mut out = Kept::default();
-                    language.line(State::default(), line.as_bytes(), &mut out);
+                    language.line(State::default(), line.as_bytes(), b"", &mut out);
                     black_box(out.spans);
                 }
             }
@@ -150,14 +155,14 @@ fn main() {
         }
         let whole = time(9, || {
             let mut out = Kept::default();
-            black_box(Language::Script.line(State::default(), line.as_bytes(), &mut out));
+            black_box(Language::Script.line(State::default(), line.as_bytes(), b"", &mut out));
         });
         let mut pieces = Vec::new();
         let (mut at, mut place) = (0, Place::start(State::default()));
         while at < line.len() {
             let window = &line.as_bytes()[at..line.len().min(at + 256 + AHEAD)];
             let start = Instant::now();
-            at += Language::Script.piece(&mut place, window, 256, &mut Kept::default());
+            at += Language::Script.piece(&mut place, window, b"", 256, &mut Kept::default());
             pieces.push(start.elapsed().as_secs_f64() * 1e6);
         }
         pieces.sort_by(f64::total_cmp);

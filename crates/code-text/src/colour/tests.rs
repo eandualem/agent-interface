@@ -35,12 +35,15 @@ impl Sink for Drawn {
 fn draw(language: Language, text: &str) -> (String, Vec<(String, Kind, usize)>) {
     let mut state = State::default();
     let (mut drawn, mut names) = (String::new(), Vec::new());
-    for line in text.lines() {
+    let mut below = text;
+    while !below.is_empty() {
+        let (line, rest) = below.split_once('\n').unwrap_or((below, ""));
+        below = rest;
         let mut out = Drawn {
             line: vec![b' '; line.len()],
             ..Drawn::default()
         };
-        state = language.line(state, line.as_bytes(), &mut out);
+        state = language.line(state, line.as_bytes(), below.as_bytes(), &mut out);
         drawn += String::from_utf8(out.line).unwrap().trim_end();
         drawn += "\n";
         for (range, kind, indent) in out.names {
@@ -79,7 +82,7 @@ fn rust_words_strings_and_comments() {
         Language::Rust,
         r####"
 pub fn open<'a>(path: &'a Path) -> Option<u8> {|
-kkk kk ffff.tt.. ..   .tt tttt. .. tttttt.  . .|
+kkk kk ffff.tt.. ..   .tt tttt. .. tttttt.tt. .|
     let c = '\''; let d = 'é'; b'x' /* a /* b */ c */ LIMIT|
     kkk   . ssss. kkk   . ssss. ssss ccccccccccccccccc nnnnn|
 #[derive(Clone, Copy)]|
@@ -135,7 +138,7 @@ kkkkk   . sssss..f..  . sssss.. .s ...ssssss|
  four` / 2 + x.replace(/[/"]+/g, "") / 3;|
 ssssss . n .  .fffffff.ssssssss. ss. . n.|
 type Row = { type: string }; type = x as Row|
-kkkk ttt . .     .       ..       .   kk ttt|
+kkkk ttt . .     . tttttt ..      .   kk ttt|
 <p className="wide">Don't stop</p>|
 .           .ssssss.          .. .|
 @Component() class A extends B { get size() {} }|
@@ -200,11 +203,11 @@ fn shell_quotes_nest_in_substitutions_and_here_documents_end_at_their_word() {
         Language::Shell,
         r#"
 dir="$(cd "$(dirname "$0")" && pwd)" # here|
-   .s..   s..        ssss.s ..    .s cccccc|
+   .s..   s..        stts.s ..    .s cccccc|
 if [ "$#" -gt 1 ]; then echo ${a#b} a#b --if; fi|
-kk . ssss     n .. kkkk      tttttt  .      . kk|
+kk . stts     n .. kkkk      tttttt  .      . kk|
 run() { cat <<-'END' | sort|
-fff.. .     ........ .     |
+fff.. .     ...sssss .     |
 	fi "not code|
 ssssssssssssss|
 	END|
@@ -242,6 +245,253 @@ kk . nnnnnnnnnnnnnnnnnnnn|
     assert_eq!(names, ["bin", "package"]);
 }
 
+/// Each `words` of `line`, counted from 1, is all of one class: a letter of
+/// [`Drawn`], or a blank for none.
+#[track_caller]
+fn assert_seen(language: Language, text: &str, seen: &[(usize, &str, char)]) {
+    let (drawn, _) = draw(language, text);
+    for (line, words, class) in seen {
+        let code = text.lines().nth(line - 1).expect("a line");
+        let from = code.find(words).expect("the words");
+        let marks = drawn.lines().nth(line - 1).unwrap_or_default();
+        let marks = format!("{marks:0$}", code.len());
+        let same = words
+            .bytes()
+            .zip(marks[from..].chars())
+            .all(|(byte, mark)| byte == b' ' || mark == *class);
+        assert!(same, "{words:?} in line {line} is not {class:?}:\n{drawn}");
+    }
+}
+
+fn names(language: Language, text: &str) -> Vec<(String, Kind)> {
+    let (_, names) = draw(language, text);
+    names
+        .into_iter()
+        .map(|(name, kind, _)| (name, kind))
+        .collect()
+}
+
+#[track_caller]
+fn assert_names(language: Language, text: &str, wanted: &[(&str, Kind)]) {
+    let names = names(language, text);
+    let names: Vec<_> = names
+        .iter()
+        .map(|(name, kind)| (name.as_str(), *kind))
+        .collect();
+    assert_eq!(names, wanted);
+}
+
+#[test]
+fn a_string_in_an_attribute_ends_there() {
+    assert_seen(
+        Language::Rust,
+        "#[doc = \"see [x]\"]\nfn a() {}\n#[doc = r#\"] \"\"#]\n#[case(']', '\"')]\nfn b() {}\n",
+        &[
+            (1, "\"see [x]\"", 's'),
+            (2, "fn", 'k'),
+            (3, "r#\"] \"\"#", 's'),
+            (5, "fn", 'k'),
+        ],
+    );
+}
+
+#[test]
+fn a_rust_constant_is_an_item_and_no_parameter() {
+    assert_names(
+        Language::Rust,
+        "pub(crate) const A: u8 = 1;\nfn f<const N: usize>(p: *const u8) -> [u8; N] {}\n\
+         struct S<\n    const M: usize,\n>;\nimpl<const K: usize> S<K> {}\n",
+        &[
+            ("A", Kind::Value),
+            ("f", Kind::Function),
+            ("S", Kind::Type),
+            ("S<K>", Kind::Implementation),
+        ],
+    );
+}
+
+#[test]
+fn types_of_the_language_are_types() {
+    assert_seen(Language::Rust, "fn a(b: usize) {}", &[(1, "usize", 't')]);
+    assert_seen(
+        Language::Python,
+        "def a(b: str, int=2): pass",
+        &[(1, "str", 't'), (1, "int", ' ')],
+    );
+    assert_seen(
+        Language::TypeScript,
+        "type Id = string;\nlet a: Map<string, number> = b(string);\nif (number > 1) {}\n",
+        &[
+            (1, "string", 't'),
+            (2, "string", 't'),
+            (2, "number", 't'),
+            (3, "number", ' '),
+        ],
+    );
+}
+
+#[test]
+fn the_text_of_an_element_is_no_code() {
+    let text = "const a = (\n  <p>\n    Don't use a ` for https://a.b/*\n    <b>{f(`${1}`)}</b>\n    \
+                {/* {no */}\n    {rows.map((row) => (\n      <Row<Id> key={row.id} // it's\n        \
+                title=\"a > b\"\n      />\n    ))}\n    for you\n  </p>\n);\nif (a < b) return;\n";
+    assert_seen(
+        Language::Script,
+        text,
+        &[
+            (3, "Don't use a ` for https://a.b/*", ' '),
+            (4, "f", 'f'),
+            (4, "1", 'n'),
+            (5, "/* {no */", 'c'),
+            (6, "map", 'f'),
+            (7, "Row", 't'),
+            (7, "Id", 't'),
+            (7, "// it's", 'c'),
+            (8, "\"a > b\"", 's'),
+            (11, "for you", ' '),
+            (14, "if", 'k'),
+            (14, "return", 'k'),
+        ],
+    );
+}
+
+#[test]
+fn a_tag_left_open_ends_at_the_next_statement() {
+    assert_seen(
+        Language::Script,
+        "const a = <p class={b\n\nexport const c = 1;\nd('x');\n",
+        &[(3, "const", 'k'), (3, "1", 'n'), (4, "'x'", 's')],
+    );
+}
+
+#[test]
+fn the_parameters_of_a_type_start_no_element() {
+    for line in [
+        "const a = <T,>(b: T) => 'c';",
+        "const a = <T extends B>(b: T) => 'c';",
+        "  <T>(b: T): 'c';",
+        "if (a <b || c> d) 'c';",
+    ] {
+        assert_seen(Language::Script, line, &[(1, "'c'", 's')]);
+    }
+    let text = "const a = <B>c;\nlet d = 'e';\n";
+    assert_seen(
+        Language::TypeScript,
+        text,
+        &[(2, "let", 'k'), (2, "'e'", 's')],
+    );
+}
+
+#[test]
+fn a_name_is_a_function_when_its_arguments_end_below() {
+    assert_names(
+        Language::Script,
+        "const a = (\n  b,\n) => {\n};\nconst c: (d: E) => F =\n  async (d) => 1;\n\
+         const g = h.map((i) => i);\nclass J {\n  k(\n    l: M,\n  ): N {\n    o(\n      p,\n    );\n  }\n\
+         \x20 *q<R>(s) {}\n  delete(t) {}\n  #u() {}\n}\nfor (const v of w) {}\n",
+        &[
+            ("a", Kind::Function),
+            ("c", Kind::Function),
+            ("g", Kind::Value),
+            ("J", Kind::Type),
+            ("k", Kind::Function),
+            ("q", Kind::Function),
+            ("delete", Kind::Function),
+            ("#u", Kind::Function),
+        ],
+    );
+}
+
+#[test]
+fn an_imported_type_is_not_defined_here() {
+    let text =
+        "import type A from 'a';\nimport {\n  type B,\n  type C as D,\n} from 'b';\ntype E = B;\n";
+    assert_names(Language::TypeScript, text, &[("E", Kind::Type)]);
+}
+
+#[test]
+fn an_f_string_shows_its_code_and_ends_with_its_line() {
+    assert_seen(
+        Language::Python,
+        "a = f\"{{b}} {c(d[1:2]):>{e}} f\"\ng = f'{h(\nreturn 1\ni = f\"\"\"j\n{len(k)} l\"\"\"\nreturn 2\n",
+        &[
+            (1, "{{b}} ", 's'),
+            (1, "c", 'f'),
+            (1, "1", 'n'),
+            (1, ">", 's'),
+            (1, "e", ' '),
+            (1, " f\"", 's'),
+            (3, "return", 'k'),
+            (5, "len", 'f'),
+            (5, " l\"\"\"", 's'),
+            (6, "return", 'k'),
+        ],
+    );
+}
+
+#[test]
+fn python_names_its_constants() {
+    let text = "MAX = 1\nMIN: int = 2\nrows = []\nMAX == 3\ndef f():\n    TOP = 4\n";
+    let wanted = [
+        ("MAX", Kind::Value),
+        ("MIN", Kind::Value),
+        ("f", Kind::Function),
+    ];
+    assert_names(Language::Python, text, &wanted);
+}
+
+#[test]
+fn a_backslash_carries_a_string_over_either_line_ending() {
+    let text = "a = 'b\\\r\nc'\r\nreturn 1\r\n";
+    assert_seen(
+        Language::Python,
+        text,
+        &[(2, "c'", 's'), (3, "return", 'k')],
+    );
+    assert_seen(
+        Language::Script,
+        text,
+        &[(2, "c'", 's'), (3, "return", 'k')],
+    );
+}
+
+#[test]
+fn here_documents_follow_each_other_and_a_shift_starts_none() {
+    assert_seen(
+        Language::Shell,
+        "a 3<<'EOF' 4<<EOF\n$b\nEOF\n# $c ${d:-${e}}\nEOF\nreturn 1\nf=$((g +\n1<<3)); (( h = i<<j ))\nreturn 2\n",
+        &[
+            (2, "$b", 's'),
+            (4, "# ", 's'),
+            (4, "$c", 't'),
+            (4, "${d:-${e}}", 't'),
+            (5, "EOF", 's'),
+            (6, "return", 'k'),
+            (9, "return", 'k'),
+        ],
+    );
+}
+
+#[test]
+fn a_toml_list_holds_lists_and_a_heading_ends_one_left_open() {
+    let text = "a = [\n    [1],\n    [2]\n]\n[b]\nc = [\n[d]\n";
+    assert_names(
+        Language::Toml,
+        text,
+        &[("b", Kind::Section), ("d", Kind::Section)],
+    );
+}
+
+#[test]
+fn a_json_key_may_have_its_colon_below() {
+    let text = "{\n  \"a\"\n    : \"b\"\n}\n";
+    assert_seen(
+        Language::Json,
+        text,
+        &[(2, "\"a\"", 'k'), (3, "\"b\"", 's')],
+    );
+}
+
 /// The view colours a long line in pieces, as they come into sight.
 #[test]
 fn a_line_in_pieces_is_coloured_as_the_whole() {
@@ -258,10 +508,14 @@ fn a_line_in_pieces_is_coloured_as_the_whole() {
             Language::Shell,
             r#"a="$(cat <<END | tr "a" 'b')" b#c ${d} "e" # f"#,
         ),
+        (
+            Language::Script,
+            r#"a=<p b="c'">d'e `f{g.map(h=><I j={`k${l}`}/>)}</p>;m("n")"#,
+        ),
         (Language::Json, r#"{"a":"b\"c","d":[1,true,null]}"#),
         (
             Language::Python,
-            r#"@a.b def f(x): return f'''a'b''' + "c\"d" # e"#,
+            r#"@a.b def f(x): return f'''a'b{c("d"):>{e}}''' + "c\"d" # e"#,
         ),
     ];
     for (language, text) in cases {
@@ -269,7 +523,7 @@ fn a_line_in_pieces_is_coloured_as_the_whole() {
             line: vec![b' '; text.len()],
             ..Drawn::default()
         };
-        let end = language.line(State::default(), text.as_bytes(), &mut whole);
+        let end = language.line(State::default(), text.as_bytes(), b"", &mut whole);
         for length in 1..text.len() {
             let mut place = Place::start(State::default());
             let mut pieces = Drawn {
@@ -282,7 +536,8 @@ fn a_line_in_pieces_is_coloured_as_the_whole() {
                     line: vec![b' '; text.len() - at],
                     ..Drawn::default()
                 };
-                let read = language.piece(&mut place, &text.as_bytes()[at..], length, &mut piece);
+                let read =
+                    language.piece(&mut place, &text.as_bytes()[at..], b"", length, &mut piece);
                 assert!(read > 0, "no way forward");
                 pieces.line[at..].copy_from_slice(&piece.line);
                 let names = piece.names.into_iter();

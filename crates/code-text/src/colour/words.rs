@@ -46,7 +46,7 @@ pub(super) fn keywords(language: Language) -> &'static [&'static [u8]] {
             b"where",
             b"while",
         ],
-        Language::Script => &[
+        Language::Script | Language::TypeScript => &[
             b"await",
             b"break",
             b"case",
@@ -164,7 +164,7 @@ pub(super) fn keywords(language: Language) -> &'static [&'static [u8]] {
 pub(super) fn contextual(language: Language) -> &'static [&'static [u8]] {
     match language {
         Language::Rust => &[b"union"],
-        Language::Script => &[
+        Language::Script | Language::TypeScript => &[
             b"abstract",
             b"as",
             b"async",
@@ -194,11 +194,62 @@ pub(super) fn contextual(language: Language) -> &'static [&'static [u8]] {
     }
 }
 
+/// A type of the language itself, whose name does not show it.
+pub(super) fn types(language: Language) -> &'static [&'static [u8]] {
+    match language {
+        Language::Rust => &[
+            b"bool", b"char", b"f32", b"f64", b"i128", b"i16", b"i32", b"i64", b"i8", b"isize",
+            b"str", b"u128", b"u16", b"u32", b"u64", b"u8", b"usize",
+        ],
+        // `URL` looks like a constant.
+        Language::Script | Language::TypeScript => &[
+            b"URL", b"any", b"bigint", b"boolean", b"never", b"number", b"object", b"string",
+            b"symbol", b"unknown",
+        ],
+        Language::Python => &[
+            b"bool",
+            b"bytearray",
+            b"bytes",
+            b"complex",
+            b"dict",
+            b"float",
+            b"frozenset",
+            b"int",
+            b"list",
+            b"object",
+            b"set",
+            b"str",
+            b"tuple",
+        ],
+        Language::Shell | Language::Json | Language::Toml => &[],
+    }
+}
+
+/// Whether a line without indentation starts a statement of a script. The text
+/// of an element is indented.
+pub(super) fn statement(line: &[u8]) -> bool {
+    let word = line.split(|byte| *byte == b' ').next().unwrap_or_default();
+    word.len() < line.len()
+        && matches!(
+            word,
+            b"async"
+                | b"class"
+                | b"const"
+                | b"export"
+                | b"function"
+                | b"import"
+                | b"interface"
+                | b"let"
+                | b"type"
+                | b"var"
+        )
+}
+
 /// A keyword that can stand in front of a definition or a method.
 pub(super) fn modifier(language: Language, word: &[u8]) -> bool {
     match language {
-        Language::Rust => matches!(word, b"pub" | b"unsafe"),
-        Language::Script => matches!(
+        Language::Rust => matches!(word, b"pub" | b"unsafe" | b"crate" | b"super"),
+        Language::Script | Language::TypeScript => matches!(
             word,
             b"abstract"
                 | b"async"
@@ -218,16 +269,20 @@ pub(super) fn modifier(language: Language, word: &[u8]) -> bool {
 /// What the name after a keyword is.
 pub(super) fn defines(language: Language, word: &[u8]) -> Option<Kind> {
     Some(match (language, word) {
-        (Language::Rust, b"fn")
-        | (Language::Script | Language::Shell, b"function")
-        | (Language::Python, b"def") => Kind::Function,
-        (Language::Rust, b"struct" | b"enum" | b"union" | b"trait" | b"type")
-        | (Language::Script, b"class" | b"interface" | b"type" | b"enum")
-        | (Language::Python, b"class" | b"type") => Kind::Type,
-        (Language::Rust, b"mod") | (Language::Script, b"namespace") => Kind::Module,
-        (Language::Rust, b"const" | b"static") | (Language::Script, b"const" | b"let" | b"var") => {
-            Kind::Value
+        (Language::Rust, b"fn") | (Language::Shell, b"function") | (Language::Python, b"def") => {
+            Kind::Function
         }
+        (Language::Rust, b"struct" | b"enum" | b"union" | b"trait" | b"type")
+        | (Language::Python, b"class" | b"type") => Kind::Type,
+        (Language::Rust, b"mod") => Kind::Module,
+        (Language::Rust, b"const" | b"static") => Kind::Value,
+        (Language::Script | Language::TypeScript, _) => match word {
+            b"function" => Kind::Function,
+            b"class" | b"interface" | b"type" | b"enum" => Kind::Type,
+            b"namespace" => Kind::Module,
+            b"const" | b"let" | b"var" => Kind::Value,
+            _ => return None,
+        },
         _ => return None,
     })
 }

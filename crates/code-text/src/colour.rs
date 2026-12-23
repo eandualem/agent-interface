@@ -18,8 +18,10 @@ use std::{ops::Range, path::Path};
 pub enum Language {
     /// Rust.
     Rust,
-    /// JavaScript and TypeScript, with or without JSX.
+    /// JavaScript, and TypeScript where it can hold JSX.
     Script,
+    /// TypeScript without JSX, where `<T>` is always a type.
+    TypeScript,
     /// Python.
     Python,
     /// The Bourne shell and those like it.
@@ -78,11 +80,14 @@ pub trait Sink {
 /// around it. The default is the start of a file.
 ///
 /// From the lowest bit: the mode (4), flags (4), what the mode needs to know
-/// (24), and up to four holes in strings with code in them (8 each, the
-/// innermost lowest), such as `${…}` in a template. A hole counts its open
-/// brackets from 1. A fifth hole inside the others is coloured as string.
+/// (24), the shell's here-document after this one (24), and up to six frames
+/// (12 each, the innermost lowest). A frame is what the code here stands in: a
+/// template around `${…}`, a tag or an element around `{…}`, or a TOML list.
+/// It holds its open brackets (5), how many elements are open (5) and what it
+/// is (2). A frame without brackets is a tag around a string or comment. A
+/// seventh frame inside the others is coloured as what is around it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct State(u64);
+pub struct State(u128);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -95,21 +100,45 @@ enum Mode {
     Raw,
     /// A string up to three of the quote it holds.
     Triple,
-    /// A string that can hold code: a template, or a shell's double quotes.
+    /// A string that can hold code: a template, a shell's double quotes, or a
+    /// Python f-string, which holds [`APOSTROPHE`] and [`TRIPLE`].
     Holes,
-    /// A shell's here-document, and a hash of the word that ends it.
+    /// A shell's here-document: a hash of the word that ends it, [`TABBED`]
+    /// and [`AS_IT_IS`].
     Heredoc,
     /// A comment to the end of the line.
     Remark,
+    /// The text between tags, and how many elements are open.
+    Text,
+    /// A tag, how many elements are open around it, and [`CLOSING`].
+    Tag,
 }
 
 /// A string that goes on over the end of a line without a backslash.
-const MULTILINE: u64 = 1 << 4;
+const MULTILINE: u128 = 1 << 4;
 /// A string in which a backslash means nothing.
-const LITERAL: u64 = 1 << 5;
+const LITERAL: u128 = 1 << 5;
+
+/// An f-string in single quotes.
+const APOSTROPHE: u32 = 1;
+/// An f-string that ends at three quotes.
+const TRIPLE: u32 = 2;
+
+/// The bits of a here-document's word.
+const WORD: u32 = (1 << 22) - 1;
 /// A here-document whose last line may be indented with tabs.
-const TABBED: u64 = 1 << 6;
-const HOLES: u32 = 32;
+const TABBED: u32 = 1 << 22;
+/// A here-document in which a `$` means nothing.
+const AS_IT_IS: u32 = 1 << 23;
+
+/// The most elements that are counted in each other, or brackets in a frame.
+const DEEPEST: u32 = 31;
+/// The tag that ends an element.
+const CLOSING: u32 = 1 << 5;
+
+const WAITING: u32 = 32;
+const FRAMES: u32 = 56;
+const FRAME: u32 = 12;
 
 impl State {
     fn mode(self) -> Mode {
@@ -121,6 +150,8 @@ impl State {
             5 => Mode::Holes,
             6 => Mode::Heredoc,
             7 => Mode::Remark,
+            8 => Mode::Text,
+            9 => Mode::Tag,
             _ => Mode::Code,
         }
     }
@@ -129,34 +160,86 @@ impl State {
         (self.0 >> 8) as u32 & 0xff_ffff
     }
 
-    fn is(self, flag: u64) -> bool {
+    fn is(self, flag: u128) -> bool {
         self.0 & flag != 0
     }
 
-    /// The same holes, inside something else.
-    fn with(self, mode: Mode, flags: u64, argument: u32) -> Self {
-        let holes = self.0 >> HOLES << HOLES;
-        Self(holes | u64::from(argument & 0xff_ffff) << 8 | flags | mode as u64)
+    /// Something else in the same frames.
+    fn with(self, mode: Mode, flags: u128, argument: u32) -> Self {
+        let around = self.0 >> WAITING << WAITING;
+        Self(around | u128::from(argument & 0xff_ffff) << 8 | flags | mode as u128)
     }
 
-    /// The open brackets of the innermost hole, counted from 1.
-    fn brackets(self) -> u8 {
-        (self.0 >> HOLES) as u8
+    /// The here-document that starts where this one ends, or 0.
+    fn waiting(self) -> u32 {
+        (self.0 >> WAITING) as u32 & 0xff_ffff
     }
 
-    fn set_brackets(&mut self, count: u8) {
-        self.0 = self.0 & !(0xff << HOLES) | u64::from(count) << HOLES;
+    fn with_waiting(self, document: u32) -> Self {
+        Self(self.0 & !(0xff_ffff << WAITING) | u128::from(document) << WAITING)
     }
 
-    /// Into code inside a string, or `None` where four holes are open.
-    fn open_hole(self) -> Option<Self> {
-        let holes = self.0 >> HOLES;
-        (holes >> 24 == 0).then_some(Self((holes << 8 | 1) << HOLES))
+    /// The open brackets of the innermost frame, 0 without one.
+    fn brackets(self) -> u32 {
+        (self.0 >> FRAMES) as u32 & DEEPEST
     }
 
-    /// Back into the string around the innermost hole.
-    fn close_hole(self) -> Self {
-        Self(self.0 >> HOLES >> 8 << HOLES).with(Mode::Holes, 0, 0)
+    fn with_brackets(self, count: u32) -> Self {
+        let kept = self.0 & !(u128::from(DEEPEST) << FRAMES);
+        Self(kept | u128::from(count.min(DEEPEST)) << FRAMES)
+    }
+
+    /// Into code framed by what is here, or `None` where six frames are open.
+    fn enter(self, brackets: u32) -> Option<Self> {
+        let kind = match self.mode() {
+            Mode::Holes => 1,
+            Mode::Text => 2,
+            Mode::Tag => 3,
+            _ => 0,
+        };
+        let frame = kind << 10 | (self.argument() & DEEPEST) << 5 | brackets;
+        let frames = self.0 >> FRAMES;
+        (frames >> (5 * FRAME) == 0)
+            .then_some(Self((frames << FRAME | u128::from(frame)) << FRAMES))
+    }
+
+    /// Back into what the innermost frame is.
+    fn leave(self) -> Self {
+        let frame = (self.0 >> FRAMES) as u32;
+        let mode = match frame >> 10 & 3 {
+            1 => Mode::Holes,
+            2 => Mode::Text,
+            3 => Mode::Tag,
+            _ => Mode::Code,
+        };
+        Self(self.0 >> FRAMES >> FRAME << FRAMES).with(mode, 0, frame >> 5 & DEEPEST)
+    }
+
+    /// What goes on after a string or comment: code, or the tag around it.
+    fn ended(self) -> Self {
+        if self.brackets() == 0 {
+            self.leave()
+        } else {
+            self.with(Mode::Code, 0, 0)
+        }
+    }
+
+    /// Whether this is in an element, and in no template.
+    fn in_element(self) -> bool {
+        let mut inside = match self.mode() {
+            Mode::Text | Mode::Tag => true,
+            Mode::Code => false,
+            _ => return false,
+        };
+        let mut frames = self.0 >> FRAMES;
+        while frames != 0 {
+            if frames >> 10 & 3 < 2 {
+                return false;
+            }
+            inside = true;
+            frames >>= FRAME;
+        }
+        inside
     }
 }
 
@@ -168,7 +251,8 @@ impl Language {
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or(name);
         Some(match extension.to_ascii_lowercase().as_str() {
             "rs" => Self::Rust,
-            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => Self::Script,
+            "js" | "jsx" | "mjs" | "cjs" | "tsx" => Self::Script,
+            "ts" | "mts" | "cts" => Self::TypeScript,
             "py" | "pyi" | "pyw" => Self::Python,
             "sh" | "bash" | "zsh" | "ksh" | ".bashrc" | ".bash_profile" | ".profile" | ".zshrc"
             | ".zshenv" | ".zprofile" => Self::Shell,
@@ -193,23 +277,36 @@ impl Language {
         }
     }
 
+    /// JavaScript or TypeScript.
+    fn is_script(self) -> bool {
+        matches!(self, Self::Script | Self::TypeScript)
+    }
+
     /// Read one line, without its line feed, that starts in `state`. Returns
-    /// the state the next line starts in.
-    pub fn line(self, state: State, text: &[u8], out: &mut impl Sink) -> State {
+    /// the state the next line starts in, which never depends on `below`.
+    ///
+    /// `below` is what follows the line feed, at least [`AHEAD`] bytes of it
+    /// or up to the end. It tells whether a name whose arguments are on the
+    /// next lines is a function. So an edit can change names and colours as
+    /// far above it, but no state.
+    pub fn line(self, state: State, text: &[u8], below: &[u8], out: &mut impl Sink) -> State {
         let mut place = Place::start(state);
-        self.piece(&mut place, text, text.len(), out);
+        self.piece(&mut place, text, below, text.len(), out);
         place.state
     }
 
     /// Read a line from `place` on for `length` bytes, and to the end of the
     /// token there. Returns how many bytes that was, and moves `place` along.
     /// `text` starts at `place`, as do the ranges given to `out`. It goes to
-    /// the end of the line, or at least [`AHEAD`] bytes past `length`. Once
-    /// the end is reached, `place` holds the state the next line starts in.
+    /// the end of the line, or at least [`AHEAD`] bytes past `length`; `below`
+    /// is as for [`Language::line`], and empty where the line's end is not in
+    /// `text`. Once the end is reached, `place` holds the state the next line
+    /// starts in.
     pub fn piece(
         self,
         place: &mut Place,
         text: &[u8],
+        below: &[u8],
         length: usize,
         out: &mut impl Sink,
     ) -> usize {
@@ -222,6 +319,7 @@ impl Language {
         let mut lexer = Lexer {
             language: self,
             text,
+            below,
             at: 0,
             end: length.min(text.len()),
             place: *place,
@@ -237,9 +335,9 @@ impl Language {
     }
 }
 
-/// How far past a word the rest of its line is looked at, to tell a method
-/// from a call or a regular expression from a division. Without an end to
-/// this, one line of a megabyte would be searched again for each such word.
+/// How far past a word is looked, to tell a method from a call or a regular
+/// expression from a division. Without an end to this, one line of a megabyte
+/// would be searched again for each such word.
 pub const AHEAD: usize = 1024;
 
 /// Where a line is taken up again: its [`State`] there, and what the words
@@ -256,9 +354,8 @@ pub struct Place {
     before: Before,
     /// The word before says that a name follows, and of what.
     defining: Option<Kind>,
-    /// The here-document that starts on the next line: its flags, and the
-    /// hash of the word that ends it.
-    heredoc: Option<(u64, u32)>,
+    /// The here-documents that start on the next line, each 0 for none.
+    documents: [u32; 2],
 }
 
 impl Place {
@@ -271,7 +368,7 @@ impl Place {
             fresh: true,
             before: Before::Nothing,
             defining: None,
-            heredoc: None,
+            documents: [0; 2],
         }
     }
 
@@ -294,6 +391,8 @@ enum Before {
 struct Lexer<'a, S> {
     language: Language,
     text: &'a [u8],
+    /// What follows after this line.
+    below: &'a [u8],
     at: usize,
     /// Where to stop, between two tokens or inside a string or comment.
     end: usize,
@@ -313,41 +412,67 @@ fn blank(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r')
 }
 
-/// FNV-1a, cut to the 24 bits a [`State`] has room for.
+/// Whether a byte belongs to a name in a tag, as in `aria-label` or `Menu.Item`.
+fn in_tag_name(byte: u8) -> bool {
+    in_word(byte) || matches!(byte, b'-' | b'.' | b':')
+}
+
+/// FNV-1a, cut to the bits a here-document has for its word, and never 0.
 fn hash(word: &[u8]) -> u32 {
     let full = word.iter().fold(0x811c_9dc5_u32, |hash, byte| {
         (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
     });
-    (full >> 24 ^ full) & 0xff_ffff
+    (full >> 22 ^ full) & WORD | 1
 }
 
 impl<S: Sink> Lexer<'_, S> {
     fn read(&mut self) {
+        // An element that was never closed ends at the next statement.
+        if self.place.last == 0 && self.place.state.in_element() && words::statement(self.text) {
+            self.place.state = State::default();
+        }
         if self.place.state.mode() != Mode::Code {
             self.inside(0);
-            self.place.before = Before::Value;
         } else if self.place.last == 0 && self.text.starts_with(b"#!/") {
             self.comment_line();
         }
         while self.at < self.end {
-            self.token();
+            if self.place.state.mode() == Mode::Code {
+                self.token();
+            } else {
+                self.inside(self.at);
+            }
         }
-        if self.at < self.text.len() {
-            return;
-        }
-        if self.place.state.mode() == Mode::Remark {
-            self.code();
-        }
-        if let Some((flags, word)) = self.place.heredoc
-            && self.place.state.mode() == Mode::Code
-        {
-            self.place.state = self.place.state.with(Mode::Heredoc, flags, word);
+        if self.at == self.text.len() {
+            self.line_ends();
         }
     }
 
-    /// The byte before this one, 0 at the start of the line.
-    fn behind(&self) -> u8 {
-        match self.at {
+    fn line_ends(&mut self) {
+        if self.place.state.mode() == Mode::Remark {
+            self.ended();
+        }
+        // The code in an f-string is not followed over a line's end: a bracket
+        // someone has yet to close would turn all below it inside out.
+        while self.language == Language::Python
+            && self.place.state.mode() == Mode::Code
+            && self.place.state.brackets() > 0
+        {
+            self.place.state = self.place.state.leave();
+            if self.place.state.argument() & TRIPLE == 0 {
+                self.ended();
+            }
+        }
+        let [first, second] = self.place.documents;
+        if first != 0 && self.place.state.mode() == Mode::Code {
+            let state = self.place.state.with(Mode::Heredoc, 0, first);
+            self.place.state = state.with_waiting(second);
+        }
+    }
+
+    /// The byte before `at`, 0 at the start of the line.
+    fn behind(&self, at: usize) -> u8 {
+        match at {
             0 => self.place.last,
             at => self.text[at - 1],
         }
@@ -365,6 +490,17 @@ impl<S: Sink> Lexer<'_, S> {
     /// What follows on this line, as far as it is looked at.
     fn ahead(&self) -> &[u8] {
         &self.text[self.at..self.text.len().min(self.at + AHEAD)]
+    }
+
+    /// The same, and what follows below.
+    fn onward(&self) -> Vec<u8> {
+        let mut onward = self.ahead().to_vec();
+        if self.at + onward.len() == self.text.len() {
+            onward.push(b'\n');
+            let room = AHEAD.saturating_sub(onward.len()).min(self.below.len());
+            onward.extend_from_slice(&self.below[..room]);
+        }
+        onward
     }
 
     /// To the end of this piece, unless an escape reached over it.
@@ -388,23 +524,25 @@ impl<S: Sink> Lexer<'_, S> {
     }
 
     fn emit(&mut self, from: usize, class: Class) {
-        self.out.span(from..self.at, class);
+        if from < self.at {
+            self.out.span(from..self.at, class);
+        }
     }
 
     /// Start a string or comment whose first `opener` bytes are here.
-    fn open(&mut self, mode: Mode, flags: u64, argument: u32, opener: usize) {
+    fn open(&mut self, mode: Mode, flags: u128, argument: u32, opener: usize) {
         let from = self.at;
         self.at = (self.at + opener).min(self.text.len());
         self.place.state = self.place.state.with(mode, flags, argument);
         self.place.defining = None;
         self.place.fresh = false;
         self.inside(from);
-        self.place.before = Before::Value;
     }
 
-    /// Go on in a string or comment that began at `from`, to its end or the
-    /// line's.
+    /// Go on in what is not code and began at `from`, to its end, to code in
+    /// it or to the line's end.
     fn inside(&mut self, from: usize) {
+        self.place.before = Before::Value;
         match self.place.state.mode() {
             Mode::Code => {}
             Mode::Comment => self.comment(from),
@@ -417,11 +555,29 @@ impl<S: Sink> Lexer<'_, S> {
                 self.stop();
                 self.emit(from, Class::Comment);
             }
+            Mode::Text => self.between_tags(),
+            Mode::Tag => self.tag(),
         }
     }
 
-    fn code(&mut self) {
-        self.place.state = self.place.state.with(Mode::Code, 0, 0);
+    fn ended(&mut self) {
+        self.place.state = self.place.state.ended();
+    }
+
+    /// Into the code after the bracket that ends `length` bytes from here.
+    /// False where too many frames are open.
+    fn enter(&mut self, length: usize) -> bool {
+        let Some(state) = self.place.state.enter(1) else {
+            return false;
+        };
+        let from = self.at;
+        self.at += length;
+        self.emit(from, Class::Punctuation);
+        self.place.state = state;
+        self.place.before = Before::Operator;
+        self.place.fresh = false;
+        self.place.defining = None;
+        true
     }
 
     fn comment(&mut self, from: usize) {
@@ -434,7 +590,7 @@ impl<S: Sink> Lexer<'_, S> {
                     self.at += 2;
                     depth -= 1;
                     if depth == 0 {
-                        self.code();
+                        self.ended();
                         return self.emit(from, Class::Comment);
                     }
                 }
@@ -467,7 +623,7 @@ impl<S: Sink> Lexer<'_, S> {
             if self.text[self.at - 1] == quote {
                 return true;
             }
-            *goes_on = self.at == self.text.len();
+            *goes_on = matches!(self.text[self.at..], [] | [b'\r']);
             self.at = (self.at + 1).min(self.text.len());
         }
     }
@@ -478,7 +634,7 @@ impl<S: Sink> Lexer<'_, S> {
         let closed = self.past(state.argument() as u8, state.is(LITERAL), &mut goes_on);
         let ends = self.at == self.text.len() && !goes_on && !state.is(MULTILINE);
         if closed || ends {
-            self.code();
+            self.ended();
         }
         let class = if closed && self.key_ends() {
             Class::Keyword
@@ -491,7 +647,10 @@ impl<S: Sink> Lexer<'_, S> {
     /// Whether what ends here is a key of JSON or TOML.
     fn key_ends(&self) -> bool {
         match self.language {
-            Language::Json => self.next_after(self.at) == b':',
+            Language::Json => match self.next_after(self.at) {
+                0 => self.below.trim_ascii_start().starts_with(b":"),
+                next => next == b':',
+            },
             Language::Toml => self.next_after(self.at) == b'=',
             _ => false,
         }
@@ -504,7 +663,7 @@ impl<S: Sink> Lexer<'_, S> {
             let end = self.run(self.at, |byte| byte == b'#');
             if end - self.at >= hashes {
                 self.at += hashes;
-                self.code();
+                self.ended();
                 return self.emit(from, Class::String);
             }
         }
@@ -518,61 +677,235 @@ impl<S: Sink> Lexer<'_, S> {
         while self.past(quote, literal, &mut false) {
             if self.peek(0) == quote && self.peek(1) == quote {
                 self.at += 2;
-                self.code();
+                self.ended();
                 break;
             }
         }
         self.emit(from, Class::String);
     }
 
-    /// The quote around a string with holes, and the bracket after the `$` of
-    /// one, with the one that closes it.
-    fn hole(&self) -> (u8, u8, u8) {
-        match self.language {
-            Language::Shell => (b'"', b'(', b')'),
-            _ => (b'`', b'{', b'}'),
-        }
-    }
-
-    fn holes(&mut self, from: usize) {
-        let (quote, bracket, _) = self.hole();
-        while let Some(found) = memchr::memchr3(quote, b'\\', b'$', self.rest()) {
+    /// Go on in a string with code in it: `${…}` in a template, `$(…)` in a
+    /// shell's string, `{…}` in an f-string.
+    fn holes(&mut self, mut from: usize) {
+        let argument = self.place.state.argument();
+        let triple = argument & TRIPLE != 0;
+        let (quote, opener, bracket) = match self.language {
+            Language::Shell => (b'"', b'$', b'('),
+            Language::Python if argument & APOSTROPHE != 0 => (b'\'', b'{', 0),
+            Language::Python => (b'"', b'{', 0),
+            _ => (b'`', b'$', b'{'),
+        };
+        let mut goes_on = self.language != Language::Python || triple;
+        while let Some(found) = memchr::memchr3(quote, b'\\', opener, self.rest()) {
             self.at += found;
             let byte = self.peek(0);
+            let mut length = 1;
             if byte == quote {
-                self.at += 1;
-                self.code();
-                return self.emit(from, Class::String);
-            }
-            if byte == b'$'
-                && self.peek(1) == bracket
-                && let Some(state) = self.place.state.open_hole()
-            {
-                if from < self.at {
-                    self.emit(from, Class::String);
+                if !triple || (self.peek(1) == quote && self.peek(2) == quote) {
+                    self.at += if triple { 3 } else { 1 };
+                    self.ended();
+                    return self.emit(from, Class::String);
                 }
-                self.place.state = state;
-                self.at += 2;
-                self.emit(self.at - 2, Class::Punctuation);
-                self.place.before = Before::Operator;
-                return;
+            } else if byte == b'\\' {
+                length = 2;
+                goes_on |= matches!(self.text[self.at + 1..], [] | [b'\r']);
+            } else if bracket == 0 && self.peek(1) == opener {
+                length = 2;
+            } else if bracket == 0 || self.peek(1) == bracket {
+                self.emit(from, Class::String);
+                from = self.at;
+                if self.enter(if bracket == 0 { 1 } else { 2 }) {
+                    return;
+                }
+            } else if self.variable_in_string(&mut from) {
+                continue;
             }
-            self.at = (self.at + if byte == b'\\' { 2 } else { 1 }).min(self.text.len());
+            self.at = (self.at + length).min(self.text.len());
+        }
+        self.stop();
+        self.emit(from, Class::String);
+        if self.at == self.text.len() && !goes_on {
+            self.ended();
+        }
+    }
+
+    /// The end of the shell variable that starts with the `$` here.
+    fn variable(&self) -> Option<usize> {
+        if self.language != Language::Shell {
+            return None;
+        }
+        match self.peek(1) {
+            b'{' => matching(&self.ahead()[1..], b'{', b'}').map(|end| self.at + 1 + end),
+            b'0'..=b'9' | b'?' | b'#' | b'@' | b'*' | b'!' | b'-' | b'$' => Some(self.at + 2),
+            next if starts_word(next) => {
+                Some(self.run(self.at + 1, |byte| in_word(byte) && byte != b'$'))
+            }
+            _ => None,
+        }
+    }
+
+    /// Colour the variable here in a string that goes back to `from`.
+    fn variable_in_string(&mut self, from: &mut usize) -> bool {
+        let Some(end) = self.variable() else {
+            return false;
+        };
+        self.emit(*from, Class::String);
+        *from = end;
+        let start = std::mem::replace(&mut self.at, end);
+        self.emit(start, Class::Type);
+        true
+    }
+
+    fn here(&mut self, mut from: usize) {
+        let document = self.place.state.argument();
+        let mut line = self.text.trim_ascii_end();
+        if document & TABBED != 0 {
+            line = &line[line.iter().take_while(|byte| **byte == b'\t').count()..];
+        }
+        if self.place.last == 0 && hash(line) == document & WORD {
+            self.stop();
+            self.emit(from, Class::String);
+            match self.place.state.waiting() {
+                0 => self.ended(),
+                next => {
+                    let state = self.place.state.with(Mode::Heredoc, 0, next);
+                    self.place.state = state.with_waiting(0);
+                }
+            }
+            return;
+        }
+        while document & AS_IT_IS == 0
+            && let Some(found) = memchr::memchr2(b'\\', b'$', self.rest())
+        {
+            self.at += found;
+            if self.peek(0) == b'\\' {
+                self.at = (self.at + 2).min(self.text.len());
+            } else if !self.variable_in_string(&mut from) {
+                self.at += 1;
+            }
         }
         self.stop();
         self.emit(from, Class::String);
     }
 
-    fn here(&mut self, from: usize) {
-        let mut line = self.text.trim_ascii_end();
-        if self.place.state.is(TABBED) {
-            line = &line[line.iter().take_while(|byte| **byte == b'\t').count()..];
+    /// Whether an element starts at the `<` here, and not a comparison or the
+    /// parameters of a type.
+    fn element_starts(&self) -> bool {
+        let ahead = self.ahead();
+        let first = self.peek(1);
+        if matches!(self.place.before, Before::Value | Before::Dot)
+            || !(first == b'>' || starts_word(first))
+        {
+            return false;
         }
-        if self.place.last == 0 && hash(line) == self.place.state.argument() {
-            self.code();
+        let name = ahead[1..].iter().take_while(|b| in_tag_name(**b)).count();
+        let rest = &ahead[1 + name..];
+        let generic = rest.starts_with(b">(") && memchr::memmem::find(rest, b"</").is_none();
+        let after = rest.trim_ascii_start();
+        // `<const T,>(…)` too.
+        let constant = &ahead[1..1 + name] == b"const";
+        !(generic || constant || after.starts_with(b"extends "))
+            && !matches!(after.first(), Some(b',' | b'='))
+    }
+
+    /// Go on in the text of an element, to the next tag or code in it.
+    fn between_tags(&mut self) {
+        while let Some(found) = memchr::memchr2(b'<', b'{', self.rest()) {
+            self.at += found;
+            let next = self.peek(1);
+            if self.peek(0) == b'{' {
+                if self.enter(1) {
+                    return;
+                }
+            } else if starts_word(next) || matches!(next, b'/' | b'>') {
+                return self.tag_starts(self.place.state.argument());
+            }
+            self.at += 1;
         }
         self.stop();
-        self.emit(from, Class::String);
+    }
+
+    /// The start of a tag, up to its attributes, inside `depth` elements.
+    fn tag_starts(&mut self, depth: u32) {
+        let from = self.at;
+        let closing = self.peek(1) == b'/';
+        self.at += 1 + usize::from(closing);
+        self.emit(from, Class::Punctuation);
+        let argument = depth | if closing { CLOSING } else { 0 };
+        self.place.state = self.place.state.with(Mode::Tag, 0, argument);
+        self.place.fresh = false;
+        self.place.defining = None;
+        let name = self.at;
+        self.at = self.run(name, in_tag_name);
+        if self.text[name..self.at]
+            .first()
+            .is_some_and(u8::is_ascii_uppercase)
+        {
+            self.emit(name, Class::Type);
+        }
+        if self.peek(0) != b'<' {
+            return;
+        }
+        let types = matching(self.ahead(), b'<', b'>').map_or(self.at, |end| self.at + end);
+        while self.at < types {
+            let from = self.at;
+            if starts_word(self.peek(0)) {
+                self.word();
+            } else {
+                self.at += 1;
+                if !blank(self.text[from]) {
+                    self.emit(from, Class::Punctuation);
+                }
+            }
+        }
+    }
+
+    /// Go on in a tag, to its end or to a string, comment or code in it.
+    fn tag(&mut self) {
+        let argument = self.place.state.argument();
+        let depth = argument & DEEPEST;
+        while self.at < self.end {
+            let from = self.at;
+            let byte = self.peek(0);
+            let next = self.peek(1);
+            if blank(byte) {
+                self.at += 1;
+                continue;
+            }
+            if starts_word(byte) {
+                self.at = self.run(from, in_tag_name);
+                continue;
+            }
+            if byte == b'{' && self.enter(1) {
+                return;
+            }
+            let remark = byte == b'/' && matches!(next, b'/' | b'*');
+            if (remark || matches!(byte, b'"' | b'\''))
+                && let Some(state) = self.place.state.enter(0)
+            {
+                self.place.state = state;
+                if !(remark && self.slashes()) {
+                    self.open(Mode::Quote, MULTILINE | LITERAL, byte.into(), 1);
+                }
+                return;
+            }
+            let empty = byte == b'/' && next == b'>';
+            self.at += if empty { 2 } else { 1 };
+            self.emit(from, Class::Punctuation);
+            if empty {
+                return self.tag_ended(depth);
+            } else if byte == b'>' && argument & CLOSING != 0 {
+                return self.tag_ended(depth.saturating_sub(1));
+            } else if byte == b'>' {
+                return self.tag_ended(depth + 1);
+            }
+        }
+    }
+
+    /// Into the text of `depth` elements, or back to the code around them.
+    fn tag_ended(&mut self, depth: u32) {
+        let mode = if depth == 0 { Mode::Code } else { Mode::Text };
+        self.place.state = self.place.state.with(mode, 0, depth.min(DEEPEST));
     }
 
     fn token(&mut self) {
@@ -583,7 +916,7 @@ impl<S: Sink> Lexer<'_, S> {
         }
         let special = match self.language {
             Language::Rust => self.rust(byte),
-            Language::Script => self.script(byte),
+            Language::Script | Language::TypeScript => self.script(byte),
             Language::Python => self.python(byte),
             Language::Shell => self.shell(byte),
             Language::Json => self.json(byte),
@@ -627,22 +960,34 @@ impl<S: Sink> Lexer<'_, S> {
                 }
             }
             b'#' if self.peek(1) == b'[' || (self.peek(1) == b'!' && self.peek(2) == b'[') => {
-                let mut depth = 0;
-                let from = self.at;
-                while self.at < self.text.len() {
-                    self.at += 1;
-                    match self.text[self.at - 1] {
-                        b'[' => depth += 1,
-                        b']' if depth == 1 => break,
-                        b']' => depth -= 1,
-                        _ => {}
-                    }
-                }
-                self.emit(from, Class::Punctuation);
+                self.attribute();
             }
             _ => return false,
         }
         true
+    }
+
+    /// An attribute, to its end or to the first string or comment in it.
+    fn attribute(&mut self) {
+        let from = self.at;
+        self.at += if self.peek(1) == b'!' { 3 } else { 2 };
+        let mut depth = 1;
+        while depth > 0 && self.at < self.text.len() {
+            match self.text[self.at] {
+                b'"' | b'\'' | b'/' => break,
+                b'[' => depth += 1,
+                b']' => depth -= 1,
+                _ => {}
+            }
+            self.at += 1;
+        }
+        if self.peek(0) == b'"' {
+            // The string starts with what stands before its quote.
+            while matches!(self.text[self.at - 1], b'#' | b'r' | b'b' | b'c') {
+                self.at -= 1;
+            }
+        }
+        self.emit(from, Class::Punctuation);
     }
 
     /// A character, or a lifetime. `prefix` bytes stand before the quote.
@@ -703,12 +1048,16 @@ impl<S: Sink> Lexer<'_, S> {
         match byte {
             b'/' => return self.slashes() || self.expression(),
             b'`' => self.open(Mode::Holes, 0, 0, 1),
-            // Not a string, but an apostrophe in the text of an element.
-            b'\'' if in_word(self.behind()) && in_word(self.peek(1)) => {
-                self.at += 1;
-            }
             b'"' | b'\'' => self.open(Mode::Quote, 0, byte.into(), 1),
             b'@' if starts_word(self.peek(1)) => self.decorator(),
+            b'<' if self.language == Language::Script && self.element_starts() => {
+                self.tag_starts(0);
+            }
+            b'#' if starts_word(self.peek(1)) => {
+                let from = self.at;
+                self.at = self.run(from + 1, in_word);
+                self.named(from);
+            }
             _ => return false,
         }
         true
@@ -719,7 +1068,6 @@ impl<S: Sink> Lexer<'_, S> {
         let first = self.place.before == Before::Nothing;
         if matches!(self.place.before, Before::Value | Before::Dot)
             || (first && blank(self.peek(1)))
-            || self.behind() == b'<'
         {
             return false;
         }
@@ -758,7 +1106,16 @@ impl<S: Sink> Lexer<'_, S> {
         }) - self.at;
         let quote = self.peek(prefix);
         if prefix <= 2 && matches!(quote, b'"' | b'\'') {
-            if self.peek(prefix + 1) == quote && self.peek(prefix + 2) == quote {
+            let triple = self.peek(prefix + 1) == quote && self.peek(prefix + 2) == quote;
+            let letters = &self.text[self.at..self.at + prefix];
+            if letters
+                .iter()
+                .any(|b| matches!(b, b'f' | b'F' | b't' | b'T'))
+            {
+                let single = if quote == b'"' { 0 } else { APOSTROPHE };
+                let (three, quotes) = if triple { (TRIPLE, 3) } else { (0, 1) };
+                self.open(Mode::Holes, 0, single | three, prefix + quotes);
+            } else if triple {
                 self.open(Mode::Triple, 0, quote.into(), prefix + 3);
             } else {
                 self.open(Mode::Quote, 0, quote.into(), prefix + 1);
@@ -776,7 +1133,7 @@ impl<S: Sink> Lexer<'_, S> {
     fn shell(&mut self, byte: u8) -> bool {
         let from = self.at;
         let starts = matches!(
-            self.behind(),
+            self.behind(from),
             0 | b' ' | b'\t' | b';' | b'&' | b'|' | b'(' | b')' | b'{' | b'!' | b'`'
         );
         match byte {
@@ -786,20 +1143,11 @@ impl<S: Sink> Lexer<'_, S> {
             b'\\' => self.at = (from + 2).min(self.text.len()),
             b'$' if self.peek(1) == b'\'' => self.open(Mode::Quote, MULTILINE, b'\''.into(), 2),
             b'$' => {
-                let next = self.peek(1);
-                self.at = match next {
-                    b'{' => memchr::memchr(b'}', &self.text[from..])
-                        .map_or(self.text.len(), |found| from + found + 1),
-                    b'(' | b'"' | 0 => {
-                        self.punctuation(byte);
-                        return true;
-                    }
-                    _ if starts_word(next) && next != b'$' => {
-                        self.run(from + 1, |byte| in_word(byte) && byte != b'$')
-                    }
-                    _ if next.is_ascii_graphic() => from + 2,
-                    _ => from + 1,
+                let Some(end) = self.variable() else {
+                    self.punctuation(byte);
+                    return true;
                 };
+                self.at = end;
                 self.emit(from, Class::Type);
                 self.place.fresh = false;
             }
@@ -844,9 +1192,16 @@ impl<S: Sink> Lexer<'_, S> {
                 self.run(word, |byte| in_word(byte) || matches!(byte, b'-' | b'.'))
             }
         };
-        if word < end {
-            let flags = if tabbed { TABBED } else { 0 };
-            self.place.heredoc = Some((flags, hash(&self.text[word..end])));
+        let quoted = matches!(quote, b'\'' | b'"' | b'\\');
+        let shift = quote.is_ascii_digit() || self.text[end..].starts_with(b"))");
+        if word == end || (shift && !quoted) {
+            return;
+        }
+        let document = hash(&self.text[word..end])
+            | if tabbed { TABBED } else { 0 }
+            | if quoted { AS_IT_IS } else { 0 };
+        if let Some(free) = self.place.documents.iter_mut().find(|known| **known == 0) {
+            *free = document;
         }
     }
 
@@ -860,7 +1215,7 @@ impl<S: Sink> Lexer<'_, S> {
             self.place.defining = words::defines(Language::Shell, word);
             return self.emit(from, Class::Keyword);
         }
-        let defines = self.place.fresh && self.ahead().starts_with(b"()");
+        let defines = self.place.fresh && self.ahead().trim_ascii_start().starts_with(b"()");
         if self.place.defining.take().is_some() || defines {
             self.out
                 .name(from..self.at, Kind::Function, self.place.indent);
@@ -893,11 +1248,16 @@ impl<S: Sink> Lexer<'_, S> {
                     self.open(Mode::Quote, flags, byte.into(), 1);
                 }
             }
-            b'[' if self.place.fresh => {
-                self.place.fresh = false;
+            // Inside a list, only what stands at the left is a heading: the
+            // list was never closed.
+            b'[' if self.place.fresh
+                && (self.place.state.brackets() == 0 || self.place.indent == 0) =>
+            {
                 let Some(name) = table(self.ahead()) else {
                     return false;
                 };
+                self.place.fresh = false;
+                self.place.state = State::default();
                 let double = usize::from(self.peek(1) == b'[');
                 let name = from + name.start..from + name.end;
                 self.at = name.end + 1 + double;
@@ -946,7 +1306,12 @@ impl<S: Sink> Lexer<'_, S> {
     fn punctuation(&mut self, byte: u8) {
         self.at += 1;
         self.emit(self.at - 1, Class::Punctuation);
-        self.place.fresh = false;
+        // `pub(crate) const` is still at its start, and so is `*rows() {`.
+        let script = self.language.is_script();
+        let rust = self.language == Language::Rust;
+        if !(script && byte == b'*' || rust && matches!(byte, b'(' | b')')) {
+            self.place.fresh = false;
+        }
         // `function*` still has its name to come.
         if byte != b'*' {
             self.place.defining = None;
@@ -956,17 +1321,29 @@ impl<S: Sink> Lexer<'_, S> {
             b'.' => Before::Dot,
             _ => Before::Operator,
         };
-        let brackets = self.place.state.brackets();
+        let (opens, closes) = match self.language {
+            Language::Shell => (byte == b'(', byte == b')'),
+            Language::Toml => (byte == b'[', byte == b']'),
+            Language::Python => (
+                matches!(byte, b'(' | b'[' | b'{'),
+                matches!(byte, b')' | b']' | b'}'),
+            ),
+            _ => (byte == b'{', byte == b'}'),
+        };
+        let state = self.place.state;
+        let brackets = state.brackets();
+        // What follows `:` in an f-string's code says how to show it.
+        let shows = self.language == Language::Python && byte == b':';
         if brackets == 0 {
-            return;
-        }
-        let (_, open, close) = self.hole();
-        if byte == open {
-            self.place.state.set_brackets(brackets.saturating_add(1));
-        } else if byte == close && brackets > 1 {
-            self.place.state.set_brackets(brackets - 1);
-        } else if byte == close {
-            self.place.state = self.place.state.close_hole();
+            if opens && self.language == Language::Toml {
+                self.place.state = state.enter(1).unwrap_or(state);
+            }
+        } else if opens {
+            self.place.state = state.with_brackets(brackets + 1);
+        } else if closes && brackets > 1 {
+            self.place.state = state.with_brackets(brackets - 1);
+        } else if closes || (shows && brackets == 1) {
+            self.place.state = state.leave();
             self.inside(self.at);
         }
     }
@@ -978,6 +1355,7 @@ impl<S: Sink> Lexer<'_, S> {
         let next = self.peek(0);
         let property = self.place.before == Before::Dot && word != b"await";
         let keyword = !property
+            && !self.method_like_keyword(word)
             && (words::keywords(self.language).binary_search(&word).is_ok()
                 || (words::contextual(self.language)
                     .binary_search(&word)
@@ -999,6 +1377,15 @@ impl<S: Sink> Lexer<'_, S> {
         self.named(from);
     }
 
+    /// Whether this is a method with the name of a keyword: `delete(key) {`.
+    fn method_like_keyword(&self, word: &[u8]) -> bool {
+        self.place.fresh
+            && self.language.is_script()
+            && matches!(word, b"delete" | b"return" | b"throw")
+            && self.peek(0) == b'('
+            && method(&self.onward())
+    }
+
     /// Whether the word before is one of those that need another: a blank,
     /// and then a word or value.
     fn another_follows(&self) -> bool {
@@ -1012,7 +1399,14 @@ impl<S: Sink> Lexer<'_, S> {
         let word = &self.text[from..self.at];
         // `const fn` defines a function, `static mut` still a value.
         if word != b"mut" {
-            self.place.defining = words::defines(self.language, word);
+            // Neither `*const u8` and `<const N: usize>` nor `for (const x`
+            // define a value.
+            let item = match self.language {
+                Language::Rust => self.place.fresh,
+                _ => self.behind(from) != b'(',
+            };
+            self.place.defining =
+                words::defines(self.language, word).filter(|kind| item || *kind != Kind::Value);
         }
         self.place.before = match word {
             b"this" | b"self" | b"super" | b"true" | b"false" | b"null" | b"undefined" => {
@@ -1033,50 +1427,179 @@ impl<S: Sink> Lexer<'_, S> {
     /// A word that is no keyword, from `from` to here.
     fn named(&mut self, from: usize) {
         let word = &self.text[from..self.at];
-        let calls = self.peek(0) == b'(';
+        let arguments = self.arguments();
         let first = word[0];
         let constant = word.len() > 1
             && first.is_ascii_uppercase()
             && word
                 .iter()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_');
-        let defined = self.defined(from, calls);
+        let built_in = self.place.defining.is_none() && self.built_in(from);
+        let defined = self.defined(from, arguments, constant);
         if let Some(kind) = defined {
             self.out.name(from..self.at, kind, self.place.indent);
         }
         if defined == Some(Kind::Function) {
             self.emit(from, Class::Function);
+        } else if built_in {
+            self.emit(from, Class::Type);
         } else if constant {
             self.emit(from, Class::Number);
         } else if first.is_ascii_uppercase() {
             self.emit(from, Class::Type);
-        } else if calls {
+        } else if arguments.is_some() {
             self.emit(from, Class::Function);
         }
         self.place.before = Before::Value;
         self.place.fresh = false;
     }
 
-    /// What the word from `from` to here defines.
-    fn defined(&mut self, from: usize, calls: bool) -> Option<Kind> {
-        let script = self.language == Language::Script;
-        match self.place.defining.take() {
-            Some(Kind::Value) if script => {
-                let rest = self.ahead();
-                if memchr::memmem::find(rest, b"=>").is_some()
-                    || memchr::memmem::find(rest, b"= function").is_some()
-                {
-                    Some(Kind::Function)
-                } else {
-                    (self.place.indent == 0).then_some(Kind::Value)
-                }
-            }
-            Some(_) if &self.text[from..self.at] == b"_" => None,
-            Some(kind) => Some(kind),
-            None => (script && self.place.fresh && calls && method(self.ahead()))
-                .then_some(Kind::Function),
+    /// How far from here the arguments of a call begin: at once, or past its
+    /// types.
+    fn arguments(&self) -> Option<usize> {
+        let rest = self.ahead();
+        let types = match rest {
+            [b'(', ..] => return Some(0),
+            [b':', b':', b'<', ..] if self.language == Language::Rust => 2,
+            [b'<', ..] if self.language.is_script() => 0,
+            _ => return None,
+        };
+        let end = types + matching(&rest[types..], b'<', b'>')?;
+        (rest.get(end) == Some(&b'(')).then_some(end)
+    }
+
+    /// Whether the word from `from` to here is a type of the language itself.
+    fn built_in(&self, from: usize) -> bool {
+        let word = &self.text[from..self.at];
+        if self.place.before == Before::Dot
+            || words::types(self.language).binary_search(&word).is_err()
+        {
+            return false;
+        }
+        match self.language {
+            Language::Rust => true,
+            // `str(x)` is a call, and `type=x` names an argument.
+            Language::Python => !matches!(self.peek(0), b'(' | b'='),
+            _ => word[0].is_ascii_uppercase() || self.where_types_stand(from),
         }
     }
+
+    /// Whether the word from `from` to here stands where TypeScript has a type:
+    /// `string` and `number` are also names people give to values.
+    fn where_types_stand(&self, from: usize) -> bool {
+        let line = &self.text[..from];
+        let before = line.trim_ascii_end();
+        let after = self.ahead();
+        let one = |sign: u8| before.ends_with(&[sign]) && !before.ends_with(&[sign, sign]);
+        let words: [&[u8]; 4] = [b" as", b" extends", b" is", b" satisfies"];
+        let start = line.trim_ascii_start();
+        let start = start.strip_prefix(b"export ").unwrap_or(start);
+        !matches!(after.first(), Some(b'(' | b'.' | b':'))
+            && (one(b':')
+                || one(b'|')
+                || one(b'&')
+                || line.ends_with(b"<")
+                || words.iter().any(|word| before.ends_with(word))
+                || after.starts_with(b">")
+                || after.starts_with(b"[]")
+                || after.starts_with(b" | ")
+                || start.starts_with(b"type "))
+    }
+
+    /// What the word from `from` to here defines. `arguments` is where its
+    /// arguments begin, `constant` whether it is all capitals.
+    fn defined(&mut self, from: usize, arguments: Option<usize>, constant: bool) -> Option<Kind> {
+        let script = self.language.is_script();
+        let left = self.place.indent == 0;
+        match self.place.defining.take() {
+            Some(_) if &self.text[from..self.at] == b"_" => None,
+            Some(Kind::Value) if script => {
+                if holds_function(&self.onward()) {
+                    Some(Kind::Function)
+                } else {
+                    left.then_some(Kind::Value)
+                }
+            }
+            // `import { type Row }` and `import type Row from` name nothing new.
+            Some(Kind::Type) if script => {
+                let rest = self.ahead().trim_ascii_start();
+                let brought = matches!(rest.first(), Some(b',' | b'}'))
+                    || rest.starts_with(b"from ")
+                    || rest.starts_with(b"as ");
+                (!brought).then_some(Kind::Type)
+            }
+            // A parameter on a line of its own: `const N: usize,`.
+            Some(Kind::Value) if self.ahead().trim_ascii_end().ends_with(b",") => None,
+            Some(kind) => Some(kind),
+            None if !self.place.fresh => None,
+            None if script => arguments
+                .is_some_and(|start| method(&self.onward()[start..]))
+                .then_some(Kind::Function),
+            None if self.language == Language::Python && left && constant => {
+                let rest = self.ahead().trim_ascii_start();
+                let set = rest.starts_with(b"=") && !rest.starts_with(b"==");
+                (set || rest.starts_with(b":")).then_some(Kind::Value)
+            }
+            None => None,
+        }
+    }
+}
+
+/// Past the bracket that closes the one `text` starts with. The end of an
+/// arrow closes nothing.
+fn matching(text: &[u8], open: u8, close: u8) -> Option<usize> {
+    let mut depth = 0;
+    for (at, byte) in text.iter().enumerate() {
+        if *byte == open {
+            depth += 1;
+        } else if *byte == close && !(close == b'>' && matches!(text[at - 1], b'-' | b'=')) {
+            depth -= 1;
+            if depth == 0 {
+                return Some(at + 1);
+            }
+        }
+    }
+    None
+}
+
+/// Whether what follows the name of a variable sets it to a function, past a
+/// type it may have: `: Load = async (id) =>`.
+fn holds_function(rest: &[u8]) -> bool {
+    let mut depth = 0;
+    let mut at = 0;
+    loop {
+        match rest.get(at) {
+            None => return false,
+            Some(b'=') if rest.get(at + 1) == Some(&b'>') => at += 1,
+            Some(b'=') if depth == 0 => break,
+            Some(b';' | b',' | b'\n') if depth == 0 => return false,
+            Some(b'(' | b'[' | b'{' | b'<') => depth += 1,
+            Some(b')' | b']' | b'}' | b'>') if depth == 0 => return false,
+            Some(b')' | b']' | b'}' | b'>') => depth -= 1,
+            Some(_) => {}
+        }
+        at += 1;
+    }
+    let mut value = rest[at + 1..].trim_ascii_start();
+    if let Some(after) = value.strip_prefix(b"async")
+        && after.first().is_none_or(|byte| !in_word(*byte))
+    {
+        value = after.trim_ascii_start();
+    }
+    let word = value.iter().take_while(|byte| in_word(**byte)).count();
+    let end = match value.first() {
+        Some(b'<') => {
+            return matching(value, b'<', b'>').is_some_and(|end| value[end..].starts_with(b"("));
+        }
+        Some(b'(') => match matching(value, b'(', b')') {
+            Some(end) => end,
+            None => return false,
+        },
+        _ if &value[..word] == b"function" => return true,
+        _ => word,
+    };
+    let after = value[end..].trim_ascii_start();
+    after.starts_with(b"=>") || (word == 0 && end > 0 && after.starts_with(b":"))
 }
 
 /// Whether this is `#` and a word, as in the raw name `r#type`.
@@ -1084,45 +1607,22 @@ fn hashes_name(rest: &[u8]) -> bool {
     matches!(rest, [b'#', next, ..] if starts_word(*next))
 }
 
-/// Whether arguments end here and a body follows, as in `name(a, b) {`.
+/// Whether a body or a type follows the arguments, as in `name(a, b) {`.
 fn method(rest: &[u8]) -> bool {
-    let mut depth = 0;
-    for (at, byte) in rest.iter().enumerate() {
-        match byte {
-            b'(' => depth += 1,
-            b')' if depth == 1 => {
-                let after = rest[at + 1..].iter().find(|byte| !blank(**byte));
-                return matches!(after, Some(b'{' | b':'));
-            }
-            b')' => depth -= 1,
-            _ => {}
-        }
-    }
-    false
+    matching(rest, b'(', b')').is_some_and(|end| {
+        let after = rest[end..].iter().find(|byte| !blank(**byte));
+        matches!(after, Some(b'{' | b':'))
+    })
 }
 
 /// What the rest of a line after `impl` is for: past its own generics, up to
 /// its body or bounds.
 fn implementation(rest: &[u8]) -> Option<Range<usize>> {
-    let mut start = 0;
-    if rest.first() == Some(&b'<') {
-        let mut depth = 0;
-        for (at, byte) in rest.iter().enumerate() {
-            match byte {
-                b'<' => depth += 1,
-                b'>' if rest[at - 1] == b'-' => {}
-                b'>' => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                start = at + 1;
-                break;
-            }
-        }
-        if start == 0 {
-            return None;
-        }
-    }
+    let start = if rest.first() == Some(&b'<') {
+        matching(rest, b'<', b'>')?
+    } else {
+        0
+    };
     let body = memchr::memchr(b'{', rest).unwrap_or(rest.len());
     let bounds = memchr::memmem::find(rest, b" where").unwrap_or(rest.len());
     let named = rest.get(start..body.min(bounds))?;
