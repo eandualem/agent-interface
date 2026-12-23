@@ -1,0 +1,9 @@
+# risk: below
+1	quote	keyword
+1	yes	string
+2	last	keyword
+2	yes	string
+3	footer	type
+3	footer	name:section
+4	visible	keyword
+4	true	keyword

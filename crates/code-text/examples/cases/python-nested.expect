@@ -1,0 +1,10 @@
+# risk: line
+1	formatter	function
+1	formatter	name:function
+2	render	function
+2	render	name:function
+3	prefix	plain
+3	value	plain
+3	return	keyword
+4	return	keyword
+4	render	plain

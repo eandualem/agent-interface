@@ -1,0 +1,3 @@
+[profiles."night.shift"]
+"report.name" = "daily"
+limits.jobs = 4

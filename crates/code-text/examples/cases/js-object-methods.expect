@@ -1,0 +1,15 @@
+# risk: line
+1	cache	name:value
+2	new	keyword
+3	get	keyword
+3	size	function
+3	size	name:function
+4	size	plain
+6	async	keyword
+6	load	function
+6	load	name:function
+7	await	keyword
+7	loadEntry	function
+9	clear	function
+9	clear	name:function
+10	clear	function

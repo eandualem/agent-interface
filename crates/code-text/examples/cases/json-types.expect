@@ -1,0 +1,10 @@
+# risk: line
+# names: none
+2	values	keyword
+2	false	string
+2	123	string
+2	null	string
+3	flags	keyword
+3	false	keyword
+3	null	keyword
+3	123	number

@@ -1,0 +1,8 @@
+# risk: below
+1	clean	name:function
+1	clean	function
+2	\s*#	string
+2	rule	plain
+3	return	keyword
+3	sub	function
+4	Keep indentation	comment

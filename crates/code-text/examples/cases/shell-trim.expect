@@ -1,0 +1,6 @@
+# risk: line
+1	stem	function
+1	stem	name:function
+2	local	keyword
+3	path	type
+3	# drop extension	comment

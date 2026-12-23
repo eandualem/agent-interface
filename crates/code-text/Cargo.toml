@@ -19,3 +19,12 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Only for the examples that compare them. What is not chosen goes.
+crop = { version = "=0.4.3", features = ["utf16-metric"] }
+imara-diff = "=0.2.0"
+ropey = { version = "=1.6.1", default-features = false, features = ["simd"] }
+similar = "=3.3.0"
+tree-sitter = "=0.27.3"
+tree-sitter-python = "=0.25.0"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-typescript = "=0.23.2"

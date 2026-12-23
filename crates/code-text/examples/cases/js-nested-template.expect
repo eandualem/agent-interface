@@ -1,0 +1,17 @@
+# risk: below
+1	export	keyword
+1	receipt	function
+1	receipt	name:function
+2	return	keyword
+2	Order	string
+2	map	function
+2	qty	plain
+2	 × 	string
+2	join	function
+2	", "	string
+3	Total:	string
+3	sum	function
+3	 credits	string
+5	const	keyword
+5	currency	name:value
+5	"USD"	string

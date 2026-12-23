@@ -1,0 +1,14 @@
+# risk: line
+1	service	function
+1	"mail"	string
+2	class	keyword
+2	Mailer	type
+2	Mailer	name:type
+3	trace	function
+4	async	keyword
+4	deliver	function
+4	deliver	name:function
+4	Promise	type
+5	sendMessage	function
+8	priority	name:value
+8	3	number

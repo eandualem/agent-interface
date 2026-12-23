@@ -1,0 +1,8 @@
+# risk: below
+1	Avatar	name:function
+3	/avatars/	string
+3	encodeURIComponent	function
+3	.png	string
+4	Avatar for	string
+4	toUpperCase	function
+5	"lazy"	string

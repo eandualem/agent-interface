@@ -1,0 +1,8 @@
+# risk: below
+1	CommandHelp	name:function
+2	return	keyword
+4	A backtick (`) starts an inline command.	plain
+5	hint	plain
+9	export	keyword
+9	helpVersion	name:value
+9	2	number

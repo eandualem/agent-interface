@@ -1,0 +1,12 @@
+# risk: below
+1	class	keyword
+1	Parcel	type
+1	Parcel	name:type
+2	One box	string
+3	# Not a comment	string
+4	def example	string
+6	def	keyword
+6	ship	function
+6	ship	name:function
+7	return	keyword
+7	2	number

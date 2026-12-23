@@ -1,0 +1,12 @@
+# risk: below
+1	build	type
+1	build	name:section
+2	matrix	keyword
+3	dev	string
+3	qa	string
+3	# fast	comment
+4	release	string
+6	deploy	type
+6	deploy	name:section
+7	ready	keyword
+7	false	keyword

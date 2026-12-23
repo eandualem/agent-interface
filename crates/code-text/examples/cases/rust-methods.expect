@@ -1,0 +1,16 @@
+# risk: line
+1	Count	name:type
+1	Count	type
+1	u32	type
+2	impl	keyword
+2	Count	name:implementation
+2	Count	type
+3	const	keyword
+3	fn	keyword
+3	zero	name:function
+3	zero	function
+3	0	number
+4	add	name:function
+4	add	function
+4	mut	keyword
+4	u32	type

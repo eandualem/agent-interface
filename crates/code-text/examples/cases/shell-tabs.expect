@@ -1,0 +1,10 @@
+# risk: below
+1	banner	function
+1	banner	name:function
+3	# Welcome	string
+5	return	keyword
+5	0	number
+7	if	keyword
+7	then	keyword
+7	exit	keyword
+7	fi	keyword

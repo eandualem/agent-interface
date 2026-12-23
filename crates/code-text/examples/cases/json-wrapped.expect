@@ -1,0 +1,7 @@
+# risk: below
+# names: none
+2	long display name	keyword
+3	Friday	string
+4	days	keyword
+4	1	number
+4	2	number

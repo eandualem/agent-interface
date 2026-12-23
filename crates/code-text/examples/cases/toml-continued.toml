@@ -1,0 +1,5 @@
+note = """Wrap a long \
+    description with "quotes" \
+    across lines."""
+# publish later
+draft = false

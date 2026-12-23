@@ -1,0 +1,7 @@
+[page]
+banner = """
+# Welcome
+[not_a_table]
+message = "hello"
+"""
+enabled = true

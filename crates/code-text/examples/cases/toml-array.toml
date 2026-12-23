@@ -1,0 +1,7 @@
+[build]
+matrix = [
+    ["dev", "qa"], # fast
+    ["release"],
+]
+[deploy]
+ready = false

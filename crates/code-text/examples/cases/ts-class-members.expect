@@ -1,0 +1,15 @@
+# risk: line
+1	Queue	type
+1	Queue	name:type
+2	private	keyword
+2	readonly	keyword
+2	items	plain
+4	enqueue	function
+4	enqueue	name:function
+5	push	function
+8	drain	function
+8	drain	name:function
+9	T	type
+10	number	type
+11	consume	function
+12	return	keyword

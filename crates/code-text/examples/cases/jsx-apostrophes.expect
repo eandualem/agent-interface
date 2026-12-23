@@ -1,0 +1,7 @@
+# risk: line
+1	EmptyCart	function
+1	EmptyCart	name:function
+2	return	keyword
+4	Don't worry. We'll keep these items for you.	plain
+5	onRetry	plain
+5	Try again	plain

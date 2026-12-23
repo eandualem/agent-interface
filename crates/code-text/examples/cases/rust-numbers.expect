@@ -1,0 +1,13 @@
+# risk: line
+1	LIMIT	number
+1	1_024	number
+1	LIMIT	name:value
+1	const	keyword
+2	squares	function
+2	squares	name:function
+2	Vec	type
+2	usize	type
+3	0	number
+3	LIMIT	number
+3	map	function
+3	collect	function

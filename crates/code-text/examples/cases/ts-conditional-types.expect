@@ -1,0 +1,14 @@
+# risk: line
+1	ItemOf	type
+1	ItemOf	name:type
+1	T	type
+2	extends	keyword
+2	infer	keyword
+2	Item	type	1
+2	Item	type	2
+2	never	type
+4	tags	name:value
+4	"urgent"	string
+4	as	keyword
+5	Tag	name:type
+5	typeof	keyword

@@ -1,0 +1,7 @@
+# risk: below
+# names: none
+1	root	keyword
+1	C:\Users\Public\	string
+2	suffix	keyword
+2	.log	string
+2	# optional	comment

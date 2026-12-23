@@ -1,0 +1,10 @@
+# risk: line
+# names: none
+2	id	keyword
+2	tags	keyword
+2	5	number
+2	a:b	string
+2	x,y	string
+3	id	keyword
+3	tags	keyword
+3	6	number

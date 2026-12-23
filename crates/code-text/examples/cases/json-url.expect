@@ -1,0 +1,8 @@
+# risk: below
+# names: none
+2	docs	keyword
+2	//example.org/help#title	string
+3	pattern	keyword
+3	/* sample */	string
+4	public	keyword
+4	false	keyword

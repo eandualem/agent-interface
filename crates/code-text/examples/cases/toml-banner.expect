@@ -1,0 +1,10 @@
+# risk: below
+1	page	type
+1	page	name:section
+2	banner	keyword
+3	# Welcome	string
+4	not_a_table	string
+5	message	string
+5	hello	string
+7	enabled	keyword
+7	true	keyword

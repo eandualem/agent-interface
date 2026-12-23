@@ -1,0 +1,12 @@
+# risk: below
+1	get	function
+2	/items/{item}	string
+3	items	string
+5	async	keyword
+5	def	keyword
+5	detail	function
+5	detail	name:function
+5	str	type
+6	return	keyword
+6	await	keyword
+6	lookup	function

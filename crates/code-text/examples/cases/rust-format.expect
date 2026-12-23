@@ -1,0 +1,9 @@
+# risk: line
+1	label	name:function
+1	label	function
+1	fn	keyword
+1	usize	type
+1	String	type
+2	format	function
+2	ok	string
+2	{{item}}	string

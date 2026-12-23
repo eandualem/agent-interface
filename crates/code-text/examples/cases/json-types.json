@@ -1,0 +1,4 @@
+{
+  "values": ["false", "123", "null"],
+  "flags": [false, 123, null]
+}

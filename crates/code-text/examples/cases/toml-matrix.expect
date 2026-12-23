@@ -1,0 +1,8 @@
+# risk: line
+1	levels	type
+1	levels	name:section
+2	weights	keyword
+3	1	number
+4	2	number
+6	offset	keyword
+6	3	number

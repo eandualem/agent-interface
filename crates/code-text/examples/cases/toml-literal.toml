@@ -1,0 +1,6 @@
+pattern = '''
+^files\\[^\\]+$
+# keep this backslash \
+'''
+[scan]
+limit = 20
