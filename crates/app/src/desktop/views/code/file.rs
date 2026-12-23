@@ -43,6 +43,7 @@ pub(super) enum Begin {
     /// With this line at the top.
     Line(usize),
     /// At this change, once the changes are known.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no step leads here yet"))]
     Change(GoTo),
 }
 
@@ -95,7 +96,7 @@ pub(super) struct File {
     focus: FocusHandle,
     /// Instead of reading anything, leave the answers to the test.
     #[cfg(test)]
-    by_hand: Option<Vec<mpsc::UnboundedSender<Answer>>>,
+    pub(super) by_hand: Option<Vec<mpsc::UnboundedSender<Answer>>>,
 }
 
 impl File {

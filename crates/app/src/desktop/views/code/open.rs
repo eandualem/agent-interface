@@ -20,10 +20,15 @@ use agent_interface_code::{
     repository::{self, RepoStamp, Repository},
     tree::{self, FileTree},
 };
+use agent_interface_code_text::rows::Mode;
 use futures::channel::mpsc;
 use gpui::{App, Context, ScrollHandle, point, px};
 
-use super::*;
+use super::{
+    file::{Begin, Target},
+    reading::Base,
+    *,
+};
 
 // ---------------------------------------------------------------- open state
 
@@ -675,7 +680,7 @@ impl Code {
             self.start_read_job(cx);
         }
         self.sync_from_repos(cx);
-        self.sync_stand_in(cx);
+        self.sync_file(false, cx);
         self.text_selection.borrow_mut().forget();
         cx.notify();
     }
@@ -700,9 +705,9 @@ impl Code {
             return;
         };
         if let Some(path) = open.file.as_deref() {
-            let stand_in = self.stand_in.read(cx);
-            if stand_in.is_showing(&open.top, path) {
-                open.first_line = stand_in.position();
+            let file = self.file.read(cx);
+            if file.is_showing(&open.top, path) {
+                open.first_line = file.position(cx);
             }
         }
     }
@@ -728,28 +733,23 @@ impl Code {
         );
     }
 
-    /// Synchronize [`StandIn`] with the currently opened worktree, file, and
-    /// error/empty states without disturbing unrelated worktree reads.
-    fn sync_stand_in(&mut self, cx: &mut Context<Self>) {
+    /// Synchronize [`File`] with the currently opened worktree, file, and
+    /// error/empty states without disturbing unrelated worktree reads. A file
+    /// that is open already is only read again if `again` says so.
+    fn sync_file(&mut self, again: bool, cx: &mut Context<Self>) {
         self.capture_open_line(cx);
         let Some(open) = self.open.as_ref() else {
-            self.stand_in.update(cx, StandIn::clear);
+            self.file.update(cx, File::clear);
             return;
         };
         if open.worktree_gone {
-            self.stand_in.update(cx, |s, cx| {
-                s.show_message("This worktree is no longer there", cx);
+            self.file.update(cx, |file, cx| {
+                file.show_message("This worktree is no longer there", cx);
             });
             return;
         }
-        if let Some(err) = open.store_error.as_deref() {
-            let msg = err.to_owned();
-            self.stand_in.update(cx, |s, cx| s.show_message(msg, cx));
-            return;
-        }
-        if let Some(err) = open.error.as_deref() {
-            let msg = err.to_owned();
-            self.stand_in.update(cx, |s, cx| s.show_message(msg, cx));
+        if let Some(err) = open.store_error.as_deref().or(open.error.as_deref()) {
+            self.file.update(cx, |file, cx| file.show_message(err, cx));
             return;
         }
         if let Some(path) = open.file.as_deref() {
@@ -760,8 +760,8 @@ impl Code {
                     .any(|f| f.path == path && f.status == ChangeStatus::Deleted)
             });
             if is_deleted {
-                self.stand_in.update(cx, |s, cx| {
-                    s.show_message("Deleted in this worktree", cx);
+                self.file.update(cx, |file, cx| {
+                    file.show_message("Deleted in this worktree", cx);
                 });
                 return;
             }
@@ -771,24 +771,36 @@ impl Code {
                 } else {
                     "This file is no longer there"
                 };
-                self.stand_in.update(cx, |s, cx| s.show_message(msg, cx));
+                self.file.update(cx, |file, cx| file.show_message(msg, cx));
                 return;
             }
-            if !self.stand_in.read(cx).is_showing(&open.top, path) {
-                let top = open.top.clone();
-                let rel = PathBuf::from(path);
-                let line = open.first_line;
-                self.stand_in
-                    .update(cx, |s, cx| s.open(top, rel, Some(line), cx));
-            }
+            let base = Base::of(path, open.read.as_ref().map(|read| &read.changes));
+            let mode = match open.mode {
+                FilesMode::Changed => Mode::Changed,
+                FilesMode::AllFiles => Mode::Whole,
+            };
+            self.file.update(cx, |file, cx| {
+                if file.is_showing(&open.top, path) {
+                    file.set_mode(mode, cx);
+                    if again {
+                        file.refresh(base, cx);
+                    }
+                } else {
+                    let target = Target {
+                        worktree: open.top.clone(),
+                        path: path.to_owned(),
+                    };
+                    file.open(target, base, mode, Begin::Line(open.first_line), cx);
+                }
+            });
             return;
         }
         if open.tree.is_some() {
-            self.stand_in.update(cx, |s, cx| {
-                s.show_message("Choose a file", cx);
+            self.file.update(cx, |file, cx| {
+                file.show_message("Choose a file", cx);
             });
         } else {
-            self.stand_in.update(cx, StandIn::clear);
+            self.file.update(cx, File::clear);
         }
     }
 
@@ -806,10 +818,7 @@ impl Code {
         open.file_gone = false;
         open.user_picked_file = true;
         open.user_touched = true;
-        self.sync_stand_in(cx);
-        if same_file {
-            self.stand_in.update(cx, StandIn::reread);
-        }
+        self.sync_file(same_file, cx);
         self.save_open_memory(cx);
         cx.notify();
     }
@@ -850,6 +859,7 @@ impl Code {
                 open.scroll_file_row.set(None);
             }
         }
+        self.sync_file(false, cx);
         self.save_open_memory(cx);
         cx.notify();
     }
@@ -1154,10 +1164,7 @@ impl Code {
                 });
             }
         }
-        self.sync_stand_in(cx);
-        if read_advanced {
-            self.stand_in.update(cx, StandIn::reread);
-        }
+        self.sync_file(read_advanced, cx);
     }
 
     pub(super) fn apply_tree_answer(&mut self, answer: TreeAnswer, cx: &mut Context<Self>) {
@@ -1269,9 +1276,9 @@ impl Code {
                         .then_some(open.first_line)
                 };
                 if let Some(line) = resolved_line_for_same_file {
-                    self.stand_in.update(cx, |s, cx| s.go_to(line, cx));
+                    self.file.update(cx, |file, cx| file.go_to_line(line, cx));
                 }
-                self.sync_stand_in(cx);
+                self.sync_file(false, cx);
                 self.save_open_memory(cx);
                 cx.notify();
             }
@@ -1281,7 +1288,7 @@ impl Code {
                 };
                 open.failed_tree_of = Some(job.of);
                 open.error = Some(message);
-                self.sync_stand_in(cx);
+                self.sync_file(false, cx);
                 cx.notify();
             }
         }

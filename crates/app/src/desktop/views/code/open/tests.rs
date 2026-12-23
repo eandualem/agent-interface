@@ -144,7 +144,7 @@ fn switching_worktrees_remembers_each_and_carries_file_only_on_first_visit(
 
     // Make src/shared.rs long enough in wt_a and wt_b so line 42 is real.
     let long_shared = |tag: &str| -> String {
-        (1..=60)
+        (1..=300)
             .map(|i| format!("pub fn shared_{tag}_{i}() {{}}\n"))
             .collect()
     };
@@ -183,7 +183,7 @@ fn switching_worktrees_remembers_each_and_carries_file_only_on_first_visit(
         .update(&mut visual, |code, _, cx| {
             code.set_files_mode(FilesMode::AllFiles, cx);
             code.select_file("src/shared.rs".into(), cx);
-            code.stand_in.update(cx, |s, cx| s.go_to(42, cx));
+            code.file.update(cx, |file, cx| file.go_to_line(42, cx));
             code.save_open_memory(cx);
             // First visit to B where src/shared.rs also changed -> keeps src/shared.rs at line 42.
             code.open_worktree(common.clone(), wt_b.clone(), cx);
@@ -193,7 +193,7 @@ fn switching_worktrees_remembers_each_and_carries_file_only_on_first_visit(
         c.open
             .as_ref()
             .is_some_and(|o| o.is_idle() && o.tree.is_some())
-            && c.stand_in.read(app).is_idle()
+            && c.file.read(app).is_idle()
     });
     super::super::test_core::draw_window(&mut visual);
     window
@@ -203,7 +203,7 @@ fn switching_worktrees_remembers_each_and_carries_file_only_on_first_visit(
             assert_eq!(open.mode, FilesMode::Changed);
             assert_eq!(open.file.as_deref(), Some("src/shared.rs"));
             assert_eq!(open.first_line, 42);
-            assert_eq!(code.stand_in.read(cx).position(), 42);
+            assert_eq!(code.file.read(cx).position(cx), 42);
         })
         .unwrap();
 
@@ -237,7 +237,7 @@ fn switching_worktrees_remembers_each_and_carries_file_only_on_first_visit(
         c.open
             .as_ref()
             .is_some_and(|o| o.is_idle() && o.tree.is_some())
-            && c.stand_in.read(app).is_idle()
+            && c.file.read(app).is_idle()
     });
     super::super::test_core::draw_window(&mut visual);
     window
@@ -247,7 +247,7 @@ fn switching_worktrees_remembers_each_and_carries_file_only_on_first_visit(
             assert_eq!(open.mode, FilesMode::AllFiles);
             assert_eq!(open.file.as_deref(), Some("src/shared.rs"));
             assert_eq!(open.first_line, 42);
-            assert_eq!(code.stand_in.read(cx).position(), 42);
+            assert_eq!(code.file.read(cx).position(cx), 42);
         })
         .unwrap();
 
@@ -1360,7 +1360,7 @@ fn opened_from_known_with_read_held_takes_scan_changes_and_preserves_carry_on_fa
         ],
     );
     let long_shared = |tag: &str| -> String {
-        (1..=60)
+        (1..=300)
             .map(|i| format!("pub fn shared_{tag}_{i}() {{}}\n"))
             .collect()
     };
@@ -1465,7 +1465,7 @@ fn opened_from_known_with_read_held_takes_scan_changes_and_preserves_carry_on_fa
     window
         .update(&mut visual, |code, _, cx| {
             code.select_file("src/shared.rs".into(), cx);
-            code.stand_in.update(cx, |s, cx| s.go_to(42, cx));
+            code.file.update(cx, |file, cx| file.go_to_line(42, cx));
             code.save_open_memory(cx);
             code.read_gate = Some(Arc::new(move |top: &Path| {
                 if top == target_b {
@@ -2876,10 +2876,10 @@ fn scan_removing_open_worktree_drops_tree_and_shows_gone_while_keeping_memory(
 }
 
 #[gpui::test]
-fn stand_in_messages_and_file_switch_cancellation_through_code(cx: &mut gpui::TestAppContext) {
+fn messages_and_file_switch_cancellation_through_code(cx: &mut gpui::TestAppContext) {
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
-    let wt = dir.path().join("stand-in-repo");
+    let wt = dir.path().join("message-repo");
     fs::create_dir_all(wt.join("src")).unwrap();
     fs::create_dir_all(wt.join("assets")).unwrap();
     fs::create_dir_all(wt.join("linked")).unwrap();
@@ -2902,7 +2902,7 @@ fn stand_in_messages_and_file_switch_cancellation_through_code(cx: &mut gpui::Te
     let wt = wt.canonicalize().unwrap();
     let common = place::find(&wt).unwrap().common;
 
-    let (repos, _) = new_test_repos("p-stand-in-msgs", BTreeMap::new(), cx);
+    let (repos, _) = new_test_repos("p-file-messages", BTreeMap::new(), cx);
     wait_for(cx, &repos, |r| r.known_loaded);
     repos.update(cx, |r, cx| {
         r.pane_shown(1, vec![wt.clone()], Some(Vec::new()), cx);
@@ -2930,15 +2930,11 @@ fn stand_in_messages_and_file_switch_cancellation_through_code(cx: &mut gpui::Te
                 code.select_file(rel.to_owned(), cx);
             })
             .unwrap();
-        wait_code_cx(cx, &window, |c, app| c.stand_in.read(app).is_idle());
+        wait_code_cx(cx, &window, |c, app| c.file.read(app).is_idle());
         super::super::test_core::draw_window(visual);
         window
             .read_with(visual, |code, cx| {
-                assert_eq!(
-                    code.stand_in.read(cx).message(),
-                    Some(expected),
-                    "for {rel}"
-                );
+                assert_eq!(code.file.read(cx).message(), Some(expected), "for {rel}");
                 assert!(
                     code.text_selection
                         .borrow()
@@ -2957,11 +2953,11 @@ fn stand_in_messages_and_file_switch_cancellation_through_code(cx: &mut gpui::Te
             code.select_file("src/live.rs".into(), cx);
         })
         .unwrap();
-    wait_code_cx(cx, &window, |c, app| c.stand_in.read(app).is_idle());
+    wait_code_cx(cx, &window, |c, app| c.file.read(app).is_idle());
     window
         .read_with(&visual, |code, cx| {
-            assert!(code.stand_in.read(cx).has_document());
-            assert_eq!(code.stand_in.read(cx).message(), None);
+            assert!(code.file.read(cx).surface().is_some());
+            assert_eq!(code.file.read(cx).message(), None);
         })
         .unwrap();
 
@@ -2991,16 +2987,10 @@ fn stand_in_messages_and_file_switch_cancellation_through_code(cx: &mut gpui::Te
         );
     }
 
-    // Choosing file B while file A and a worktree read are both gated
-    // cancels file A's read without cancelling the worktree's read.
+    // Choosing file B while file A and a worktree are both being read stops
+    // the reading of file A, and not that of the worktree.
     let wt_gate = TestGate::new();
-    let file_gate = TestGate::new();
-    let file_a_cancel: Arc<std::sync::Mutex<Option<Arc<AtomicBool>>>> =
-        Arc::new(std::sync::Mutex::new(None));
     let wg = Arc::clone(&wt_gate);
-    let fg = Arc::clone(&file_gate);
-    let fac = Arc::clone(&file_a_cancel);
-
     repos.update(cx, |r, _| {
         if let Some(state) = r.repos.get_mut(&common) {
             state.worktree_read_at.clear();
@@ -3009,24 +2999,22 @@ fn stand_in_messages_and_file_switch_cancellation_through_code(cx: &mut gpui::Te
     window
         .update(&mut visual, |code, _, cx| {
             code.read_gate = Some(Arc::new(move |_| wg.pause()));
-            code.stand_in.update(cx, |s, _| {
-                s.read_gate = Some(Arc::new(move |_, path, flag| {
-                    if path == "src/live.rs" {
-                        *fac.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(flag));
-                        fg.pause();
-                    }
-                }));
-            });
+            code.file
+                .update(cx, |file, _| file.by_hand = Some(Vec::new()));
             code.wake(cx);
             code.select_file("src/live.rs".into(), cx);
         })
         .unwrap();
     wt_gate.wait_entered(cx);
-    file_gate.wait_entered(cx);
-
     window
         .update(&mut visual, |code, _, cx| {
+            let is_read = |code: &Code, cx: &gpui::App| {
+                let file = code.file.read(cx);
+                !file.by_hand.as_ref().unwrap()[0].is_closed()
+            };
+            assert!(is_read(code, cx));
             code.select_file("src/other.rs".into(), cx);
+            assert!(!is_read(code, cx), "nobody waits for file A any more");
             assert!(
                 !code
                     .open
@@ -3040,27 +3028,20 @@ fn stand_in_messages_and_file_switch_cancellation_through_code(cx: &mut gpui::Te
                     .load(Ordering::Acquire),
                 "switching files must not cancel worktree reads"
             );
+            // From here on it is read from the disk again.
+            code.file.update(cx, |file, _| file.by_hand = None);
+            code.select_file("src/other.rs".into(), cx);
         })
         .unwrap();
-    assert!(
-        file_a_cancel
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .expect("file A cancel flag")
-            .load(Ordering::Acquire),
-        "switching to file B must cancel file A's read"
-    );
-
-    file_gate.release();
     wt_gate.release();
     wait_code_cx(cx, &window, |c, app| {
-        c.open.as_ref().is_some_and(Opened::is_idle) && c.stand_in.read(app).is_idle()
+        c.open.as_ref().is_some_and(Opened::is_idle) && c.file.read(app).is_idle()
     });
     window
         .read_with(&visual, |code, cx| {
-            assert!(code.stand_in.read(cx).is_showing(&wt, "src/other.rs"));
-            assert_eq!(code.stand_in.read(cx).text(), Some("pub fn other() {}\n"));
+            let file = code.file.read(cx);
+            assert!(file.is_showing(&wt, "src/other.rs"));
+            assert_eq!(file.text().as_deref(), Some("pub fn other() {}\n"));
         })
         .unwrap();
 
@@ -3069,8 +3050,8 @@ fn stand_in_messages_and_file_switch_cancellation_through_code(cx: &mut gpui::Te
         .unwrap();
     window
         .read_with(&visual, |code, cx| {
-            assert!(!code.stand_in.read(cx).has_document());
-            assert_eq!(code.stand_in.read(cx).message(), None);
+            assert!(code.file.read(cx).surface().is_none());
+            assert_eq!(code.file.read(cx).message(), None);
         })
         .unwrap();
 
@@ -3078,7 +3059,71 @@ fn stand_in_messages_and_file_switch_cancellation_through_code(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn stand_in_rereads_in_place_replaces_in_flight_read_and_restores_line_after_store_error(
+fn a_clicked_file_has_the_keyboard_until_escape_leads_back(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let wt = dir.path().join("keys-repo");
+    init_repo(&wt, "initial");
+    fs::write(wt.join("a.rs"), "fn a() {}\n").unwrap();
+    fs::write(wt.join("b.rs"), "fn b() {}\n").unwrap();
+    let wt = wt.canonicalize().unwrap();
+    let common = place::find(&wt).unwrap().common;
+
+    let (repos, _) = new_test_repos("p-file-keys", BTreeMap::new(), cx);
+    wait_for(cx, &repos, |r| r.known_loaded);
+    repos.update(cx, |r, cx| {
+        r.pane_shown(1, vec![wt.clone()], Some(Vec::new()), cx);
+    });
+    wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+    let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+        let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+        code.set_shown(true, cx);
+        code.open_worktree(common.clone(), wt.clone(), cx);
+        code.focus(window, cx);
+        code
+    });
+    let is_shown = |cx: &mut gpui::TestAppContext, text: &str| {
+        wait_code_cx(cx, &window, |c, app| {
+            let file = c.file.read(app);
+            c.open.as_ref().is_some_and(Opened::is_idle)
+                && file.is_idle()
+                && file.text().as_deref() == Some(text)
+        });
+    };
+    is_shown(cx, "fn a() {}\n");
+    super::super::test_core::draw_window(&mut visual);
+
+    let row = window
+        .update(&mut visual, |code, window, cx| {
+            assert!(
+                !code.is_in_file(window, cx),
+                "a file that opens with the pane leaves the keyboard where it is"
+            );
+            let selection = code.text_selection.borrow();
+            let name = selection.texts().iter().position(|text| text == "b.rs");
+            selection.painted_at(name.unwrap()).unwrap()
+        })
+        .unwrap();
+    visual.simulate_click(row.center(), gpui::Modifiers::default());
+    is_shown(cx, "fn b() {}\n");
+    super::super::test_core::draw_window(&mut visual);
+    visual.simulate_keystrokes("secondary-a secondary-c");
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("fn b() {}\n"));
+
+    visual.simulate_keystrokes("escape");
+    window
+        .update(&mut visual, |code, window, _| {
+            assert!(!code.is_open());
+            assert!(code.focus.is_focused(window), "the list has the keys");
+        })
+        .unwrap();
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn open_file_is_read_again_in_place_and_keeps_its_line_through_a_store_error(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.executor().allow_parking();
@@ -3102,7 +3147,7 @@ fn stand_in_rereads_in_place_replaces_in_flight_read_and_restores_line_after_sto
     let wt = wt.canonicalize().unwrap();
     let common = place::find(&wt).unwrap().common;
 
-    let (repos, _) = new_test_repos("p-stand-in-reread", BTreeMap::new(), cx);
+    let (repos, _) = new_test_repos("p-file-again", BTreeMap::new(), cx);
     wait_for(cx, &repos, |r| r.known_loaded);
     repos.update(cx, |r, cx| {
         r.pane_shown(1, vec![wt.clone()], Some(Vec::new()), cx);
@@ -3119,21 +3164,22 @@ fn stand_in_rereads_in_place_replaces_in_flight_read_and_restores_line_after_sto
         c.open
             .as_ref()
             .is_some_and(|o| o.is_idle() && o.tree.is_some())
-            && c.stand_in.read(app).is_idle()
+            && c.file.read(app).is_idle()
     });
 
-    // Scroll to line 35 and paint so the real scroll offset is applied.
+    // Scroll the whole file to line 35 and paint so it is really there.
     window
         .update(&mut visual, |code, _, cx| {
-            code.stand_in.update(cx, |s, cx| s.go_to(35, cx));
+            code.set_files_mode(FilesMode::AllFiles, cx);
+            code.file.update(cx, |file, cx| file.go_to_line(35, cx));
         })
         .unwrap();
     super::super::test_core::draw_window(&mut visual);
     window
         .read_with(&visual, |code, cx| {
-            assert_eq!(code.stand_in.read(cx).position(), 35);
+            assert_eq!(code.file.read(cx).position(cx), 35);
             assert!(
-                code.stand_in
+                code.file
                     .read(cx)
                     .text()
                     .unwrap()
@@ -3169,8 +3215,8 @@ fn stand_in_rereads_in_place_replaces_in_flight_read_and_restores_line_after_sto
         .unwrap();
     wait_code_cx(cx, &window, |c, app| {
         c.open.as_ref().is_some_and(Opened::is_idle)
-            && c.stand_in.read(app).is_idle()
-            && c.stand_in
+            && c.file.read(app).is_idle()
+            && c.file
                 .read(app)
                 .text()
                 .is_some_and(|t| t.starts_with("// marker: v2\n"))
@@ -3183,34 +3229,25 @@ fn stand_in_rereads_in_place_replaces_in_flight_read_and_restores_line_after_sto
                 WorktreeRead::same_changes(&old_read, new_read),
                 "same diff counts and mtime must keep same_changes true"
             );
-            assert_eq!(code.stand_in.read(cx).position(), 35);
+            assert_eq!(code.file.read(cx).position(cx), 35);
         })
         .unwrap();
 
-    // 2. Clicking the open file while its worker already read old bytes and
-    //    is held after the read: a newer store read replaces the in-flight
-    //    file read so the new text stands once the old worker is released.
-    let after_gate = TestGate::new();
-    let ag = Arc::clone(&after_gate);
-    let paused_once = Arc::new(AtomicBool::new(false));
-    let po = Arc::clone(&paused_once);
-    fs::write(wt.join("src/live.rs"), make_body("v3-old")).unwrap();
-    window
+    // 2. The open file is clicked, and its old bytes are read. Before they
+    //    are taken, a newer store read has the file read anew: the old
+    //    answer, which comes last, changes nothing.
+    let late = window
         .update(&mut visual, |code, _, cx| {
-            code.stand_in.update(cx, |s, _| {
-                s.after_read_gate = Some(Arc::new(move |_, path, _| {
-                    if path == "src/live.rs" && !po.swap(true, Ordering::SeqCst) {
-                        ag.pause();
-                    }
-                }));
-            });
+            code.file
+                .update(cx, |file, _| file.by_hand = Some(Vec::new()));
             code.select_file("src/live.rs".into(), cx);
+            code.file
+                .update(cx, |file, _| file.by_hand.take().unwrap().remove(0))
         })
         .unwrap();
-    after_gate.wait_entered(cx);
 
-    // File is replaced on disk with identical counts while the old worker
-    // holds v3-old after reading; store gets a newer read.
+    // File is replaced on disk with identical counts, and the store gets a
+    // newer read.
     fs::write(wt.join("src/live.rs"), make_body("v4-new")).unwrap();
     repos.update(cx, |r, _| {
         if let Some(state) = r.repos.get_mut(&common) {
@@ -3222,29 +3259,26 @@ fn stand_in_rereads_in_place_replaces_in_flight_read_and_restores_line_after_sto
         .unwrap();
     wait_code_cx(cx, &window, |c, app| {
         c.open.as_ref().is_some_and(Opened::is_idle)
-            && c.stand_in.read(app).is_idle()
-            && c.stand_in
+            && c.file.read(app).is_idle()
+            && c.file
                 .read(app)
                 .text()
                 .is_some_and(|t| t.starts_with("// marker: v4-new\n"))
     });
-    after_gate.release();
+    let old = agent_interface_code_text::text::Text::new(&make_body("v3-old"));
+    let _ = late.unbounded_send(reading::Answer::Text(old.clone()));
+    let _ = late.unbounded_send(reading::Answer::Base(Some(old)));
     cx.run_until_parked();
-    window
-        .update(&mut visual, |code, _, cx| {
-            code.stand_in.update(cx, |s, _| s.after_read_gate = None);
-        })
-        .unwrap();
     window
         .read_with(&visual, |code, cx| {
             assert!(
-                code.stand_in
+                code.file
                     .read(cx)
                     .text()
                     .unwrap()
                     .starts_with("// marker: v4-new\n")
             );
-            assert_eq!(code.stand_in.read(cx).position(), 35);
+            assert_eq!(code.file.read(cx).position(cx), 35);
         })
         .unwrap();
 
@@ -3267,10 +3301,7 @@ fn stand_in_rereads_in_place_replaces_in_flight_read_and_restores_line_after_sto
     cx.run_until_parked();
     window
         .read_with(&visual, |code, cx| {
-            assert_eq!(
-                code.stand_in.read(cx).message(),
-                Some("Temporary git failure")
-            );
+            assert_eq!(code.file.read(cx).message(), Some("Temporary git failure"));
             assert_eq!(code.open.as_ref().unwrap().first_line, 35);
         })
         .unwrap();
@@ -3287,32 +3318,30 @@ fn stand_in_rereads_in_place_replaces_in_flight_read_and_restores_line_after_sto
         c.open
             .as_ref()
             .is_some_and(|o| o.is_idle() && o.store_error.is_none())
-            && c.stand_in.read(app).is_idle()
-            && c.stand_in.read(app).has_document()
+            && c.file.read(app).is_idle()
+            && c.file.read(app).surface().is_some()
     });
     super::super::test_core::draw_window(&mut visual);
     window
         .read_with(&visual, |code, cx| {
-            assert_eq!(code.stand_in.read(cx).position(), 35);
+            assert_eq!(code.file.read(cx).position(cx), 35);
         })
         .unwrap();
 
     // 4. Opening a file at line 42 while it is momentarily empty keeps 42
-    //    in wanted and memory; once text returns, reread goes to 42.
+    //    in memory; once its text is back, a click on it goes to 42.
     fs::write(wt.join("src/transient.rs"), b"").unwrap();
     window
         .update(&mut visual, |code, _, cx| {
             code.select_file("src/transient.rs".into(), cx);
-            code.stand_in.update(cx, |s, cx| {
-                s.open(wt.clone(), PathBuf::from("src/transient.rs"), Some(42), cx);
-            });
+            code.file.update(cx, |file, cx| file.go_to_line(42, cx));
         })
         .unwrap();
-    wait_code_cx(cx, &window, |c, app| c.stand_in.read(app).is_idle());
+    wait_code_cx(cx, &window, |c, app| c.file.read(app).is_idle());
     window
         .update(&mut visual, |code, _, cx| {
-            assert_eq!(code.stand_in.read(cx).message(), Some("This file is empty"));
-            assert_eq!(code.stand_in.read(cx).position(), 42);
+            assert_eq!(code.file.read(cx).message(), Some("This file is empty"));
+            assert_eq!(code.file.read(cx).position(cx), 42);
             code.save_open_memory(cx);
             assert_eq!(
                 code.worktree_memory
@@ -3326,16 +3355,16 @@ fn stand_in_rereads_in_place_replaces_in_flight_read_and_restores_line_after_sto
     fs::write(wt.join("src/transient.rs"), make_body("back")).unwrap();
     window
         .update(&mut visual, |code, _, cx| {
-            code.stand_in.update(cx, StandIn::reread);
+            code.select_file("src/transient.rs".into(), cx);
         })
         .unwrap();
     wait_code_cx(cx, &window, |c, app| {
-        c.stand_in.read(app).is_idle() && c.stand_in.read(app).has_document()
+        c.file.read(app).is_idle() && c.file.read(app).surface().is_some()
     });
     super::super::test_core::draw_window(&mut visual);
     window
         .read_with(&visual, |code, cx| {
-            assert_eq!(code.stand_in.read(cx).position(), 42);
+            assert_eq!(code.file.read(cx).position(cx), 42);
         })
         .unwrap();
 
@@ -4105,10 +4134,10 @@ fn perf_apply_tree_answer_replace_50k_tree(cx: &mut gpui::TestAppContext) {
             scroll_open_worktree: Rc::new(Cell::new(false)),
             worktree_order: order,
         });
-        code.sync_stand_in(cx);
+        code.sync_file(false, cx);
         code
     });
-    wait_code_cx(cx, &window, |c, app| c.stand_in.read(app).is_idle());
+    wait_code_cx(cx, &window, |c, app| c.file.read(app).is_idle());
 
     let mut apply_ms = Vec::with_capacity(40);
     for iter in 0..45u64 {

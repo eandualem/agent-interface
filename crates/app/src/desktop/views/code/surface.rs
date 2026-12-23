@@ -25,6 +25,7 @@ mod element;
 mod fold;
 mod jobs;
 mod lines;
+#[cfg_attr(not(test), expect(dead_code, reason = "no file leads on yet"))]
 mod next;
 #[cfg(all(test, target_os = "macos"))]
 mod pictures;
@@ -55,6 +56,7 @@ pub(super) enum SurfaceEvent {
 }
 
 /// Where to begin in a file that was just opened.
+#[cfg_attr(not(test), expect(dead_code, reason = "no step leads here yet"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GoTo {
     First,

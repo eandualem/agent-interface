@@ -81,37 +81,33 @@ impl Code {
             .into_any_element()
     }
 
-    /// Right-hand file area backed by [`StandIn`]. Muted notices (including
+    /// The open file on the right. What is said in place of one (including
     /// `"Reading…"` after 150 ms, `"Choose a file"`, deleted/missing/binary/
-    /// too-large/symlink notices, and worktree/tree errors) render through
-    /// `selection::row_text` so they remain copyable (Principle 9).
+    /// too-large/symlink notices, and worktree/tree errors) renders through
+    /// `selection::row_text` so it remains copyable (Principle 9).
     fn file_area(&self, cx: &Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let stand_in = self.stand_in.read(cx);
-        if let Some(words) = stand_in.message() {
-            let words = words.to_owned();
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    ui::text(div().text_color(c.muted), &t.text.body)
-                        .child(super::super::selection::row_text(self, &words, cx)),
-                )
-        } else if stand_in.has_document() {
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
-                .child(self.stand_in.clone())
-        } else {
-            div().flex_1().min_w_0().min_h_0().h_full()
+        let file = self.file.read(cx);
+        let area = div().flex_1().min_w_0().min_h_0().h_full();
+        if let Some(surface) = file.surface() {
+            return area.child(surface.clone());
         }
+        // The keyboard stays with the file where there is no text to have it.
+        let area = area.track_focus(&file.focus_handle(cx));
+        let Some(words) = file.message() else {
+            return area;
+        };
+        area.flex().items_center().justify_center().child(
+            ui::text(div().text_color(c.muted), &t.text.body)
+                .child(super::super::selection::row_text(self, words, cx)),
+        )
+    }
+
+    /// Open the file whose row was clicked, and give it the keyboard.
+    fn click_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_file(path, cx);
+        let focus = self.file.focus_handle(cx);
+        window.focus(&focus, cx);
     }
 
     /// Left column of an open repository: Changed / All files segments, the
@@ -425,9 +421,9 @@ impl Code {
                 })
                 .hover(move |el| if selected { el } else { el.bg(ui::wash(false)) })
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
-                .on_click(cx.listener(move |code, event, _, cx| {
+                .on_click(cx.listener(move |code, event, window, cx| {
                     if !code.text_selection.borrow().dragged(event) {
-                        code.select_file(path.clone(), cx);
+                        code.click_file(path.clone(), window, cx);
                     }
                 })),
             &t.text.row,
@@ -565,12 +561,12 @@ impl Code {
                 })
                 .hover(move |el| if selected { el } else { el.bg(ui::wash(false)) })
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
-                .on_click(cx.listener(move |code, event, _, cx| {
+                .on_click(cx.listener(move |code, event, window, cx| {
                     if !code.text_selection.borrow().dragged(event) {
                         if is_dir {
                             code.toggle_dir(vis_idx, path_owned.clone(), cx);
                         } else {
-                            code.select_file(path_owned.clone(), cx);
+                            code.click_file(path_owned.clone(), window, cx);
                         }
                     }
                 })),
