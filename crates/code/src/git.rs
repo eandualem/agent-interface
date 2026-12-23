@@ -551,7 +551,13 @@ fn read_global_excludes_in(
     }
     let output = run_with_options_full(
         Path::new("/"),
-        &["config", "--includes", "--type=path", "--get", "core.excludesFile"],
+        &[
+            "config",
+            "--includes",
+            "--type=path",
+            "--get",
+            "core.excludesFile",
+        ],
         None,
         &options,
         false,

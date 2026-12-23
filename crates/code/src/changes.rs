@@ -25,8 +25,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(15);
 /// Well-known empty tree object ID for SHA-1 repositories.
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// Well-known empty tree object ID for SHA-256 repositories.
-const EMPTY_TREE_SHA256: &str =
-    "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
 /// Window (in seconds) within which a differing worktree counts as "Being changed".
 pub const BEING_CHANGED_WINDOW_SECS: i64 = 14 * 86_400;
@@ -318,9 +317,8 @@ pub fn read_with_timeout(
         work_tree: Some(&worktree.top),
         config: &wt_cfg.filter_overrides,
     };
-    let diff_out = git::run_status(&worktree.top, &diff_args, &diff_opts, until).map_err(|err| {
-        map_git_err(err, until, ChangesError::GitFailed)
-    })?;
+    let diff_out = git::run_status(&worktree.top, &diff_args, &diff_opts, until)
+        .map_err(|err| map_git_err(err, until, ChangesError::GitFailed))?;
     if !diff_out.success() {
         return Err(ChangesError::GitFailed);
     }
@@ -339,9 +337,8 @@ pub fn read_with_timeout(
         work_tree: Some(&worktree.top),
         config: &ls_config,
     };
-    let ls_out = git::run_status(&worktree.top, &ls_args, &ls_opts, until).map_err(|err| {
-        map_git_err(err, until, ChangesError::GitFailed)
-    })?;
+    let ls_out = git::run_status(&worktree.top, &ls_args, &ls_opts, until)
+        .map_err(|err| map_git_err(err, until, ChangesError::GitFailed))?;
     if !ls_out.success() {
         return Err(ChangesError::GitFailed);
     }
@@ -432,7 +429,10 @@ pub fn read_with_timeout(
         last_work = last_work.max(m);
     }
     for entry in &resolved_files {
-        if matches!(entry.status, ChangeStatus::Deleted | ChangeStatus::Untracked) {
+        if matches!(
+            entry.status,
+            ChangeStatus::Deleted | ChangeStatus::Untracked
+        ) {
             continue;
         }
         if let Ok(meta) = lstat_inside_worktree(&worktree.top, &entry.path) {
@@ -576,7 +576,11 @@ fn resolve_base(
                 return Err(ChangesError::MergeBaseFailed);
             }
             if let Some(cache) = cache {
-                cache.insert(head.to_owned(), targets, CachedMergeBase::Found(oid.clone()));
+                cache.insert(
+                    head.to_owned(),
+                    targets,
+                    CachedMergeBase::Found(oid.clone()),
+                );
             }
             Ok((oid.clone(), Some(oid), false))
         }
@@ -616,8 +620,8 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ParsedDiffEntry>, ChangesError>
         if !field.starts_with(b":") || field.contains(&b'\t') {
             break;
         }
-        let meta = std::str::from_utf8(fields.next().unwrap())
-            .map_err(|_| ChangesError::GitFailed)?;
+        let meta =
+            std::str::from_utf8(fields.next().unwrap()).map_err(|_| ChangesError::GitFailed)?;
         let parts: Vec<&str> = meta
             .strip_prefix(':')
             .ok_or(ChangesError::GitFailed)?
@@ -639,14 +643,14 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ParsedDiffEntry>, ChangesError>
             _ => ChangeStatus::Modified,
         };
         let (from, path) = if matches!(status, ChangeStatus::Renamed | ChangeStatus::Copied) {
-            let old = String::from_utf8_lossy(fields.next().ok_or(ChangesError::GitFailed)?)
-                .into_owned();
-            let new = String::from_utf8_lossy(fields.next().ok_or(ChangesError::GitFailed)?)
-                .into_owned();
+            let old =
+                String::from_utf8_lossy(fields.next().ok_or(ChangesError::GitFailed)?).into_owned();
+            let new =
+                String::from_utf8_lossy(fields.next().ok_or(ChangesError::GitFailed)?).into_owned();
             (Some(old), new)
         } else {
-            let p = String::from_utf8_lossy(fields.next().ok_or(ChangesError::GitFailed)?)
-                .into_owned();
+            let p =
+                String::from_utf8_lossy(fields.next().ok_or(ChangesError::GitFailed)?).into_owned();
             (None, p)
         };
         raw_entries.push(RawEntry {
@@ -657,9 +661,11 @@ fn parse_raw_numstat(bytes: &[u8]) -> Result<Vec<ParsedDiffEntry>, ChangesError>
         });
     }
 
+    type NumstatKey = (Option<String>, String);
+    type NumstatCounts = (Option<u64>, Option<u64>, bool);
+
     // Second section: `--numstat -z` records.
-    let mut counts: HashMap<(Option<String>, String), (Option<u64>, Option<u64>, bool)> =
-        HashMap::with_capacity(raw_entries.len());
+    let mut counts: HashMap<NumstatKey, NumstatCounts> = HashMap::with_capacity(raw_entries.len());
     while let Some(field) = fields.next() {
         if field.is_empty() {
             continue;
@@ -882,10 +888,7 @@ mod tests {
         let script = dir.join(name);
         fs::write(
             &script,
-            format!(
-                "#!/bin/sh\necho ran >> \"{}\"\ncat\n",
-                marker.display()
-            ),
+            format!("#!/bin/sh\necho ran >> \"{}\"\ncat\n", marker.display()),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -912,7 +915,10 @@ mod tests {
         fs::write(dir.join(".gitattributes"), "*.txt filter=demo\n").unwrap();
         run_git(&dir, &["add", ".gitattributes"]);
         run_git(&dir, &["commit", "-qm", "attrs"]);
-        run_git(&dir, &["config", "filter.demo.clean", script.to_str().unwrap()]);
+        run_git(
+            &dir,
+            &["config", "filter.demo.clean", script.to_str().unwrap()],
+        );
         run_git(&dir, &["config", "filter.demo.required", "true"]);
         fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
 
@@ -922,7 +928,10 @@ mod tests {
             .output()
             .unwrap();
         assert!(control.status.success());
-        assert!(marker.exists(), "control must prove filter.clean runs without guard");
+        assert!(
+            marker.exists(),
+            "control must prove filter.clean runs without guard"
+        );
         fs::remove_file(&marker).unwrap();
 
         // Guarded read must succeed (required=true neutralized) and never run the script.
@@ -967,7 +976,10 @@ mod tests {
             .args(["-C", dir.to_str().unwrap(), "diff", "HEAD"])
             .output()
             .unwrap();
-        assert!(marker.exists(), "control must prove filter.process runs without guard");
+        assert!(
+            marker.exists(),
+            "control must prove filter.process runs without guard"
+        );
         fs::remove_file(&marker).unwrap();
 
         let p = place::find(&dir).unwrap();
@@ -989,7 +1001,10 @@ mod tests {
         fs::write(dir.join(".gitattributes"), "*.txt filter=a=b\n").unwrap();
         run_git(&dir, &["add", ".gitattributes"]);
         run_git(&dir, &["commit", "-qm", "attrs"]);
-        run_git(&dir, &["config", "filter.a=b.clean", script.to_str().unwrap()]);
+        run_git(
+            &dir,
+            &["config", "filter.a=b.clean", script.to_str().unwrap()],
+        );
         run_git(&dir, &["config", "filter.a=b.required", "true"]);
         fs::write(dir.join("a.txt"), "edited\n").unwrap();
 
@@ -998,7 +1013,10 @@ mod tests {
             .output()
             .unwrap();
         assert!(control.status.success());
-        assert!(marker.exists(), "control must prove filter a=b runs without guard");
+        assert!(
+            marker.exists(),
+            "control must prove filter a=b runs without guard"
+        );
         fs::remove_file(&marker).unwrap();
 
         let p = place::find(&dir).unwrap();
@@ -1023,10 +1041,17 @@ mod tests {
         fs::write(dir.join(".gitattributes"), "*.txt diff=custom\n").unwrap();
         run_git(&dir, &["add", ".gitattributes"]);
         run_git(&dir, &["commit", "-qm", "attrs"]);
-        run_git(&dir, &["config", "diff.external", ext_script.to_str().unwrap()]);
         run_git(
             &dir,
-            &["config", "diff.custom.textconv", tc_script.to_str().unwrap()],
+            &["config", "diff.external", ext_script.to_str().unwrap()],
+        );
+        run_git(
+            &dir,
+            &[
+                "config",
+                "diff.custom.textconv",
+                tc_script.to_str().unwrap(),
+            ],
         );
         fs::write(dir.join("a.txt"), "updated\n").unwrap();
 
@@ -1064,7 +1089,10 @@ mod tests {
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("secret.txt"), "private\n").unwrap();
 
-        run_git(&dir, &["config", "core.worktree", outside.to_str().unwrap()]);
+        run_git(
+            &dir,
+            &["config", "core.worktree", outside.to_str().unwrap()],
+        );
 
         // Control: without GIT_WORK_TREE, ls-files lists secret.txt from `outside`.
         let control = std::process::Command::new("git")
@@ -1106,9 +1134,15 @@ mod tests {
         };
         let cmd = git::command_with_options(top, &args, &opts, true, &[]);
         let envs: HashMap<_, _> = cmd.get_envs().collect();
-        assert_eq!(envs.get(OsStr::new("GIT_WORK_TREE")), Some(&Some(top.as_os_str())));
+        assert_eq!(
+            envs.get(OsStr::new("GIT_WORK_TREE")),
+            Some(&Some(top.as_os_str()))
+        );
         assert!(!envs.contains_key(OsStr::new("GIT_DIR")));
-        assert_eq!(envs.get(OsStr::new("GIT_CONFIG_COUNT")), Some(&Some(OsStr::new("1"))));
+        assert_eq!(
+            envs.get(OsStr::new("GIT_CONFIG_COUNT")),
+            Some(&Some(OsStr::new("1")))
+        );
 
         let argv: Vec<_> = cmd.get_args().collect();
         assert!(argv.contains(&OsStr::new("core.fsmonitor=false")));
@@ -1350,7 +1384,14 @@ mod tests {
         let feat = root.join("feat-wt");
         run_git(
             &dir,
-            &["worktree", "add", "-q", "-b", "feat", feat.to_str().unwrap()],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                feat.to_str().unwrap(),
+            ],
         );
         fs::write(feat.join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
         run_git(&feat, &["commit", "-qam", "feat commit"]);
@@ -1424,7 +1465,14 @@ mod tests {
 
         run_git(
             &dir,
-            &["rm", "--cached", "-q", "small.txt", "edited.txt", "large.bin"],
+            &[
+                "rm",
+                "--cached",
+                "-q",
+                "small.txt",
+                "edited.txt",
+                "large.bin",
+            ],
         );
         fs::write(dir.join("edited.txt"), "after\n").unwrap();
 
@@ -1433,7 +1481,11 @@ mod tests {
         fs::write(&repo_excludes, "*.repoignore\n").unwrap();
         run_git(
             &dir,
-            &["config", "core.excludesFile", repo_excludes.to_str().unwrap()],
+            &[
+                "config",
+                "core.excludesFile",
+                repo_excludes.to_str().unwrap(),
+            ],
         );
         fs::write(dir.join("skip.repoignore"), "ignored by repo\n").unwrap();
 

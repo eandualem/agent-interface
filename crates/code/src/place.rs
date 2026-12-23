@@ -280,7 +280,11 @@ mod tests {
         fs::write(wt_git.join("commondir"), "../..\n").unwrap();
         let wt_dir = root.join("rel-wt");
         fs::create_dir(&wt_dir).unwrap();
-        fs::write(wt_dir.join(".git"), "gitdir: ../store.git /worktrees/rel \n").unwrap();
+        fs::write(
+            wt_dir.join(".git"),
+            "gitdir: ../store.git /worktrees/rel \n",
+        )
+        .unwrap();
 
         let place = find(&wt_dir).expect("relative gitdir with trailing spaces resolved");
         assert_eq!(place.top, wt_dir);

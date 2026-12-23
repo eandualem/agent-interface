@@ -66,7 +66,11 @@ fn bench_100_repos(root: &Path) {
         fs::create_dir_all(dir.join("src")).unwrap();
         run_git(&dir, &["init", "-q", "-b", "main"]);
         fs::write(dir.join("README.md"), format!("# Sample {i}\n")).unwrap();
-        fs::write(dir.join("src/lib.rs"), "pub fn value() -> u32 {\n    1\n}\n").unwrap();
+        fs::write(
+            dir.join("src/lib.rs"),
+            "pub fn value() -> u32 {\n    1\n}\n",
+        )
+        .unwrap();
         run_git(&dir, &["add", "-A"]);
         run_git(&dir, &["commit", "-qm", "initial commit"]);
         if i % 2 == 0 {
@@ -139,7 +143,10 @@ fn bench_100_repos(root: &Path) {
             }
             if phase_barrier.wait().is_leader() {
                 let mut ls = list_stands.lock().unwrap();
-                *ls = (t1.elapsed().as_secs_f64() * 1000.0, git::spawned_count() - g1);
+                *ls = (
+                    t1.elapsed().as_secs_f64() * 1000.0,
+                    git::spawned_count() - g1,
+                );
             }
             phase_barrier.wait();
             loop {
@@ -364,7 +371,11 @@ fn bench_1000_changed_files(root: &Path) {
     }
     fs::create_dir_all(dir.join("staged")).unwrap();
     for i in 0..200 {
-        fs::write(dir.join(format!("staged/f-{i:04}.txt")), "staged1\nstaged2\n").unwrap();
+        fs::write(
+            dir.join(format!("staged/f-{i:04}.txt")),
+            "staged1\nstaged2\n",
+        )
+        .unwrap();
     }
     run_git(&dir, &["add", "staged"]);
     for i in 0..200 {

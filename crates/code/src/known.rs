@@ -144,7 +144,9 @@ impl KnownRepository {
 
     /// Whether any worktree in this repository is currently being changed.
     pub fn is_being_changed(&self, now_unix: i64) -> bool {
-        self.worktrees.iter().any(|wt| wt.is_being_changed(now_unix))
+        self.worktrees
+            .iter()
+            .any(|wt| wt.is_being_changed(now_unix))
     }
 }
 

@@ -630,8 +630,7 @@ fn collect_expanded_subtree(nodes: &mut [Node], dir_id: NodeId, out: &mut Vec<No
     for child in children {
         out.push(child);
         count += 1;
-        let is_expanded_dir =
-            matches!(nodes[child.0].kind, NodeKind::Dir { expanded: true, .. });
+        let is_expanded_dir = matches!(nodes[child.0].kind, NodeKind::Dir { expanded: true, .. });
         if is_expanded_dir {
             let sub = collect_expanded_subtree(nodes, child, out);
             if let NodeKind::Dir {
@@ -690,7 +689,10 @@ mod tests {
             }
             for &child in children {
                 out.push(child);
-                if matches!(tree.nodes[child.0].kind, NodeKind::Dir { expanded: true, .. }) {
+                if matches!(
+                    tree.nodes[child.0].kind,
+                    NodeKind::Dir { expanded: true, .. }
+                ) {
                     walk(tree, child, out);
                 }
             }
@@ -731,7 +733,9 @@ mod tests {
         assert_eq!(tree.visible, dfs_expected_visible(&tree));
 
         // Collapsing `src` remembers `src/views` expanded state when reopened.
-        let src_idx = tree.visible_index_of(tree.find_path("src").unwrap()).unwrap();
+        let src_idx = tree
+            .visible_index_of(tree.find_path("src").unwrap())
+            .unwrap();
         assert!(tree.toggle_row(src_idx));
         assert_eq!(tree.visible_len(), 4);
         assert_eq!(tree.visible, dfs_expected_visible(&tree));
@@ -816,9 +820,16 @@ mod tests {
         fs::write(&repo_excludes, "*.custom\n").unwrap();
         run_git(
             &dir,
-            &["config", "core.excludesFile", repo_excludes.to_str().unwrap()],
+            &[
+                "config",
+                "core.excludesFile",
+                repo_excludes.to_str().unwrap(),
+            ],
         );
-        run_git(&dir, &["config", "core.worktree", outside.to_str().unwrap()]);
+        run_git(
+            &dir,
+            &["config", "core.worktree", outside.to_str().unwrap()],
+        );
 
         let tree = read(&dir, TIMEOUT, &later()).unwrap();
         assert!(tree.find_path("src/lib.rs").is_some());

@@ -96,7 +96,9 @@ impl Repository {
     /// Whether every worktree's on-disk directory existence still matches its
     /// recorded `missing` flag (zero Git processes).
     pub fn worktree_dirs_match(&self) -> bool {
-        self.worktrees.iter().all(|wt| wt.missing != wt.top.is_dir())
+        self.worktrees
+            .iter()
+            .all(|wt| wt.missing != wt.top.is_dir())
     }
 }
 
@@ -110,7 +112,10 @@ pub fn stamp(place: &Place) -> RepoStamp {
     if let Some(target) = symref_target(&main_head)
         && let Some(branch) = target.strip_prefix("refs/heads/")
     {
-        record_meta(&mut entries, common.join("refs/remotes/origin").join(branch));
+        record_meta(
+            &mut entries,
+            common.join("refs/remotes/origin").join(branch),
+        );
     }
     record_meta(&mut entries, common.join("packed-refs"));
     record_meta(&mut entries, common.join("reftable/tables.list"));
@@ -144,12 +149,12 @@ fn symref_target(path: &Path) -> Option<String> {
         return None;
     }
     let text = std::str::from_utf8(&bytes).ok()?;
-    let target = text
-        .trim_end_matches(['\r', '\n'])
-        .strip_prefix("ref: ")?;
+    let target = text.trim_end_matches(['\r', '\n']).strip_prefix("ref: ")?;
     if target.is_empty()
         || target.starts_with('/')
-        || target.split('/').any(|part| part.is_empty() || part == "..")
+        || target
+            .split('/')
+            .any(|part| part.is_empty() || part == "..")
     {
         return None;
     }
@@ -222,9 +227,7 @@ pub fn read_with_timeout(
     let raw_worktrees = parse_worktrees(&wt_out.stdout)?;
 
     // 2. Local branches and origin default ref in one for-each-ref call.
-    let main_branch = raw_worktrees
-        .first()
-        .and_then(|wt| wt.branch.as_deref());
+    let main_branch = raw_worktrees.first().and_then(|wt| wt.branch.as_deref());
     let main_origin_ref = main_branch
         .filter(|b| !matches!(*b, "main" | "master" | "trunk" | "develop"))
         .map(|b| format!("refs/remotes/origin/{b}"));
@@ -690,10 +693,7 @@ mod tests {
         run_git(&main, &["commit", "-qm", "root"]);
         let head = run_git(&main, &["rev-parse", "HEAD"]);
         run_git(&main, &["branch", "trunk"]);
-        run_git(
-            &main,
-            &["update-ref", "refs/remotes/origin/trunk", &head],
-        );
+        run_git(&main, &["update-ref", "refs/remotes/origin/trunk", &head]);
         run_git(
             &main,
             &[
@@ -816,7 +816,12 @@ mod tests {
         fs::create_dir(&main_wt).unwrap();
         run_git(
             &main_wt,
-            &["init", "-q", "--separate-git-dir", git_store.to_str().unwrap()],
+            &[
+                "init",
+                "-q",
+                "--separate-git-dir",
+                git_store.to_str().unwrap(),
+            ],
         );
         fs::write(main_wt.join("a.txt"), "hi\n").unwrap();
         run_git(&main_wt, &["add", "-A"]);
@@ -963,7 +968,11 @@ mod tests {
         let upstream = run_git(&dir, &["rev-parse", "HEAD"]);
         run_git(
             &dir,
-            &["update-ref", "refs/remotes/origin/release/stable", &upstream],
+            &[
+                "update-ref",
+                "refs/remotes/origin/release/stable",
+                &upstream,
+            ],
         );
 
         // Create a feature worktree off upstream, then reset local release/stable back.
@@ -991,7 +1000,10 @@ mod tests {
         let repo = read(&p, &later()).unwrap();
         assert_eq!(git::spawned_count() - before, 2);
         assert_eq!(repo.default_branch.as_deref(), Some("release/stable"));
-        assert_eq!(repo.default_local_oid.as_deref(), Some(stale_local.as_str()));
+        assert_eq!(
+            repo.default_local_oid.as_deref(),
+            Some(stale_local.as_str())
+        );
         assert_eq!(repo.default_remote_oid.as_deref(), Some(upstream.as_str()));
 
         // Feature worktree diffs against upstream (not stale_local), so
