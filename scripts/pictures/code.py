@@ -797,25 +797,30 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     min_y=80,
                     max_y=H - 180,
                 )
+                wt_part = dict(
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=H - 220,
+                    max_y=H - 28,
+                )
                 found_wt = None
                 for _ in range(8):
-                    found_wt = ui.find(
-                        "shard-08",
-                        min_x=PANEL,
-                        max_x=PANEL + 280,
-                        min_y=H - 220,
-                        max_y=H - 28,
-                    )
+                    found_wt = ui.find("shard-08", **wt_part)
                     if found_wt:
                         break
-                    ui.scroll(PANEL + 110, H - 80, up=False, times=4)
+                    ui.scroll(PANEL + 110, H - 80, up=False, times=1)
                 if found_wt:
                     ui.click_on(found_wt, settle=2.0)
                     ui.still()
                     ui.shot("13-code-open-many-worktrees")
                 else:
-                    msg = "13-code-open-many-worktrees: could not find 'shard-08'"
+                    seen_words = ", ".join(w["text"] for w in ui.words(**wt_part))
+                    msg = (
+                        "13-code-open-many-worktrees: could not find 'shard-08' "
+                        f"(saw: {seen_words})"
+                    )
                     print("MISSING SHOT:", msg)
+                    ui.shot("13-missed")
                     missed.append(msg)
                 ui.key("Escape")
                 ui.still()
