@@ -23,19 +23,22 @@ use crate::desktop::{
 const WORDS: &str = "
     text, text_2 | surface, hover, selected, panel, field | 4.5 | pane, lifted, quick
     text, text_2 | chrome, foot, raised, raised_hover, menu, menu row | 4.5 | pane
+    text, text_2 | tab well, status row | 4.5 | pane
     text | window hover, window chosen, segment chosen | 4.5 | pane
+    text | tab well hover, tab well chosen, status row hover | 4.5 | pane
     text | button hover | 4.5 | pane, lifted, quick
     muted | surface | 4.5 | pane, lifted, quick
     muted | hover, selected, panel, field | 3.5 | pane, lifted, quick
     muted | chrome, foot, raised, raised_hover | 3.5 | pane
     accent_text, attention_text, ok, info | surface | 4.5 | pane, lifted, quick
     accent_text, attention_text, ok | raised | 4.5 | pane
-    accent_text, attention_text | chrome, foot | 3.5 | pane
+    accent_text, attention_text | chrome, foot, raised_hover | 3.5 | pane
+    muted, attention_text | status row | 3.5 | pane
     muted, accent_text, attention_text | menu | 4.5 | pane
     muted, accent_text, attention_text | menu row | 3.0 | pane
     accent_text | accent tint, tint on raised | 4.5 | pane
     accent_text | tint on panel | 4.5 | pane, lifted, quick
-    accent_text | tint at foot | 3.5 | pane
+    accent_text | tint on raised_hover, tint in status row | 3.5 | pane
     attention_text | attention tint | 4.5 | pane
     on_accent | accent | 4.5 | pane
     on_attention | attention | 4.5 | pane
@@ -54,6 +57,7 @@ const SHAPES: &str = "
     green | surface | 3.0 | pane, quick
     violet | surface | 3.0 | quick
     accent, attention, ok | chrome, foot, menu | 3.0 | pane
+    accent, ok | status row | 3.0 | pane
     ok | added line | 3.0 | pane
     attention_text | removed line | 3.0 | pane
     faint | surface | 3.0 | pane
@@ -85,21 +89,25 @@ const APART: [&str; 2] = [
 /// As `distance` counts. The nearest two in Dark and in Light have 7.
 const APART_LEAST: f32 = 5.0;
 
-/// Under their floor on purpose: Dark is the measure for the other themes and
-/// does not move. Its dangerous menu items, and its comments put in.
+/// Under their floor on purpose: Dark and Light are the measure for the other
+/// themes and do not move. Dark's dangerous menu items and its comments put in,
+/// and the word in Light's status row whose view is open.
 const KEPT: &str = "
     dark attention_text: menu 4.39
     dark muted: added word 2.97
+    light accent_text: tint in status row 3.37
 ";
 
 /// Faults the bundled themes still have. A fix takes its pairs out.
 const NOT_YET: &str = "
-    catppuccin-latte attention_text: attention tint 4.06
+    catppuccin-latte attention_text: status row 3.41, attention tint 4.06
     catppuccin-latte code: added line 4.31, removed line 4.26
     catppuccin-latte info: surface 4.34, added line 3.78, removed line 3.74, added word 2.84
     catppuccin-latte info: removed word 2.68
-    catppuccin-latte muted: selected 3.49, added line 4.15, removed line 4.10, removed word 2.94
-    catppuccin-latte text_2: selected 4.45, added word 3.97, removed word 3.75
+    catppuccin-latte muted: selected 3.49, status row 3.38, added line 4.15, removed line 4.10
+    catppuccin-latte muted: removed word 2.94
+    catppuccin-latte text: status row hover 4.46
+    catppuccin-latte text_2: selected 4.45, status row 4.32, added word 3.97, removed word 3.75
     catppuccin-mocha info: added word 2.95
     catppuccin-mocha muted: added word 2.79
     catppuccin-mocha text_2: added word 3.51, removed word 4.46
@@ -119,6 +127,7 @@ const NOT_YET: &str = "
     github-dark muted: selected 3.46, lifted selected 3.47, menu 3.57, menu row 2.76
     github-dark muted: added line 4.42, added word 2.52, removed word 2.57
     github-light accent: apart from ok 2.78
+    github-light accent_text: tint in status row 3.43
     github-light code: added line 4.45, removed line 4.40, inline code 4.42
     gruvbox-dark accent_text: lifted tint on panel 4.46, quick tint on panel 4.36
     gruvbox-dark attention_text: lifted surface 3.81, quick surface 4.00, menu 3.68, menu row 2.96
@@ -157,12 +166,15 @@ const NOT_YET: &str = "
     one-dark text_2: menu row 3.77, added word 2.71, removed word 3.45
     one-dark violet: surface 4.05, added line 3.11, removed line 3.45, added word 1.87
     one-dark violet: removed word 2.38
-    one-light accent: apart from info 3.58
-    one-light attention_text: attention tint 4.21
+    one-light accent: status row 2.84, apart from info 3.58
+    one-light accent_text: tint in status row 3.49
+    one-light attention_text: status row 3.16, attention tint 4.21
     one-light code: lifted panel 4.38
     one-light info: surface 3.88, added line 3.48, removed line 3.49, added word 2.79
     one-light info: removed word 2.75
-    one-light ok: surface 3.07, raised 3.18, chrome 2.43, foot 2.25, added line 2.76
+    one-light muted: status row 3.29
+    one-light ok: surface 3.07, raised 3.18, chrome 2.43, foot 2.25, status row 2.02
+    one-light ok: added line 2.76
     solarized-dark attention_text: surface 4.47, lifted surface 3.73, quick surface 3.85
     solarized-dark attention_text: raised 4.13, menu 3.54, attention tint 4.13
     solarized-dark code: added line 3.95, removed line 4.49, added word 2.73, inline code 4.32
@@ -178,15 +190,18 @@ const NOT_YET: &str = "
     solarized-dark text_2: lifted selected 4.14, quick selected 4.27, menu row 4.00, added word 3.41
     solarized-dark violet: surface 3.30, added line 2.79, removed line 3.17, added word 1.93
     solarized-dark violet: removed word 2.60, quick surface 2.84
-    solarized-light attention_text: attention tint 4.00
+    solarized-light attention_text: status row 3.47, attention tint 4.00
     solarized-light code: surface 4.27, added line 3.71, removed line 3.76, added word 2.76
     solarized-light code: removed word 2.83, inline code 4.00, lifted panel 3.76
     solarized-light info: surface 3.41, added line 2.96, removed line 3.00, added word 2.21
     solarized-light info: removed word 2.26
-    solarized-light muted: surface 4.30, selected 3.40, added line 3.73, removed line 3.78
-    solarized-light muted: added word 2.78, removed word 2.84
-    solarized-light text: selected 4.36, window chosen 4.30, segment chosen 4.34
-    solarized-light text_2: selected 4.36, added word 3.56, removed word 3.64
+    solarized-light muted: surface 4.30, selected 3.40, status row 3.23, added line 3.73
+    solarized-light muted: removed line 3.78, added word 2.78, removed word 2.84
+    solarized-light text: selected 4.36, tab well 4.41, status row 4.14, window chosen 4.30
+    solarized-light text: segment chosen 4.34, tab well hover 4.16, tab well chosen 3.96
+    solarized-light text: status row hover 3.73
+    solarized-light text_2: selected 4.36, tab well 4.41, status row 4.14, added word 3.56
+    solarized-light text_2: removed word 3.64
     solarized-light violet: surface 4.21, added line 3.66, removed line 3.71, added word 2.73
     solarized-light violet: removed word 2.79
     tokyo-night accent: menu 2.84
@@ -202,6 +217,8 @@ const NOT_YET: &str = "
 /// A token's colour, or a ground made of several, as it is seen.
 fn seen(c: &Colors, name: &str) -> Rgba {
     let foot = mix(c.chrome, c.accent, c.chrome_fade);
+    // The pinned tabs' block at the window's top, the status row at its foot.
+    let (tabs, status) = (over(c.well, c.chrome), over(c.well, foot));
     let wash = |a: f32, under: Rgba| over(Rgba { a, ..c.text }, under);
     match name {
         "surface" => c.surface,
@@ -233,6 +250,11 @@ fn seen(c: &Colors, name: &str) -> Rgba {
         "foot" => foot,
         "window hover" => wash(c.wash, c.chrome),
         "window chosen" => wash(c.wash_strong, c.chrome),
+        "tab well" => tabs,
+        "tab well hover" => wash(c.wash, tabs),
+        "tab well chosen" => wash(c.wash_strong, tabs),
+        "status row" => status,
+        "status row hover" => wash(c.wash_strong, status),
         "segment hover" => wash(c.wash, c.panel),
         "segment chosen" => wash(c.wash_strong, c.panel),
         "menu row" => wash(c.wash_strong, c.menu),
@@ -240,7 +262,8 @@ fn seen(c: &Colors, name: &str) -> Rgba {
         "accent tint" => over(c.accent_soft, c.surface),
         "tint on raised" => over(c.accent_soft, c.raised),
         "tint on panel" => over(c.accent_soft, c.panel),
-        "tint at foot" => over(c.accent_soft, foot),
+        "tint on raised_hover" => over(c.accent_soft, c.raised_hover),
+        "tint in status row" => over(c.accent_soft, status),
         "attention tint" => over(c.attention_soft, c.surface),
         "inline code" => mix(c.surface, c.text, 0.05),
         "added line" => over(c.added_wash, c.surface),
