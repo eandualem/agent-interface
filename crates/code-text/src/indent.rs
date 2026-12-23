@@ -143,7 +143,7 @@ pub fn tab(text: &Text, language: Option<Language>, selection: Selection) -> Typ
     let all = text.line(line);
     let indent = Indent::of(text);
     if bytes.end > all.end || !bytes.is_empty() && bytes == all {
-        let lines = selection.lines(text).filter(|line| has_words(text, *line));
+        let lines = selection.lines(text).filter(|line| text.has_words(*line));
         let with = indent.to_step(first_column(text, selection));
         let edits = lines.map(|line| {
             let start = text.blanks(line).start;
@@ -242,7 +242,7 @@ fn below(text: &Text, language: Option<Language>, line: &str) -> String {
 /// The blanks a line is to start with, by the last one above it with words.
 fn wanted(text: &Text, language: Option<Language>, line: usize) -> String {
     let mut above = (0..line).rev().take(BLANK_LINES);
-    let above = above.find(|line| has_words(text, *line));
+    let above = above.find(|line| text.has_words(*line));
     above.map_or_else(String::new, |above| {
         below(text, language, &text.slice(text.line(above)))
     })
@@ -252,15 +252,11 @@ fn blanks(line: &str) -> &str {
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
-fn has_words(text: &Text, line: usize) -> bool {
-    text.blanks(line).end < text.line(line).end
-}
-
 /// The column the first line of a selection begins at. All its lines move as
 /// far as this one, so they stay as they are to each other.
 fn first_column(text: &Text, selection: Selection) -> usize {
     let lines = selection.lines(text);
-    let first = lines.clone().find(|line| has_words(text, *line));
+    let first = lines.clone().find(|line| text.has_words(*line));
     columns::width(&text.slice(text.blanks(first.unwrap_or(lines.start))))
 }
 

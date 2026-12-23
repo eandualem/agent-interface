@@ -29,8 +29,8 @@ pub struct Pairs {
 }
 
 impl Pairs {
-    /// Letters typed, as [`typing::insert`] puts them in, but an opening sign
-    /// with its closing one, or around what is selected. A closing one that
+    /// Letters typed, in the place of what is selected. An opening sign comes
+    /// with its closing one, or goes around the selection. A closing one that
     /// came by itself is passed.
     pub fn insert(
         &self,
@@ -64,8 +64,8 @@ impl Pairs {
         typed
     }
 
-    /// Delete as [`typing::delete_back`] does, and an empty pair as a whole if
-    /// its closing sign came by itself.
+    /// Delete what is selected, or else what is before the cursor: an empty
+    /// pair as a whole, if its closing sign came by itself.
     pub fn delete_back(&self, text: &Text, selection: Selection, reach: Reach) -> Typed {
         match self.put.last() {
             Some(pair) if pair.len() == 1 && pair.end == selection.head && reach != Reach::Line => {

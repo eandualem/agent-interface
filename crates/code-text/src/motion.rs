@@ -222,11 +222,12 @@ fn near(text: &Text, rows: &Rows, row: usize) -> (Option<usize>, usize) {
 }
 
 /// The column a place in its line is at, estimated.
-fn column_of(text: &Text, byte: usize) -> usize {
+pub(crate) fn column_of(text: &Text, byte: usize) -> usize {
     columns::width(&text.slice(text.start_of(text.line_of(byte))..byte))
 }
 
-fn at_column(text: &Text, line: usize, column: usize) -> usize {
+/// The place in a line that is nearest to a column.
+pub(crate) fn at_column(text: &Text, line: usize, column: usize) -> usize {
     let bytes = text.line(line);
     bytes.start + columns::nearest(&text.slice(bytes), column)
 }

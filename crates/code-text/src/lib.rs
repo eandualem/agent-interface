@@ -10,6 +10,7 @@ pub mod coloured;
 pub mod columns;
 pub mod diff;
 pub mod indent;
+pub mod lines;
 pub mod motion;
 pub mod open;
 pub mod pairs;

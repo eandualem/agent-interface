@@ -104,6 +104,11 @@ impl Text {
         start..start + blanks.count()
     }
 
+    /// Whether a line has anything but such blanks.
+    pub(crate) fn has_words(&self, line: usize) -> bool {
+        self.blanks(line).end < self.line(line).end
+    }
+
     /// A piece of the text, between two whole characters.
     pub fn slice(&self, bytes: Range<usize>) -> Cow<'_, str> {
         self.rope.byte_slice(bytes).into()

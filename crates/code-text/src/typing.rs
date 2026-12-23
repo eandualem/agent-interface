@@ -25,8 +25,9 @@ pub enum Reach {
 }
 
 /// Letters typed, in the place of what is selected. A closing bracket that
-/// begins its line goes back to the depth of the lines around the block.
-pub fn insert(
+/// begins its line goes back to the depth of the lines around the block. Keys
+/// come in through `Pairs`, so that no pair is missed.
+pub(crate) fn insert(
     text: &Text,
     language: Option<Language>,
     selection: Selection,
@@ -48,8 +49,9 @@ pub fn paste(text: &Text, selection: Selection, pasted: &str) -> Typed {
     replace(bytes, lines.replace('\n', ending), Kind::Command)
 }
 
-/// Delete what is selected, or else what is before the cursor.
-pub fn delete_back(text: &Text, selection: Selection, reach: Reach) -> Typed {
+/// Delete what is selected, or else what is before the cursor. Keys come in
+/// through `Pairs` here as well.
+pub(crate) fn delete_back(text: &Text, selection: Selection, reach: Reach) -> Typed {
     let byte = selection.head;
     let start = text.start_of(text.line_of(byte)).max(text.first());
     let to = match reach {
