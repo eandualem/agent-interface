@@ -72,6 +72,7 @@ impl Code {
                             n == 0,
                             focused,
                             writer,
+                            slim,
                             today,
                             cx,
                         )
@@ -153,21 +154,7 @@ impl Code {
                     .map(|(agent, _)| repos.is_agent_working(&agent.id))
                     .collect()
             };
-            // Working agents appear first, preserving newest-first order within
-            // each group.
-            let ordered = shown
-                .writers
-                .iter()
-                .zip(working_flags.iter().copied())
-                .filter(|(_, working)| *working)
-                .chain(
-                    shown
-                        .writers
-                        .iter()
-                        .zip(working_flags.iter().copied())
-                        .filter(|(_, working)| !*working),
-                );
-            for ((agent, at), working) in ordered {
+            for ((agent, at), working) in shown.writers.iter().zip(working_flags) {
                 let chosen = agent.clone();
                 let id = SharedString::from(format!("code-agent-{}", agent.id));
                 let selected = filter.chose(agent);
@@ -240,9 +227,10 @@ impl Code {
         }
     }
 
-    /// One repository row: `listing::line` with up to two being-changed
-    /// worktree tags inserted right after the title. Drawn plain until S4
-    /// adds repository opening.
+    /// One repository row: title, up to two being-changed worktree tags (one
+    /// in a slim list), then the rest of `listing`'s line. Calling `row_text`
+    /// in left-to-right order ensures selection copies title, tags, subject,
+    /// and agents in reading order. Drawn plain until S4 adds opening.
     #[allow(clippy::too_many_arguments)]
     fn list_row(
         &self,
@@ -251,17 +239,20 @@ impl Code {
         first: bool,
         focused: bool,
         writer: bool,
+        slim: bool,
         today: chrono::NaiveDate,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let group = SharedString::from(format!("code-row-{}", entry.key));
-        let mut line = listing::line(self, entry, today, writer, cx);
-        if !tags.is_empty() {
-            line.splice(
-                1..1,
-                tags.iter().map(|tag| worktree_tag(tag).into_any_element()),
-            );
-        }
+        let visible_tags = &tags[..tags.len().min(if slim { 1 } else { 2 })];
+        let mut line = Vec::with_capacity(visible_tags.len() + 5);
+        line.push(listing::line_title(self, entry, cx));
+        line.extend(
+            visible_tags
+                .iter()
+                .map(|tag| worktree_tag(self, tag, cx).into_any_element()),
+        );
+        line.extend(listing::line_tail(self, entry, today, writer, cx));
         listing::row(group, focused, first)
             .cursor_default()
             .children(focused.then(|| self.reveal.mark()))
@@ -287,14 +278,20 @@ fn nothing_line(shown: &listing::Shown, filter: &listing::Filter) -> &'static st
 
 /// A small neutral tag for a worktree currently being changed: 20 px high,
 /// `radius.key`, `wash_strong` ground, `text_2`, `label` size, and `+n`/`−n`
-/// counts when known and non-zero. Plain (not interactive) until S4.
-fn worktree_tag(tag: &WorktreeTag) -> gpui::Div {
+/// counts when non-zero. Its name shrinks with an ellipsis before the
+/// repository title gives way, while its counts stay whole. Plain (not
+/// interactive) until S4.
+fn worktree_tag(view: &Code, tag: &WorktreeTag, cx: &Context<Code>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    let has_added = tag.counts_known && tag.total_added > 0;
-    let has_removed = tag.counts_known && tag.total_removed > 0;
+    let has_added = tag.total_added > 0;
+    let has_removed = tag.total_removed > 0;
+    let added = has_added.then(|| format!("+{}", format_count(tag.total_added)));
+    let removed = has_removed.then(|| format!("\u{2212}{}", format_count(tag.total_removed)));
     ui::text(
         div()
-            .flex_shrink_0()
+            // Tags give way before the repository title; keeping automatic min
+            // width lets the name shrink to an ellipsis while counts stay whole.
+            .flex_shrink(100.0)
             .flex()
             .items_center()
             .gap(px(t.space.s6))
@@ -308,10 +305,12 @@ fn worktree_tag(tag: &WorktreeTag) -> gpui::Div {
     )
     .child(
         div()
+            .min_w_0()
+            .flex_shrink(1.0)
             .max_w(px(t.size.list_who))
             .overflow_hidden()
             .text_ellipsis()
-            .child(tag.name.clone()),
+            .child(super::super::selection::row_text(view, &tag.name, cx)),
     )
     .when(has_added || has_removed, |el| {
         el.child(
@@ -321,20 +320,16 @@ fn worktree_tag(tag: &WorktreeTag) -> gpui::Div {
                 .items_center()
                 .gap(px(t.space.s4))
                 .font_family(t.font.mono.clone())
-                .when(has_added, |counts| {
-                    counts.child(
-                        div()
-                            .text_color(c.ok)
-                            .child(format!("+{}", format_count(tag.total_added))),
-                    )
-                })
-                .when(has_removed, |counts| {
-                    counts.child(
-                        div()
-                            .text_color(c.attention_text)
-                            .child(format!("\u{2212}{}", format_count(tag.total_removed))),
-                    )
-                }),
+                .children(added.map(|text| {
+                    div()
+                        .text_color(c.ok)
+                        .child(super::super::selection::row_text(view, &text, cx))
+                }))
+                .children(removed.map(|text| {
+                    div()
+                        .text_color(c.attention_text)
+                        .child(super::super::selection::row_text(view, &text, cx))
+                })),
         )
     })
 }
@@ -459,5 +454,294 @@ mod tests {
             let names: Vec<&str> = tags.iter().map(|t| t.name.as_str()).collect();
             assert_eq!(names, vec!["newest-change", "second-change"]);
         });
+    }
+
+    fn wait_known(cx: &mut gpui::TestAppContext, repos: &Entity<Repositories>) {
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if repos.read_with(cx, |r, _| r.known_loaded) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            cx.executor().advance_clock(NOTIFY_EVERY);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn drawn_row_registers_selection_texts_in_reading_order(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let now = now_unix_secs();
+        let wt_top = PathBuf::from("/cached/sample-app");
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "p-select-order".to_owned(),
+            vec![KnownRepository {
+                common: PathBuf::from("/cached/sample-app/.git"),
+                name: "sample-app".into(),
+                default_branch: Some("main".into()),
+                last_work: now,
+                subject: "ship streaming diff".into(),
+                worktrees: vec![KnownWorktree {
+                    top: wt_top.clone(),
+                    name: "feat/streaming-diff".into(),
+                    branch: Some("feat/streaming-diff".into()),
+                    head: Some("1".repeat(40)),
+                    committer_time: now,
+                    subject: "ship streaming diff".into(),
+                    is_main: true,
+                    is_default: false,
+                    last_work: now,
+                    changed_files: 3,
+                    total_added: 1_554,
+                    total_removed: 420,
+                    counts_known: true,
+                }],
+            }],
+        );
+        let backend = KnownBackend::Memory {
+            map: Arc::new(Mutex::new(initial)),
+            gate: None,
+        };
+        let repos = cx.new(|cx| Repositories::new("p-select-order".into(), backend, cx));
+        wait_known(cx, &repos);
+        repos.update(cx, |r, cx| {
+            r.canonical_folders
+                .insert(wt_top.clone(), Some(wt_top.clone()));
+            r.local_agents = vec![LocalAgent {
+                name: "alpha".into(),
+                folder: wt_top,
+                working: false,
+            }];
+            r.rebuild_entries();
+            cx.notify();
+        });
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code
+        });
+        visual.simulate_resize(gpui::size(px(1200.0), px(600.0)));
+        super::super::test_core::draw_window(&mut visual);
+        super::super::test_core::draw_window(&mut visual);
+
+        let texts = window
+            .read_with(&visual, |code, _| code.text_selection.borrow().texts())
+            .unwrap();
+        assert_eq!(
+            texts,
+            vec![
+                "sample-app",
+                "feat/streaming-diff",
+                "+1,554",
+                "\u{2212}420",
+                "ship streaming diff",
+                "alpha",
+            ]
+        );
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn two_long_tags_give_way_in_900px_pane_and_slim_list_shows_one_tag(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let now = now_unix_secs();
+        let wt1_top = PathBuf::from("/cached/atlas-platform-service");
+        let wt2_top = PathBuf::from("/cached/atlas-platform-service-cache");
+        let clean_top = PathBuf::from("/cached/beacon-clean");
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "p-narrow-tags".to_owned(),
+            vec![
+                KnownRepository {
+                    common: PathBuf::from("/cached/atlas-platform-service/.git"),
+                    name: "atlas-platform-service".into(),
+                    default_branch: Some("main".into()),
+                    last_work: now,
+                    subject: "refactor scanner queue".into(),
+                    worktrees: vec![
+                        KnownWorktree {
+                            top: wt1_top.clone(),
+                            name: "feat/very-long-branch-name-for-streaming-diff-engine".into(),
+                            branch: Some(
+                                "feat/very-long-branch-name-for-streaming-diff-engine".into(),
+                            ),
+                            head: Some("1".repeat(40)),
+                            committer_time: now,
+                            subject: "refactor scanner queue".into(),
+                            is_main: true,
+                            is_default: false,
+                            last_work: now,
+                            changed_files: 12,
+                            total_added: 19_885,
+                            total_removed: 3_910,
+                            counts_known: true,
+                        },
+                        KnownWorktree {
+                            top: wt2_top.clone(),
+                            name: "fix/another-very-long-branch-name-for-worktree-cache".into(),
+                            branch: Some(
+                                "fix/another-very-long-branch-name-for-worktree-cache".into(),
+                            ),
+                            head: Some("2".repeat(40)),
+                            committer_time: now - 60,
+                            subject: "worktree cache".into(),
+                            is_main: false,
+                            is_default: false,
+                            last_work: now - 60,
+                            changed_files: 6,
+                            total_added: 12_480,
+                            total_removed: 1_205,
+                            counts_known: true,
+                        },
+                    ],
+                },
+                KnownRepository {
+                    common: PathBuf::from("/cached/beacon-clean/.git"),
+                    name: "beacon-clean".into(),
+                    default_branch: Some("main".into()),
+                    last_work: now - 120,
+                    subject: "release prep".into(),
+                    worktrees: vec![KnownWorktree {
+                        top: clean_top.clone(),
+                        name: "main".into(),
+                        branch: Some("main".into()),
+                        head: Some("3".repeat(40)),
+                        committer_time: now - 120,
+                        subject: "release prep".into(),
+                        is_main: true,
+                        is_default: true,
+                        last_work: now - 120,
+                        changed_files: 0,
+                        total_added: 0,
+                        total_removed: 0,
+                        counts_known: true,
+                    }],
+                },
+            ],
+        );
+        let backend = KnownBackend::Memory {
+            map: Arc::new(Mutex::new(initial)),
+            gate: None,
+        };
+        let repos = cx.new(|cx| Repositories::new("p-narrow-tags".into(), backend, cx));
+        wait_known(cx, &repos);
+        repos.update(cx, |r, cx| {
+            r.canonical_folders
+                .insert(wt1_top.clone(), Some(wt1_top.clone()));
+            r.canonical_folders
+                .insert(wt2_top.clone(), Some(wt2_top.clone()));
+            r.canonical_folders
+                .insert(clean_top.clone(), Some(clean_top.clone()));
+            r.local_agents = vec![
+                LocalAgent {
+                    name: "alpha".into(),
+                    folder: wt1_top,
+                    working: true,
+                },
+                LocalAgent {
+                    name: "beta".into(),
+                    folder: wt2_top,
+                    working: false,
+                },
+                LocalAgent {
+                    name: "gamma".into(),
+                    folder: clean_top,
+                    working: false,
+                },
+            ];
+            r.rebuild_entries();
+            cx.notify();
+        });
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code
+        });
+        // 900 px is the narrowest non-slim width (list_slim = 900).
+        visual.simulate_resize(gpui::size(px(900.0), px(600.0)));
+        super::super::test_core::draw_window(&mut visual);
+        super::super::test_core::draw_window(&mut visual);
+
+        window
+            .read_with(&visual, |code, _| {
+                let sel = code.text_selection.borrow();
+                let texts = sel.texts();
+                assert_eq!(
+                    texts,
+                    vec![
+                        "atlas-platform-service",
+                        "feat/very-long-branch-name-for-streaming-diff-engine",
+                        "+19,885",
+                        "\u{2212}3,910",
+                        "fix/another-very-long-branch-name-for-worktree-cache",
+                        "+12,480",
+                        "\u{2212}1,205",
+                        "refactor scanner queue",
+                        "alpha, beta",
+                        "beacon-clean",
+                        "release prep",
+                        "gamma",
+                    ]
+                );
+                let title0 = sel.painted_at(0).expect("title0");
+                let tag1_add = sel.painted_at(2).expect("tag1 +");
+                let tag1_rem = sel.painted_at(3).expect("tag1 -");
+                let tag2_add = sel.painted_at(5).expect("tag2 +");
+                let tag2_rem = sel.painted_at(6).expect("tag2 -");
+                let who0 = sel.painted_at(8).expect("who0");
+                let who1 = sel.painted_at(11).expect("who1");
+
+                assert!(
+                    title0.size.width > px(40.0),
+                    "title should stay readable at 900px: {title0:?}"
+                );
+                assert!(tag1_add.size.width > px(0.0) && tag1_rem.size.width > px(0.0));
+                assert!(tag2_add.size.width > px(0.0) && tag2_rem.size.width > px(0.0));
+                assert!(
+                    tag1_rem.right() <= tag2_add.left(),
+                    "first tag counts must stay whole before second tag: {tag1_rem:?} vs {tag2_add:?}"
+                );
+                assert!(
+                    tag2_rem.right() <= who0.left(),
+                    "second tag counts must not push into agents column: {tag2_rem:?} vs {who0:?}"
+                );
+                assert!(
+                    (who0.left() - who1.left()).abs() <= px(1.0),
+                    "agents column must not shift on 2-tag row: {who0:?} vs {who1:?}"
+                );
+                assert!(
+                    who0.right() < px(900.0),
+                    "agents column must stay inside 900px pane: {who0:?}"
+                );
+            })
+            .unwrap();
+
+        // Slim pane (< 900 px) shows only the newest worktree tag.
+        visual.simulate_resize(gpui::size(px(700.0), px(600.0)));
+        super::super::test_core::draw_window(&mut visual);
+        super::super::test_core::draw_window(&mut visual);
+
+        let slim_texts = window
+            .read_with(&visual, |code, _| code.text_selection.borrow().texts())
+            .unwrap();
+        assert_eq!(
+            slim_texts,
+            vec![
+                "atlas-platform-service",
+                "feat/very-long-branch-name-for-streaming-diff-engine",
+                "+19,885",
+                "\u{2212}3,910",
+                "refactor scanner queue",
+                "beacon-clean",
+                "release prep",
+            ]
+        );
+        super::super::test_core::close_window(&mut visual, window);
     }
 }

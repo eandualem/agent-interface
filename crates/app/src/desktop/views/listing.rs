@@ -1075,6 +1075,68 @@ pub(super) fn page_ground() -> gpui::Rgba {
     }
 }
 
+/// The title of a row's line, selectable in `view`.
+pub(super) fn line_title<V: Selectable>(view: &V, entry: &Entry, cx: &Context<V>) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .max_w(relative(0.74))
+        .text_color(c.text)
+        .when(entry.tag.is_some() || entry.active, |el| {
+            el.font_weight(t.text.row_selected.weight())
+        })
+        .child(row_text(view, &entry.title, cx))
+        .into_any_element()
+}
+
+/// What follows a row's title: its tag, what it is about, its writer unless
+/// `writer` is off, and when it changed.
+pub(super) fn line_tail<V: Selectable>(
+    view: &V,
+    entry: &Entry,
+    today: NaiveDate,
+    writer: bool,
+    cx: &Context<V>,
+) -> Vec<AnyElement> {
+    let (t, c) = (tokens(), colors());
+    let cut = || div().min_w_0().overflow_hidden().text_ellipsis();
+    let mut tail: Vec<AnyElement> = entry
+        .tag
+        .map(|label| tag(label).into_any_element())
+        .into_iter()
+        .collect();
+    tail.push(
+        cut()
+            .flex_1()
+            .text_color(c.muted)
+            .children(entry.line.as_deref().map(|line| row_text(view, line, cx)))
+            .into_any_element(),
+    );
+    if writer {
+        tail.push(
+            cut()
+                .flex_shrink_0()
+                .w(px(t.size.list_who))
+                .pl(px(t.space.s12))
+                .text_color(c.text_2)
+                .child(row_text(view, &entry.who, cx))
+                .into_any_element(),
+        );
+    }
+    tail.push(
+        div()
+            .flex_shrink_0()
+            .w(px(t.size.list_when))
+            .flex()
+            .justify_end()
+            .child(time(entry, today))
+            .into_any_element(),
+    );
+    tail
+}
+
 /// A row's line: its title and tag, what it is about, its writer unless
 /// `writer` is off, and when it changed. Its words can be selected in
 /// `view`; a press that only clicks still reaches the row.
@@ -1085,46 +1147,8 @@ pub(super) fn line<V: Selectable>(
     writer: bool,
     cx: &Context<V>,
 ) -> Vec<AnyElement> {
-    let (t, c) = (tokens(), colors());
-    let cut = || div().min_w_0().overflow_hidden().text_ellipsis();
-    let mut line = vec![
-        cut()
-            .max_w(relative(0.74))
-            .text_color(c.text)
-            .when(entry.tag.is_some() || entry.active, |el| {
-                el.font_weight(t.text.row_selected.weight())
-            })
-            .child(row_text(view, &entry.title, cx))
-            .into_any_element(),
-    ];
-    line.extend(entry.tag.map(|label| tag(label).into_any_element()));
-    line.push(
-        cut()
-            .flex_1()
-            .text_color(c.muted)
-            .children(entry.line.as_deref().map(|line| row_text(view, line, cx)))
-            .into_any_element(),
-    );
-    if writer {
-        line.push(
-            cut()
-                .flex_shrink_0()
-                .w(px(t.size.list_who))
-                .pl(px(t.space.s12))
-                .text_color(c.text_2)
-                .child(row_text(view, &entry.who, cx))
-                .into_any_element(),
-        );
-    }
-    line.push(
-        div()
-            .flex_shrink_0()
-            .w(px(t.size.list_when))
-            .flex()
-            .justify_end()
-            .child(time(entry, today))
-            .into_any_element(),
-    );
+    let mut line = vec![line_title(view, entry, cx)];
+    line.extend(line_tail(view, entry, today, writer, cx));
     line
 }
 

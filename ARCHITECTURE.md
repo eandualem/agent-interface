@@ -2980,24 +2980,31 @@ memory monitoring can overshoot between samples and is not a hard allocation san
 per-job deadlines and cancellation (`Until`), checkout discovery (`place`),
 repository and worktree reads (`repository`), bounded worktree change reads
 (`changes`), tree walking (`tree`), and the last-known snapshot schema
-(`known`), with no GPUI dependency. Git runs with `-c core.fsmonitor=false`,
-`-c diff.external=`, `-c core.hooksPath=/dev/null`, and no external filters or
-text conversions so reading a checkout never executes repository code or holds
-lock files.
+(`known`), with no GPUI dependency. Git runs with `--no-ext-diff`,
+`--no-textconv`, `core.fsmonitor=false`, `GIT_OPTIONAL_LOCKS=0`, no global or
+system configuration, no network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`,
+`protocol.allow=never`), and `GIT_WORK_TREE` set to the worktree (without
+`GIT_DIR`, preserving Git's ownership checks). Before each working-tree diff,
+`worktree_config` reads the repository's `filter.*` driver names and blanks
+each driver's `clean`, `smudge`, `process`, and `required` settings for that
+read—and refuses to run the diff if those names cannot be read—so reading a
+checkout never executes repository code or holds lock files.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
 `Repositories` GPUI entity per profile (held strongly in a global map keyed by
-`seen::origin_key`) is shared by every Code pane on that profile so opening a
-second pane starts no second scan and reopening the section is instant.
-Background worker threads (up to four concurrent workers per scan, repositories
-first and then worktrees newest commit first) discover checkouts across the
-union of local agents' folders (`runs_here`) and open workspace panes' folders,
-canonicalize paths, and run Git off the UI thread. The UI thread never runs
-Git, `stat`, file reads, JSON decoding, or path canonicalization. Scans run
-only when a Code pane is shown or woken or when that folder union changes—never
-on a polling timer—and unchanged repository stamps skip `repository::read`,
-while recently read worktrees skip `changes::read`. Answers stream back over a
+`seen::origin_key`) is shared by every Code pane on that profile: a second pane
+joins a scan that is already running; once a scan finishes, unchanged
+repositories start no Git and a worktree is read again only when its last read
+is older than 30 s, while reopening the section draws immediately from cached
+state. Background worker threads (up to four concurrent workers per scan,
+repositories first and then worktrees newest commit first) discover checkouts
+across the union of local agents' folders (`runs_here`) and open workspace
+panes' folders, canonicalize paths, and run Git off the UI thread. The UI
+thread never runs Git, `stat`, file reads, JSON decoding, or path
+canonicalization. Scans run only when a Code pane is shown or woken, or when an
+agent's folder changes (a terminal that moves to another folder is seen the
+next time Code is shown)—never on a polling timer. Answers stream back over a
 single channel coalesced at most every 50 ms, and `listing::Entry` rows and
 worktree tags are rebuilt only when repository or agent data changes.
 

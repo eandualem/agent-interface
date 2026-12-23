@@ -3,9 +3,9 @@
 //! One [`Repositories`] GPUI entity per profile (held strongly in a global map
 //! keyed by [`super::seen::origin_key`]) owns all repository state, worker
 //! threads, last-known persistence (`code.json`), and prebuilt
-//! [`super::listing::Entry`] rows. Panes observe it; a second pane starts no
-//! second scan, and the UI thread never runs Git, `stat`, file reads, JSON
-//! decoding, or path canonicalization.
+//! [`super::listing::Entry`] rows. Panes observe it; a second pane joins a
+//! scan that is already running, and the UI thread never runs Git, `stat`,
+//! file reads, JSON decoding, or path canonicalization.
 
 use std::{
     cell::{Cell, RefCell},
@@ -200,7 +200,6 @@ pub(super) fn shared(origin: String, cx: &mut App) -> Entity<Repositories> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorktreeTag {
     name: String,
-    counts_known: bool,
     total_added: u64,
     total_removed: u64,
 }
@@ -1263,7 +1262,6 @@ impl Repositories {
                 .take(2)
                 .map(|wt| WorktreeTag {
                     name: wt.name.clone(),
-                    counts_known: wt.counts_known,
                     total_added: wt.total_added,
                     total_removed: wt.total_removed,
                 })
