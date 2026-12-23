@@ -5,8 +5,10 @@
 
 pub mod changes;
 pub mod git;
+pub mod known;
 pub mod place;
 pub mod repository;
+pub mod tree;
 pub mod until;
 
 pub use until::Until;
