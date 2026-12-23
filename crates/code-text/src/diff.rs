@@ -54,23 +54,41 @@ pub fn between(before: &Text, after: &Text) -> Edited {
 #[must_use]
 pub fn follow(rows: &mut Rows, base: &Text, edited: &Edited) -> bool {
     let edits = edited.lines();
+    let (Some((top, _)), Some((bottom, _))) = (edits.first(), edits.last()) else {
+        return true;
+    };
+    // Those the edits can touch, and the one above, which says what line of
+    // the base text is beside them. They go back into the rows together, as
+    // all rows below are counted again for that.
+    let all = rows.changes();
+    let first = all.partition_point(|c| c.current.end < top.start);
+    let first = first.saturating_sub(1);
+    let near = first..all.partition_point(|c| c.current.start <= bottom.end);
+    let mut changes = all[near.clone()].to_vec();
+    let mut all_longer = 0;
     // First everything around each edit becomes one change. Edits further
     // down can still belong to the same one, so the texts are compared after.
     for (old, new) in &edits {
-        // The edits above this one are in the rows already.
+        // The edits above this one are in the changes already.
         let old = new.start..new.start + old.len();
         let longer = new.len() as isize - old.len() as isize;
-        let (first, last, mut change) = around(rows.changes(), old);
+        let (first, last, mut change) = around(&changes, old);
         change.current.end = change.current.end.strict_add_signed(longer);
+        if longer != 0 {
+            for below in &mut changes[last..] {
+                below.current.start = below.current.start.strict_add_signed(longer);
+                below.current.end = below.current.end.strict_add_signed(longer);
+            }
+        }
         let empty = change.base.is_empty() && change.current.is_empty();
-        let change = (!empty).then_some(change);
-        rows.replace(first..last, change.into_iter().collect(), longer);
+        changes.splice(first..last, (!empty).then_some(change));
+        all_longer += longer;
     }
     let mut complete = true;
-    let mut below = rows.changes().len();
+    let mut below = changes.len();
     for (_, new) in edits.iter().rev() {
-        let at = rows.changes()[..below].partition_point(|c| c.current.end < new.start);
-        let Some(change) = rows.changes()[..below].get(at) else {
+        let at = changes[..below].partition_point(|c| c.current.end < new.start);
+        let Some(change) = changes[..below].get(at) else {
             continue;
         };
         if change.current.start > new.start {
@@ -99,8 +117,9 @@ pub fn follow(rows: &mut Rows, base: &Text, edited: &Edited) -> bool {
                 *lines = lines.start + start..lines.end + start;
             }
         }
-        rows.replace(at..at + 1, found, 0);
+        changes.splice(at..=at, found);
     }
+    rows.replace(near, changes, all_longer);
     complete
 }
 

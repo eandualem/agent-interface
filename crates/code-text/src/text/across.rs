@@ -93,7 +93,9 @@ impl Edited {
         let last = at.checked_sub(1).and_then(&mut touched);
         let next = touched(at);
         let is_among = match (&added, &last, &next) {
-            (Some(added), Some(last), Some(next)) => self.is_among(added, other, &own, last, next),
+            (Some(added), Some(last), Some(next)) => {
+                self.is_among(added, &own, other, at, last, next)
+            }
             _ => false,
         };
         let is_apart = last.is_none_or(|other| other.is_above(&own, text))
@@ -210,48 +212,96 @@ impl Edited {
     }
 
     /// Whether the lines this edit adds can have come back around those that
-    /// the disk kept beside them, by two changes that both put lines in. A blank
-    /// line that has stayed is taken for the one in a function, and with it all
-    /// that stands between that and the function.
+    /// the disk kept beside them, by two changes that both put lines in: `last`
+    /// above them, and `next`, which is number `at`. A blank line that has
+    /// stayed is taken for the one in a function, and with it all that stands
+    /// between that and the function.
     fn is_among(
         &self,
         added: &Added,
-        other: &Self,
         own: &Touched,
+        other: &Self,
+        at: usize,
         last: &Touched,
         next: &Touched,
     ) -> bool {
-        if !last.is_longer || !next.is_longer {
-            return false;
-        }
         let above = last.lines.end..own.lines.start;
-        let mut kept = above.chain(own.lines.end..next.lines.start).peekable();
-        if kept.peek().is_none() {
-            // Of a line it makes several of, nobody knows which one that is.
+        let kept = above.chain(own.lines.end..next.lines.start);
+        if kept.clone().next().is_none() {
             // Lines it only puts in have a place, and that says what comes
             // first.
-            return !added.old.is_empty();
+            if added.old.is_empty() {
+                return false;
+            }
+            // Of a line it makes several of, nobody knows which one that is.
+            if last.is_longer && next.is_longer {
+                return true;
+            }
         }
-        let new = self.after.rope.lines_at(added.new.start);
-        let new: HashSet<_> = new.take(added.new.len()).map(words).collect();
-        let text = &self.before;
-        if !kept.all(|line| !text.has_words(line) || new.contains(&words(text.rope.line(line)))) {
+        // Also in the place of as many others, or of more.
+        let came = |at: usize| other.lines_of(&other.changes[at]).1;
+        if came(at - 1).is_empty() || came(at).is_empty() {
             return false;
         }
-        // In a function that is back, its own lines stand around the blank one,
-        // or at least one of them. A bracket there can be anybody's.
+        let new: HashSet<_> = words_of(&self.after, added.new.clone()).collect();
+        let is_new = |text: &Text, line: usize| new.contains(&words(text.rope.line(line)));
+        let text = &self.before;
+        let mut is_blank = true;
+        for line in kept.filter(|line| text.has_words(*line)) {
+            if !is_new(text, line) {
+                return false;
+            }
+            is_blank = false;
+        }
+        // Lines that were changed in their places are no function. One that is
+        // back brings some, so one of the two grows, or with only blank lines
+        // kept has at least several.
+        let grows = last.is_longer || next.is_longer;
+        let has_several = came(at - 1).len() > 1 || came(at).len() > 1;
+        if !grows && !(is_blank && has_several) {
+            return false;
+        }
+        // A blank line alone can be one in the function. Then a line of that
+        // stands right at it, even if nearly all others were written anew. With
+        // a bracket kept as well it is the one between two functions, and what
+        // stands there belongs to the one above.
         let row = |line, keeps| {
-            other
-                .after
-                .line_of(other.follow(text.start_of(line), keeps))
+            let byte = other.follow(text.start_of(line), keeps);
+            other.after.line_of(byte)
         };
-        let above = row(last.lines.end, Keeps::After).checked_sub(1);
-        let below = row(next.lines.start, Keeps::Before);
         let is_own = |row: usize| {
             let line = words(other.after.rope.line(row));
             line.contains(char::is_alphanumeric) && new.contains(&line)
         };
-        above.is_some_and(is_own) || is_own(below)
+        let above = row(last.lines.end, Keeps::After).checked_sub(1);
+        if is_blank && (above.is_some_and(is_own) || is_own(row(next.lines.start, Keeps::Before))) {
+            return true;
+        }
+        // Of a function that is back in another form, a quarter of the lines or
+        // more came with these two, or with those next to them if more such
+        // lines were kept. Brackets say nothing, as any function has them.
+        let is_kept = |above: usize| {
+            let lines = |at: usize| other.lines_of(&other.changes[at]).0;
+            let mut between = lines(above).end..lines(above + 1).start;
+            between.all(|line| !text.has_words(line) || is_new(text, line))
+        };
+        let (mut first, mut end) = (at - 1, at + 1);
+        while first > 0 && is_kept(first - 1) {
+            first -= 1;
+        }
+        while end < other.changes.len() && is_kept(end - 1) {
+            end += 1;
+        }
+        let came = (first..end).flat_map(|at| words_of(&other.after, came(at)));
+        let came: HashSet<_> = came.collect();
+        let (mut all, mut back) = (0, 0);
+        for line in words_of(&self.after, added.new.clone()) {
+            if line.contains(char::is_alphanumeric) {
+                all += 1;
+                back += usize::from(came.contains(&line));
+            }
+        }
+        back > 0 && 4 * back >= all
     }
 
     /// Whether the lines this edit adds already stand in the text after
@@ -403,6 +453,12 @@ fn begins_line(text: &Text, byte: usize) -> bool {
 fn count(text: &Text, bytes: &Range<usize>) -> usize {
     let last = text.line_of(bytes.end) + usize::from(!begins_line(text, bytes.end));
     last - text.line_of(bytes.start)
+}
+
+/// Some lines of a text, each without its ending.
+fn words_of(text: &Text, lines: Range<usize>) -> impl Iterator<Item = Cow<'_, str>> {
+    let all = text.rope.lines_at(lines.start);
+    all.take(lines.len()).map(words)
 }
 
 /// A line without its ending, which the last one may not have.
