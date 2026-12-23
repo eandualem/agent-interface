@@ -38,16 +38,30 @@ fn request(socket: &mut UnixStream, expected: &str) {
     assert_eq!(actual, body.as_bytes());
 }
 
-/// What a service is asked for, in order, when `agent`'s terminal is opened, and
-/// the kind of error that comes of it. Its profile says `home`, if anything. It
-/// answers the list of agents with `status`, and opens the terminal unless it
-/// has a code to refuse that with.
-fn asked_to_open(
+/// What a service answers, each list with its status.
+struct Answers {
+    /// What its profile says of `home`, if anything.
     home: Option<serde_json::Value>,
-    status: u16,
-    agent: &'static str,
+    agents: (u16, serde_json::Value),
+    machines: (u16, serde_json::Value),
+    /// The code it refuses a terminal with, else it opens it.
     refusal: Option<&'static str>,
-) -> (Vec<String>, Option<io::ErrorKind>) {
+}
+
+impl Default for Answers {
+    fn default() -> Self {
+        Self {
+            home: None,
+            agents: (200, serde_json::json!({"items": []})),
+            machines: (200, serde_json::json!({"machines": []})),
+            refusal: None,
+        }
+    }
+}
+
+/// What a service that `answers` so is asked for, in order, when `agent`'s
+/// terminal is opened, and the kind of error that comes of it.
+fn asked_to_open(agent: &'static str, answers: Answers) -> (Vec<String>, Option<io::ErrorKind>) {
     use agent_interface_test_support::unix_http;
     let (directory, connection, listener) = crate::transport::tests::served_connection();
     listener.set_nonblocking(false).unwrap();
@@ -56,7 +70,7 @@ fn asked_to_open(
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38"},
     });
-    if let Some(home) = home {
+    if let Some(home) = answers.home {
         profile["home"] = home;
     }
     let service = thread::spawn(move || {
@@ -72,9 +86,10 @@ fn asked_to_open(
             let route = headers.split(" HTTP/1.1").next().unwrap().to_owned();
             let (status, body) = match route.as_str() {
                 "GET /api/profile" => (200, profile.to_string()),
-                "GET /api/agents" => (status, r#"{"items":[]}"#.to_owned()),
-                "POST /api/terminals/open" if refusal.is_some() => {
-                    let detail = serde_json::json!({"code": refusal, "message": "No."});
+                "GET /api/agents" => (answers.agents.0, answers.agents.1.to_string()),
+                "GET /api/status/services" => (answers.machines.0, answers.machines.1.to_string()),
+                "POST /api/terminals/open" if answers.refusal.is_some() => {
+                    let detail = serde_json::json!({"code": answers.refusal, "message": "No."});
                     (403, serde_json::json!({"detail": detail}).to_string())
                 }
                 "POST /api/terminals/open" => {
@@ -119,14 +134,23 @@ fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() 
             let asked = std::iter::once(CHECK).chain(lookup);
             asked.chain(then.iter().copied()).map(Into::into).collect()
         };
+        let asked = |home, status| {
+            let agents = (status, json!({"items": []}));
+            let answers = Answers {
+                home,
+                agents,
+                ..Answers::default()
+            };
+            asked_to_open(agent, answers)
+        };
         assert_eq!(
-            asked_to_open(Some(json!(true)), 503, agent, None),
+            asked(Some(json!(true)), 503),
             (after_the_check(&[OPEN, CHECK]), None),
             "{agent} at home"
         );
         for home in [Some(json!(false)), None, Some(json!("true"))] {
             assert_eq!(
-                asked_to_open(home.clone(), 503, agent, None),
+                asked(home.clone(), 503),
                 (
                     after_the_check(&[HOME]),
                     Some(io::ErrorKind::HostUnreachable)
@@ -134,7 +158,7 @@ fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() 
                 "{agent}, home {home:?}, which does not answer"
             );
             assert_eq!(
-                asked_to_open(home.clone(), 200, agent, None),
+                asked(home.clone(), 200),
                 (after_the_check(&[HOME, OPEN, CHECK]), None),
                 "{agent}, home {home:?}, which answers"
             );
@@ -156,11 +180,56 @@ fn only_the_home_takes_a_removal_for_a_machine_out_of_reach() {
             ("machine_removed", removed),
             ("forbidden", io::ErrorKind::Other),
         ] {
-            let (asked, error) = asked_to_open(home.clone(), 200, "worker", Some(code));
+            let answers = Answers {
+                home: home.clone(),
+                refusal: Some(code),
+                ..Answers::default()
+            };
+            let (asked, error) = asked_to_open("worker", answers);
             assert_eq!(asked.last().unwrap(), "POST /api/terminals/open");
             assert_eq!(error, Some(kind), "home {home:?}, {code}");
         }
     }
+}
+
+/// Away from the home a removal may be meant. It is not when the agent runs on a
+/// machine that is not the home: that one is stopping, and removes nobody. Only
+/// what the home has just said of both machines proves it.
+#[test]
+fn a_removal_told_by_a_third_machine_is_that_machine_out_of_reach() {
+    use serde_json::{Value, json};
+    let on = |machine: Value| json!({"items": [{"name": "worker", "machine": machine}]});
+    let machines = |home: Value| {
+        let third = json!({"id": "third", "home": false});
+        json!({"machines": [{"id": "home", "home": home}, third]})
+    };
+    let third = || on(json!({"id": "third"}));
+    let known = || (200, machines(json!(true)));
+    let removed = |agent, agents, machines| {
+        let answers = Answers {
+            home: Some(json!(false)),
+            agents: (200, agents),
+            machines,
+            refusal: Some("machine_removed"),
+        };
+        asked_to_open(agent, answers).1
+    };
+    assert_eq!(
+        removed("worker", third(), known()),
+        Some(io::ErrorKind::HostUnreachable)
+    );
+    for (case, agents, machines) in [
+        ("an agent of the home", on(json!({"id": "home"})), known()),
+        ("an agent of no known machine", on(Value::Null), known()),
+        ("machines not read", third(), (503, known().1)),
+        ("no known home", third(), (200, machines(Value::Null))),
+    ] {
+        let error = removed("worker", agents, machines);
+        assert_eq!(error, Some(io::ErrorKind::Other), "{case}");
+    }
+    let run = "run-0193a1b2c3d47e5f8a9b0c1d2e3f4a61";
+    let error = removed(run, third(), known());
+    assert_eq!(error, Some(io::ErrorKind::Other), "a run's view");
 }
 
 /// The kind of error that comes of an open the service answers with `wire`.
