@@ -20,7 +20,9 @@ use gpui::{
 
 use super::{
     element::{Placed, in_sight, marked},
+    fold::Button,
     lines::{Lines, Side, text, width},
+    next::Next,
     *,
 };
 
@@ -28,6 +30,7 @@ const HEIGHTS: Heights = Heights {
     row: 20.0,
     fold: 28.0,
     head: 4.0,
+    below: 0.0,
     foot: 60.0,
     view: 200.0,
 };
@@ -586,7 +589,7 @@ fn a_click_opens_a_fold_and_a_drag_from_it_selects(cx: &mut TestAppContext) {
     let fold = spot(&surface, 0, 4, cx);
     assert_eq!(look(cx), (closed.clone(), None));
     cx.simulate_mouse_move(fold, None, Modifiers::none());
-    assert_eq!(look(cx), (closed.clone(), Some(0)));
+    assert_eq!(look(cx), (closed.clone(), Some(Button::Fold(0))));
 
     // Back where it began, a drag is still no click.
     press(fold, 1, cx);
@@ -595,7 +598,7 @@ fn a_click_opens_a_fold_and_a_drag_from_it_selects(cx: &mut TestAppContext) {
     assert_eq!(look(cx), (closed.clone(), None));
     drag(fold, cx);
     release(fold, cx);
-    assert_eq!(look(cx), (closed.clone(), Some(0)));
+    assert_eq!(look(cx), (closed.clone(), Some(Button::Fold(0))));
     // Nor is a press that is released over something else.
     press(fold, 1, cx);
     release(spot(&surface, 1, 7, cx), cx);
@@ -1198,6 +1201,111 @@ fn a_file_without_changes_leads_on_at_once(cx: &mut TestAppContext) {
     surface.update(cx, |surface, cx| surface.go_to_change(GoTo::Last, cx));
     cx.run_until_parked();
     assert!(events.take().is_empty(), "only the keys lead on");
+}
+
+/// A next file of that name, and nothing known of its changes.
+fn named(name: &'static str) -> Next {
+    Next {
+        name: name.into(),
+        added: None,
+        removed: None,
+    }
+}
+
+fn name_next(name: Option<&'static str>, surface: &Entity<Surface>, cx: &mut VisualTestContext) {
+    surface.update(cx, |surface, cx| surface.set_next(name.map(named), cx));
+    cx.run_until_parked();
+}
+
+/// The edges of the row that leads to the next file.
+fn next_row(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> Option<Range<f64>> {
+    surface.read_with(cx, |surface, _| surface.next_row())
+}
+
+#[gpui::test]
+fn the_row_to_the_next_file_comes_into_sight_whole_in_a_file_of_any_length(
+    cx: &mut TestAppContext,
+) {
+    // The view has room for 19 lines.
+    for lines in 1..=30 {
+        let text = Text::new(&"call();\n".repeat(lines));
+        let (surface, cx) = shown(compared(Text::new(""), text, Mode::Changed), cx);
+        let furthest = |cx: &mut VisualTestContext| {
+            wheel(0.0, 1e6, cx);
+            surface.read_with(cx, |surface, _| {
+                let (rows, heights) = (surface.open.rows(), surface.heights());
+                surface.open.place().scrolled(rows, heights).0
+            })
+        };
+        let without = furthest(cx);
+        name_next(Some("quays.rs"), &surface, cx);
+        let with = furthest(cx);
+        let row = next_row(&surface, cx).unwrap();
+        assert!(row.start > 0.0 && row.end <= 400.0, "{row:?}, {lines}");
+        // It stands in the room there is anyway.
+        assert!(with == without || with > without && lines < 23, "{lines}");
+    }
+}
+
+#[test]
+fn the_next_file_says_how_much_changed_in_it() {
+    for (added, removed, words) in [
+        (Some(1_204), Some(38), [Some("+1,204"), Some("\u{2212}38")]),
+        (Some(7), None, [Some("+7"), None]),
+        (Some(0), Some(1), [None, Some("\u{2212}1")]),
+        (None, Some(0), [None, None]),
+    ] {
+        let next = Next {
+            added,
+            removed,
+            ..named("quays.rs")
+        };
+        assert_eq!(next.counts(), words.map(|words| words.map(str::to_owned)));
+    }
+}
+
+#[gpui::test]
+fn a_click_on_the_row_below_the_last_change_asks_for_the_next_file(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(10, Mode::Changed), cx);
+    surface.update(cx, |surface, cx| {
+        surface.set_next(Some(named("quays.rs")), cx);
+        surface.open = unread(300);
+        assert_eq!(surface.next_row(), None, "not compared yet");
+        surface.work(cx);
+    });
+    cx.run_until_parked();
+    let below = next_row(&surface, cx).unwrap();
+    assert!(below.start > 400.0, "it scrolls with the text");
+    wheel(0.0, 1e6, cx);
+
+    let events = told(&surface, cx);
+    let row = next_row(&surface, cx).unwrap();
+    let y = f64::midpoint(row.start, row.end) as f32;
+    let (next, line) = (point(px(100.0), px(y)), point(px(100.0), px(y - 70.0)));
+    let pointed = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(next, None, Modifiers::none());
+        surface.read_with(cx, |surface, _| surface.last.pointed)
+    };
+    assert_eq!(pointed(cx), Some(Button::Next));
+    for (from, to) in [(next, line), (line, next)] {
+        press(from, 1, cx);
+        drag(to, cx);
+        release(to, cx);
+    }
+    assert!(events.take().is_empty(), "a drag is no click");
+    // A double click asks for one file, not for two.
+    for clicks in [1, 2] {
+        press(next, clicks, cx);
+        release(next, cx);
+    }
+    assert_eq!(events.take(), [SurfaceEvent::NextFile]);
+    assert_eq!(selected(&surface, cx), ["", ""]);
+
+    name_next(None, &surface, cx);
+    assert_eq!((pointed(cx), next_row(&surface, cx)), (None, None));
+    name_next(Some("quays.rs"), &surface, cx);
+    switch(&surface, cx);
+    assert_eq!(next_row(&surface, cx), None, "the whole file");
 }
 
 /// Let some time go by, and say whether the file is now told to be seen.
