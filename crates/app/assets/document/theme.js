@@ -425,8 +425,11 @@
   let selecting = false;
   // Whether any rule or sheet depends on viewport or container size.
   let responsive = false;
+  // Whether the document declares or uses any CSS cascade layer.
+  let layered = false;
   // Walked style sheets with their active and media state for skip checks.
   let sheets = [];
+  const ownStyle = (node) => Boolean(node && (node === S.style || node === S.layer));
 
   // Every style declaration the document wrote: rules, nested rules, inline.
   const declarations = () => {
@@ -434,11 +437,19 @@
     interactive = false;
     selecting = false;
     responsive = false;
+    layered = false;
     sheets = [];
     const walk = (rules) => {
       for (const rule of rules) {
         if (rule.type === CSSRule.KEYFRAMES_RULE || rule.type === CSSRule.FONT_FACE_RULE) continue;
         if ('containerQuery' in rule || rule.media?.length > 0) responsive = true;
+        if (
+          (typeof CSSLayerBlockRule === 'function' && rule instanceof CSSLayerBlockRule) ||
+          (typeof CSSLayerStatementRule === 'function' && rule instanceof CSSLayerStatementRule) ||
+          rule.layerName != null
+        ) {
+          layered = true;
+        }
         if (rule.style) out.push([rule.style, rule.selectorText ? rule : null]);
         if (STATES.test(rule.selectorText || '')) interactive = true;
         if ((rule.selectorText || '').includes('::selection')) selecting = true;
@@ -461,7 +472,7 @@
       }
     };
     for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets || [])]) {
-      if (sheet.ownerNode === S.style) continue;
+      if (ownStyle(sheet.ownerNode)) continue;
       if (sheet.media?.length > 0) responsive = true;
       sheets.push([sheet, sheet.disabled, sheet.media?.mediaText || '']);
       try {
@@ -502,6 +513,11 @@
   const host = () => {
     const style = S.style || (S.style = document.createElement('style'));
     const parent = document.head || document.documentElement;
+    if (layered) {
+      const layer = S.layer || (S.layer = document.createElement('style'));
+      if (!layer.textContent) layer.textContent = '@layer ai-defaults;';
+      if (parent.firstElementChild !== layer) parent.prepend(layer);
+    }
     if (parent.lastElementChild !== style) parent.append(style);
     return style;
   };
@@ -956,7 +972,7 @@
         if (
           document.readyState !== 'loading' &&
           node &&
-          node !== S.style &&
+          !ownStyle(node) &&
           (node.nodeName === 'LINK' || node.nodeName === 'STYLE')
         ) {
           window[KEY].schedule('load');
@@ -1014,7 +1030,7 @@
 
   // A style element or style sheet link of the document's own.
   const sheet = (node) =>
-    node && node !== S.style && (node.nodeName === 'STYLE' || node.nodeName === 'LINK');
+    node && !ownStyle(node) && (node.nodeName === 'STYLE' || node.nodeName === 'LINK');
 
   S.changed = (records) => {
     // A node added or removed with style sheets or a graphic inside it.
