@@ -42,6 +42,8 @@ pub enum Language {
     Toml,
     /// Markdown.
     Markdown,
+    /// YAML.
+    Yaml,
 }
 
 /// What a piece of a line is. Text that is none of these has no span.
@@ -161,12 +163,11 @@ impl Language {
         length: usize,
         out: &mut impl Sink,
     ) -> usize {
-        let from = if place.read == 0 {
-            guests::line_starts(self, place, text, out)
-        } else {
+        let from = if place.started {
             0
+        } else {
+            guests::line_starts(self, place, text, out)
         };
-        place.read += from;
         if from >= length && from < text.len() {
             // All of this piece belongs to the languages around.
             return from;
@@ -216,7 +217,9 @@ pub const AHEAD: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
     state: State,
-    /// How much of the line is before this place.
+    /// The languages around were asked whether they go on in this line.
+    started: bool,
+    /// How much of the line this language has read.
     read: usize,
     /// The line is no longer than [`AHEAD`]. What needs all of a line to tell
     /// is only looked for in such a one: of a longer one the view sees a part,
@@ -240,6 +243,7 @@ impl Place {
     pub fn start(state: State) -> Self {
         Self {
             state,
+            started: false,
             read: 0,
             short: false,
             last: 0,

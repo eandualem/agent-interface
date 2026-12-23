@@ -8,6 +8,7 @@ mod rust;
 mod script;
 mod shell;
 mod toml;
+mod yaml;
 
 use std::path::Path;
 
@@ -163,7 +164,7 @@ fn prose(lexer: &mut Lexer<'_>, _: u8) -> bool {
 
 /// Every language, to find the one of a file or of a name. A guest is known by
 /// its place here, which has room for 62.
-pub(super) const ALL: [Language; 8] = [
+pub(super) const ALL: [Language; 9] = [
     Language::Rust,
     Language::Script,
     Language::TypeScript,
@@ -172,6 +173,7 @@ pub(super) const ALL: [Language; 8] = [
     Language::Json,
     Language::Toml,
     Language::Markdown,
+    Language::Yaml,
 ];
 
 pub(super) fn rules(language: Language) -> &'static Rules {
@@ -184,6 +186,7 @@ pub(super) fn rules(language: Language) -> &'static Rules {
         Language::Json => &json::RULES,
         Language::Toml => &toml::RULES,
         Language::Markdown => &markdown::RULES,
+        Language::Yaml => &yaml::RULES,
     }
 }
 

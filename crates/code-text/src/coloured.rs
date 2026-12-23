@@ -582,6 +582,7 @@ mod tests {
             "*é* ",
             "[b](c) ",
             "<!--",
+            "a: |\n",
             &long,
         ];
         for language in [
@@ -589,6 +590,7 @@ mod tests {
             Language::Script,
             Language::Python,
             Language::Markdown,
+            Language::Yaml,
         ] {
             let mut dice = Dice(33);
             let mut text = Text::new("");
@@ -600,7 +602,7 @@ mod tests {
                 let length = [0, 0, 3, 40, end][dice.below(5) * usize::from(dice.below(3) > 0)];
                 let last = text.whole((start + length).min(end));
                 let count = dice.below(6);
-                let with: String = (0..count).map(|_| pieces[dice.below(30)]).collect();
+                let with: String = (0..count).map(|_| pieces[dice.below(31)]).collect();
                 kept.follow(&text.edit(&[(start..last, &with)]));
                 // The view asks before the background has read anything.
                 for line in 0..text.lines().min(9) {

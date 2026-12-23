@@ -35,8 +35,9 @@ pub(super) enum Mode {
     /// A string that can hold code: a template, a shell's double quotes, or a
     /// Python f-string, which holds [`APOSTROPHE`] and [`TRIPLE`].
     Holes,
-    /// A shell's here-document: a hash of the word that ends it, and how it is
-    /// read.
+    /// Lines of text up to one that the language tells. For a shell's
+    /// here-document it holds a hash of the word that ends it, and how it is
+    /// read; for a block in YAML how far right its lines stand.
     Heredoc,
     /// A comment to the end of the line.
     Remark,

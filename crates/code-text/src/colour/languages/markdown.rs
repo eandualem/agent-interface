@@ -1,5 +1,6 @@
 //! Markdown. What a line is follows from the marks it starts with, which are
-//! read here; its text is read in `inline`. A fence names the language in it.
+//! read here; its text is read in `inline`. A fence names the language in it,
+//! and what a file can say about itself before its text is YAML.
 
 mod inline;
 
@@ -9,7 +10,7 @@ use inline::{closing_bracket, destination};
 
 use super::{PLAIN, Rules, named};
 use crate::colour::{
-    AHEAD, Class, Kind,
+    AHEAD, Class, Kind, Language,
     scanner::{Lexer, blank},
     state::{Mode, State},
 };
@@ -43,11 +44,14 @@ const TABLE: u32 = 2;
 /// What is kept from line to line.
 #[derive(Clone, Copy)]
 struct Block {
+    /// The first line was read. Only that one can start the YAML.
+    begun: bool,
     /// How many quote marks the line has.
     quotes: usize,
     /// The column where the text of the innermost list item starts, counted
     /// after the quote marks. 0 outside a list.
     margin: usize,
+    /// The fence around. In a guest without one, that is the YAML.
     fence: Option<Fence>,
 }
 
@@ -65,6 +69,7 @@ impl Block {
         let kept = lexer.place.state.guests.kept() as usize;
         let length = kept >> 12 & 0x3f;
         Self {
+            begun: kept >> 21 & 1 != 0,
             quotes: kept & 0xf,
             margin: kept >> 4 & 0xff,
             fence: (length > 0).then_some(Fence {
@@ -76,7 +81,8 @@ impl Block {
     }
 
     fn keep(self, lexer: &mut Lexer<'_>) {
-        let mut kept = self.quotes | self.margin.min(0xff) << 4;
+        let begun = usize::from(self.begun);
+        let mut kept = self.quotes | self.margin.min(0xff) << 4 | begun << 21;
         if let Some(fence) = self.fence {
             let tilde = usize::from(fence.sign == b'~');
             kept |= fence.length.min(0x3f) << 12 | tilde << 18 | fence.indent << 19;
@@ -93,6 +99,12 @@ fn line_starts(lexer: &mut Lexer<'_>) {
         return;
     }
     let mut block = Block::of(lexer);
+    let begun = std::mem::replace(&mut block.begun, true);
+    if !begun && yaml_mark(lexer, &[b"---"]) {
+        block.keep(lexer);
+        lexer.place.state.guests.let_in(Some(Language::Yaml));
+        return;
+    }
     let marks = &lexer.text[..lexer.text.len().min(MARKS)];
     let (count, end) = quotes(marks, QUOTES);
     read_quotes(lexer, end);
@@ -277,8 +289,31 @@ fn comment_opens(lexer: &mut Lexer<'_>, at: usize) -> bool {
     opens
 }
 
-/// Whether the fence goes on in this line. If so, its marks of quotes and the
-/// indentation of the fence are read, and if this closes it, all of it.
+/// Read the line if it is one of `marks`, which start and end the YAML.
+fn yaml_mark(lexer: &mut Lexer<'_>, marks: &[&[u8]]) -> bool {
+    let is_mark = lexer.place.short && marks.contains(&lexer.text.trim_ascii_end());
+    if is_mark {
+        lexer.at = lexer.text.len();
+        lexer.emit(0, Class::Punctuation);
+    }
+    is_mark
+}
+
+/// Whether the YAML goes on in this line. A file can also start with a rule, so
+/// it ends too where something else than a key or a list stands at the left.
+fn yaml_goes_on(lexer: &mut Lexer<'_>) -> bool {
+    if yaml_mark(lexer, &[b"---", b"..."]) {
+        return false;
+    }
+    let marks = &lexer.text[..lexer.text.len().min(MARKS)];
+    let ends_key = |pair: &[u8]| pair[0] == b':' && blank(pair[1]);
+    let has_key = marks.ends_with(b":") || marks.windows(2).any(ends_key);
+    let is_part = |first: &u8| blank(*first) || b"#-\"']}".contains(first);
+    has_key || marks.first().is_none_or(is_part)
+}
+
+/// Whether the guest goes on in this line. For a fence, its marks of quotes and
+/// its indentation are read then, and if this closes it, all of the line.
 fn guest_goes_on(lexer: &mut Lexer<'_>) -> bool {
     let block = Block::of(lexer);
     // This only counts if the fence ends.
@@ -288,7 +323,7 @@ fn guest_goes_on(lexer: &mut Lexer<'_>) -> bool {
     };
     outside.keep(lexer);
     let Some(around) = block.fence else {
-        return false;
+        return yaml_goes_on(lexer);
     };
     let marks = &lexer.text[..lexer.text.len().min(MARKS)];
     let (count, end) = quotes(marks, block.quotes);

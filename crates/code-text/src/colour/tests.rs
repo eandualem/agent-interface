@@ -771,6 +771,90 @@ fn only_a_comment_that_starts_a_line_goes_on_below() {
     );
 }
 
+#[test]
+fn yaml_keys_values_and_blocks_of_text() {
+    assert_drawn(
+        Language::Yaml,
+        r#"
+# note|
+cccccc|
+on: [push, "a: b", 3]|
+kk. .ssss. ssssss. n.|
+jobs:|
+kkkk.|
+  - &a name: It's <fine>|
+  . tt kkkk. sssssssssss|
+    run: | # why|
+    kkk. . ccccc|
+      if x|
+ssssssssss|
+|
+|
+      fi: 'y|
+ssssssssssss|
+    "v w": !t true|
+    kkkkk. tt kkkk|
+    c: foo | bar|
+    k. sssssssss|
+"#,
+    );
+}
+
+#[test]
+fn what_is_left_open_in_yaml_ends_where_a_line_stands_too_far_left() {
+    assert_seen(
+        Language::Yaml,
+        "a: 'b\nc: 1\nd:\n  - \"e\n    f\n  - g: [h,\ni: j, 'k\nl: \"m\n\n  n\" # o\n",
+        &[
+            (2, "c", 'k'),
+            (2, "1", 'n'),
+            (5, "f", 's'),
+            (6, "g", 'k'),
+            (7, "j, 'k", 's'),
+            (8, "l", 'k'),
+            (10, "n\"", 's'),
+            (10, "# o", 'c'),
+        ],
+    );
+    // Its columns are those of the fence.
+    assert_seen(
+        Language::Markdown,
+        "> ~~~yaml\n> a: |\n>   b\n> c: 1\n",
+        &[(3, "b", 's'), (4, "c", 'k')],
+    );
+}
+
+#[test]
+fn only_the_first_line_of_markdown_starts_yaml() {
+    let text = "---\ntitle: It's *fine*\n---\n*a*\n\n---\nb: c\n";
+    assert_seen(
+        Language::Markdown,
+        text,
+        &[
+            (1, "---", '.'),
+            (2, "title", 'k'),
+            (2, "It's *fine*", 's'),
+            (3, "---", '.'),
+            (4, "a", 'i'),
+            (6, "---", '.'),
+            (7, "b: c", ' '),
+        ],
+    );
+    assert_names(Language::Markdown, text, &[]);
+    assert_seen(
+        Language::Markdown,
+        "~~~md\n---\na: b\n---\n~~~\n---\nc: d\n",
+        &[(3, "a", 'k'), (7, "c: d", ' ')],
+    );
+    // Here it is a rule.
+    assert_seen(
+        Language::Markdown,
+        "---\n\nA *b*.\nc: d\n",
+        &[(3, "b", 'i'), (4, "c: d", ' ')],
+    );
+    assert_seen(Language::Markdown, "...\n*a*\n", &[(2, "a", 'i')]);
+}
+
 /// The view colours a long line in pieces, as they come into sight.
 #[test]
 fn a_line_in_pieces_is_coloured_as_the_whole() {
@@ -807,6 +891,9 @@ fn a_line_in_pieces_is_coloured_as_the_whole() {
         (Language::Markdown, "", r"| \| ***a** b* ![c](d) [![e](f)](g) |"),
         (Language::Markdown, "", "- [ ] http://a.b/_c_. <d@e> _f_g_ <!--h-->"),
         (Language::Markdown, "<!--\n", "a --> *b* `c` <!-- d"),
+        (Language::Markdown, "---\n", "a: 'b' # c"),
+        (Language::Yaml, "a: |\n", "  b: 'c"),
+        (Language::Yaml, "", "- &a b: [c d, 1, 'e''f', *g] # h"),
         (
             Language::Python,
             "",

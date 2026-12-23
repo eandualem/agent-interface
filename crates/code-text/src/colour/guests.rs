@@ -89,6 +89,7 @@ pub(super) fn line_starts(
     text: &[u8],
     out: &mut dyn Sink,
 ) -> usize {
+    place.started = true;
     place.short = text.len() <= AHEAD;
     let mut from = 0;
     for depth in 0..place.state.guests.depth() {
