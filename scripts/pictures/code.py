@@ -105,6 +105,20 @@ impl QueueWindow {
         }
     }
 
+    /// How full the window is, in words for the log.
+    pub fn describe(&self) -> &'static str {
+        let free = self.limit.saturating_sub(self.pending.len());
+        if self.pending.is_empty() {
+            "idle"
+        } else if free == 0 {
+            "full"
+        } else if free < self.limit / 4 {
+            "nearly full"
+        } else {
+            "flowing"
+        }
+    }
+
     pub fn push(&mut self, seq: u64) -> FlowState {
         self.pending.push_back(seq);
         if self.pending.len() >= self.limit {
@@ -126,6 +140,9 @@ pub const DEFAULT_LIMIT: usize = 128;
 /// High-water ratio at which the queue pauses upstream reads.
 const HIGH_WATER_NUM: usize = 3;
 const HIGH_WATER_DEN: usize = 4;
+
+/// Where the window reports each pause.
+const LOG_TARGET: &str = "router::queue::window";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowState {
@@ -158,6 +175,20 @@ impl QueueWindow {
             high_water,
             dropped_frames: 0,
             pending: VecDeque::with_capacity(limit),
+        }
+    }
+
+    /// How full the window is, in words for the log.
+    pub fn describe(&self) -> &'static str {
+        let free = self.limit.saturating_sub(self.pending.len());
+        if self.pending.is_empty() {
+            "idle"
+        } else if free == 0 {
+            "full"
+        } else if free < self.limit / 4 {
+            "nearly full"
+        } else {
+            "flowing"
         }
     }
 
@@ -201,6 +232,19 @@ impl QueueWindow {
         }
     }
 }
+"""
+
+COBALT_README = """# Cobalt ledger
+
+A small **double-entry** ledger that keeps its journal in *append-only* files.
+
+Every entry is written twice, once for the account it leaves and once for the account it reaches, and a snapshot is only taken when both sides add up to nothing, so a journal that was cut short by a crash is found the next time it is opened and never counted as balanced.
+
+## Use
+
+- Add entries with `Entry { account, delta }`.
+- Check them with `is_balanced` before a snapshot.
+- Read [the snapshot format](docs/snapshot.md) before you change it.
 """
 
 RANKER_RS_BASE = """//! Incremental token ranker for local shard indexes.
@@ -474,6 +518,7 @@ def build_fixtures(repos_root):
         "Verify balanced journal entries before snapshot",
         NOW - 26 * 3600,
         texts=[
+            ("README.md", COBALT_README),
             ("Cargo.toml", '[package]\nname = "cobalt-ledger"\nversion = "0.2.0"\n'),
             ("src/ledger.rs", "pub struct Entry { pub account: u32, pub delta: i64 }\n"),
             ("src/snapshot.rs", "pub fn checksum(entries: &[super::ledger::Entry]) -> i64 {\n    entries.iter().map(|e| e.delta).sum()\n}\n"),
@@ -748,6 +793,12 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     scroll_horiz(PANEL + 600, H // 2, left=True, times=30)
                     ui.still()
 
+                    # 09e: A page down, where lines between two changes are
+                    #      folded away.
+                    ui.key("Page_Down")
+                    ui.still()
+                    ui.shot("09e-code-open-fold")
+
                     # 09c: The end of its changes, with the row that names the
                     #      next file. 09d: That file, after a click on the row.
                     ui.key("End")
@@ -890,6 +941,19 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 time.sleep(2.5)
                 ui.still()
                 ui.shot("14-code-open-clean")
+
+                # 14b: Markdown, with a paragraph longer than the pane is wide.
+                if require_click(
+                    "README.md",
+                    "14b-code-open-markdown",
+                    tries=8,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=80,
+                    max_y=H - 180,
+                ):
+                    ui.still()
+                    ui.shot("14b-code-open-markdown")
                 ui.key("Escape")
                 ui.still()
 
