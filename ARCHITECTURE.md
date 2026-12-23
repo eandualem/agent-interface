@@ -2564,6 +2564,12 @@ build-time advisory exception are described below.
 - **`unicode-width` 0.2.2:** MIT OR Apache-2.0, pinned exactly to the version
   GPUI already brings. `code-text` estimates with it where the pieces of a long
   line stand before they are shaped.
+- **`ropey` 1.6.1:** MIT, pinned exactly, without the features that count other
+  line ends than a line feed. Holds the text of the file open in `code-text`:
+  an edit, a line and a UTF-16 offset are found without walking the file, and
+  a background job reads a copy that costs nothing.
+- **`imara-diff` 0.2.0:** Apache-2.0, pinned exactly with default features off.
+  Compares the lines and words of that text with its base in `code-text`.
 - **`unicode-properties` 0.1.4:** MIT/Apache-2.0, pinned exactly with only its
   general categories, with which `core`, `store`, `tmux` and the app's name
   field classify the characters of names and queries, such as keeping out

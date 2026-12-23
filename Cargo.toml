@@ -66,6 +66,11 @@ unicode-segmentation = "=1.13.3"
 # How many columns a character takes (MIT OR Apache-2.0). GPUI already brings
 # this version, so it adds no package.
 unicode-width = "=0.2.2"
+# The text of the file open in the code view (MIT). Without its default
+# features only a line feed ends a line, as in Git.
+ropey = { version = "=1.6.1", default-features = false, features = ["simd"] }
+# Compares that text with its base (Apache-2.0).
+imara-diff = { version = "=0.2.0", default-features = false }
 # CommonMark parsing for the document readers (MIT). Exact: its event types
 # change between minor versions.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
