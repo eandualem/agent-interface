@@ -939,8 +939,7 @@ impl Browser {
     /// Show a swarm in a tab of its own, named after it: the initiator in the
     /// left half and the members tiled in the right half, each opened through
     /// its own machine. A tab already carrying the swarm's name is shown
-    /// instead, its panes that hold a remote agent as a local session
-    /// repaired. Nothing is started.
+    /// instead. Nothing is started.
     pub(super) fn open_swarm_tab(
         &mut self,
         (initiator, name, members): (&str, &str, &[String]),
@@ -996,25 +995,7 @@ impl Browser {
                         })
                     })
             })
-            .map(|tab| {
-                // Only from local to remote: an unread roster names no machine,
-                // and a pane on another tmux server is not this swarm's.
-                let wrong: Vec<(String, Attachment)> = tab
-                    .tree
-                    .leaves()
-                    .into_iter()
-                    .filter_map(|leaf| {
-                        let shown = leaf.attachment.as_ref()?;
-                        let local = shown.remote_profile.is_none()
-                            && (shown.source_socket.is_none() || shown.source_socket == source);
-                        let remote = wanted.iter().find(|wanted| {
-                            wanted.session == shown.session && wanted.remote_profile.is_some()
-                        })?;
-                        local.then(|| (leaf.id.clone(), remote.clone()))
-                    })
-                    .collect();
-                (tab.id.clone(), tab.focus.clone(), wrong)
-            });
+            .map(|tab| tab.id.clone());
         let key = (space.id.clone(), name.to_owned());
         let cwd = self.launch_directory();
         self.close_menus();
@@ -1024,25 +1005,11 @@ impl Browser {
         let Some(layout) = &mut self.layout else {
             return;
         };
-        if let Some((tab, focus, wrong)) = existing {
+        if let Some(tab) = existing {
             // Even the tab it was begun from: going there leaves the draft.
             self.draft = None;
-            if wrong.is_empty() {
-                self.reset_focus |= layout.model_mut().choose_tab(&tab);
-                cx.notify();
-                return;
-            }
-            let (base, mut proposed) = layout.save_snapshot();
-            proposed.choose_tab(&tab);
-            for (pane, attachment) in wrong {
-                if proposed.choose_pane(&pane) {
-                    proposed.attach(Some(attachment));
-                }
-            }
-            proposed.choose_pane(&focus);
-            self.creation_from = Some(Selection::capture(layout.model()));
-            self.pending_save = Some((base, proposed));
-            self.save(cx);
+            self.reset_focus |= layout.model_mut().choose_tab(&tab);
+            cx.notify();
             return;
         }
         let (Some(source), Some(cwd)) = (source, cwd) else {
