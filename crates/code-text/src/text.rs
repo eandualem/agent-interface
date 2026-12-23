@@ -113,7 +113,7 @@ impl Text {
 
     /// Put other text in the place of some, each range between two whole
     /// characters of the text as it is now, in order and apart.
-    pub fn edit(&mut self, edits: &[(Range<usize>, &str)]) -> Edited {
+    pub fn edit<S: AsRef<str>>(&mut self, edits: &[(Range<usize>, S)]) -> Edited {
         debug_assert!(
             edits.is_sorted_by(|above, below| above.0.end < below.0.start),
             "edits are given in order and apart"
@@ -123,17 +123,18 @@ impl Text {
         for (bytes, with) in edits.iter().rev() {
             let start = self.rope.byte_to_char(bytes.start);
             self.rope.remove(start..self.rope.byte_to_char(bytes.end));
-            self.rope.insert(start, with);
+            self.rope.insert(start, with.as_ref());
         }
         self.version = next_version();
         let mut longer = 0_isize;
         let changes = edits.iter().map(|(bytes, with)| {
             let start = bytes.start.strict_add_signed(longer);
-            longer += with.len() as isize - bytes.len() as isize;
-            Change {
+            let change = Change {
                 before: bytes.clone(),
-                after: start..start + with.len(),
-            }
+                after: start..start + with.as_ref().len(),
+            };
+            longer += change.longer();
+            change
         });
         Edited {
             changes: changes.collect(),
@@ -224,6 +225,13 @@ struct Change {
     after: Range<usize>,
 }
 
+impl Change {
+    /// By how many bytes the text got longer.
+    fn longer(&self) -> isize {
+        self.after.len() as isize - self.before.len() as isize
+    }
+}
+
 /// One text and the one made from it. The reader's place, the cursor and the
 /// selection are all moved by this, so they cannot come apart.
 #[derive(Clone, Debug)]
@@ -266,6 +274,67 @@ impl Edited {
             before: before.clone(),
             after: after.clone(),
             changes: changes.collect(),
+        }
+    }
+
+    /// The way back, from the text after to the one before.
+    pub fn inverse(&self) -> Self {
+        let changes = self.changes.iter().map(|change| Change {
+            before: change.after.clone(),
+            after: change.before.clone(),
+        });
+        Self {
+            before: self.after.clone(),
+            after: self.before.clone(),
+            changes: changes.collect(),
+        }
+    }
+
+    /// This edit and the next one as if they were one. What the next one takes
+    /// out again was never there.
+    pub fn then(&self, next: &Self) -> Self {
+        debug_assert_eq!(self.after.version, next.before.version);
+        let mut first = self.changes.iter().peekable();
+        let mut second = next.changes.iter().peekable();
+        let mut changes = Vec::new();
+        // How much longer each of the two has made the text so far.
+        let (mut longer, mut longer_next) = (0_isize, 0_isize);
+        // All places are those in the text between the two.
+        while let Some(start) = [
+            first.peek().map(|change| change.after.start),
+            second.peek().map(|change| change.before.start),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        {
+            let before = start.strict_add_signed(-longer);
+            let after = start.strict_add_signed(longer_next);
+            let mut end = start;
+            // What overlaps or touches is one change, so that they stay apart.
+            loop {
+                if let Some(change) = first.next_if(|change| change.after.start <= end) {
+                    end = end.max(change.after.end);
+                    longer += change.longer();
+                } else if let Some(change) = second.next_if(|change| change.before.start <= end) {
+                    end = end.max(change.before.end);
+                    longer_next += change.longer();
+                } else {
+                    break;
+                }
+            }
+            let change = Change {
+                before: before..end.strict_add_signed(-longer),
+                after: after..end.strict_add_signed(longer_next),
+            };
+            if !change.before.is_empty() || !change.after.is_empty() {
+                changes.push(change);
+            }
+        }
+        Self {
+            before: self.before.clone(),
+            after: next.after.clone(),
+            changes,
         }
     }
 
@@ -372,6 +441,14 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Nothing selected, and the cursor at a byte.
+    pub fn at(byte: usize) -> Self {
+        Self {
+            anchor: byte,
+            head: byte,
+        }
+    }
+
     /// The bytes selected.
     pub fn bytes(self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
@@ -386,11 +463,7 @@ impl Selection {
             // lines an agent adds there do not carry the cursor off.
             let at_end = start == edited.before.end();
             let keeps = if at_end { Keeps::Before } else { Keeps::After };
-            let at = edited.after.stop(edited.follow(start, keeps));
-            return Self {
-                anchor: at,
-                head: at,
-            };
+            return Self::at(edited.after.stop(edited.follow(start, keeps)));
         }
         let start = edited.after.stop(edited.follow(start, Keeps::After));
         let end = edited.after.stop(edited.follow(end, Keeps::Before));
@@ -579,6 +652,15 @@ mod tests {
     }
 
     #[test]
+    fn what_was_put_in_and_taken_out_again_is_no_change() {
+        let mut text = Text::new("a\nb\n");
+        let typed = text.edit(&[(1..1, "xy")]);
+        assert!(!typed.then(&text.edit(&[(2..3, "")])).is_nothing());
+        text = typed.after().clone();
+        assert!(typed.then(&text.edit(&[(1..3, "")])).is_nothing());
+    }
+
+    #[test]
     fn a_line_knows_what_became_of_it() {
         use Fate::{Changed, Gone, Same};
         let fates = |edits: &[(Range<usize>, &str)]| {
@@ -620,6 +702,19 @@ mod tests {
         }
     }
 
+    /// The text after an edit, made from the one before by the ranges alone.
+    fn replayed(edited: &Edited) -> String {
+        let apart = |above: &Change, below: &Change| {
+            above.before.end < below.before.start && above.after.end < below.after.start
+        };
+        assert!(edited.changes.is_sorted_by(apart));
+        let (mut text, after) = (all(&edited.before), all(&edited.after));
+        for change in edited.changes.iter().rev() {
+            text.replace_range(change.before.clone(), &after[change.after.clone()]);
+        }
+        text
+    }
+
     #[test]
     fn many_edits_at_once_give_the_text_and_keep_every_place_in_it() {
         let pieces = [
@@ -636,6 +731,7 @@ mod tests {
         let mut dice = Dice(9);
         let mut plain = MIXED.to_owned();
         let mut text = Text::new(&plain);
+        let mut all_so_far: Option<Edited> = None;
         for _ in 0..2000 {
             let starts: Vec<usize> = plain.char_indices().map(|(at, _)| at).collect();
             let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
@@ -654,6 +750,13 @@ mod tests {
             let edited = text.edit(&edits);
             assert_eq!(all(&text), wanted);
             assert_eq!(text.lines(), wanted.split_inclusive('\n').count());
+            assert_eq!(replayed(&edited.inverse()), plain);
+            let together = match &all_so_far {
+                Some(earlier) => earlier.then(&edited),
+                None => edited.clone(),
+            };
+            assert_eq!(replayed(&together), wanted);
+            all_so_far = Some(together);
 
             let mut last = 0;
             for (byte, letter) in plain.char_indices() {
@@ -669,6 +772,7 @@ mod tests {
             if !(20..400).contains(&plain.len()) {
                 plain = MIXED.to_owned();
                 text = Text::new(&plain);
+                all_so_far = None;
             }
         }
     }

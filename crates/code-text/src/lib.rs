@@ -15,3 +15,4 @@ pub mod reading;
 pub mod rows;
 pub mod stops;
 pub mod text;
+pub mod undo;

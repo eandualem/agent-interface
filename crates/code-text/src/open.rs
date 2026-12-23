@@ -13,6 +13,7 @@ use crate::{
     place::{Heights, Place},
     rows::{Hunk, Mode, Row, Rows},
     text::{Edited, Selection, Text},
+    undo::{Steps, Typed},
 };
 
 /// One open file.
@@ -30,6 +31,7 @@ pub struct Open {
     mode: Mode,
     place: Place,
     selection: Selection,
+    steps: Steps,
     /// The person has put the cursor where it is.
     placed: bool,
     /// Where the person was before a program wrote the file. `None` once
@@ -87,6 +89,7 @@ impl Open {
             text,
             place: Place::default(),
             selection: Selection::default(),
+            steps: Steps::default(),
             placed: false,
             left: None,
             compared: false,
@@ -180,32 +183,71 @@ impl Open {
         true
     }
 
+    /// Make a change of the person, as a step they can take back.
+    pub fn change(&mut self, heights: Heights, typed: &Typed) {
+        if typed.edits.is_empty() {
+            return self.select(heights, typed.selection);
+        }
+        let before = self.selection;
+        let edited = self.edit(heights, &typed.edits, typed.selection);
+        self.steps.record(typed, edited, before);
+    }
+
+    /// Take the last step back. Returns `false` if there is none, or if the
+    /// text is no longer the one it led to.
+    pub fn undo(&mut self, heights: Heights) -> bool {
+        let step = self.steps.undo(&self.text);
+        self.step(heights, step)
+    }
+
+    /// Do the step again that was taken back last. Returns `false` as
+    /// [`Open::undo`] does.
+    pub fn redo(&mut self, heights: Heights) -> bool {
+        let step = self.steps.redo(&self.text);
+        self.step(heights, step)
+    }
+
+    fn step(&mut self, heights: Heights, step: Option<(Edited, Selection)>) -> bool {
+        let Some((edited, selection)) = step else {
+            return false;
+        };
+        self.take(heights, &edited, selection);
+        true
+    }
+
     /// Edit the text for the person, as [`Text::edit`] does, and put the
-    /// cursor where they are then.
-    pub fn edit(
+    /// cursor where they are then. No step comes of this: what they do goes
+    /// through [`Open::change`].
+    pub fn edit<S: AsRef<str>>(
         &mut self,
         heights: Heights,
-        edits: &[(Range<usize>, &str)],
+        edits: &[(Range<usize>, S)],
         selection: Selection,
     ) -> Edited {
+        let edited = self.text.clone().edit(edits);
+        self.take(heights, &edited, selection);
+        edited
+    }
+
+    /// Show the text after an edit of the one there is.
+    fn take(&mut self, heights: Heights, edited: &Edited, selection: Selection) {
         self.place.settle(&self.rows, heights);
         self.place.hold(&self.rows, heights);
-        let edited = self.text.edit(edits);
+        self.text = edited.after().clone();
         if let Some(colours) = &mut self.colours {
-            colours.follow(&edited);
+            colours.follow(edited);
         }
-        self.place.follow(self.rows.mode(), &edited);
+        self.place.follow(self.rows.mode(), edited);
         self.selection = selection;
         self.placed = true;
         self.left = None;
         if self.compared {
-            self.settled &= diff::follow(&mut self.rows, &self.base, &edited);
+            self.settled &= diff::follow(&mut self.rows, &self.base, edited);
         } else {
             let longer = self.text.lines() as isize - edited.before().lines() as isize;
             self.rows.replace(0..0, Vec::new(), longer);
         }
         self.keep_in_sight(self.compared);
-        edited
     }
 
     /// The text the person was in when they last moved. A new text from the
