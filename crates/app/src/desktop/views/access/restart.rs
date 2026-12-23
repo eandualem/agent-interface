@@ -742,7 +742,8 @@ impl Pane {
                         .gap(px(t.space.s8))
                         .pt(px(t.space.s2))
                         .child(
-                            ui::button(
+                            ui::button_if(
+                                !busy,
                                 "access-restart-next",
                                 "Apply on next restart",
                                 Button::Secondary,
@@ -754,7 +755,8 @@ impl Pane {
                             )),
                         )
                         .child(
-                            ui::button(
+                            ui::button_if(
+                                !busy,
                                 "access-restart-ask",
                                 "Ask agent to restart",
                                 Button::Secondary,
@@ -766,10 +768,17 @@ impl Pane {
                             )),
                         )
                         .child(
-                            ui::button("access-restart-now", "Restart now", Button::Primary)
-                                .on_click(cx.listener(move |pane, _, window, cx| {
+                            ui::button_if(
+                                !busy,
+                                "access-restart-now",
+                                "Restart now",
+                                Button::Primary,
+                            )
+                            .on_click(cx.listener(
+                                move |pane, _, window, cx| {
                                     pane.open_restart_now(&name_now, Some(&reg_now), window, cx);
-                                })),
+                                },
+                            )),
                         );
                     card = card.child(buttons.when(busy, |el| el.opacity(c.pane_dim)));
                 }
@@ -855,7 +864,8 @@ impl Pane {
                 .items_center()
                 .gap(px(t.space.s8))
                 .child(
-                    ui::button(
+                    ui::button_if(
+                        !sending,
                         "access-restart-confirm",
                         if sending {
                             "Restarting…"
@@ -869,11 +879,15 @@ impl Pane {
                     })),
                 )
                 .child(
-                    ui::button("access-restart-cancel", "Cancel", Button::Secondary).on_click(
-                        cx.listener(|pane, _, window, cx| {
-                            pane.cancel_restart_now(window, cx);
-                        }),
-                    ),
+                    ui::button_if(
+                        !sending,
+                        "access-restart-cancel",
+                        "Cancel",
+                        Button::Secondary,
+                    )
+                    .on_click(cx.listener(|pane, _, window, cx| {
+                        pane.cancel_restart_now(window, cx);
+                    })),
                 )
                 .when(sending, |el| el.opacity(c.pane_dim)),
         )
