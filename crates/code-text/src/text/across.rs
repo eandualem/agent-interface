@@ -12,7 +12,7 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     iter,
-    ops::{Range, RangeInclusive},
+    ops::Range,
 };
 
 use ropey::RopeSlice;
@@ -90,9 +90,10 @@ impl Edited {
         if touched(at).is_some_and(|other| other.is_above(&own, text)) {
             at += 1;
         }
+        let is_known = |other: &Touched| !own.shares_place(other);
         let last = at.checked_sub(1).and_then(&mut touched);
-        let is_apart = last.is_none_or(|other| other.is_above(&own, text))
-            && touched(at).is_none_or(|other| own.is_above(&other, text));
+        let is_apart = last.is_none_or(|other| other.is_above(&own, text) && is_known(&other))
+            && touched(at).is_none_or(|other| own.is_above(&other, text) && is_known(&other));
         let is_there = || added.is_some_and(|added| self.is_there(&added, other));
         (is_apart && !is_there()).then_some(at)
     }
@@ -128,8 +129,8 @@ impl Edited {
         let (mut touched, _) = self.touched(change);
         let Range { mut start, mut end } = touched.lines;
         if let Some(places) = &touched.places {
-            start = start.min(*places.start());
-            end = end.max(*places.end());
+            start = start.min(places.first);
+            end = end.max(places.last);
         }
         if count(&self.before, &change.before) > count(&self.after, &change.after) {
             let rope = &self.before.rope;
@@ -172,10 +173,10 @@ impl Edited {
         })
     }
 
-    /// The first and the last line before which some lines can have been put in
-    /// between two others. These are not one where the lines around read like
-    /// them: `b a` below an `a` gives the same text as `a b` above it.
-    fn places(&self, added: &Added) -> Option<RangeInclusive<usize>> {
+    /// Where some lines were put in, if that is between two others. There are
+    /// several places where the lines around read like them: `b a` below an `a`
+    /// gives the same text as `a b` above it.
+    fn places(&self, added: &Added) -> Option<Places> {
         let Added { old, new } = added;
         if !old.is_empty() {
             return None;
@@ -184,7 +185,11 @@ impl Edited {
         let up = (0..old.start).rev().zip(new.clone().rev().cycle());
         let down = (old.start..self.before.lines()).zip(new.clone().cycle());
         let (up, down) = (up.take_while(same).count(), down.take_while(same).count());
-        Some(old.start - up..=old.start + down)
+        Some(Places {
+            at: old.start,
+            first: old.start - up,
+            last: old.start + down,
+        })
     }
 
     /// Whether the lines this edit adds already stand in the text after
@@ -246,21 +251,40 @@ struct Added {
 struct Touched {
     bytes: Range<usize>,
     lines: Range<usize>,
-    /// Before which lines it can have put in whole ones, if it does only that.
-    places: Option<RangeInclusive<usize>>,
+    /// Where it puts in whole lines, if it does only that.
+    places: Option<Places>,
+}
+
+/// The line that some were put in before, and the first and the last one where
+/// they give the same text.
+#[derive(Clone)]
+struct Places {
+    at: usize,
+    first: usize,
+    last: usize,
 }
 
 impl Touched {
     /// Whether this is in lines above those of the other one. If both put
-    /// lines in at one place, or something in where the text ends, nobody
-    /// knows.
+    /// something in where the text ends, nobody knows.
     fn is_above(&self, other: &Self, text: &Text) -> bool {
-        let is_one_place = match (&self.places, &other.places) {
-            (Some(own), Some(other)) => own.start() <= other.end() && other.start() <= own.end(),
-            _ => false,
-        };
         let is_one_end = self.bytes == other.bytes && other.bytes.start == text.end();
-        self.lines.end <= other.lines.start && !is_one_place && !is_one_end
+        self.lines.end <= other.lines.start && !is_one_end
+    }
+
+    /// Whether lines this step puts in and those `other` does can belong to one
+    /// place, where nobody knows what comes first. If only one place gives the
+    /// text of the step, and that is the first or the last one of `other`, it
+    /// is known: a statement that was the last of its function stays in there,
+    /// though the function put in below ends with the same bracket.
+    fn shares_place(&self, other: &Self) -> bool {
+        let (Some(own), Some(other)) = (&self.places, &other.places) else {
+            return false;
+        };
+        let is_beside = own.first == own.last
+            && own.at != other.at
+            && (own.at == other.first || own.at == other.last);
+        own.first <= other.last && other.first <= own.last && !is_beside
     }
 }
 
@@ -320,7 +344,7 @@ fn count(text: &Text, bytes: &Range<usize>) -> usize {
 /// A line without its ending, which the last one may not have.
 fn words(line: RopeSlice<'_>) -> Cow<'_, str> {
     let mut end = line.len_bytes();
-    for ending in [b'\n', b'\r'] {
+    for ending in *b"\n\r" {
         if end > 0 && line.byte(end - 1) == ending {
             end -= 1;
         }

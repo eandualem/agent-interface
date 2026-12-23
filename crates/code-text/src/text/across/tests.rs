@@ -39,6 +39,21 @@ fn what_is_in_other_lines_goes_past() {
         // One that reads like the line taken out was always there.
         ("x\nx\ny\n", 2..4, "", "x\nz\n", "x\nx\nz\n"),
         ("a\n\nb\n", 2..3, "", "A\nb\n", "A\n\nb\n"),
+        // A function put in below the one with the step, which ends as that does.
+        (
+            "fn a() {\n    b();\n}\n",
+            9..18,
+            "",
+            "fn a() {\n}\n\nfn c() {\n}\n",
+            "fn a() {\n    b();\n}\n\nfn c() {\n}\n",
+        ),
+        (
+            "fn a() {\n    b();\n}\n\nfn d() {\n}\n",
+            9..18,
+            "",
+            "fn a() {\n}\n\nfn c() {\n}\n\nfn d() {\n}\n",
+            "fn a() {\n    b();\n}\n\nfn c() {\n}\n\nfn d() {\n}\n",
+        ),
     ] {
         let found = undone(before, bytes, with, disk);
         assert_eq!(found.as_deref(), Some(expected), "{before:?} to {disk:?}");
