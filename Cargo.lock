@@ -113,6 +113,7 @@ dependencies = [
 name = "agent-interface-app"
 version = "0.5.5"
 dependencies = [
+ "agent-interface-code",
  "agent-interface-install",
  "agent-interface-model",
  "agent-interface-native-fs",
@@ -185,6 +186,14 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "signal-hook",
+ "tempfile",
+]
+
+[[package]]
+name = "agent-interface-code"
+version = "0.5.5"
+dependencies = [
+ "serde",
  "tempfile",
 ]
 

@@ -424,6 +424,30 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
         pane.open_section(Section::Sheets, window, cx)
     });
     assert_eq!(saved_feed(&mut vcx), Some(Section::Sheets));
+    live_doc_vp.update_in(&mut vcx, |pane, window, cx| {
+        pane.open_section(Section::Code, window, cx)
+    });
+    assert_eq!(saved_feed(&mut vcx), Some(Section::Code));
+    // Reopening the pane from its saved feed restores Code rather than Documents.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.views.remove(&doc_pane);
+            cx.notify();
+        })
+        .expect("drop cached ViewPane to simulate reopen");
+    vcx.refresh().expect("recreate ViewPane from saved feed");
+    vcx.run_until_parked();
+    let live_doc_vp = window
+        .read_with(&vcx, |browser, cx| {
+            let (vp, _) = browser
+                .views
+                .get(&doc_pane)
+                .expect("recreated ViewPane for Code");
+            assert_eq!(vp.read(cx).view.feed, Some(Section::Code));
+            assert_eq!(vp.read(cx).shown, crate::desktop::views::Shown::Code);
+            vp.clone()
+        })
+        .expect("verify recreated Code ViewPane");
 
     // --- Leave back to the empty-pane chooser ---
     live_doc_vp.update(&mut vcx, |pane, cx| pane.leave_for_test(cx));

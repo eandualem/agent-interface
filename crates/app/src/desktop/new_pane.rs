@@ -699,7 +699,7 @@ impl NewPane {
         }
         rows.push(Row::Heading("VIEWS", String::new()));
         rows.extend(
-            [Section::Documents, Section::Sheets]
+            [Section::Documents, Section::Sheets, Section::Code]
                 .map(|section| Row::Section(section_index(section))),
         );
         let recent = self

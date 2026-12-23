@@ -53,6 +53,7 @@ png = "=0.18.1"
 agent-interface-model = { path = "../core" }
 agent-interface-store = { path = "../store" }
 agent-interface-roster = { path = "../roster" }
+agent-interface-code = { path = "../code" }
 agent-interface-term = { path = "../term" }
 agent-interface-tmux = { path = "../tmux" }
 agent-interface-install = { path = "../install" }
@@ -88,6 +89,7 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 gpui = { workspace = true, features = ["test-support"] }
 rusqlite.workspace = true
 agent-interface-test-support = { path = "../test-support" }
+agent-interface-code = { path = "../code", features = ["fixtures"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The text system and renderer without a window that the pictures test draws
