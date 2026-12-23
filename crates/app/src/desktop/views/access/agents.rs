@@ -2310,7 +2310,7 @@ fn tick(on: bool) -> Div {
         .justify_center()
         .rounded(px(t.radius.key))
         .border_1()
-        .border_color(if on { c.accent } else { c.line_strong })
+        .border_color(if on { c.accent } else { c.muted })
         .when(on, |el| el.bg(c.accent))
         .children(on.then(|| ui::icon("check", t.size.icon - 4.0, c.on_accent)))
 }
