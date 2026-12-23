@@ -827,6 +827,46 @@ mod tests {
     }
 
     #[test]
+    fn a_pointer_on_a_grid_of_another_size_reaches_no_program() {
+        let mut terminal = Terminal::new(80, 24, 100).unwrap();
+        // Every motion and button, in the form that names the cell.
+        terminal.write(b"\x1b[?1003h\x1b[?1006h");
+        let old = Pointer {
+            x: 70.5,
+            y: 20.5,
+            cols: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+            ..Default::default()
+        };
+        let mouse = |action| Input::Mouse(old, action);
+        let press = mouse(MouseAction::Press(Button::Left));
+        let release = mouse(MouseAction::Release(Button::Left));
+        // The view still draws the grid from before the resize.
+        for (cols, rows) in [(60, 24), (80, 30)] {
+            terminal.resize(cols, rows).unwrap();
+            for input in [
+                &Input::Wheel(old, -1),
+                &mouse(MouseAction::Move(None)),
+                &press,
+                // Of a press the program has not seen.
+                &release,
+            ] {
+                let sent = terminal.encode_input(input);
+                assert_eq!(sent.expect("no fault of the terminal"), b"", "{input:?}");
+            }
+            terminal.resize(80, 24).unwrap();
+        }
+        // A press the program has seen ends there too, at the nearest cell.
+        assert_eq!(terminal.encode_input(&press).unwrap(), b"\x1b[<0;71;21M");
+        terminal.resize(60, 24).unwrap();
+        let drag = mouse(MouseAction::Move(Some(Button::Left)));
+        assert_eq!(terminal.encode_input(&drag).unwrap(), b"");
+        assert_eq!(terminal.encode_input(&release).unwrap(), b"\x1b[<0;60;21m");
+    }
+
+    #[test]
     fn keys_and_paste_follow_the_destination_modes_and_sanitize_paste() {
         let mut terminal = Terminal::new(80, 24, 0).unwrap();
         let key = |name: &str| {
