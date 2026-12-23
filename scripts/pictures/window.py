@@ -118,13 +118,30 @@ class Window:
     def click_on(self, found, **how):
         self.click_at(*self.middle(found), **how)
 
-    def click(self, word, *, tries=10, last=False, button=1, settle=1.5, **part):
-        """Click `word` once it shows, waiting `tries` seconds for it."""
+    def wait(self, word, *, tries=10, last=False, **part):
+        """`word` once it shows, waiting `tries` seconds for it."""
         found = self.poll(lambda: self.find(word, last=last, **part), tries)
         if not found:
             print("missing", word)
-            return None
-        self.click_on(found, button=button, settle=settle)
+        return found
+
+    def click(self, word, *, button=1, settle=1.5, **how):
+        """Click `word` once it shows, waiting for it as `wait` does."""
+        found = self.wait(word, **how)
+        if found:
+            self.click_on(found, button=button, settle=settle)
+        return found
+
+    def hover_at(self, x, y):
+        """Rest the pointer there, for a `shot` with `rest=False`."""
+        self.command("xdotool", "mousemove", "--window", self.id, str(x), str(y))
+        time.sleep(1)
+
+    def hover(self, word, **how):
+        """Rest the pointer on `word` once it shows, waiting for it as `wait` does."""
+        found = self.wait(word, **how)
+        if found:
+            self.hover_at(*self.middle(found))
         return found
 
     def key(self, *keys, settle=1.5):

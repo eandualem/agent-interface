@@ -658,6 +658,9 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
             def interactions(v):
                 if click(CORE):
                     shot(v, "core")
+                    if click("Anyone", tries=5):
+                        shot(v, "counterparty-menu")
+                        click("Anyone", last=True, tries=3)  # the one chosen already: it only closes the menu
                 if click("Expand", tries=5):
                     shot(v, "burst-expanded")
                 if click("arrive", tries=5):  # the brief to the delivery swarm
@@ -764,8 +767,19 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 if "Agents" in at:
                     ui.click_on(at["Agents"])
                     shot(v, "agents")
+                    # The menu of the agent with an account of its own, the pointer on another one.
+                    bottom = ui.size[1] - 40
+                    row = ui.wait(CORE, min_x=280, max_y=bottom)
+                    if row and ui.click("Claude", min_x=row["left"] + row["width"], min_y=row["top"] - 14, max_y=row["top"] + row["height"] + 14):
+                        if ui.hover("Always", last=True, min_x=280, max_y=bottom):
+                            shot(v, "account-menu", rest=False)
+                        ui.key("Escape")
                 if "Accounts" in at:
                     ui.click_on(at["Accounts"])
+                    if click(MNAME, tries=5):
+                        if ui.hover("mac-mini", min_x=280, max_y=ui.size[1] - 40):
+                            shot(v, "machines-menu", rest=False)
+                        ui.key("Escape")
 
             def team(v):
                 for seg in ("Tag", "Machine"):
