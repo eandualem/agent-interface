@@ -1696,6 +1696,44 @@ mod tests {
     }
 
     #[test]
+    fn a_save_leaves_what_it_does_not_change_as_it_is_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        std::fs::write(&path, "").unwrap();
+        let mut settings = load_preferences(&path);
+        // A newer version's values, and its names in lists, of settings this
+        // one has too, and a section that says something by being there.
+        let newer = "theme = \"dark\"\nfont_size = 40\nlogging = \"verbose\"\n\n\
+             [status_row]\noff = [\"team\", \"later\"]\nfold = [\"setup\", \"later\"]\n\n\
+             [speech]\n";
+        std::fs::write(&path, newer).unwrap();
+        settings.window_size = Some((1400, 900));
+        save(&settings, &path).unwrap();
+        let table = |text: &str| text.parse::<toml::Table>().unwrap();
+        let mut saved = table(&std::fs::read_to_string(&path).unwrap());
+        let mut taken = |key| saved.remove(key).and_then(|value| value.as_integer());
+        assert_eq!(taken("window_width"), Some(1400));
+        assert_eq!(taken("window_height"), Some(900));
+        assert_eq!(saved, table(newer));
+    }
+
+    #[test]
+    fn a_view_hidden_again_stays_hidden_beside_what_is_not_known() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        std::fs::write(&path, "[status_row]\ncompact = true\noff = []\n").unwrap();
+        let mut settings = load_preferences(&path);
+        assert!(settings.status_row.shown().any(|kind| kind == Quick::Team));
+        // The row is then what it is without a file.
+        settings.status_row.set_view(Quick::Team, false);
+        assert_eq!(settings.status_row, StatusRow::default());
+        save(&settings, &path).unwrap();
+        assert_eq!(load_from(&path).unwrap(), settings);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("compact = true"), "{text}");
+    }
+
+    #[test]
     fn terms_of_an_earlier_version_in_the_file_do_not_hold_a_new_acceptance_back() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.toml");
