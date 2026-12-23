@@ -3589,18 +3589,14 @@ mod tests {
             let list_item = fixture_doc_41();
             let rev_id = list_item["id"].as_u64().unwrap();
             let doc_id = list_item["document_id"].as_str().unwrap().to_owned();
-            let doc = json!({
-                "id": rev_id,
-                "document_id": doc_id,
-                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
-                "author_name": "builder",
-                "agent_name": "builder",
-                "title": "Narrow Chat Spec",
-                "created_at": "2026-11-10T10:00:00Z",
-                "content_bytes": 48,
-                "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "content": "<h1>Narrow</h1><p>Body text</p>",
-            });
+            let doc = revision_payload(
+                rev_id,
+                &doc_id,
+                "Narrow Chat Spec",
+                None,
+                None,
+                "<h1>Narrow</h1><p>Body text</p>",
+            );
             let revisions = json!({
                 "items": [{
                     "revision_id": rev_id.to_string(),
