@@ -3342,7 +3342,7 @@ mod tests {
             vcx.update(|window, cx| window.focus(&focus, cx));
             assert_eq!(returned(own, vcx), [own]);
             // Another view here has the keys, perhaps one of this session.
-            vcx.update(|window, _| window.blur());
+            vcx.update(|window, cx| window.blur(cx));
             assert_eq!(returned((20, 5), vcx), []);
         }
 
