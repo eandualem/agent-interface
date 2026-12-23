@@ -573,7 +573,9 @@ impl Videos {
     /// A video's card: its still with its length, its title with a dot while
     /// it is new, then who made it and when. A title too long for it is
     /// whole in its tip. Only the still has a shape: the pointer strengthens
-    /// its edge, and the keyboard's card has the ring of a selected one.
+    /// its edge, and the keyboard's card has the ring of a selected one round
+    /// it, on the page's ground: the ring is half see-through, and over a
+    /// bright still it would be gone.
     fn card(
         &mut self,
         place: usize,
@@ -641,7 +643,7 @@ impl Videos {
                 .child(length(record.duration_ms)),
             )
             .child(edge)
-            .children(focused.then(|| ui::selection_ring(t.radius.card, 0.0)));
+            .children(focused.then(|| ui::selection_ring(t.radius.card + t.space.s4, t.space.s4)));
         self.selection
             .borrow_mut()
             .resume(self.first_word + 2 * place);
