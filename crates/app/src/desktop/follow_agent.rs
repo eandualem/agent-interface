@@ -9,15 +9,15 @@
 
 use std::collections::HashMap;
 
-use agent_interface_model::Attachment;
+use agent_interface_model::{Attachment, Layout, Leaf};
 use agent_interface_roster::profiles::Connection;
 use gpui::Context;
 
 use super::{
     Browser, LeafIndex,
     agent_status::LiveAgents,
-    pane_open::{attached_agent, profile_attachment},
-    workspace_profiles::Route,
+    pane_open::{attached_agent, in_profile, profile_attachment},
+    workspace_profiles::{Registry, Route},
 };
 use crate::library::Library;
 
@@ -32,6 +32,39 @@ pub(super) fn placed(
     let (machine, local) = (agents.machine(name)?, connection.identity());
     (machine.is_remote(local) || machine.id == local.installation_id)
         .then(|| machine.remote_profile(local))
+}
+
+/// Whether `to` is the agent `from` names in `connection`'s profile, reached
+/// another way.
+pub(super) fn moved(from: &Attachment, to: &Attachment, connection: &Connection) -> bool {
+    from.session == to.session
+        && from.remote_profile != to.remote_profile
+        && in_profile(from, connection)
+        && in_profile(to, connection)
+}
+
+/// Whether the shown tab takes other input in `now` than in `before`, the
+/// arrangement it replaces, so that the keys go back to navigation. An agent
+/// that only moved is the same input: its pane goes on with it, and whoever
+/// types in the tab keeps the keys.
+pub(super) fn new_input(profiles: &Registry, mut before: Layout, now: &Layout) -> bool {
+    let mut follow = HashMap::new();
+    if let (Some(space), Some(tab)) = (before.workspace(), before.tab())
+        && let Route::Bound(connection) = profiles.route(space)
+    {
+        let index = LeafIndex::from_layout(now);
+        tab.tree.for_each_leaf(&mut |leaf| {
+            if let Some(from) = &leaf.attachment
+                && let Some((_, leaf)) = index.by_id.get(leaf.id.as_str())
+                && let Some(to) = &leaf.attachment
+                && moved(from, to, connection)
+            {
+                follow.insert(leaf.id.clone(), to.clone());
+            }
+        });
+    }
+    before.move_attachments(&follow);
+    now.clone().retain_navigation(&before)
 }
 
 impl Browser {
@@ -72,7 +105,7 @@ impl Browser {
     }
 
     /// The attachment each moved pane needs, by pane ID.
-    fn moved_panes(&self, cx: &gpui::App) -> HashMap<String, Attachment> {
+    fn moved_panes(&self, cx: &Context<Self>) -> HashMap<String, Attachment> {
         let mut moved = HashMap::new();
         let Some(layout) = &self.layout else {
             return moved;
@@ -96,11 +129,7 @@ impl Browser {
                     if saved.is_some_and(|saved| saved.remote_profile == profile) {
                         return;
                     }
-                    // A pane not drawn yet knows its agent by name alone.
-                    if self.terminals.get(&leaf.id).is_none_or(|terminal| {
-                        let terminal = terminal.read(cx);
-                        !terminal.target.matches_leaf(leaf) || terminal.may_move(agents, &name, cx)
-                    }) {
+                    if self.may_follow(leaf, agents, &name, cx) {
                         let to = profile_attachment(connection, name, profile);
                         moved.insert(leaf.id.clone(), to);
                     }
@@ -108,6 +137,26 @@ impl Browser {
             }
         }
         moved
+    }
+
+    /// Whether every window with a terminal for the pane `leaf` lets it go where
+    /// the roster places its agent `name`: they all share what one saves. A pane
+    /// that none has drawn yet knows its agent by name alone.
+    fn may_follow(&self, leaf: &Leaf, agents: &LiveAgents, name: &str, cx: &Context<Self>) -> bool {
+        let allows = |browser: &Self| {
+            browser.terminals.get(&leaf.id).is_none_or(|terminal| {
+                let terminal = terminal.read(cx);
+                !terminal.target.matches_leaf(leaf) || terminal.may_move(agents, name, cx)
+            })
+        };
+        allows(self)
+            && cx
+                .windows()
+                .into_iter()
+                .filter_map(|window| window.downcast::<Self>()?.entity(cx).ok())
+                // This one is being updated, and cannot be read through its window.
+                .filter(|browser| browser.entity_id() != cx.entity_id())
+                .all(|browser| allows(browser.read(cx)))
     }
 
     /// Point each open terminal at its pane's saved attachment once that names

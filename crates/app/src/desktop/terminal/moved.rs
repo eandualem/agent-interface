@@ -6,7 +6,10 @@ use gpui::Context;
 use std::time::Instant;
 
 use super::{LiveTerminal, Observation, Retry, Target};
-use crate::desktop::{agent_status::LiveAgents, follow_agent::placed, pane_open::in_profile};
+use crate::desktop::{
+    agent_status::LiveAgents,
+    follow_agent::{moved, placed},
+};
 
 impl Target {
     /// Whether `leaf` of `space` is this pane with the same agent of its
@@ -20,10 +23,7 @@ impl Target {
         self.profile_matches(space)
             && self.leaf.id == leaf.id
             && leaf.runs_terminal()
-            && from.session == to.session
-            && from.remote_profile != to.remote_profile
-            && in_profile(from, connection)
-            && in_profile(to, connection)
+            && moved(from, to, connection)
     }
 }
 

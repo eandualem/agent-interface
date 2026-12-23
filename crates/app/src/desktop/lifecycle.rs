@@ -9,9 +9,9 @@ use gpui::{Context, Window, prelude::*};
 
 use super::{
     Browser, Create, EditingName, NameEvent, NameField, ReconcileCache, Selection, Target,
-    agent_status, creation_origin, edit_key, layout_edit, leave_view_proposal, navigation_origin,
-    open_browser_with_status, profile_shells, recent_agents, tab_name, watch_swarm, workspace,
-    workspace_profiles,
+    agent_status, creation_origin, edit_key, follow_agent::new_input, layout_edit,
+    leave_view_proposal, navigation_origin, open_browser_with_status, profile_shells, recent_agents,
+    tab_name, watch_swarm, workspace, workspace_profiles,
 };
 use crate::library::{Library, Update, WindowLayout};
 
@@ -632,6 +632,7 @@ impl Browser {
         self.error = update.error.map(|error| error.to_string());
         if let Some(document) = update.document {
             if let Some(layout) = &mut self.layout {
+                let before = layout.model().clone();
                 match layout.refresh(document, "layouts.db".as_ref()) {
                     Ok(result) if result.conflict => {
                         self.reset_focus = true;
@@ -640,7 +641,8 @@ impl Browser {
                             Some("The library changed. Showing the latest saved layout.".into());
                     }
                     Ok(result) => {
-                        self.reset_focus |= result.active_tree_changed;
+                        self.reset_focus |= result.active_tree_changed
+                            && new_input(&self.workspace_profiles, before, layout.model());
                         // Its pane may have moved from under it.
                         if result.active_tree_changed {
                             self.account_menu = None;
@@ -1303,7 +1305,9 @@ impl Browser {
                         if let Some(layout) = &mut browser.layout {
                             let follow = browser.creation_from.as_ref()
                                 .is_some_and(|original| original.unchanged(layout.model()));
-                            browser.reset_focus |= layout.saved(base, &result);
+                            let before = layout.model().clone();
+                            browser.reset_focus |= layout.saved(base, &result)
+                                && new_input(&browser.workspace_profiles, before, layout.model());
                             if let Some(drag) = &drag {
                                 if !result.conflict {
                                     // A pane dropped into another tab keeps the focus it was given there.

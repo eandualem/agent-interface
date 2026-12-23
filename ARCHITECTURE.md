@@ -81,11 +81,14 @@ service instance. The profile home resolves the agent's current machine.
 When a roster read places a pane's agent elsewhere than its attachment says,
 each window saves the attachment that reaches it there and points the open
 terminal at it. That terminal keeps its last screen until the next session
-opens, and its keys. A session that still runs is never taken away: the first
-read after its end decides. An open terminal follows only the registration it
-was attached to; one not attached since the app started knows its agent by name
-alone, as the layout saves no registration. Shells, sign-ins, run views and
-sessions on another tmux server stay where they are.
+opens. The move is no new input, so whichever window saved it, the keys stay
+where they are in the tab. A session that still runs is never taken away: the
+first read after its end decides. An open terminal follows only the
+registration it was attached to; one not attached since the app started knows
+its agent by name alone, as the layout saves no registration. All windows share
+the saved attachment, so a pane moves only if every window with a terminal for
+it allows it by these rules, and by name alone only if none has one. Shells,
+sign-ins, run views and sessions on another tmux server stay where they are.
 The roster crate authenticates the Unix peer and upgrades a profile-scoped
 HTTP request to `agent-interface-terminal-v1`. The service grants watch or type access.
 A reader decodes bounded newline-delimited JSON frames and preserves output bytes
