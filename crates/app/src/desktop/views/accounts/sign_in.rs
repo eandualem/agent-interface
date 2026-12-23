@@ -2419,7 +2419,7 @@ impl Dialog {
                 .child(ui::icon(
                     if picked { "circle-check" } else { "circle" },
                     t.size.icon,
-                    if picked { c.accent } else { c.muted },
+                    if picked { c.accent_text } else { c.muted },
                 ))
                 .child(
                     div()
