@@ -3118,6 +3118,38 @@ the error shown in the muted line, and absent repositories are pruned and saved
 only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
+Opening a repository (`desktop::views::code`, split across `repositories`,
+`list`, `open`, `files`, and `stand_in`) is state of the pane, with a memory
+per repository (the worktree last open) and per worktree (mode, file, line,
+open folders). The pane shows what `Repositories` holds: only the store
+decides which answer is newer, by one number shared by all reads and by the
+repository the changes were read against (`accept_worktree_answer`). Scan and
+pane both deliver an `Arc<WorktreeRead>`, the changes with the rows of Changed
+already built on the worker. The pane has two worktree jobs, both cancelled
+when it switches, goes back or closes. The read job renews a stale worktree and
+puts its answer into the store. The tree job (`tree::read_with_extra`, so that
+deleted paths stand too) belongs to one `WorktreeRead`, is started only by
+`sync_from_repos`, and its tree is dropped when the store has moved on. The
+first tree applied settles which file is chosen. Both file-column lists draw
+only the rows in sight, inside `scrolls_y` rather than `uniform_list`, so that
+`row_text` registers before `Selection::finish`; a selection goes when its rows
+scroll away.
+
+The pane reads working-tree files only through
+`agent_interface_code::changes::open_inside_worktree` (which refuses symlinks
+in any path component) and writes none. `desktop::views::code::stand_in` is a
+read-only stand-in view behind an `open`/`position`/`reread` seam, until
+`views/code/surface.rs` below takes its place: it reads the chosen file off the
+UI thread in 64 KiB chunks bounded to `git::BIG + 1` bytes regardless of file
+metadata, checks an independent cancellation flag and job token so switching
+files never cancels worktree reads, and keeps one `Arc<str>` buffer plus
+line-start offsets and widest-line index (never a `String` per line). When
+`Repositories` advances to a newer `WorktreeRead` (`!Arc::ptr_eq`) or the
+person clicks the open file again, `StandIn::reread` replaces any in-flight
+file read quietly, preserves scroll offsets when text replaces text, and holds
+a wanted line across short files, temporary notices, and viewport resizes until
+the person scrolls manually.
+
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
 reader's place `code-text` keeps. Nothing opens it yet. A frame is one element:
 it asks for the first row in sight and paints from there to the lower edge, so
