@@ -2327,17 +2327,18 @@ impl Conversation {
     }
 
     fn poll_interval(&self, cx: &App) -> Option<Duration> {
-        let supported = self.stored.as_ref()?.supported;
-        // What a failed read missed is not announced again, nor that a read
-        // marker is still to be moved: both are soon tried again.
+        let stored = self.stored.as_ref()?;
+        // What a failed read missed is not announced again, nor what became
+        // of a message as it left the newest page, nor that a read marker is
+        // still to be moved: each is soon looked at again.
         let announced = self.read_error.is_none()
-            && self.older_refresh_error().is_none()
+            && stored.older_unsettled().next().is_none()
             && !self.marker_owed()
             && self
                 .news
                 .as_ref()
                 .is_some_and(|(news, _)| news.read(cx).sure());
-        poll_interval(self.shown(), self.open, supported, announced)
+        poll_interval(self.shown(), self.open, stored.supported, announced)
     }
 
     /// Look sooner if the timer was set for longer than it now should be.

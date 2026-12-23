@@ -1744,7 +1744,8 @@ follower for each connection keeps open while any window holds a conversation of
 it: one announced for the conversation shown is read at once, as is any shown
 when the stream opens or lost events. The app also polls, every 5 seconds while
 open and every 25 while closed, and every 25 in both while changes are sure to
-be announced: the stream is open, the last read succeeded, and Core listed the
+be announced: the stream is open, the last read succeeded, no older message is
+still pending or held, no read marker is still to be moved, and Core listed the
 capability or, on a joined machine, which lists none, has announced a change
 since the stream opened. Each read takes the newest page; entries that page
 no longer holds stay with the older ones, which load on request, and older
