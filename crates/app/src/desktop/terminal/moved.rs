@@ -33,6 +33,29 @@ impl LiveTerminal {
         self.view.is_some() && !self.client_gone(cx)
     }
 
+    /// Whether the roster places the agent `name` where this pane reaches it.
+    /// None while it names no machine for it.
+    fn placed_here(&self, agents: &LiveAgents, name: &str) -> Option<bool> {
+        let attachment = self.target.leaf.attachment.as_ref()?;
+        let profile = placed(agents, name, self.target.connection.as_ref()?)?;
+        Some(profile == attachment.remote_profile)
+    }
+
+    /// Note whose session it shows, and on which machine, whatever state the
+    /// roster gives the agent. Once a session: a name that changes hands
+    /// meanwhile is not its agent's.
+    pub(super) fn note_session(&mut self, agents: &LiveAgents, name: &str, cx: &gpui::App) {
+        if !self.attached(cx) || self.placed_here(agents, name) != Some(true) {
+            return;
+        }
+        if self.registration.is_none() {
+            self.registration = agents.registration_id(name);
+        }
+        if self.machine.is_none() {
+            self.machine = agents.machine(name).map(|machine| machine.id);
+        }
+    }
+
     /// Whether the roster's agent `name` is the one this pane was attached to,
     /// not another registered under its name since. True while the pane does not
     /// know the registration; a roster that gives none changes nothing.
@@ -110,28 +133,16 @@ impl LiveTerminal {
         seen: &Observation,
         cx: &mut Context<Self>,
     ) {
-        let (Some(connection), Some(attachment)) =
-            (&self.target.connection, &self.target.leaf.attachment)
-        else {
+        if self.target.connection.is_none() || self.target.leaf.attachment.is_none() {
             return;
-        };
-        let here =
-            placed(agents, name, connection).map(|profile| profile == attachment.remote_profile);
-        // Once a session: a name that changes hands meanwhile is not its agent's.
-        if here == Some(true) && self.attached(cx) {
-            if self.registration.is_none() {
-                self.registration = agents.registration_id(name);
-            }
-            if self.machine.is_none() {
-                self.machine = agents.machine(name).map(|machine| machine.id);
-            }
         }
         // Its own restart opens it again by itself, and is followed until then.
         if self.restarts.under_way() {
             return;
         }
-        let running =
-            seen.running_since(self.gone) && here != Some(false) && self.is_own(agents, name);
+        let running = seen.running_since(self.gone)
+            && self.placed_here(agents, name) != Some(false)
+            && self.is_own(agents, name);
         if running == self.running {
             return;
         }
