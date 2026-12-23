@@ -60,6 +60,8 @@ struct View {
     text: Text,
     /// What it is compared with. `None` where the text is shown without marks.
     base: Option<(Base, Text)>,
+    /// It has not one row to draw, and words stand in its place meanwhile.
+    is_blank: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -247,19 +249,23 @@ impl File {
 
     /// The code to be drawn.
     pub(super) fn surface(&self) -> Option<&Entity<Surface>> {
-        self.shown.as_ref().map(|view| &view.surface)
+        let view = self.shown.as_ref().filter(|view| !view.is_blank);
+        view.map(|view| &view.surface)
     }
 
     /// What is to be said in place of the code.
     pub(super) fn message(&self) -> Option<&str> {
-        self.words.as_deref()
+        match &self.shown {
+            Some(view) if view.is_blank => Some(reading::EMPTY),
+            _ => self.words.as_deref(),
+        }
     }
 
     /// Whether the key does something here. The view of a text hears its keys
     /// itself while it has the focus.
     pub(super) fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
-        if let Some(view) = &self.shown {
-            return view.surface.update(cx, |surface, cx| surface.key(key, cx));
+        if let Some(surface) = self.surface() {
+            return surface.update(cx, |surface, cx| surface.key(key, cx));
         }
         let mods = key.modifiers;
         if key.key != "f7" || mods.control || mods.alt || mods.platform {
@@ -267,7 +273,11 @@ impl File {
         }
         // Until the file is there to be drawn, the words can be of the one
         // before, and a second step would skip this one.
-        if self.words.is_some() && self.is_idle() {
+        let leads_on = match &self.shown {
+            Some(view) => self.is_open(view) && self.can_step_from(view),
+            None => self.words.is_some() && self.is_idle(),
+        };
+        if leads_on {
             cx.emit(if mods.shift {
                 Step::Previous
             } else {
@@ -419,13 +429,14 @@ impl File {
             cx.subscribe(&surface, |file, surface, event: &SurfaceEvent, cx| {
                 file.hear(&surface, *event, cx);
             }),
-            cx.observe(&surface, |file, _, cx| {
+            cx.observe(&surface, |file, surface, cx| {
                 // Once the reader has scrolled, it is their line that counts,
                 // also back at the top.
                 if let Some(line @ 1..) = file.line(cx) {
                     file.begin = Begin::Line(line);
                 }
                 file.swap(cx);
+                file.look_for_rows(&surface, cx);
             }),
         ];
         self.coming = Some(View {
@@ -433,6 +444,7 @@ impl File {
             target,
             text,
             base,
+            is_blank: false,
             _subscriptions: subscriptions,
         });
         // One that is ready at once tells nobody.
@@ -445,7 +457,7 @@ impl File {
             let surface = &view.surface;
             !surface.update(cx, |surface, _| surface.holds_first_frame())
         });
-        let Some(view) = ready else {
+        let Some(mut view) = ready else {
             return;
         };
         // Only now, as the reader may have scrolled meanwhile.
@@ -460,8 +472,20 @@ impl File {
             Begin::Line(line) => surface.go_to_line(line, cx),
             Begin::Change(change) => surface.go_to_change(change, cx),
         });
+        view.is_blank = view.surface.read(cx).is_blank();
         (self.shown, self.words) = (Some(view), None);
         cx.notify();
+    }
+
+    /// See whether the view on screen has lost its last row or has rows again,
+    /// after it was switched or its text was written.
+    fn look_for_rows(&mut self, surface: &Entity<Surface>, cx: &mut Context<Self>) {
+        let is_blank = surface.read(cx).is_blank();
+        let shown = self.shown.as_mut().filter(|view| view.surface == *surface);
+        if let Some(view) = shown.filter(|view| view.is_blank != is_blank) {
+            view.is_blank = is_blank;
+            cx.notify();
+        }
     }
 
     /// Hear of a step past the changes, unless it was made in the file before,
@@ -476,10 +500,15 @@ impl File {
         let Some(view) = shown.filter(|view| self.is_open(view)) else {
             return;
         };
-        let comes = self.base == Base::Pending || self.job.is_some() || self.coming.is_some();
-        if view.base.is_some() || !comes {
+        if self.can_step_from(view) {
             cx.emit(step);
         }
+    }
+
+    /// Whether the changes of a view are known, or never will be.
+    fn can_step_from(&self, view: &View) -> bool {
+        let comes = self.base == Base::Pending || self.job.is_some() || self.coming.is_some();
+        view.base.is_some() || !comes
     }
 
     /// Whether nothing more comes by itself.

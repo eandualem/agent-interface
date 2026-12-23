@@ -100,6 +100,45 @@ fn steps_lead_through_the_changed_files_and_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_emptied_file_among_all_files_says_so_and_has_the_keys(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("emptied-repo");
+    repository(&top, &["a", "b", "c"]);
+    fs::write(top.join("a"), lines(&[0])).unwrap();
+    fs::write(top.join("b"), "").unwrap();
+    fs::write(top.join("c"), lines(&[0])).unwrap();
+
+    let (window, mut visual) = pane(&top, cx);
+    window
+        .update(&mut visual, |code, _, cx| {
+            code.set_files_mode(FilesMode::AllFiles, cx);
+        })
+        .unwrap();
+    settle(&window, &mut visual, cx);
+    let empty = Some("This file is empty");
+    for (keys, name, words) in [
+        ("f7", "b", empty),
+        ("f7", "c", None),
+        ("shift-f7", "b", empty),
+        ("shift-f7", "a", None),
+        ("f7", "b", empty),
+    ] {
+        visual.simulate_keystrokes(keys);
+        settle(&window, &mut visual, cx);
+        window
+            .read_with(&visual, |code, cx| {
+                let open = code.open.as_ref().unwrap().file.as_deref();
+                assert_eq!((open, code.file.read(cx).message()), (Some(name), words));
+            })
+            .unwrap();
+    }
+    visual.simulate_keystrokes("escape");
+    let is_open = window.read_with(&visual, |code, _| code.is_open());
+    assert!(!is_open.unwrap());
+    test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
 fn the_next_file_is_named_and_follows_what_changes(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let top = dir.path().join("next-repo");

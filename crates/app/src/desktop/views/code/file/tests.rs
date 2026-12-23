@@ -20,7 +20,7 @@ impl Render for Pane {
         let waits = surface
             .as_ref()
             .is_some_and(|surface| surface.update(cx, |surface, _| surface.holds_first_frame()));
-        let shown = text.filter(|_| !waits).or(words).unwrap_or_default();
+        let shown = words.or(text.filter(|_| !waits)).unwrap_or_default();
         if self.frames.last() != Some(&shown) {
             self.frames.push(shown);
         }
@@ -424,6 +424,67 @@ fn no_step_skips_a_file_that_is_not_on_screen_yet(cx: &mut TestAppContext) {
     assert_eq!(steps(&pane, cx), []);
     let shown = file.read_with(cx, |file, _| file.text());
     assert_eq!(shown, Some(whole(&text)));
+}
+
+/// What is said in place of a text, if no text is there to be drawn.
+fn said(file: &Entity<File>, cx: &mut VisualTestContext) -> Option<String> {
+    file.read_with(cx, |file, _| {
+        let words = file.message().map(str::to_owned);
+        assert_eq!(words.is_none(), file.surface().is_some(), "{words:?}");
+        words
+    })
+}
+
+fn set_mode(mode: Mode, file: &Entity<File>, cx: &mut VisualTestContext) {
+    file.update(cx, |file, cx| file.set_mode(mode, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn an_emptied_file_says_so_where_no_line_taken_out_is_shown(cx: &mut TestAppContext) {
+    let (pane, file, cx) = pane(cx);
+    let (text, base) = (Text::new(""), lines("a", |_| false));
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &base), cx);
+    assert_eq!(said(&file, cx), None, "the lines taken out are shown");
+    let view = surface(&file, cx);
+    for _ in 0..2 {
+        set_mode(Mode::Whole, &file, cx);
+        assert_eq!(said(&file, cx).as_deref(), Some("This file is empty"));
+        key("f7", &file, cx);
+        key("shift-f7", &file, cx);
+        assert_eq!(steps(&pane, cx), [Step::Next, Step::Previous]);
+        set_mode(Mode::Changed, &file, cx);
+        assert_eq!(said(&file, cx), None);
+        assert_eq!(surface(&file, cx), view, "with the place in it");
+    }
+}
+
+#[gpui::test]
+fn an_empty_text_says_so_before_its_base_is_there_and_until_it_is_written(cx: &mut TestAppContext) {
+    let (pane, file, cx) = pane(cx);
+    let (empty, base) = (Text::new(""), lines("a", |_| false));
+    let reader = open(&file, "a", Base::Pending, Begin::Line(0), cx);
+    set_mode(Mode::Whole, &file, cx);
+    tell(&reader, [Answer::Text(empty.clone())], cx);
+    wait(150, cx);
+    assert_eq!(said(&file, cx).as_deref(), Some("This file is empty"));
+    key("f7", &file, cx);
+    assert_eq!(steps(&pane, cx), [], "nobody knows yet what changed");
+
+    // The view with the changes was never drawn, and a step leads on from it.
+    let reader = refresh(&file, commit("one"), cx);
+    tell(&reader, both(&empty, &base), cx);
+    assert_eq!(said(&file, cx).as_deref(), Some("This file is empty"));
+    key("f7", &file, cx);
+    assert_eq!(steps(&pane, cx), [Step::Next]);
+
+    let text = lines("a", many);
+    let reader = refresh(&file, commit("one"), cx);
+    tell(&reader, both(&text, &base), cx);
+    assert_eq!(said(&file, cx), None);
+    let drawn = pane.read_with(cx, |pane, _| pane.frames.last().cloned());
+    assert_eq!(drawn, Some(whole(&text)));
 }
 
 #[gpui::test]

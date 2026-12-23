@@ -22,7 +22,7 @@ use agent_interface_code_text::{
 
 const LINK: &str = "This is a link, which Code does not follow";
 const NAME: &str = "This file's name cannot be read";
-const EMPTY: &str = "This file is empty";
+pub(super) const EMPTY: &str = "This file is empty";
 
 /// Where the text comes from that a file is compared with.
 #[derive(Clone, Debug, PartialEq, Eq)]

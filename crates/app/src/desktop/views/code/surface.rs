@@ -210,6 +210,12 @@ impl Surface {
         }
     }
 
+    /// Whether there is not one row to draw: the text is empty, and no line
+    /// taken out of it is shown.
+    pub(super) fn is_blank(&self) -> bool {
+        self.open.rows().count_rows() == 0
+    }
+
     fn heights(&self) -> Heights {
         let (size, view) = (&tokens().size, lines::width(self.last.text.size.height));
         let below = match self.leads_on() {
