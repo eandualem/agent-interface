@@ -34,12 +34,18 @@ impl Code {
                     cx,
                 ));
         }
-        controls.child(listing::sort_button(
+        let (sort, reversed) = self.list.sort;
+        let orders = [listing::Sort::Newest, listing::Sort::Title]
+            .into_iter()
+            .map(|each| (each, each == sort && reversed))
+            .collect();
+        controls.child(listing::order_button(
             "code-sort",
             &self.list,
-            false,
+            orders,
             list,
             cx,
+            |code, (sort, _), _| code.list.order_by(sort),
         ))
     }
 
@@ -690,16 +696,19 @@ mod tests {
                     name: "alpha".into(),
                     folder: wt1_top,
                     working: true,
+                    swarm: false,
                 },
                 LocalAgent {
                     name: "beta".into(),
                     folder: wt2_top,
                     working: false,
+                    swarm: false,
                 },
                 LocalAgent {
                     name: "gamma".into(),
                     folder: clean_top,
                     working: false,
+                    swarm: false,
                 },
             ];
             r.rebuild_entries();
@@ -867,5 +876,211 @@ mod tests {
             ]
         );
         close_window(&mut visual, window);
+    }
+
+    // `debug_bounds` is recorded only with debug assertions.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn code_order_menu_offers_newest_and_title_without_writer(cx: &mut gpui::TestAppContext) {
+        struct WithHeader {
+            code: Entity<Code>,
+            _sub: Subscription,
+        }
+        impl Render for WithHeader {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let controls = self
+                    .code
+                    .update(cx, |code, cx| code.header_controls(window, cx));
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(crate::desktop::views::reports::bar_frame(
+                        div().child(controls),
+                        crate::desktop::views::reports::Reach::Column,
+                        None,
+                    ))
+                    .child(div().flex_1().min_h_0().child(self.code.clone()))
+            }
+        }
+
+        cx.executor().allow_parking();
+        let (repos, _) = test_support::new_test_repos("p-order-menu", BTreeMap::new(), cx);
+        test_support::wait_for(cx, &repos, |r| r.known_loaded);
+
+        let (window, mut visual) = open_window(cx, |window, cx| {
+            let code = cx.new(|cx| {
+                let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+                code.set_shown(true, cx);
+                code
+            });
+            let _sub = cx.observe(&code, |_, _, cx| cx.notify());
+            WithHeader { code, _sub }
+        });
+        visual.simulate_resize(gpui::size(px(1100.0), px(600.0)));
+        draw_window(&mut visual);
+
+        let click = |selector: &'static str, visual: &mut gpui::VisualTestContext| {
+            let at = visual.debug_bounds(selector).expect(selector).center();
+            visual.simulate_click(at, gpui::Modifiers::none());
+            draw_window(visual);
+        };
+        let state = |visual: &gpui::VisualTestContext| {
+            window
+                .read_with(visual, |root, app| {
+                    let code = root.code.read(app);
+                    (code.list.menu, code.list.sort)
+                })
+                .unwrap()
+        };
+
+        click("code-sort", &mut visual);
+        assert_eq!(
+            state(&visual),
+            (Some(listing::Menu::Sort), (listing::Sort::Newest, false))
+        );
+        assert!(visual.debug_bounds("Newest first").is_some());
+        assert!(visual.debug_bounds("Title A\u{2013}Z").is_some());
+        assert!(visual.debug_bounds("Writer A\u{2013}Z").is_none());
+        assert!(visual.debug_bounds("Writer Z\u{2013}A").is_none());
+
+        // Picking the order in use turns it around and closes the menu.
+        click("Newest first", &mut visual);
+        assert_eq!(state(&visual), (None, (listing::Sort::Newest, true)));
+
+        click("code-sort", &mut visual);
+        assert!(visual.debug_bounds("Oldest first").is_some());
+        assert!(visual.debug_bounds("Title A\u{2013}Z").is_some());
+        assert!(visual.debug_bounds("Writer A\u{2013}Z").is_none());
+        assert!(visual.debug_bounds("Writer Z\u{2013}A").is_none());
+
+        click("Title A\u{2013}Z", &mut visual);
+        assert_eq!(state(&visual), (None, (listing::Sort::Title, false)));
+
+        close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    #[ignore = "headless --release timing benchmark: one scroll frame of the repository list"]
+    fn perf_scroll_frame_repository_list(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+
+        const WARMUP: usize = 10;
+        const TIMED: usize = 100;
+
+        for count in [100usize, 300] {
+            let origin = format!("p-perf-repo-list-{count}");
+            let bench = test_support::bench_repositories(count);
+            let mut initial = BTreeMap::new();
+            initial.insert(origin.clone(), bench.known);
+            let (repos, _) = test_support::new_test_repos(&origin, initial, cx);
+            test_support::wait_for(cx, &repos, |r| r.known_loaded);
+            repos.update(cx, |r, cx| {
+                r.canonical_folders = bench.canonical_folders;
+                r.local_agents = bench.local_agents;
+                r.rebuild_entries();
+                cx.notify();
+            });
+
+            let (window, mut visual) = open_window(cx, |window, cx| {
+                let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+                code.set_shown(true, cx);
+                code
+            });
+            visual.simulate_resize(gpui::size(px(1200.0), px(800.0)));
+            draw_window(&mut visual);
+            draw_window(&mut visual);
+
+            let max_y = window
+                .read_with(&visual, |code, app| {
+                    assert!(
+                        !code.is_open(),
+                        "repository list timing must have no open repository"
+                    );
+                    assert!(
+                        code.width.get() >= tokens().size.list_two_tags,
+                        "list width {} must be >= list_two_tags {}",
+                        code.width.get(),
+                        tokens().size.list_two_tags
+                    );
+                    assert!(!code.width.slim(), "list must not be slim at 1200px");
+                    let repos = code.repos.read(app);
+                    assert_eq!(repos.entries().len(), count);
+                    for (i, entry) in repos.entries().iter().enumerate() {
+                        assert_eq!(
+                            repos.worktree_tags(i).len(),
+                            2,
+                            "repo {i} should have two being-changed tags"
+                        );
+                        assert!(
+                            entry.line.as_deref().is_some_and(|s| !s.is_empty()),
+                            "repo {i} should have a commit subject"
+                        );
+                    }
+                    f32::from(code.reveal.handle().max_offset().y)
+                })
+                .unwrap();
+            assert!(max_y > 0.0, "repository list must scroll at repos={count}");
+
+            let offsets: Vec<f32> = (0..TIMED)
+                .map(|i| {
+                    if i == TIMED - 1 {
+                        max_y
+                    } else {
+                        max_y * (i as f32) / ((TIMED - 1) as f32)
+                    }
+                })
+                .collect();
+            assert_eq!(offsets.first().copied(), Some(0.0));
+            assert_eq!(offsets.last().copied(), Some(max_y));
+            assert!(offsets.iter().all(|&y| (0.0..=max_y).contains(&y)));
+
+            for w in 0..WARMUP {
+                let y = if w == WARMUP - 1 {
+                    max_y
+                } else {
+                    max_y * (w as f32) / ((WARMUP - 1) as f32)
+                };
+                window
+                    .read_with(&visual, |code, _| {
+                        code.reveal
+                            .handle()
+                            .set_offset(gpui::point(px(0.0), px(-y)));
+                    })
+                    .unwrap();
+                draw_window(&mut visual);
+            }
+
+            let mut samples_ms = Vec::with_capacity(TIMED);
+            for &y in &offsets {
+                window
+                    .read_with(&visual, |code, _| {
+                        code.reveal
+                            .handle()
+                            .set_offset(gpui::point(px(0.0), px(-y)));
+                    })
+                    .unwrap();
+                let start = Instant::now();
+                draw_window(&mut visual);
+                samples_ms.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            let end_offset = window
+                .read_with(&visual, |code, _| {
+                    f32::from(code.reveal.handle().offset().y)
+                })
+                .unwrap();
+            assert!(
+                end_offset < 0.0,
+                "list should remain scrolled at bottom end (got {end_offset})"
+            );
+
+            test_support::print_timing(
+                "perf_scroll_frame_repository_list",
+                &format!("repos={count}"),
+                &mut samples_ms,
+            );
+
+            close_window(&mut visual, window);
+        }
     }
 }

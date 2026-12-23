@@ -266,8 +266,6 @@ pub(super) struct Pane {
     /// chosen agent in place of the list: the side the person works in,
     /// kept at any width.
     narrow_detail: bool,
-    /// Swarms shown with their members.
-    open_swarms: HashSet<String>,
     /// The width the agents and their detail were last drawn at.
     width: super::listing::Width,
     /// Whether every main agent is listed, not only the first few.
@@ -659,7 +657,6 @@ impl Pane {
             query,
             selected: None,
             narrow_detail: false,
-            open_swarms: HashSet::new(),
             width: Default::default(),
             all_main: false,
             fold: None,
@@ -1537,16 +1534,14 @@ impl Pane {
         self.keep_chosen(true, cx);
     }
 
-    /// Keep the chosen agent while the list keeps it, its row unfolded;
-    /// otherwise choose the first agent the list draws, or none.
+    /// Keep the chosen agent while the list keeps it; otherwise choose the
+    /// first agent the list draws, or none.
     fn keep_listed(&mut self, cx: &mut Context<Self>) {
         self.keep_chosen(false, cx);
     }
 
     fn keep_chosen(&mut self, existing: bool, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
-        // A read leaves the list as the person left it, a swarm they closed
-        // over the chosen agent too.
         if existing
             && self
                 .selected
@@ -1556,24 +1551,14 @@ impl Pane {
             return;
         }
         let listing = self.listing(model, cx);
-        let rows = listing.rows();
-        let kept = self.selected.as_deref().and_then(|name| {
-            rows.iter()
-                .find(|(agent, _)| agent.name == name)
-                .map(|(_, folded)| *folded)
-        });
-        match kept {
-            Some(None) => return,
-            Some(Some(swarm)) => {
-                self.open_swarms.insert(swarm.to_owned());
-                return;
-            }
-            None => {}
+        let kept = self
+            .selected
+            .as_deref()
+            .is_some_and(|name| listing.rows().any(|agent| agent.name == name));
+        if kept {
+            return;
         }
-        let first = rows
-            .iter()
-            .find(|(_, folded)| folded.is_none())
-            .map(|(agent, _)| agent.name.clone());
+        let first = listing.rows().next().map(|agent| agent.name.clone());
         self.newest_due = true;
         self.selected = first;
         // An agent the person didn't choose leaves a narrow pane on the list.

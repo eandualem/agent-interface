@@ -1,5 +1,5 @@
 //! What the Access pane shows, worked out from what Core served: agents
-//! grouped by role and swarm, each row's words and the filters' counts.
+//! grouped by role, each row's words and the filters' counts.
 //! Replies to changes are applied here as Core returned them.
 use agent_interface_roster::{
     Machine,
@@ -62,16 +62,6 @@ pub(super) struct Groups<'a> {
     pub coordinators: Vec<&'a Agent>,
     pub main: Vec<&'a Agent>,
     pub reviewers: Vec<&'a Agent>,
-    pub swarms: Vec<SwarmGroup<'a>>,
-}
-
-/// One swarm's row, collapsed to its members.
-#[derive(Debug, PartialEq)]
-pub(super) struct SwarmGroup<'a> {
-    pub name: String,
-    /// The agent that started it, when the swarms read says.
-    pub initiator: Option<String>,
-    pub members: Vec<&'a Agent>,
 }
 
 /// The list's filters.
@@ -112,54 +102,21 @@ impl Filter {
 
     /// How many of the agents it keeps.
     pub fn count(self, model: &Model) -> usize {
-        let agents = &model.overview.agents;
-        agents
-            .iter()
+        model
+            .listed()
             .filter(|agent| self.matches(model, agent))
             .count()
     }
 }
 
-/// The swarm `agent` works in: its `swarm:` tag, or the first swarm listing it.
-fn swarm_of<'a>(
-    agent: &'a Agent,
-    member_to_swarm: &std::collections::HashMap<&'a str, &'a str>,
-) -> Option<&'a str> {
-    agent
-        .tags
-        .iter()
-        .find_map(|tag| tag.strip_prefix("swarm:"))
-        .filter(|name| !name.is_empty())
-        .or_else(|| member_to_swarm.get(agent.name.as_str()).copied())
-}
-
-/// Group the agents `filter` keeps, by role; reviewers get their own group,
-/// and swarm agents are grouped by their swarm in the order each swarm is
-/// first met. A swarm agent whose swarm is not known, a role-less agent, or an
-/// agent with a role this version does not know is listed with the main
-/// agents, so no agent is hidden. Only agents whose name holds `query`,
-/// ignoring case, are kept.
+/// Group the listed agents `filter` keeps, by role; reviewers get their own
+/// group. An agent with no role, with one this version does not know, or with
+/// a swarm's role outside any swarm is listed with the main agents. Only
+/// agents whose name holds `query`, ignoring case, are kept.
 pub(super) fn matching<'a>(model: &'a Model, filter: Filter, query: &str) -> Groups<'a> {
-    let overview = &model.overview;
     let query = query.trim().to_lowercase();
-    let mut member_to_swarm: std::collections::HashMap<&'a str, &'a str> =
-        std::collections::HashMap::new();
-    let mut swarm_initiator: std::collections::HashMap<&'a str, &'a str> =
-        std::collections::HashMap::with_capacity(overview.swarms.len());
-    for swarm in &overview.swarms {
-        swarm_initiator
-            .entry(swarm.name.as_str())
-            .or_insert(swarm.initiator.as_str());
-        for member in &swarm.members {
-            member_to_swarm
-                .entry(member.as_str())
-                .or_insert(swarm.name.as_str());
-        }
-    }
     let mut groups = Groups::default();
-    let mut group_index: std::collections::HashMap<&'a str, usize> =
-        std::collections::HashMap::with_capacity(overview.swarms.len());
-    for agent in overview.agents.iter().filter(|agent| {
+    for agent in model.listed().filter(|agent| {
         filter.matches(model, agent)
             && (query.is_empty() || agent.name.to_lowercase().contains(&query))
     }) {
@@ -167,24 +124,6 @@ pub(super) fn matching<'a>(model: &'a Model, filter: Filter, query: &str) -> Gro
             Some(Role::Orchestrator) => groups.orchestrators.push(agent),
             Some(Role::Coordinator) => groups.coordinators.push(agent),
             Some(Role::Reviewer) => groups.reviewers.push(agent),
-            Some(Role::SwarmCoordinator | Role::SwarmMember) => {
-                match swarm_of(agent, &member_to_swarm) {
-                    Some(name) => {
-                        if let Some(&idx) = group_index.get(name) {
-                            groups.swarms[idx].members.push(agent);
-                        } else {
-                            let idx = groups.swarms.len();
-                            group_index.insert(name, idx);
-                            groups.swarms.push(SwarmGroup {
-                                name: name.to_owned(),
-                                initiator: swarm_initiator.get(name).copied().map(str::to_owned),
-                                members: vec![agent],
-                            });
-                        }
-                    }
-                    None => groups.main.push(agent),
-                }
-            }
             _ => groups.main.push(agent),
         }
     }
@@ -929,7 +868,15 @@ impl Model {
             && matches!((machine.and_then(named), agent_id), (Some(g), Some(a)) if g != a)
     }
 
-    /// The agent named `name`.
+    /// The agents a person manages here: every one but a swarm's, which are
+    /// gone with its work. What is listed, counted or offered is one of these.
+    pub fn listed(&self) -> impl Iterator<Item = &Agent> {
+        let agents = self.overview.agents.iter();
+        agents.filter(|agent| !agent.is_swarm_agent())
+    }
+
+    /// The agent named `name`, a swarm's too: what it was given is still
+    /// shown, and taken away, where it was given.
     pub fn agent(&self, name: &str) -> Option<&Agent> {
         self.overview.agents.iter().find(|agent| agent.name == name)
     }
@@ -1329,10 +1276,7 @@ mod tests {
     }
 
     use super::*;
-    use agent_interface_roster::{
-        Swarm,
-        profiles::access::{Access, Entry, ExecutionAccess, Reached},
-    };
+    use agent_interface_roster::profiles::access::{Access, Entry, ExecutionAccess, Reached};
     use serde_json::json;
 
     fn complete_access(name: &str, revision: u64, mode: Mode) -> AgentAccess {
@@ -1381,17 +1325,8 @@ mod tests {
         }
     }
 
-    fn swarm(name: &str, initiator: &str, members: &[&str]) -> Swarm {
-        Swarm {
-            name: name.into(),
-            initiator: initiator.into(),
-            members: members.iter().map(|m| (*m).into()).collect(),
-            integration: None,
-        }
-    }
-
     #[test]
-    fn matching_groups_swarms_filters_and_walks_chains_without_looping() {
+    fn matching_groups_and_counts_every_agent_but_a_swarms() {
         let mut orch = agent("chief", Some(Role::Orchestrator), None, Mode::Sandboxed);
         orch.access.execution_access.grants.push(grant_entry(
             "g-browser",
@@ -1412,40 +1347,27 @@ mod tests {
         coord.access.target_scope.kind = ScopeKind::Team;
         let reviewer = agent("rev", Some(Role::Reviewer), Some("coord"), Mode::Sandboxed);
 
-        // Swarm tag overrides membership list; member without tag uses membership list;
-        // swarm member in no known swarm falls back to main so no agent is hidden.
-        let mut tagged = agent(
-            "s-tag",
-            Some(Role::SwarmCoordinator),
+        // A swarm's agent is in no group and no count, whatever it holds.
+        let mut member = agent(
+            "s-member",
+            Some(Role::SwarmMember),
             Some("coord"),
-            Mode::Sandboxed,
+            Mode::Unsandboxed,
         );
-        tagged.tags = vec!["swarm:alpha".into()];
-        let listed = agent(
-            "s-list",
-            Some(Role::SwarmMember),
-            Some("s-tag"),
-            Mode::Sandboxed,
-        );
-        let orphan = agent(
-            "s-orphan",
-            Some(Role::SwarmMember),
-            Some("unlisted-lead"),
-            Mode::Sandboxed,
-        );
+        member.tags = vec!["swarm:alpha".into()];
+        member.access.target_scope.kind = ScopeKind::Team;
+        member.access.execution_access = orch.access.execution_access.clone();
+        // A swarm's role alone, a role not known or none hides nobody.
+        let placed = agent("placed", Some(Role::SwarmMember), None, Mode::Sandboxed);
+        let later = agent("later", Some(Role::Unknown), None, Mode::Sandboxed);
         let roleless = agent("plain", None, None, Mode::Sandboxed);
 
         let model = Model {
             overview: Overview {
-                agents: vec![orch, coord, reviewer, tagged, listed, orphan, roleless],
-                swarms: vec![
-                    swarm("alpha", "chief", &["s-list"]),
-                    swarm("beta", "coord", &["s-tag"]),
-                ],
+                agents: vec![orch, coord, reviewer, member, placed, later, roleless],
             },
             ..Default::default()
         };
-        let overview = &model.overview;
 
         let all = matching(&model, Filter::All, "");
         assert_eq!(all.orchestrators.len(), 1);
@@ -1453,21 +1375,12 @@ mod tests {
         assert_eq!(all.reviewers.len(), 1);
         assert_eq!(
             all.main.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
-            vec!["s-orphan", "plain"]
+            vec!["placed", "later", "plain"]
         );
-        assert_eq!(all.swarms.len(), 1);
-        assert_eq!(all.swarms[0].name, "alpha");
-        assert_eq!(all.swarms[0].initiator.as_deref(), Some("chief"));
-        assert_eq!(
-            all.swarms[0]
-                .members
-                .iter()
-                .map(|a| a.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["s-tag", "s-list"]
-        );
+        assert_eq!(matching(&model, Filter::All, "s-member"), Groups::default());
 
         // Filters and case-insensitive query.
+        assert_eq!(Filter::All.count(&model), 6);
         assert_eq!(Filter::ManageOthers.count(&model), 2);
         assert_eq!(Filter::Browser.count(&model), 1);
         assert_eq!(Filter::Unsandboxed.count(&model), 1);
@@ -1489,14 +1402,12 @@ mod tests {
         assert!(!Filter::ManageOthers.matches(&model, &alone));
 
         // by_attention keeps running agents first in served order, followed by the rest.
-        let refs: Vec<&Agent> = overview.agents.iter().collect();
+        let refs: Vec<&Agent> = model.listed().collect();
         let (ordered, running) = by_attention(&refs, |name| matches!(name, "rev" | "plain"));
         assert_eq!(running, 2);
         assert_eq!(
             ordered.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
-            vec![
-                "rev", "plain", "chief", "coord", "s-tag", "s-list", "s-orphan"
-            ]
+            vec!["rev", "plain", "chief", "coord", "placed", "later"]
         );
     }
 
@@ -1515,7 +1426,6 @@ mod tests {
         let mut model = Model {
             overview: Overview {
                 agents: vec![initial, beta, gamma],
-                swarms: Vec::new(),
             },
             overview_fresh: true,
             ..Model::default()
@@ -1650,7 +1560,6 @@ mod tests {
 
         let (changed, anew) = model.read_overview(Overview {
             agents: vec![stale_alpha, fresh_beta],
-            swarms: Vec::new(),
         });
         assert!(changed);
         assert_eq!(anew, vec!["gamma", "beta"]);
@@ -1953,7 +1862,6 @@ mod tests {
                     on("docs", "laptop"),
                     on("api", "server"),
                 ],
-                ..Overview::default()
             },
             browsers: Browsers {
                 items: vec![browser.clone()],
@@ -2006,7 +1914,6 @@ mod tests {
         let (_, _, verify) = model.read_overview_seq(
             Overview {
                 agents: vec![worker.clone()],
-                ..Overview::default()
             },
             1,
         );
@@ -2021,7 +1928,6 @@ mod tests {
         let (_, _, verify) = model.read_overview_seq(
             Overview {
                 agents: vec![overview_active.clone()],
-                ..Overview::default()
             },
             1,
         );
@@ -2038,7 +1944,6 @@ mod tests {
         let (_, _, verify) = model.read_overview_seq(
             Overview {
                 agents: vec![overview_active.clone()],
-                ..Overview::default()
             },
             3,
         );
@@ -2169,7 +2074,6 @@ mod tests {
         model.read_overview_seq(
             Overview {
                 agents: vec![deployer.clone()],
-                ..Overview::default()
             },
             1,
         );
@@ -2185,7 +2089,6 @@ mod tests {
         let (_, _, verify) = model.read_overview_seq(
             Overview {
                 agents: vec![deployer.clone()],
-                ..Overview::default()
             },
             3,
         );
@@ -2201,7 +2104,6 @@ mod tests {
         let (_, _, verify) = model.read_overview_seq(
             Overview {
                 agents: vec![rev6.clone()],
-                ..Overview::default()
             },
             4,
         );
@@ -2223,7 +2125,6 @@ mod tests {
         let (_, anew, verify) = model.read_overview_seq(
             Overview {
                 agents: vec![replaced],
-                ..Overview::default()
             },
             7,
         );

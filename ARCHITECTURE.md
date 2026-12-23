@@ -953,7 +953,7 @@ under `crates/roster/src/profiles/access/fixtures/`.
 The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Separately, while visible, the pane
-polls every three seconds for the agents/swarms overview, browsers and open
+polls every three seconds for the agents, browsers and open
 browser requests, plus the selected browser's detail when the Browsers tab
 is open. It skips a poll while
 an agent's own record is still being read, which the list would overtake. It refreshes
@@ -1299,8 +1299,8 @@ between blocked and waiting for a person. Each connection-owned roster worker re
 immediately and then two seconds after each completed request, or 15 seconds
 after the start of a good one while the push stream is open, or 15 seconds
 after each while no navigation window is visible. After a good
-roster it also reads, all at once, the swarms list and the profile's machines (`GET /api/status/services`), each waiting at most ten seconds, and the owner's presence (`GET /api/presence`, waiting at most two seconds; a service without it, or a presence that can't be read, hides the status row's presence pill without failing the roster, while a refused binding fails it as on every read). Swarms and machines arrange agents in the
-navigation panel and Team view (swarms fold under their initiator; machines are a tag in the panel and groups in Team): a failed swarm read clears swarm folding and a failed machine-status read clears machine reachability (`status unknown`) without marking agent
+roster it also reads, all at once, the swarms list and the profile's machines (`GET /api/status/services`), each waiting at most ten seconds, and the owner's presence (`GET /api/presence`, waiting at most two seconds; a service without it, or a presence that can't be read, hides the status row's presence pill without failing the roster, while a refused binding fails it as on every read). Swarms arrange agents in the
+navigation panel alone, folded under their initiator; machines are a tag in the panel and groups in the Team view. Team and Access leave out the agents swarms brought, told from an agent's own record (`is_swarm_agent`: a swarm role and a `swarm:NAME` tag) and not from the swarms list, so a failed read of that list shows or hides nobody there. Access keeps their records, since a browser given to one is still taken away in its Browsers tab. A failed swarm read clears swarm folding and a failed machine-status read clears machine reachability (`status unknown`) without marking agent
 states stale; remote agents still carrying `machine` from `/api/agents` keep their machine tag. Machine IDs are compared in full against the connected profile's local machine ID; names are display-only. The panel lists every agent in one tree (`agent_groups::tree`, a pure function of the roster, swarms and runs): an agent on another machine carries a tag with that machine's name, which reads `name · offline` when the machine is offline or not in the profile, with its last-seen age on hover; an offline agent, on this machine or another, keeps a row only while its active reviews or swarms need one, and on another machine it is a dimmed row sorted last unless something under it lifts it, and an agent's active review runs, its browser and its swarms with their members fold under it. The panel and Team view surface stale `state_source` observations with their evidence, and offer Start, Stop and Restart directly through the profile service, reporting the service's refusal reason when a machine cannot be reached.
 
 The same swarms response supplies optional integration stages. The roster
@@ -3095,7 +3095,10 @@ per-job deadlines and cancellation (`Until`), checkout discovery (`place`),
 repository and worktree reads (`repository`), bounded worktree change reads
 (`changes`), tree walking (`tree`), and the last-known snapshot schema
 (`known`), with no GPUI dependency. Git runs with `--no-ext-diff`,
-`--no-textconv`, `core.fsmonitor=false`, `GIT_OPTIONAL_LOCKS=0`, no global or
+`--no-textconv`, `core.fsmonitor=false`, `GIT_OPTIONAL_LOCKS=0`,
+`diff.autoRefreshIndex=false` (a diff would otherwise rewrite the index after a
+file was only touched; such a file is left out because Git counts no lines of
+it or, if it is binary, because its hash is the base's), no global or
 system configuration (with one exception: `global_excludes_file` reads the
 person's `core.excludesFile` once from outside any repository and passes only
 that path on to untracked-file reads when a repository defines none of its
@@ -3124,7 +3127,13 @@ canonicalization. Scans run only when a Code pane is shown or woken, or when an
 agent's folder changes (a terminal that moves to another folder is seen the
 next time Code is shown)—never on a polling timer. Answers stream back over a
 single channel coalesced at most every 50 ms, and `listing::Entry` rows and
-worktree tags are rebuilt only when repository or agent data changes.
+worktree tags are rebuilt only when repository or agent data changes. A swarm's
+agent goes there by the first standing agent above it (`LiveAgents::local_agents`,
+up `superior`), and by no name when the roster does not say who that is; its
+folder is scanned as any other. A worktree in which only a swarm's agents work
+(`is_swarms`) has no tag on its repository's row, and a click on that row opens
+it only when it was the last one open or there is no other
+(`newest_worktree_top`).
 
 The last-known repository list is persisted per profile in `code.json` beside
 `settings.toml` (`seen::load_beside_settings` / `seen::save_beside_settings`),
@@ -3251,7 +3260,10 @@ stopped agents. A row's second line is the step its work is on
 it waits on. Its state counts
 for a plan only while its registration is the plan's author: an agent no longer
 registered is listed as stopped, also when another agent has
-taken its name.
+taken its name. `plan_tree::groups` leaves out the plan of an agent the roster
+calls a swarm's (`LiveAgents::is_swarm_agent`, by its registration), so neither
+the view nor the keyboard comes to it, and a link to it leaves the plans shown;
+before the roster is read none is left out.
 `plan_tree` draws the groups and opens one agent in its place. An opened agent
 is a list of lines (`Line`); each has at most one action (`Act`), which a click
 and **Enter** both do. The keyboard also stops on a direction, work item or
@@ -3264,7 +3276,7 @@ to the frame; a refresh keeps them while the nodes they name exist. Plans
 changes no plan; **Resume** starts an agent through the same action as Team,
 and **Decide** opens Decisions. `plan_peek` draws the card shown while the
 pointer rests on an agent's name in the panel or a pane header: it reads the
-agent's inspection and its plan on a worker once the pointer arrives, shows
+agent's inspection and, unless it is a swarm's, its plan on a worker once the pointer arrives, shows
 after a short rest, and is cut out of native web pages under it. Each frame
 closes it first when the profile, workspace, tab, panes or quick view it opened
 on have changed (`settle_peek`).

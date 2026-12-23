@@ -855,7 +855,6 @@ pub(super) fn drawn_team(update: Result<Data, &'static str>) -> Option<Team> {
                     ..Default::default()
                 })
                 .collect(),
-            swarms: Vec::new(),
         }),
         _ => None,
     }
