@@ -46,7 +46,7 @@ impl Picture {
     }
 
     fn block(&self) -> usize {
-        self.width / 20 / 2 * 2
+        block(self.width)
     }
 
     /// Draw frame `number`, `at` seconds into the clip, as NV12: a plane of Y
@@ -90,11 +90,7 @@ impl Picture {
 
     /// The number of a decoded picture, from its plane of Y.
     pub fn number(&self, luma: &[u8], row: usize) -> u32 {
-        let block = self.block();
-        (0..BITS).fold(0, |number, bit| {
-            let point = luma[(block + block / 2) * row + (2 + bit) * block + block / 2];
-            number << 1 | u32::from(point > 125)
-        })
+        number(self.width, 1, luma, row)
     }
 
     /// The red patch of a decoded picture, at its middle.
@@ -104,6 +100,29 @@ impl Picture {
         let pair = &chroma[y / 2 * row + x..][..2];
         [luma[y * luma_row + x], pair[0], pair[1]]
     }
+}
+
+fn block(width: usize) -> usize {
+    width / 20 / 2 * 2
+}
+
+/// The number of a picture `width` points across, from any of its colours:
+/// one byte every `step`, in rows of `row` bytes.
+pub(super) fn number(width: usize, step: usize, bytes: &[u8], row: usize) -> u32 {
+    let block = block(width);
+    (0..BITS).fold(0, |number, bit| {
+        let across = (2 + bit) * block + block / 2;
+        let point = bytes[(block + block / 2) * row + across * step];
+        number << 1 | u32::from(point > 125)
+    })
+}
+
+/// The red patch of a picture in BGRA, at its middle.
+#[cfg(target_os = "linux")]
+pub(super) fn patch(width: usize, bytes: &[u8]) -> [u8; 3] {
+    let block = block(width);
+    let at = ((4 * block + block / 2) * width + 4 * block) * 4;
+    [bytes[at], bytes[at + 1], bytes[at + 2]]
 }
 
 /// `count` samples of the clip's one channel from sample `first`: a short tone

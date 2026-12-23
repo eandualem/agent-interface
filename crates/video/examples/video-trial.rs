@@ -5,9 +5,8 @@
 //! `video-trial OUT [VP9]` writes its clips and pictures into the folder OUT
 //! and runs every measurement in a process of its own; VP9 is the folder with
 //! what `video-clips` made. It opens windows, which must stay in sight. It is
-//! silent unless `VIDEO_TRIAL_SOUND` is set. Only macOS has a player so far;
-//! Linux measures what drawing a new image for every picture costs, and takes
-//! OUT from `BENCH_OUT` too.
+//! silent unless `VIDEO_TRIAL_SOUND` is set. Linux makes its own VP9 clips
+//! and takes OUT from `BENCH_OUT` too.
 
 use std::{rc::Rc, sync::Arc};
 
@@ -262,37 +261,41 @@ mod system {
 
 #[cfg(target_os = "linux")]
 mod system {
-    use std::{path::Path, sync::Arc};
+    use std::{path::Path, rc::Rc, sync::Arc};
 
     use agent_interface_video::{
         linux::clock,
-        trial::linux::{every, one},
+        trial::linux::{Buffer, Make, every, one},
     };
     use gpui::{IntoElement, RenderImage, Styled, img};
+
+    fn image(picture: &Buffer) -> Arc<RenderImage> {
+        let image = picture.image.downcast_ref::<Arc<RenderImage>>();
+        image.expect("an image this made").clone()
+    }
 
     pub fn main(words: Vec<String>) {
         let result = match &words[..] {
             [first, rest @ ..] if first == "one" => {
                 let words = rest.to_vec();
-                let show = |picture: &Arc<RenderImage>| {
-                    img(picture.clone()).size_full().into_any_element()
-                };
+                let show = |picture: &Buffer| img(image(picture)).size_full().into_any_element();
                 let system = super::System {
                     clock,
                     show,
                     // GPUI keeps an image on the graphics card until told.
                     let_go: |old, stands, window| {
-                        if stands.is_none_or(|stands| !Arc::ptr_eq(stands, &old)) {
+                        let old = image(&old);
+                        if stands.is_none_or(|stands| !Arc::ptr_eq(&image(stands), &old)) {
                             let _ = window.drop_image(old);
                         }
                     },
                 };
-                let image = |width: usize, height: usize, bytes| {
+                let make: Make = |width, height, bytes| {
                     let pixels = image::RgbaImage::from_raw(width as u32, height as u32, bytes);
                     let pixels = pixels.expect("four bytes for each pixel");
-                    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+                    Rc::new(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
                 };
-                return super::run(system, false, move |stage| one(stage, words, image));
+                return super::run(system, false, move |stage| one(stage, words, make));
             }
             [out] => every(Path::new(out)),
             // The build runner passes no words.

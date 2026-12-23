@@ -2,7 +2,13 @@
 //! buffer, and the system's own video layer under a window.
 
 use std::{
-    path::Path, ptr, ptr::NonNull, sync::mpsc, thread::sleep, time::Duration, time::Instant,
+    path::Path,
+    ptr,
+    ptr::NonNull,
+    rc::Rc,
+    sync::{Arc, mpsc},
+    thread::sleep,
+    time::{Duration, Instant},
 };
 
 use block2::RcBlock;
@@ -43,10 +49,78 @@ use raw_window_handle::RawWindowHandle;
 mod runs;
 mod shot;
 
-pub use runs::{Buffer, every, one};
+pub use runs::{every, one};
 
-use super::{Colour, Picture, RATE, sound};
-use crate::mac::{Player, dictionary};
+use super::{Colour, PANE, Picture, RATE, RED, SlowFile, Stage, sound};
+use crate::mac::{Drawn, Frame, dictionary};
+pub use crate::mac::{Player, State, clock};
+
+/// A picture as the window draws it.
+pub type Buffer = CFRetained<CVPixelBuffer>;
+
+/// The way of drawing for whatever does not compare them.
+pub(super) const USUAL: &str = "matched";
+
+/// A player of `file` that draws the way `drawn` names, and the view it needs
+/// for that, if any.
+pub(super) fn player(
+    stage: &Stage<Buffer>,
+    drawn: &str,
+    file: Arc<SlowFile>,
+) -> Result<(Rc<Player>, Option<Under>), String> {
+    let drawn = match drawn {
+        "matched" => Drawn::Matched,
+        "plain" => Drawn::Plain,
+        "layer" => Drawn::Layer,
+        _ => return Err(format!("no such way to draw: {drawn}")),
+    };
+    let player = Rc::new(Player::new(file, drawn, stage.wake.clone()));
+    let under = if drawn == Drawn::Layer {
+        let window = stage.window.get().ok_or("the window is not open")?;
+        let under = Under::new(window, &player, PANE);
+        Some(under.ok_or("the layer found no place in the window")?)
+    } else {
+        None
+    };
+    Ok((player, under))
+}
+
+pub(super) fn buffer(frame: Frame) -> Buffer {
+    frame.buffer
+}
+
+/// What the picture in the window holds: its number, and the rest in words.
+pub(super) fn seen(stage: &Stage<Buffer>) -> Result<super::Told, String> {
+    let held = held(stage)?;
+    Ok(super::Told {
+        number: held.number,
+        told: format!(
+            "{}x{} {}, matrix {}, red patch {:?} (written as {RED:?} in BT.709, limited range)",
+            held.size.0, held.size.1, held.format, held.matrix, held.red
+        ),
+    })
+}
+
+/// What the system decodes with, which it does not say.
+pub(super) fn parts(_: &Player) -> &'static str {
+    "decoded by the system's own choice, which it does not name"
+}
+
+/// Save a picture of the window.
+pub(super) fn save(stage: &Stage<Buffer>, path: &Path) -> Result<(), String> {
+    shot::save(stage.window.get().ok_or("the window is not open")?, path)
+}
+
+/// What the picture in the window really holds.
+fn held(stage: &Stage<Buffer>) -> Result<Seen, String> {
+    let buffer = stage.picture.borrow().clone();
+    let buffer = buffer.ok_or("no picture in the window")?;
+    let size = (
+        CVPixelBufferGetWidth(&buffer),
+        CVPixelBufferGetHeight(&buffer),
+    );
+    seen_in(&buffer, &Picture::new(size.0, size.1))
+}
 
 /// Which clip to write.
 #[derive(Clone, Copy, Debug)]
@@ -370,7 +444,7 @@ pub struct Seen {
 }
 
 /// Read a decoded buffer of a clip `picture` drew.
-pub fn seen(buffer: &CVPixelBuffer, picture: &Picture) -> Result<Seen, String> {
+fn seen_in(buffer: &CVPixelBuffer, picture: &Picture) -> Result<Seen, String> {
     let (number, red) = planes(buffer, true, |luma, chroma| {
         let number = picture.number(luma.0, luma.1);
         (

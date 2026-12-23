@@ -11,9 +11,12 @@ const NAMED: [&str; 4] = [
     "coreaudiod",
     "mediaplaybackd",
 ];
-/// The display's own process.
+/// The thread of this process that draws the window, and the display's own
+/// process.
 #[cfg(target_os = "linux")]
-const NAMED: [&str; 1] = ["Xvfb"];
+const NAMED: [&str; 2] = [WINDOW, "Xvfb"];
+#[cfg(target_os = "linux")]
+const WINDOW: &str = "of that the window's thread";
 
 /// The processor time every process has taken so far.
 pub struct Usage {
@@ -80,11 +83,14 @@ fn every() -> HashMap<u32, (String, f64)> {
 #[cfg(target_os = "linux")]
 fn every() -> HashMap<u32, (String, f64)> {
     let folders = std::fs::read_dir("/proc").into_iter().flatten();
+    let window = (0, (WINDOW.to_owned(), window_thread()));
     folders
         .filter_map(|folder| {
             let id: u32 = folder.ok()?.file_name().to_str()?.parse().ok()?;
             Some((id, stat(&format!("/proc/{id}/stat"))?))
         })
+        // No process has the number 0.
+        .chain([window])
         .collect()
 }
 

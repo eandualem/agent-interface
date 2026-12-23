@@ -45,6 +45,8 @@ pub enum State {
 pub struct Frame {
     /// Four bytes for each pixel, row after row.
     pub bytes: Vec<u8>,
+    /// Its width and height.
+    pub size: (usize, usize),
     /// The second of the video it belongs to.
     pub at: f64,
 }
@@ -86,6 +88,7 @@ struct Reading {
 /// What GStreamer's threads share with the player.
 struct Shared {
     bytes: Arc<dyn Bytes>,
+    size: (usize, usize),
     wake: Wake,
     calls: Arc<AtomicU64>,
     now: Mutex<Now>,
@@ -169,6 +172,7 @@ impl Shared {
         let waiting = Waiting {
             frame: Frame {
                 bytes,
+                size: self.size,
                 at: seconds(segment.to_stream_time(stamp)?),
             },
             stamp,
@@ -299,6 +303,7 @@ impl Player {
         gst::init()?;
         let shared = Arc::new(Shared {
             bytes: self.bytes.clone(),
+            size: self.size,
             wake: self.wake.clone(),
             calls: self.calls.clone(),
             now: Mutex::default(),

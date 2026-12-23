@@ -1,56 +1,187 @@
 //! What the trial does on Linux: one measurement a process, one after
-//! another. GPUI draws no surfaces here, so every picture of a video would go
-//! into its atlas as a new image; first of all this measures what that costs.
+//! another. GPUI draws no surfaces here, so every picture of a video goes into
+//! its atlas as a new image; `draw` measures what that alone costs.
 
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     collections::BTreeMap,
     path::Path,
     process::Command,
     rc::Rc,
-    sync::mpsc,
+    sync::{Arc, OnceLock, mpsc},
 };
 
-use crate::linux::clock;
+mod clips;
+
+pub use clips::{Clip, write};
 
 use super::{
-    Picture, Stage, Turned, Usage,
+    Picture, SlowFile, Stage, Told, Turned, Usage,
     alone::{alone, ms, named},
+    picture,
+    runs::{RATE, SECONDS, each, measure, megabytes, opened, own},
     usage::window_thread,
 };
+use crate::linux::Frame;
+pub use crate::linux::{Player, State, clock};
 
 /// How long a window draws before it is measured.
 const SETTLE: f64 = 2.0;
-/// How long it is measured.
-const LENGTH: f64 = 8.0;
 
-/// Measure each case in a process of its own; pictures go into `out`.
+/// The size of a picture for whatever does not compare them.
+pub(super) const USUAL: &str = "1280x720";
+
+/// Makes what the window draws of a width, a height and a picture's BGRA.
+pub type Make = fn(usize, usize, Vec<u8>) -> Rc<dyn Any>;
+
+static MAKE: OnceLock<Make> = OnceLock::new();
+
+/// A picture as the window draws it.
+#[derive(Clone)]
+pub struct Buffer {
+    /// What [`Make`] made of it.
+    pub image: Rc<dyn Any>,
+    size: (usize, usize),
+    number: u32,
+    /// The red patch, in blue, green and red.
+    patch: [u8; 3],
+}
+
+/// Nothing shows a video past the window's drawing here.
+pub(super) enum Under {}
+
+/// A player of `file` whose pictures have the size `drawn` names.
+pub(super) fn player(
+    stage: &Stage<Buffer>,
+    drawn: &str,
+    file: Arc<SlowFile>,
+) -> Result<(Rc<Player>, Option<Under>), String> {
+    let size = drawn
+        .split_once('x')
+        .and_then(|(width, height)| Some((width.parse().ok()?, height.parse().ok()?)));
+    let size = size.ok_or_else(|| format!("no such size: {drawn}"))?;
+    let player = Player::new(file, size, stage.wake.clone());
+    Ok((Rc::new(player), None))
+}
+
+pub(super) fn buffer(frame: Frame) -> Buffer {
+    made(frame.size, frame.bytes)
+}
+
+fn made(size: (usize, usize), bytes: Vec<u8>) -> Buffer {
+    let make = MAKE.get().expect("set before the first picture");
+    Buffer {
+        size,
+        number: picture::number(size.0, 4, &bytes, size.0 * 4),
+        patch: picture::patch(size.0, &bytes),
+        image: make(size.0, size.1, bytes),
+    }
+}
+
+/// What the picture in the window holds: its number, and the rest in words.
+pub(super) fn seen(stage: &Stage<Buffer>) -> Result<Told, String> {
+    let picture = stage.picture.borrow();
+    let picture = picture.as_ref().ok_or("no picture in the window")?;
+    Ok(Told {
+        number: picture.number,
+        told: format!(
+            "{}x{} BGRA, red patch {:?} (blue, green, red; [0, 0, 255] is right)",
+            picture.size.0, picture.size.1, picture.patch
+        ),
+    })
+}
+
+/// What GStreamer plays it with.
+pub(super) fn parts(player: &Player) -> String {
+    format!(
+        "decoded by {}; into {}; no decoder for: {}",
+        player.parts("Codec/Decoder").join(", "),
+        player.parts("Sink").join(", "),
+        match player.missing() {
+            missing if missing.is_empty() => "nothing it holds".into(),
+            missing => missing.join("; "),
+        }
+    )
+}
+
+/// Save a picture of the display, which shows the window alone.
+pub(super) fn save(_: &Stage<Buffer>, path: &Path) -> Result<(), String> {
+    let taken = Command::new("import")
+        .args(["-window", "root"])
+        .arg(path)
+        .status();
+    match taken {
+        Ok(status) if status.success() => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+/// Write the clips into `out`, then measure each case in a process of its
+/// own.
 pub fn every(out: &Path) -> Result<(), String> {
     println!(
         "Every number is of this machine: without a GPU its processor also does a GPU's part, \
-         and other work on it takes time from all of them."
+         and other work on it takes time from all of them. It has neither AAC nor a hardware \
+         decoder, so nothing here is about those."
     );
-    let picture = out.join("draw.png").to_string_lossy().into_owned();
-    let runs = [
-        "empty".to_owned(),
-        // The same image over and over, then a new one each time: the
-        // difference is what a video would cost.
-        "draw same 1280 720 8".to_owned(),
-        format!("draw new 1280 720 8 {picture}"),
-        // The same pane on a display of twice the scale.
-        "draw same 2560 1440 8".to_owned(),
-        "draw new 2560 1440 8".to_owned(),
-        // Whether the old images are really let go of.
-        "draw new 1280 720 60".to_owned(),
+    println!("\n== empty");
+    alone(&["empty".to_owned()])?;
+    let clip = Clip {
+        size: (1920, 1080),
+        seconds: SECONDS.into(),
+        bits: 12_000_000,
+        h264: true,
+        sound: true,
+        index_first: true,
+    };
+    let vp9 = Clip {
+        h264: false,
+        ..clip
+    };
+    let large = |clip: Clip| Clip {
+        size: (3840, 2160),
+        bits: 45_000_000,
+        ..clip
+    };
+    let last = Clip {
+        index_first: false,
+        ..clip
+    };
+    let clips = [
+        ("1080p60-h264.mp4", clip),
+        ("1080p60-h264-index-last.mp4", last),
+        ("1080p60-vp9.webm", vp9),
+        ("2160p60-h264.mp4", large(clip)),
+        ("2160p60-vp9.webm", large(vp9)),
     ];
+    let at = |name: &str| out.join(name).to_string_lossy().into_owned();
+    // One after another: each encoder takes all the machine has.
     let mut failed = 0;
-    for run in runs {
-        let words: Vec<String> = run.split(' ').map(str::to_owned).collect();
-        println!("\n== {}", named(&words));
-        if let Err(error) = alone(&words) {
-            println!("FAILED: {error}");
-            failed += 1;
+    for (name, clip) in clips {
+        match write(&at(name), clip) {
+            Ok(()) => println!("wrote {name}, {}", megabytes(&out.join(name))),
+            Err(error) => {
+                println!("FAILED to write {name}: {error}");
+                failed += 1;
+            }
         }
+    }
+    let (plain, last) = (at("1080p60-h264.mp4"), at("1080p60-h264-index-last.mp4"));
+    let mut runs = vec![
+        own(&["play", USUAL, &plain]),
+        own(&["play", USUAL, &at("1080p60-vp9.webm")]),
+        // The same pane on a display of twice the scale.
+        own(&["play", "2560x1440", &plain]),
+        own(&["play", USUAL, &at("2160p60-h264.mp4")]),
+        own(&["play", USUAL, &at("2160p60-vp9.webm")]),
+        own(&["still", &plain]),
+        own(&["menu", USUAL, &plain, &at("menu.png")]),
+    ];
+    runs.extend(opened(&plain, &last));
+    failed += each(&runs);
+    for (name, _) in clips {
+        let _ = std::fs::remove_file(out.join(name));
     }
     match failed {
         0 => Ok(()),
@@ -58,67 +189,48 @@ pub fn every(out: &Path) -> Result<(), String> {
     }
 }
 
-/// Do the one measurement `words` name, on `stage`. `image` makes what the
-/// window draws of a width, a height and the BGRA bytes of a picture.
-pub async fn one<P: Clone + 'static>(
-    stage: Rc<Stage<P>>,
-    words: Vec<String>,
-    image: fn(usize, usize, Vec<u8>) -> P,
-) -> Result<(), String> {
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+/// Do the one measurement `words` name, on `stage`, whose pictures `make`
+/// makes.
+pub async fn one(stage: Rc<Stage<Buffer>>, words: Vec<String>, make: Make) -> Result<(), String> {
+    MAKE.get_or_init(|| make);
+    let known: Vec<&str> = words.iter().map(String::as_str).collect();
     let number = |word: &str| {
         word.parse::<usize>()
             .map_err(|_| format!("a number: {word}"))
     };
-    match words[..] {
-        ["empty"] => {
-            stage.sleep(SETTLE).await;
-            let (before, painted) = (Usage::now(), stage.painted.borrow().len());
-            stage.sleep(LENGTH).await;
-            println!("  {}", Usage::now().since(&before));
-            println!("  painted {} times", stage.painted.borrow().len() - painted);
-            Ok(())
-        }
+    match known[..] {
         ["draw", which, width, height, seconds, ref picture @ ..] => {
             let size = (number(width)?, number(height)?);
             let seconds = number(seconds)? as f64;
-            draw(
-                &stage,
-                which == "new",
-                size,
-                seconds,
-                picture.first().copied(),
-                image,
-            )
-            .await
+            let picture = picture.first().copied();
+            draw(&stage, which == "new", size, seconds, picture).await
         }
-        _ => Err(format!("no such measurement: {words:?}")),
+        _ => measure(&stage, &words).await,
     }
 }
 
 /// Draw a picture of `size` at every display turn: always the same, or a new
 /// one each time, as a video's would be.
-async fn draw<P: Clone + 'static>(
-    stage: &Rc<Stage<P>>,
+async fn draw(
+    stage: &Rc<Stage<Buffer>>,
     new: bool,
     size: (usize, usize),
     seconds: f64,
     picture: Option<&str>,
-    image: fn(usize, usize, Vec<u8>) -> P,
 ) -> Result<(), String> {
-    // They are made on another thread, as a decoder's would be, so the
+    // Their bytes are made on another thread, as a decoder's would be, so the
     // window's thread is measured without that.
-    let (made, pictures) = mpsc::sync_channel::<Vec<u8>>(2);
+    let (ready, pictures) = mpsc::sync_channel::<Vec<u8>>(2);
     std::thread::spawn(move || {
         let drawn: Vec<Vec<u8>> = (0..4).map(|number| grey(size, number)).collect();
         for next in drawn.iter().cycle() {
-            if made.send(next.clone()).is_err() {
+            if ready.send(next.clone()).is_err() {
                 return;
             }
         }
     });
     let first = pictures.recv().map_err(|error| error.to_string())?;
-    let held = image(size.0, size.1, first);
+    let held = made(size, first);
     // When a picture was taken, and how many turns had none.
     let taken = Rc::new(RefCell::new((Vec::<f64>::new(), 0)));
     let going = Rc::new(Cell::new(true));
@@ -133,7 +245,7 @@ async fn draw<P: Clone + 'static>(
             }
             let picture = if new {
                 let picture = pictures.try_recv().ok();
-                picture.map(|bytes| image(size.0, size.1, bytes))
+                picture.map(|bytes| made(size, bytes))
             } else {
                 Some(held.clone())
             };
@@ -221,15 +333,8 @@ async fn draw<P: Clone + 'static>(
     }
 
     if let Some(file) = picture {
-        let taken = Command::new("import")
-            .args(["-window", "root", file])
-            .status();
-        match taken {
-            Ok(status) if status.success() => {
-                println!("  SEE THE PICTURE {}", named(&[file.into()]))
-            }
-            other => return Err(format!("no picture of the window: {other:?}")),
-        }
+        save(stage, Path::new(file))?;
+        println!("  SEE THE PICTURE {}", named(&[file.into()]));
     }
     going.set(false);
     stage.sleep(1.0).await;
