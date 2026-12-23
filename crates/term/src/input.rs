@@ -230,9 +230,13 @@ impl Terminal {
         action: mouse::Action,
         count: usize,
     ) -> Result<Vec<u8>, Error> {
+        // Drawn before the last resize: the cell it names is another's by now.
         if pointer.cols != self.engine.cols().map_err(Error)?
             || pointer.rows != self.engine.rows().map_err(Error)?
-            || pointer.cell_width == 0
+        {
+            return Ok(Vec::new());
+        }
+        if pointer.cell_width == 0
             || pointer.cell_height == 0
             || !pointer.x.is_finite()
             || !pointer.y.is_finite()
@@ -816,10 +820,7 @@ mod tests {
         assert!(
             terminal
                 .encode_input(&Input::Mouse(
-                    Pointer {
-                        cols: 79,
-                        ..pointer
-                    },
+                    Pointer { x: 80.5, ..pointer },
                     MouseAction::Press(Button::Left)
                 ))
                 .is_err()

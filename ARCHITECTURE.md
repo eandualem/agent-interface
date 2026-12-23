@@ -404,7 +404,10 @@ encoded on the
 worker using each `Terminal`'s reused Ghostty key encoder and event for the
 destination pane's reported input modes, and sent as literal
 bytes to that exact pane. Navigation does not redirect queued input to another
-pane. Input waits until a newly selected destination is ready. If an older tmux
+pane. Input waits until a newly selected destination is ready. A wheel turn, a
+press or a move on a grid drawn before the pane's last resize is dropped, as the
+cell it names is another's by then; the release of a press that was sent goes to
+the nearest cell. If an older tmux
 server cannot report bracketed-paste state, multiline paste is refused until the
 shell enables that mode in observed output; single-line paste remains available.
 Pastes and dropped notes run a lightweight mode/safety check and scroll-to-bottom
