@@ -24,6 +24,11 @@ use crate::desktop::{
 mod files;
 mod list;
 mod open;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the view of a file comes to use it")
+)]
+mod reading;
 mod repositories;
 mod stand_in;
 #[cfg_attr(
