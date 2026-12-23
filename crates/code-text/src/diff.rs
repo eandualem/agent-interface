@@ -198,8 +198,19 @@ fn words_of(removed: &str, added: &str) -> Words {
                 .iter()
                 .all(|part| !part.contains('\n') && !part.starts_with(in_word))
         {
-            last.before.end = hunk.before.end;
-            last.after.end = hunk.after.end;
+            // Where only one of them has words of a text, the bracket is not
+            // between two words there, and is not marked.
+            let sides = [
+                (&mut last.before, hunk.before),
+                (&mut last.after, hunk.after),
+            ];
+            for (joined, next) in sides {
+                if joined.is_empty() {
+                    *joined = next;
+                } else if !next.is_empty() {
+                    joined.end = next.end;
+                }
+            }
         } else {
             stretches.push(hunk);
         }
@@ -501,5 +512,30 @@ mod tests {
         // Nothing in common, or nothing on one side.
         assert_eq!(marked("quay\n", "ferry\n"), is(&[], &[]));
         assert_eq!(marked("", "ferry\n"), is(&[], &[]));
+    }
+
+    /// Two places changed with a bracket between them, and in one of the texts
+    /// there is a word at only one of the two.
+    #[test]
+    fn a_changed_word_alone_is_marked_without_the_bracket_beside_it() {
+        for (one, other, in_one, in_other) in [
+            (
+                "pending: VecDeque::new(),\n",
+                "pending: VecDeque::with_capacity(limit),\n",
+                "new",
+                "with_capacity(limit",
+            ),
+            (
+                "let sum = (first);\n",
+                "let sum = add(second);\n",
+                "first",
+                "add(second",
+            ),
+        ] {
+            let is =
+                |removed: &str, added: &str| (vec![removed.to_owned()], vec![added.to_owned()]);
+            assert_eq!(marked(one, other), is(in_one, in_other));
+            assert_eq!(marked(other, one), is(in_other, in_one));
+        }
     }
 }
