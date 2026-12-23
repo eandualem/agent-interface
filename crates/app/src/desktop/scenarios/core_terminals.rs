@@ -359,63 +359,157 @@ fn an_agents_pane_opens_again_after_its_access_ended_until_core_refuses(cx: &mut
     close_browser(window, &mut vcx);
 }
 
+/// A tab with a session of this machine in one pane, and beside it a pane for
+/// `worker`, which runs on another machine.
+struct Beside {
+    core: FakeCore,
+    _tmux: TmuxServer,
+    _dir: tempfile::TempDir,
+    window: WindowHandle<Browser>,
+    vcx: VisualTestContext,
+    local: String,
+    remote: String,
+}
+
+impl Beside {
+    /// The local session is shown, the other pane still empty.
+    fn new(label: &str, cx: &mut TestAppContext) -> Self {
+        let tmux = TmuxServer::start().expect("start tmux server");
+        start_tmux_session(&tmux, "local-session", "LOCAL_SCREEN");
+        let core = FakeCore::start_with_tmux(label, Some(tmux.socket().expect("tmux socket")));
+        route_default_core(&core);
+        place_worker(&core, "other-machine", "busy");
+        let (dir, window, vcx) = open_bound_browser(&core, true, cx);
+        let local = window
+            .read_with(&vcx, |browser, _| {
+                let model = browser.layout.as_ref().unwrap().model();
+                model.pane().unwrap().id.clone()
+            })
+            .unwrap();
+        let mut beside = Self {
+            core,
+            _tmux: tmux,
+            _dir: dir,
+            window,
+            vcx,
+            remote: String::new(),
+            local: local.clone(),
+        };
+        beside.attach(&local, "local-session", None);
+        wait_for_terminal_text(window, &mut beside.vcx, &local, "LOCAL_SCREEN");
+        beside.remote = split_current_pane(window, &mut beside.vcx, Direction::Below, true);
+        beside
+    }
+
+    fn attach(&mut self, pane: &str, session: &str, remote: Option<String>) {
+        self.window
+            .update(&mut self.vcx, |browser, window, cx| {
+                assert!(browser.attach_into(pane, session, remote, window, cx));
+            })
+            .unwrap();
+        wait_for_save(self.window, &mut self.vcx);
+    }
+
+    fn attach_worker(&mut self) {
+        let (pane, profile) = (self.remote.clone(), self.core.profile_id().to_owned());
+        self.attach(&pane, "worker", Some(profile));
+    }
+
+    /// The terminals of both panes, each the same for as long as its pane stays.
+    fn terminals(&self) -> [Option<gpui::EntityId>; 2] {
+        self.window
+            .read_with(&self.vcx, |browser, _| {
+                [&self.local, &self.remote].map(|pane| {
+                    let terminal = browser.terminals.get(pane);
+                    terminal.map(|terminal| terminal.entity_id())
+                })
+            })
+            .unwrap()
+    }
+
+    /// What the status bar says, as when panes were closed.
+    fn notice(&self) -> Option<String> {
+        self.window
+            .read_with(&self.vcx, |browser, _| browser.save_notice.clone())
+            .unwrap()
+    }
+}
+
 /// Core on this machine names a new run of itself once it has restarted, as for
 /// an update. It serves the same profile, so the remote session it relayed is
 /// opened again and no pane of the workspace is closed.
 #[gpui::test]
 fn a_restart_of_core_closes_no_pane_and_opens_the_remote_one_again(cx: &mut TestAppContext) {
-    let tmux = TmuxServer::start().expect("start tmux server");
-    start_tmux_session(&tmux, "local-session", "LOCAL_SCREEN");
-    let core = FakeCore::start_with_tmux("core-restart", Some(tmux.socket().expect("tmux socket")));
-    route_default_core(&core);
-    place_worker(&core, "other-machine", "busy");
+    let mut panes = Beside::new("core-restart", cx);
+    let (window, remote) = (panes.window, panes.remote.clone());
+    let core = &panes.core;
     core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
-    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
-    let remote = open_worker(window, &mut vcx);
-    wait_for_terminal_text(window, &mut vcx, &remote, "FIRST_SCREEN");
-    let local = split_current_pane(window, &mut vcx, Direction::Below, true);
-    window
-        .update(&mut vcx, |browser, window, cx| {
-            assert!(browser.attach_into(&local, "local-session", None, window, cx));
-        })
-        .unwrap();
-    wait_for_save(window, &mut vcx);
-    wait_for_terminal_text(window, &mut vcx, &local, "LOCAL_SCREEN");
-    focus_terminal_pane(window, &mut vcx, &remote);
-    let open = |vcx: &VisualTestContext| {
-        window
-            .read_with(vcx, |browser, _| {
-                [&remote, &local]
-                    .map(|pane| browser.terminals.get(pane).map(|open| open.entity_id()))
-            })
-            .unwrap()
-    };
-    let before = open(&vcx);
+    panes.attach_worker();
+    wait_for_terminal_text(window, &mut panes.vcx, &remote, "FIRST_SCREEN");
+    focus_terminal_pane(window, &mut panes.vcx, &remote);
+    let before = panes.terminals();
 
+    let core = &panes.core;
     let mut restarted = core.identity_json();
     restarted["instance_id"] = json!("instance-after-the-restart");
     core.route("GET", "/api/profile", FakeReply::ok(restarted));
     core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
-    end_session(window, &mut vcx, &remote, || {
+    end_session(window, &mut panes.vcx, &remote, || {
         core.end_remote_terminal("connection_lost");
     });
-    vcx.executor()
-        .advance_clock(std::time::Duration::from_secs(4));
-    wait_until(&mut vcx, window, |browser, cx| {
+    let clock = panes.vcx.executor();
+    clock.advance_clock(std::time::Duration::from_secs(4));
+    wait_until(&mut panes.vcx, window, |browser, cx| {
         browser.terminals.get(&remote).is_none_or(|terminal| {
             let view = terminal.read(cx).terminal_view();
             view.is_some_and(|view| view.read(cx).screen_text().contains("SECOND_SCREEN"))
         })
     });
-    assert_eq!(open(&vcx), before, "the same two panes stay open");
+    assert_eq!(panes.terminals(), before, "the same two panes stay open");
+    assert_eq!(panes.notice(), None);
     window
-        .update(&mut vcx, |browser, window, cx| {
+        .update(&mut panes.vcx, |browser, window, cx| {
             let terminal = browser.terminals[&remote].read(cx);
             assert!(terminal.has_focus(window, cx), "the pane keeps the keys");
-            assert_eq!(browser.save_notice, None);
         })
         .unwrap();
-    close_browser(window, &mut vcx);
+    close_browser(window, &mut panes.vcx);
+}
+
+/// Open again asks once more for the one session, also while Core on this
+/// machine is down. It gives up no pane that still works.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn open_again_while_core_is_down_closes_no_pane(cx: &mut TestAppContext) {
+    let mut panes = Beside::new("core-down", cx);
+    let (window, remote) = (panes.window, panes.remote.clone());
+    let down = FakeReply::raw(503, "");
+    panes.core.route("GET", "/api/profile", down);
+    panes.attach_worker();
+    wait_until(&mut panes.vcx, window, |browser, cx| {
+        let terminal = browser.terminals.get(&remote);
+        terminal.is_some_and(|terminal| terminal.read(cx).error().is_some())
+    });
+    let before = panes.terminals();
+
+    let again = panes.vcx.debug_bounds("reopen-remote").expect("Open again");
+    panes.vcx.simulate_click(again.center(), Modifiers::none());
+    wait_until(&mut panes.vcx, window, |browser, cx| {
+        let terminal = browser.terminals.get(&remote);
+        terminal.is_none_or(|terminal| !terminal.read(cx).is_connecting())
+    });
+    assert_eq!(panes.terminals(), before, "the same two panes stay open");
+    assert_eq!(panes.notice(), None);
+
+    // Core is back, and nobody has to click.
+    let core = &panes.core;
+    core.route("GET", "/api/profile", FakeReply::ok(core.identity_json()));
+    core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
+    let clock = panes.vcx.executor();
+    clock.advance_clock(std::time::Duration::from_secs(4));
+    wait_for_terminal_text(window, &mut panes.vcx, &remote, "FIRST_SCREEN");
+    close_browser(window, &mut panes.vcx);
 }
 
 /// What a pane shows, says and sends when its stream ends for `reason` and
