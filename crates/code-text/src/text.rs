@@ -16,6 +16,7 @@ use std::{
 
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthChar;
 
 /// The text of one file. A copy costs nothing and stays as it is, so work in
 /// the background reads one while the person types on.
@@ -153,6 +154,48 @@ impl Text {
         let text = self.slice(start..self.whole((byte + AROUND).min(line.end)));
         let mut stops = text.grapheme_indices(true).map(|(at, _)| start + at);
         stops.rfind(|stop| *stop <= byte).unwrap_or(byte)
+    }
+
+    /// The word at a place, or the one that ends there. Where there is none:
+    /// the blanks, or else the one character that follows. A word is made as
+    /// in code, so `_` belongs to it and `.` does not.
+    pub fn word(&self, byte: usize) -> Range<usize> {
+        #[derive(PartialEq)]
+        enum Kind {
+            Word,
+            Blank,
+            Other,
+        }
+        let kind = |c: char| match c {
+            // A line ending, and the mark some files start with.
+            '\r' | '\n' | '\u{feff}' => Kind::Other,
+            c if c.is_alphanumeric() || c == '_' => Kind::Word,
+            // What is added to a letter, such as an accent.
+            c if c.width() == Some(0) => Kind::Word,
+            c if c.is_whitespace() => Kind::Blank,
+            _ => Kind::Other,
+        };
+        let byte = self.stop(byte);
+        let at = self.rope.byte_to_char(byte);
+        let after = self.rope.get_char(at).map(kind);
+        let before = at.checked_sub(1).map(|at| kind(self.rope.char(at)));
+        let wanted = match (before, after) {
+            (_, Some(Kind::Word)) | (Some(Kind::Word), _) => Kind::Word,
+            (_, Some(Kind::Blank)) => Kind::Blank,
+            _ => {
+                // Not all of a long line.
+                let end = self.line(self.line_of(byte)).end;
+                let text = self.slice(byte..self.whole((byte + AROUND).min(end)));
+                let next = text.graphemes(true).next().map_or(0, str::len);
+                return byte..byte + next;
+            }
+        };
+        let long = |chars: ropey::iter::Chars| -> usize {
+            let same = chars.take_while(|c| kind(*c) == wanted);
+            same.map(char::len_utf8).sum()
+        };
+        let chars = self.rope.chars_at(at);
+        byte - long(chars.clone().reversed())..byte + long(chars)
     }
 
     /// The start of the character a byte is in.
@@ -377,6 +420,26 @@ mod tests {
         assert_eq!(edited.after().version(), text.version());
         text.edit(&[(at..at + 6, "ferry"), (text.end() - 1..text.end(), "")]);
         assert_eq!(all(&text), MIXED);
+    }
+
+    #[test]
+    fn a_word_is_what_code_calls_one() {
+        let line = "  quay.cross_to(cafe\u{301}); 👩\u{200d}💻\r\n";
+        let text = Text::new(line);
+        let word = |place: &str| {
+            let at = line.find(place).unwrap() + place.len();
+            line[text.word(at)].to_owned()
+        };
+        assert_eq!(word("qu"), "quay");
+        assert_eq!(word("quay"), "quay", "right after it");
+        assert_eq!(word("quay."), "cross_to");
+        assert_eq!(word("caf"), "cafe\u{301}");
+        assert_eq!(word("e\u{301})"), ";");
+        assert_eq!(word("; "), "👩\u{200d}💻");
+        assert_eq!(&line[text.word(0)], "  ");
+        assert_eq!(text.word(line.len() - 2).len(), 0, "the end of the line");
+        assert_eq!(text.word(line.len()).len(), 0, "the end of the text");
+        assert_eq!(Text::new("").word(0), 0..0);
     }
 
     #[test]
