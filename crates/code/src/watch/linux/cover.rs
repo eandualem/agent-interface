@@ -89,6 +89,12 @@ impl Cover {
 
     fn go_through(&mut self, work: &mut Work, learned: &mut Touched) -> Result<(), Failed> {
         self.pass += 1;
+        // First of all, since the rules stay if they cannot be read anew.
+        if (work.anew || work.index)
+            && let Some(rules) = &mut self.rules
+        {
+            rules.forget_tracked();
+        }
         if work.anew || work.git {
             self.go_through_git(work.anew, learned)?;
         }

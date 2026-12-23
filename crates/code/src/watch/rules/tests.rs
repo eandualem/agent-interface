@@ -66,6 +66,31 @@ fn says_what_is_ignored_but_never_what_is_tracked() {
 }
 
 #[test]
+fn finds_a_tracked_name_among_those_that_stand_beside_it() {
+    let root = tempfile::tempdir().unwrap();
+    let top = root.path().canonicalize().unwrap();
+    git(&top, &["init", "-q"]);
+    fs::write(top.join(".gitignore"), "*\n").unwrap();
+    // The whole index, in its order.
+    let files = ["a-b", "a.b", "a/b", "a0", "dir/in/file", "z"];
+    for file in files {
+        write(&top, file);
+        git(&top, &["add", "-f", file]);
+    }
+    let folders = ["a", "a/", "dir", "dir/in", "dir/in/"];
+    let others = [
+        "0", "a-", "a.", "a/a", "a/c", "a1", "dir/i", "dir/in/f", "gone/", "zz",
+    ];
+
+    let rules = Rules::read(&top, &later()).unwrap();
+    let asked = [&files[..], &folders, &others].concat();
+    assert_eq!(
+        rules.ignored(&paths(&asked), &later()).unwrap(),
+        paths(&others).into_iter().collect()
+    );
+}
+
+#[test]
 fn finds_the_folders_that_hold_files_but_not_other_repositories() {
     let root = tempfile::tempdir().unwrap();
     let top = root.path().canonicalize().unwrap();

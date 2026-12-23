@@ -3187,7 +3187,9 @@ never more than 32,768, are watched. Each `Watch` has a thread of its own that
 asks Git (`watch/linux/cover.rs`), so a slow answer holds up no other: folders
 that hold a file Git lists are watched, `check-ignore` is asked about the
 others and about each changed file not seen before, and its answers are kept
-until the rules or the index change. So an ignored folder has no watch and an
+until the rules or the index change. What is tracked counts whatever the rules
+say, so the names of all tracked files are kept as long; they take as many
+bytes as their paths have together. So an ignored folder has no watch and an
 ignored file wakes nobody. A folder is watched before it is listed, and the
 call that ends a pass names each new folder, because a file may have been
 written there before. Of a repository inside the worktree only its folder is
