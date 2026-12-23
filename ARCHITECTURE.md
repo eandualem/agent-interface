@@ -2265,6 +2265,18 @@ Stored HTML is not rewritten; the script changes the page in memory:
   theme's field and text colours. Code, a code block or a table header takes
   the default fill only where all the text in it reads on it. It exposes the
   theme as `--ai-*` custom properties that a document may use.
+- **Coloured text** the document sets is measured against the fill it is drawn
+  on once the page is mapped. Where it reads below 4.5:1, the colour in its
+  declaration moves toward white or black, whichever is the smaller move,
+  until it reads on every fill the declaration meets. Neutral text, text over
+  an image, SVG, and `var()` colours defined below the root or body are left
+  as mapped.
+- **Widths and spacing.** The body holds the column and its margins, so a page
+  that sets `width: 100%` stays inside the view. Padding for code and table
+  cells, sideways scrolling of code blocks and the limit on pictures wider
+  than the column sit in the cascade layer `ai-defaults`: any unlayered rule
+  of the document wins. In a document with layers of its own, a style element
+  placed first declares this layer, so the document's layers win too.
 - **Links, inline code and quotes** take the theme's link, code and muted
   colours unless those would read below 3:1 against the fill behind them
   (translucent fills laid over what is behind them); then they keep the colour
