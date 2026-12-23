@@ -111,7 +111,7 @@ impl Rows {
             changes,
             lines,
         };
-        rows.count(0);
+        rows.count(0, usize::MAX);
         rows
     }
 
@@ -303,7 +303,7 @@ impl Rows {
             open = open.start.min(above.start)..open.end.max(below.end);
         }
         self.opened.splice(first..after, [open]);
-        self.count(gap);
+        self.count(gap, usize::MAX);
         self.mode == Mode::Changed
     }
 
@@ -311,19 +311,28 @@ impl Rows {
     /// the current text longer by `longer` lines. The changes below only move.
     pub fn replace(&mut self, old: Range<usize>, new: Vec<Hunk>, longer: isize) {
         let first = old.start;
-        for change in &mut self.changes[old.end..] {
-            change.current.start = change.current.start.strict_add_signed(longer);
-            change.current.end = change.current.end.strict_add_signed(longer);
+        // A letter typed in a changed line leaves all that follow as they are.
+        let same = if longer == 0 && new.len() == old.len() {
+            old.end
+        } else {
+            usize::MAX
+        };
+        if longer != 0 {
+            for change in &mut self.changes[old.end..] {
+                change.current.start = change.current.start.strict_add_signed(longer);
+                change.current.end = change.current.end.strict_add_signed(longer);
+            }
         }
         self.lines = self.lines.strict_add_signed(longer);
         self.changes.splice(old, new);
         self.gaps.resize(self.changes.len() + 2, Above::default());
-        self.count(first);
+        self.count(first, same);
     }
 
     /// Count the rows again from a gap on. What stands above it has not
-    /// changed.
-    fn count(&mut self, from: usize) {
+    /// changed. Nor has any change from number `same` on, so past those before
+    /// it, counting ends as soon as a sum comes out as it was.
+    fn count(&mut self, from: usize, same: usize) {
         for gap in from..=self.changes.len() {
             let mut above = self.gaps[gap];
             above.rows += self.gap(gap).len() + self.changes.get(gap).map_or(0, Hunk::rows);
@@ -331,7 +340,10 @@ impl Rows {
                 above.rows -= fold.len() - 1;
                 above.folds += 1;
             }
-            self.gaps[gap + 1] = above;
+            let before = std::mem::replace(&mut self.gaps[gap + 1], above);
+            if gap >= same && before == above {
+                break;
+            }
         }
     }
 
@@ -618,6 +630,13 @@ mod tests {
 
     #[test]
     fn rows_and_lines_agree_and_an_edit_gives_what_a_new_count_would() {
+        let as_new = |rows: &Rows| {
+            check(rows);
+            let mut fresh = Rows::new(Mode::Changed, rows.changes.clone(), rows.lines);
+            fresh.opened.clone_from(&rows.opened);
+            fresh.count(0, usize::MAX);
+            assert_eq!(fresh.gaps, rows.gaps);
+        };
         let mut dice = Dice(5);
         for _ in 0..300 {
             let count = dice.below(9);
@@ -629,17 +648,25 @@ mod tests {
             }
             check(&rows);
 
-            // Take a change out of the middle, with what it did.
             if count > 0 {
+                // A line above a change is typed in, then one of the change.
+                let typed = dice.below(count);
+                let mut change = rows.changes()[typed].clone();
+                if rows.gap(typed).len() > 1 {
+                    change.base.start -= 1;
+                    change.current.start -= 1;
+                }
+                for _ in 0..2 {
+                    rows.replace(typed..typed + 1, vec![change.clone()], 0);
+                    as_new(&rows);
+                }
+
+                // Take a change out of the middle, with what it did.
                 let gone = dice.below(count);
                 let change = rows.changes()[gone].clone();
                 let longer = change.base.len() as isize - change.current.len() as isize;
                 rows.replace(gone..gone + 1, Vec::new(), longer);
-                check(&rows);
-                let mut fresh = Rows::new(Mode::Changed, rows.changes.clone(), rows.lines);
-                fresh.opened.clone_from(&rows.opened);
-                fresh.count(0);
-                assert_eq!(fresh.gaps, rows.gaps);
+                as_new(&rows);
             }
             rows.set_mode(Mode::Whole);
             check(&rows);
