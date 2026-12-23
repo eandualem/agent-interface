@@ -2776,8 +2776,9 @@ Repositories that share one Git directory appear once across all their
 worktrees, grouped by the day they were last worked on (the newer of the latest
 commit and changed files on disk). Each row shows the repository name, up to
 two worktrees currently being changed (those with changes from their base
-worked on within the last 14 days) with their `+` and `−` line counts once
-read, the newest commit subject (or any read error in place), the local agents
+worked on within the last 14 days) with their `+` and `−` line counts (only the
+newest one in a pane narrower than 1,100 points), the newest commit subject (or
+any read error in place), the local agents
 working there, and when it last changed. Use the left column (or the bar's
 search and choices menu in a narrow pane) to search by repository, worktree,
 agent or commit subject, filter to **All repositories**, **Being changed** (marked
@@ -2787,8 +2788,9 @@ agent is running). Press `/` to focus search, up and down arrows to move
 through the list, and Escape to close an open menu or leave the view.
 
 The last-known list is kept in `code.json` beside your settings so reopening
-Code draws right away before Git runs; counts that have not finished reading
-stay blank rather than showing zeros. Code checks again when shown or woken,
+Code draws right away before Git runs; a worktree is marked as being changed
+once its changes have been read, never with zeros in the meantime. Code checks
+again when shown or woken,
 and when an agent's folder changes—never on a background timer. A terminal that
 moves to another folder is seen the next time Code is shown. A second pane
 joins a scan that is already running when it brings no new folders (with new
