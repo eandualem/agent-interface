@@ -6,9 +6,9 @@ Usage: xvfb-run -a -s "-screen 0 1800x1100x24" dbus-run-session \
          python3 shell.py ROOT OUT - [THEME] [WIDTH HEIGHT]
 Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
-its last output stays under the card. Last, one agent moves to another machine
+its last output stays under the card. Then one agent moves to another machine
 and back, with keys typed at its pane in between, and the panel lists agents on
-other machines, at three widths.
+other machines, at three widths. Last, Settings and its theme editor.
 """
 import json, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -408,6 +408,14 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                     time.sleep(0.5)
                 ui.command("xdotool", "mouseup", "1")
                 ui.shot(f"machines-{width}")
+            # Settings as it opens, on Appearance. Then its editor with a copy of
+            # the theme, every colour the same, scrolled to where the numbers are.
+            ui.key("ctrl+comma", settle=3)
+            ui.shot("settings")
+            header = dict(min_x=W // 2, max_y=H // 2)
+            if ui.click("Customize", **header) and ui.wait("Revert", **header):
+                ui.key(*["Down"] * 57, settle=3)
+                ui.shot("settings-theme")
             print("done")
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
