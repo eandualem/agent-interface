@@ -4193,7 +4193,7 @@ fn perf_apply_tree_answer_replace_50k_tree(cx: &mut gpui::TestAppContext) {
             scroll_open_worktree: Rc::new(Cell::new(false)),
             worktree_order: order,
         });
-        code.sync_file(false, cx);
+        code.sync_file(None, cx);
         code
     });
     wait_code_cx(cx, &window, |c, app| c.file.read(app).is_idle());

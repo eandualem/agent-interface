@@ -8,9 +8,10 @@
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use agent_interface_code::turn::Turn;
 use agent_interface_code_text::{colour::Language, open::Open, rows::Mode, text::Text};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
@@ -92,6 +93,7 @@ pub(super) struct File {
     /// What stands in place of a text.
     words: Option<String>,
     job: Option<Job>,
+    turn: Turn,
     /// Runs until the file is there, or takes too long.
     patience: Option<Task<()>>,
     is_slow: bool,
@@ -116,6 +118,7 @@ impl File {
             coming: None,
             words: None,
             job: None,
+            turn: Turn::default(),
             patience: None,
             is_slow: false,
             focus: cx.focus_handle(),
@@ -134,6 +137,7 @@ impl File {
         cx: &mut Context<Self>,
     ) {
         self.stop();
+        self.turn = Turn::default();
         self.target = Some(target);
         (self.base, self.mode, self.begin, self.next) = (base, mode, begin, None);
         // The reader can come back to a file that has not left the screen yet.
@@ -147,10 +151,18 @@ impl File {
         cx.notify();
     }
 
-    /// Read the file and its base again. What did not change stays as it is.
-    pub(super) fn refresh(&mut self, base: Base, cx: &mut Context<Self>) {
-        self.base = base;
-        self.read(cx);
+    /// Read the file and its base again, as the file may have changed at
+    /// `changed`. What did not change stays as it is. A read that runs goes to
+    /// its end first, or steady writes would keep every text from the screen.
+    /// Only one for another base is given up.
+    pub(super) fn refresh(&mut self, base: Base, changed: Instant, cx: &mut Context<Self>) {
+        if self.base == base {
+            self.turn.changed(changed);
+            self.read_if_due(cx);
+        } else {
+            (self.base, self.job, self.turn) = (base, None, Turn::default());
+            self.read(cx);
+        }
     }
 
     /// Say something in place of a file, and leave the one that is open.
@@ -167,7 +179,7 @@ impl File {
         if self.target.is_none() && self.words == words {
             return;
         }
-        self.target = None;
+        (self.target, self.turn) = (None, Turn::default());
         self.replace(words, cx);
     }
 
@@ -297,20 +309,34 @@ impl File {
         newest.filter(|view| self.is_open(view))
     }
 
+    fn read_if_due(&mut self, cx: &mut Context<Self>) {
+        if self.turn.due().is_some() {
+            self.read(cx);
+        }
+    }
+
     fn read(&mut self, cx: &mut Context<Self>) {
         let Some(target) = self.target.clone() else {
             return;
         };
+        // Before the disk is looked at, so that no later change is missed.
+        if !self.turn.begin(Instant::now()) {
+            return;
+        }
         let (tell, mut told) = mpsc::unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         self.job = Some(Job {
             _cancel: CancelOnDrop(Arc::clone(&cancel)),
             _answers: cx.spawn(async move |file, cx| {
                 while let Some(answer) = told.next().await {
-                    if file.update(cx, |file, cx| file.take(answer, cx)).is_err() {
+                    let goes_on = file.update(cx, |file, cx| file.take(answer, cx));
+                    if !goes_on.unwrap_or(false) {
                         return;
                     }
                 }
+                // The thread broke down. The next read waits for this one.
+                let words = "Could not read this file".to_owned();
+                let _ = file.update(cx, |file, cx| file.take(Answer::Words(words), cx));
             }),
         });
         #[cfg(test)]
@@ -337,13 +363,16 @@ impl File {
         }
     }
 
-    fn take(&mut self, answer: Answer, cx: &mut Context<Self>) {
+    /// Take what the read that runs has found, and say whether it goes on.
+    fn take(&mut self, answer: Answer, cx: &mut Context<Self>) -> bool {
+        let goes_on = matches!(answer, Answer::Text(_)) && self.base != Base::Pending;
+        if !goes_on {
+            self.job = None;
+            self.turn.end(Instant::now());
+        }
         match answer {
             Answer::Text(text) => {
                 self.text = Some(text);
-                if self.base == Base::Pending {
-                    self.job = None;
-                }
                 // Marks on screen stay until this text has its own.
                 let without_marks = match self.current() {
                     Some(view) => view.base.is_none(),
@@ -354,9 +383,11 @@ impl File {
                 }
             }
             Answer::Base(base) => {
-                (self.job, self.patience) = (None, None);
+                self.patience = None;
                 self.show(base, cx);
             }
+            // It was written meanwhile, so the next read says what is there.
+            Answer::Words(_) if self.turn.is_behind() && self.line(cx).is_some() => {}
             Answer::Words(words) => {
                 if let Some(line) = self.line(cx) {
                     self.begin = Begin::Line(line);
@@ -364,6 +395,10 @@ impl File {
                 self.replace(Some(words), cx);
             }
         }
+        if !goes_on {
+            self.read_if_due(cx);
+        }
+        goes_on
     }
 
     fn lose_patience(&mut self, cx: &mut Context<Self>) {

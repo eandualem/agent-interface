@@ -3305,7 +3305,12 @@ the next one can draw its first frame, so nothing flashes. After 150 ms the
 text is shown without marks if its base is still awaited, and "Reading…" if
 there is no text either. A read belongs to one `Job`. Opening another file
 drops it, which stops the thread, and no answer of it is taken after that. The
-old view can still be seen then, but its steps count for nothing. A newer text
+old view can still be seen then, but its steps count for nothing. The same file
+is read once at a time (`turn::Turn`, without a pause), so steady writes keep no
+text from the screen: a read goes to its end, and what changed meanwhile asks for
+exactly one more. Only another base gives up the read that runs. When a read
+fails and the file was written meanwhile, its text stays and the next read says
+what is there. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
 makes a new view at the same line and as far sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place

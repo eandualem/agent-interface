@@ -9,6 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 use agent_interface_code::{
@@ -429,7 +430,7 @@ impl Code {
             self.start_read_job(cx);
         }
         self.sync_from_repos(cx);
-        self.sync_file(false, cx);
+        self.sync_file(None, cx);
         self.text_selection.borrow_mut().forget();
         cx.notify();
     }
@@ -484,8 +485,8 @@ impl Code {
 
     /// Synchronize [`File`] with the currently opened worktree, file, and
     /// error/empty states without disturbing unrelated worktree reads. A file
-    /// that is open already is only read again if `again` says so.
-    fn sync_file(&mut self, again: bool, cx: &mut Context<Self>) {
+    /// that is open already is only read again if it may have `changed`.
+    fn sync_file(&mut self, changed: Option<Instant>, cx: &mut Context<Self>) {
         self.capture_open_line(cx);
         let Some(open) = self.open.as_ref() else {
             self.file.update(cx, File::clear);
@@ -532,8 +533,8 @@ impl Code {
             self.file.update(cx, |file, cx| {
                 if file.is_showing(&open.top, path) {
                     file.set_mode(mode, cx);
-                    if again {
-                        file.refresh(base, cx);
+                    if let Some(changed) = changed {
+                        file.refresh(base, changed, cx);
                     }
                 } else {
                     let target = Target {
@@ -569,7 +570,7 @@ impl Code {
         open.file_gone = false;
         open.user_picked_file = true;
         open.user_touched = true;
-        self.sync_file(same_file, cx);
+        self.sync_file(same_file.then(Instant::now), cx);
         self.save_open_memory(cx);
         cx.notify();
     }
@@ -606,7 +607,7 @@ impl Code {
                 open.scroll_file_row.set(None);
             }
         }
-        self.sync_file(false, cx);
+        self.sync_file(None, cx);
         self.save_open_memory(cx);
         cx.notify();
     }
@@ -911,7 +912,7 @@ impl Code {
                 });
             }
         }
-        self.sync_file(read_advanced, cx);
+        self.sync_file(read_advanced.then(Instant::now), cx);
     }
 
     pub(super) fn apply_tree_answer(&mut self, answer: TreeAnswer, cx: &mut Context<Self>) {
@@ -1025,7 +1026,7 @@ impl Code {
                 if let Some(line) = resolved_line_for_same_file {
                     self.file.update(cx, |file, cx| file.go_to_line(line, cx));
                 }
-                self.sync_file(false, cx);
+                self.sync_file(None, cx);
                 self.save_open_memory(cx);
                 cx.notify();
             }
@@ -1035,7 +1036,7 @@ impl Code {
                 };
                 open.failed_tree_of = Some(job.of);
                 open.error = Some(message);
-                self.sync_file(false, cx);
+                self.sync_file(None, cx);
                 cx.notify();
             }
         }
