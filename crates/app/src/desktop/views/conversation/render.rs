@@ -1134,9 +1134,11 @@ impl Conversation {
         div()
             .relative()
             .w_full()
-            .flex_1()
-            // A message box grown past the room keeps some of the thread.
-            .min_h(px(t.size.thread_least))
+            .flex_grow()
+            // A message box grown past the room keeps some of the thread,
+            // giving way only once the box is down to one line.
+            .flex_basis(px(t.size.thread_least))
+            .min_h_0()
             .flex()
             .flex_col()
             .child(thread)
@@ -1318,6 +1320,7 @@ impl Conversation {
         let above = (chooser.is_some() || reference.is_some() || pictures.is_some()).then(|| {
             div()
                 .flex()
+                .flex_shrink_0()
                 .flex_col()
                 .gap(px(t.space.s6))
                 .children(chooser)
@@ -1387,11 +1390,12 @@ impl Conversation {
         // Once the message wraps, the field spans the box until it is
         // emptied: wider, it may fit one line again, and must not flip back.
         self.tall = !self.draft(cx).is_empty() && (self.tall || self.field.read(cx).wraps());
+        let line = self.field.read(cx).line_height();
         let composer = ui::composer(
             above,
             div()
                 .relative()
-                .min_h_0()
+                .min_h(line)
                 .flex()
                 .flex_col()
                 .text_size(t.text.doc_body.size())
@@ -1422,13 +1426,14 @@ impl Conversation {
             self.tall,
             focused,
             self.blocked,
+            line,
         );
         let viewer = self.viewer(window, cx);
-        // Bounded by the card, so the thread inside it scrolls.
+        // Header + thread_least + alert form the natural basis; thread yields
+        // down to zero only after the composer has shrunk to one line.
         let said = div()
             .w_full()
-            .flex_1()
-            .min_h_0()
+            .flex_grow()
             .flex()
             .flex_col()
             .child(ui::conversation_header(

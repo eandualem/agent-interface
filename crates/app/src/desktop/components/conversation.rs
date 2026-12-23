@@ -2,7 +2,8 @@
 //! message bubbles, composer and sending spinner.
 
 use gpui::{
-    AnyElement, BoxShadow, Div, Rgba, SharedString, Stateful, div, point, prelude::*, px, relative,
+    AnyElement, BoxShadow, Div, Pixels, Rgba, SharedString, Stateful, div, point, prelude::*, px,
+    relative,
 };
 
 use super::super::design::{colors, tokens};
@@ -618,6 +619,9 @@ pub fn composer_choice(
     .child(label.into())
 }
 
+/// Give up grown field height before the thread shrinks below `thread_least`.
+const COMPOSER_SHRINK: f32 = 10_000.0;
+
 /// The message box at the bottom of a conversation: who to ask and what the
 /// message refers to, then the field between the button that adds images
 /// and the send button, on one line. Once the message takes more than a line
@@ -638,26 +642,32 @@ pub fn composer(
     tall: bool,
     focused: bool,
     held: bool,
+    field_min: Pixels,
 ) -> Div {
     let (t, c) = (tokens(), colors());
     let field = div()
         .min_w_0()
-        .min_h_0()
         .flex()
         .flex_col()
         .map(|el| {
             if tall {
-                el.px(px(t.space.s6)).pt(px(t.space.s4))
+                el.overflow_hidden()
+                    .min_h(field_min + px(t.space.s4))
+                    .px(px(t.space.s6))
+                    .pt(px(t.space.s4))
             } else {
-                el.flex_1().px(px(t.space.s4))
+                el.min_h_0().flex_1().px(px(t.space.s4))
             }
         })
         .child(field);
-    let row = div().flex().items_center().gap(px(t.space.s4));
-    div()
+    let row = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s4));
+    let mut outer = div()
         .debug_selector(|| "conversation-composer".into())
         .w_full()
-        .min_h_0()
         .flex()
         .flex_col()
         .px(px(t.space.s10))
@@ -665,7 +675,6 @@ pub fn composer(
         .child(
             div()
                 .w_full()
-                .min_h_0()
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))
@@ -697,13 +706,19 @@ pub fn composer(
                 })
                 .children(note.map(|note| {
                     text(
-                        div().min_w_0().px(px(t.space.s4)).text_color(c.muted),
+                        div()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(t.space.s4))
+                            .text_color(c.muted),
                         &t.text.label,
                     )
                     .font_weight(t.text.meta.weight())
                     .child(note)
                 })),
-        )
+        );
+    outer.style().flex_shrink = Some(COMPOSER_SHRINK);
+    outer
 }
 
 /// The message box's button that adds pictures, round like the send button.

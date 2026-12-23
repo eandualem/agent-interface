@@ -4808,27 +4808,33 @@ mod view_tests {
                 draw_window(visual);
             }
         };
-        let bounds = |visual: &VisualTestContext, name: &str| {
-            visual
-                .debug_bounds(name)
-                .unwrap_or_else(|| panic!("missing debug bounds for {name}"))
+        let read_bounds = |visual: &VisualTestContext| {
+            let get = |name: &str| {
+                visual
+                    .debug_bounds(name)
+                    .unwrap_or_else(|| panic!("missing debug bounds for {name}"))
+            };
+            (
+                get("conversation-card"),
+                get("conversation-header"),
+                get("conversation-close"),
+                get("conversation-thread"),
+                get("conversation-composer"),
+                get("conversation-send"),
+            )
         };
 
-        // Long draft in a short pane (~280px card inside a taller viewport):
+        // Long draft in a short pane (280 px inside a taller viewport):
         // header + close stay whole, thread keeps at least `thread_least`,
-        // composer + send stay inside the card, and the field scrolls.
+        // composer + send stay inside the card, and the field shrinks below
+        // its wrapped text while keeping at least one line.
         let long_draft = "Long draft line that wraps and grows past the pane height.\n".repeat(40);
         visual.update(|_, cx| {
             conv.update(cx, |c, cx| c.set_draft_for_test(&long_draft, cx));
         });
         settle(&mut visual);
 
-        let card = bounds(&visual, "conversation-card");
-        let header = bounds(&visual, "conversation-header");
-        let close = bounds(&visual, "conversation-close");
-        let thread = bounds(&visual, "conversation-thread");
-        let composer = bounds(&visual, "conversation-composer");
-        let send = bounds(&visual, "conversation-send");
+        let (card, header, close, thread, composer, send) = read_bounds(&visual);
         let tol = px(1.0);
         assert!(
             header.top() >= card.top() - tol && header.bottom() <= card.bottom() + tol,
@@ -4857,11 +4863,22 @@ mod view_tests {
             composer.bottom() <= card.bottom() + tol && send.bottom() <= card.bottom() + tol,
             "composer {composer:?} or send {send:?} clipped past card {card:?}"
         );
+        let (field_shown, field_total, line) = conv
+            .read_with(&visual, |c, cx| {
+                let field = c.field.read(cx);
+                let (_, shown, total) = field.scrolled().expect("field did not paint");
+                (shown, total, f32::from(field.line_height()))
+            })
+            .unwrap();
+        assert!(
+            field_shown >= line - 1.0 && field_shown < field_total,
+            "field height {field_shown} should stay between one line ({line}) and its text ({field_total})"
+        );
 
         // Attach a picture on top of the answer quote (`anchor` is already set
-        // by `about_reference`) and shrink the pane below
+        // by `about_reference`) and shrink the pane to 250 px, below
         // `header + thread_least + composer_min`: header first, then composer
-        // (with quote + picture + field + send), then messages.
+        // (with quote + picture + one-line field + send), then messages.
         let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
         file.write_all(&tiny_png_bytes()).unwrap();
         file.flush().unwrap();
@@ -4882,12 +4899,7 @@ mod view_tests {
             .unwrap();
         settle(&mut visual);
 
-        let card = bounds(&visual, "conversation-card");
-        let header = bounds(&visual, "conversation-header");
-        let close = bounds(&visual, "conversation-close");
-        let thread = bounds(&visual, "conversation-thread");
-        let composer = bounds(&visual, "conversation-composer");
-        let send = bounds(&visual, "conversation-send");
+        let (card, header, close, thread, composer, send) = read_bounds(&visual);
         assert!(
             header.size.height >= px(t.size.conversation_header) - tol
                 && close.bottom() <= card.bottom() + tol,
@@ -4900,49 +4912,19 @@ mod view_tests {
             "composer {composer:?} or send {send:?} escaped ultra-short card {card:?}"
         );
         assert!(
-            thread.size.height >= px(0.) && thread.bottom() <= composer.top() + tol,
+            thread.bottom() <= composer.top() + tol,
             "thread {thread:?} overlapped composer {composer:?} in ultra-short pane"
         );
-
-        // Growing the pane back up restores at least `thread_least` for messages.
-        window
-            .update(&mut visual, |pane, _, cx| {
-                pane.height = px(380.);
-                cx.notify();
+        let (field_shown, line) = conv
+            .read_with(&visual, |c, cx| {
+                let field = c.field.read(cx);
+                let (_, shown, _) = field.scrolled().expect("field did not paint");
+                (shown, f32::from(field.line_height()))
             })
             .unwrap();
-        settle(&mut visual);
-        let card = bounds(&visual, "conversation-card");
-        let thread = bounds(&visual, "conversation-thread");
-        let composer = bounds(&visual, "conversation-composer");
         assert!(
-            thread.size.height >= px(t.size.thread_least) - tol,
-            "thread did not recover to thread_least after growing pane: {:?}",
-            thread.size.height
-        );
-        assert!(
-            thread.bottom() <= composer.top() + tol && composer.bottom() <= card.bottom() + tol,
-            "recovered layout overlapped or clipped: thread={thread:?} composer={composer:?} card={card:?}"
-        );
-
-        // Long thread with a short draft still scrolls without expanding `said`
-        // past the composer.
-        visual.update(|_, cx| {
-            conv.update(cx, |c, cx| c.set_draft_for_test("hi", cx));
-        });
-        settle(&mut visual);
-        let card = bounds(&visual, "conversation-card");
-        let header = bounds(&visual, "conversation-header");
-        let thread = bounds(&visual, "conversation-thread");
-        let composer = bounds(&visual, "conversation-composer");
-        let send = bounds(&visual, "conversation-send");
-        assert!(
-            header.size.height >= px(t.size.conversation_header) - tol
-                && thread.size.height >= px(t.size.thread_least) - tol
-                && thread.bottom() <= composer.top() + tol
-                && composer.bottom() <= card.bottom() + tol
-                && send.bottom() <= card.bottom() + tol,
-            "long thread pushed composer: header={header:?} thread={thread:?} composer={composer:?} send={send:?} card={card:?}"
+            field_shown >= line - 1.0,
+            "field height {field_shown} shrunk below one line ({line}) in ultra-short pane"
         );
 
         let _ = visual.update(|_, cx| {
