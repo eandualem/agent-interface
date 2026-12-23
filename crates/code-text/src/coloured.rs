@@ -126,7 +126,8 @@ impl Coloured {
                 if done == bytes.len() {
                     break;
                 }
-                // Not inside a character, where no text can be cut.
+                // An escape in a shell's code can end inside a character,
+                // where no text can be cut.
                 if bytes[done] & 0xc0 != 0x80 {
                     pieces.push((at + done, place));
                 }
@@ -139,10 +140,15 @@ impl Coloured {
                 // All below is as it was.
                 let below = self.states.partition_point(|(first, _)| *first <= line);
                 states.extend_from_slice(&self.states[below..]);
-                let below = self.pieces.partition_point(|(piece, _)| *piece < at);
+                // One that an edit moved to the start of a line is none.
+                let below = self.pieces.partition_point(|(piece, _)| *piece <= at);
                 pieces.extend_from_slice(&self.pieces[below..]);
-                let below = self.names.partition_point(|name| name.lines.start < line);
                 let old = self.read.as_ref().map_or(0, Text::end);
+                // By where they stood: names whose lines were taken out can
+                // have been moved to this one.
+                let below = self
+                    .names
+                    .partition_point(|name| name.at.start + text.end() < at + old);
                 let longer = text.end() as isize - old as isize;
                 names.extend(self.names[below..].iter().cloned().map(|mut name| {
                     name.at.start = name.at.start.strict_add_signed(longer);
@@ -641,6 +647,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_was_taken_out_is_gone() {
+        for (bytes, left) in [(0..20, "c"), (0..10, "bc"), (10..20, "ac")] {
+            let mut text = Text::new("fn a() {}\nfn b() {}\nfn c() {}\n");
+            let mut kept = whole(Language::Rust, &text);
+            kept.follow(&text.edit(&[(bytes, "")]));
+            kept = kept.read(&AtomicBool::new(false)).unwrap();
+            let names = kept.names.iter().map(|name| kept.text_of(name));
+            assert_eq!(names.collect::<String>(), left);
+        }
+    }
+
+    #[test]
     fn a_long_line_has_its_colours_wherever_the_view_is() {
         let line = "f('é', `g${h}`); ".repeat(2000);
         let mut text = Text::new(&format!("/*\n*/ {line}\n"));
@@ -656,5 +674,9 @@ mod tests {
         kept.follow(&text.edit(&[(at..at, "x")]));
         let start = 4 + 1999 * unit.len();
         assert_eq!(drawn(&kept, 1, start..start + unit.len()), unit);
+        // Its pieces would all end inside a character.
+        let text = Text::new(&format!("\"{}\"", "🚢".repeat(5000)));
+        let kept = whole(Language::Json, &text);
+        assert_eq!(drawn(&kept, 0, 19_997..20_002), "SSSSS");
     }
 }

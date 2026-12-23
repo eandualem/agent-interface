@@ -516,9 +516,10 @@ impl<S: Sink> Lexer<'_, S> {
         onward
     }
 
-    /// To the end of this piece, unless an escape reached over it.
+    /// To the end of this piece, unless an escape reached over it, and of the
+    /// character there.
     fn stop(&mut self) {
-        self.at = self.at.max(self.end);
+        self.at = self.run(self.at.max(self.end), |byte| byte & 0xc0 == 0x80);
     }
 
     /// The first byte from `at` that is not blank, or 0.
