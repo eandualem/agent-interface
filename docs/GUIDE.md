@@ -2406,7 +2406,9 @@ sent. If the app quits before that, or you close the pane while the message
 still waits for Agent Interface Core to answer, it comes back marked
 **Not sent** and never goes out on its own: use **Retry**, **Edit** or
 **Discard**. If it had pictures there is no Retry: use Edit and attach them
-again.
+again. A message already on its way, with its pictures, is still sent after you
+close the pane. If it is refused then, every open pane on the item says so, and
+one that was sent again from another pane goes from all of them.
 
 If a send's outcome was not confirmed, it survives closing the pane or
 restarting the app under its original request ID marked **May have been sent**,

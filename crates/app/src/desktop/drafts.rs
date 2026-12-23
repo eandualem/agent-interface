@@ -1333,26 +1333,27 @@ impl Store {
     /// Explicitly clear an outgoing submission (user clicked Discard, Dismiss,
     /// or Change answers). For any key in `mark_prior_keys` that still retains
     /// a draft, records `prior_may_have_arrived = true` so the warning persists
-    /// across restart and edits until explicitly cleared or accepted.
+    /// across restart and edits until explicitly cleared or accepted. Whether
+    /// it was there to clear.
     fn clear_outgoing(
         &mut self,
         profile_id: &str,
         key: &DraftKey,
         request_id: Option<&str>,
         mark_prior_keys: &[DraftKey],
-    ) {
+    ) -> bool {
         if profile_id.is_empty() {
-            return;
+            return false;
         }
         let state = self.ensure_loaded(profile_id);
         let storage_key = key.storage_key();
         let Some(record) = state.entries.get_mut(&storage_key) else {
-            return;
+            return false;
         };
         let matches = request_id
             .is_none_or(|id| record.outgoing.as_ref().is_some_and(|o| o.request_id == id));
         if !matches || record.outgoing.take().is_none() {
-            return;
+            return false;
         }
         if record.is_empty() {
             state.entries.remove(&storage_key);
@@ -1365,6 +1366,7 @@ impl Store {
             }
         }
         state.touch();
+        true
     }
 
     /// Prepare a write snapshot for `profile_id` if dirty (or if `force` is
@@ -2358,8 +2360,8 @@ pub(in crate::desktop) fn clear_outgoing_keeping_warning(
     request_id: Option<&str>,
     mark_prior_keys: &[DraftKey],
     cx: &mut gpui::App,
-) {
-    lock_store().clear_outgoing(profile_id, key, request_id, mark_prior_keys);
+) -> bool {
+    let cleared = lock_store().clear_outgoing(profile_id, key, request_id, mark_prior_keys);
     notify_changed(cx);
     let profile_id = profile_id.to_owned();
     cx.background_executor()
@@ -2367,16 +2369,18 @@ pub(in crate::desktop) fn clear_outgoing_keeping_warning(
             let _ = flush_profile_with(&STORE, &profile_id, false, false, None);
         })
         .detach();
+    cleared
 }
 
 /// Explicitly clear an outgoing submission without marking any draft warning.
+/// Whether it was there to clear.
 pub(in crate::desktop) fn clear_outgoing(
     profile_id: &str,
     key: &DraftKey,
     request_id: Option<&str>,
     cx: &mut gpui::App,
-) {
-    clear_outgoing_keeping_warning(profile_id, key, request_id, &[], cx);
+) -> bool {
+    clear_outgoing_keeping_warning(profile_id, key, request_id, &[], cx)
 }
 
 /// Schedule a background flush of all dirty profiles (for pane/tab/window close).

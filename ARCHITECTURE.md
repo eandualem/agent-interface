@@ -140,7 +140,9 @@ session, lists the same registration running, the pane opens again by itself, an
 goes on trying while the agent has no session yet. A pane takes its agent's
 registration once per attached session. While the roster lists another one under
 the name, no pane, local or remote, opens by itself: it says so, and only a
-person's **Open again** goes to the agent that has the name now.
+person's **Open again** goes to the agent that has the name now. While it lists
+nobody under the name, a session found under it may be that of an agent not listed
+yet, so a pane that knows its registration leaves that one to a person too.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
@@ -248,8 +250,8 @@ an attachment fails or disconnects in a retryable state (at most one UI visit
 per tick): at once, then half as often after each failure, up to every 30
 seconds while shown and every two minutes while hidden. Showing the pane, or a
 change in its agent or restart state, resets the backoff. Retries never create
-a session, and ended run views or remote opens refused for good do not arm the
-reconnect task. A local run view or sign-in has ended only when tmux says that
+a session, and ended run views, ended sign-ins or remote opens refused for good do
+not arm the reconnect task. A local run view or sign-in has ended only when tmux says that
 its session is gone: its server lists its sessions without it, or nothing
 listens at its socket. It is asked as soon as the client is lost, and any other
 loss, such as a detached client or a query that timed out, is retried. On reader
@@ -846,7 +848,10 @@ outgoing UUIDv7 `request_id`, lifecycle origin, and wire payload and aborts the
 HTTP POST if persistence fails. Send outcomes settle directly against the
 shared store on the worker independent of weak UI entity updates so closed
 panes still clear confirmed sends while preserving newer `edit_gen` drafts and
-uncertain sends. Live `RetainedConversations` caches remain revision-specific so
+uncertain sends. Every open pane follows the shared outgoing slot
+(`sync_outgoing`): a refused or unconfirmed send without a row there gets one, and
+a row restored from a record that is gone goes with it, so no pane offers again
+what another one has settled. Live `RetainedConversations` caches remain revision-specific so
 recovery displays the original revision without silent retargeting, while
 `desktop::drafts` remains the single owner of the shared draft: UI-thread
 mutations and post-settlement updates raise a `drafts::Changed` GPUI global so
@@ -3215,7 +3220,9 @@ own), no network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`,
 `worktree_config` reads the repository's `filter.*` driver names and blanks
 each driver's `clean`, `smudge`, `process`, and `required` settings for that
 read—and refuses to run the diff if those names cannot be read—so reading a
-checkout never executes repository code or holds lock files.
+checkout runs none of its filters and holds no lock files. One gap is left: two Git
+processes read the configuration, so a filter that somebody who can write it adds in
+the milliseconds between them is not blanked, and the diff could run it.
 
 `watch::Watch` says what changed on disk in one worktree while it is open, and
 nothing else: it reads no file and no difference. Each call names files and
@@ -4403,7 +4410,8 @@ can reach, such as whether a dropped file is uploaded or read in place, goes
 by `Confinement::for_files()`, not by the mode it starts in next: the running
 mode, and sandboxed whenever that is not known for sure (a `live_mode` this
 version does not know, or a pending change with no running mode named), so
-only a session known to be unsandboxed is handed a local path. Assignment follows `capabilities.pin`
+only a session known to be unsandboxed is handed a local path. An upload goes by
+the agent's name, so nothing is taken while the roster lists another agent under it. Assignment follows `capabilities.pin`
 independently of launch support. A running account comes from the verified
 binding, never from its next selection.
 The local machine (`installation_id`) is always listed. Failed reads of
