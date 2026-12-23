@@ -2498,8 +2498,10 @@ build-time advisory exception are described below.
   OR Apache-2.0 WITH LLVM-exception. The app also uses this pinned workspace
   dependency for safe nonblocking pipes and owned discovery-process cleanup.
   Its `event` feature gives `poll(2)` to the screencast client's reads and to
-  `agent-interface-tmux`'s bounded command captures. Test fixtures use it to check process liveness and
-  probe private Unix sockets.
+  `agent-interface-tmux`'s bounded command captures. On Linux `crates/code`
+  takes from it the kernel's reports of changed files (`inotify(7)`) and the
+  wait for them, without `unsafe` code of its own. Test fixtures use it to
+  check process liveness and probe private Unix sockets.
 - **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by the
   macOS bridge to configure WebKit peer connections and its
   ephemeral data store before document execution. The app calls a safe bridge
