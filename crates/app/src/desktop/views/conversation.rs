@@ -133,6 +133,12 @@ impl Message {
         !matches!(self.delivery, Delivery::Moved | Delivery::Stored)
     }
 
+    /// Whether a background send worker currently holds this waiting entry
+    /// (uploading images, verifying feedback, or promoting before POST).
+    fn waiting_worker_active(&self) -> bool {
+        self.waiting_entry && self.via.is_some() && self.delivery == Delivery::Sending
+    }
+
     fn local(
         request_id: String,
         via: Option<Via>,
@@ -1582,7 +1588,7 @@ impl Conversation {
         let ids: Vec<String> = self
             .messages
             .iter()
-            .filter(|m| m.waiting_entry)
+            .filter(|m| m.waiting_entry && !m.waiting_worker_active())
             .map(|m| m.request_id.clone())
             .collect();
         if !ids.is_empty() {
@@ -2824,9 +2830,17 @@ impl Conversation {
             self.redraw(cx);
             return;
         }
-        if matches!(self.messages[index].delivery, Delivery::NotSent(_))
-            && !self.messages[index].dropped_images.is_empty()
+        if self.messages[index].waiting_entry
+            && self
+                .messages
+                .iter()
+                .enumerate()
+                .any(|(i, m)| i != index && m.waiting_worker_active())
         {
+            self.messages[index].delivery = Delivery::NotSent(
+                "An earlier submission for this draft is still pending or unconfirmed.".into(),
+            );
+            self.redraw(cx);
             return;
         }
         let chosen = self
@@ -2958,6 +2972,12 @@ impl Conversation {
         }
         let has_persist = persist_ctx.is_some();
         let notify_now = has_persist && waiting_id.is_none();
+        let release_on_drop = match (&persist_ctx, &waiting_id) {
+            (Some((profile_id, key, _)), Some(wid)) => {
+                Some((profile_id.clone(), key.clone(), wid.clone()))
+            }
+            _ => None,
+        };
         message.delivery = Delivery::Sending;
         let sending = (!message.images.is_empty()).then(|| target.thread());
         if notify_now {
@@ -3146,7 +3166,7 @@ impl Conversation {
             if has_persist {
                 cx.update(drafts::notify_changed);
             }
-            let _ = this.update(cx, |conversation, cx| {
+            let updated = this.update(cx, |conversation, cx| {
                 if promoted {
                     conversation.messages[index].waiting_entry = false;
                     conversation.messages[index].request_id = sent_request_id.clone();
@@ -3233,6 +3253,15 @@ impl Conversation {
                 };
                 conversation.redraw(cx);
             });
+            if updated.is_err()
+                && !promoted
+                && let Some((profile_id, key, wid)) = release_on_drop
+            {
+                cx.update(|cx| {
+                    drafts::release_waiting(&profile_id, &key, &[wid], cx);
+                    drafts::flush_profile_in_background(&profile_id, cx);
+                });
+            }
         })
         .detach();
         self.redraw(cx);
@@ -3600,11 +3629,7 @@ impl Conversation {
         self.messages.push(msg);
         let index = self.messages.len() - 1;
         self.route(index, cx);
-        let msg = &self.messages[index];
-        if msg.waiting_entry
-            && (msg.via.is_none()
-                || !matches!(msg.delivery, Delivery::Sending)
-                || !msg.images.is_empty())
+        if self.messages[index].waiting_entry
             && let Some(binding) = &self.draft_binding
         {
             drafts::flush_profile_in_background(&binding.profile_id, cx);
@@ -4019,6 +4044,19 @@ impl Conversation {
             self.redraw(cx);
             return;
         }
+        if self.messages[index].waiting_entry
+            && self
+                .messages
+                .iter()
+                .enumerate()
+                .any(|(i, m)| i != index && m.waiting_worker_active())
+        {
+            self.messages[index].delivery = Delivery::NotSent(
+                "An earlier submission for this draft is still pending or unconfirmed.".into(),
+            );
+            self.redraw(cx);
+            return;
+        }
         // Refuse silent retargeting when a draft recovered from an earlier
         // revision would send one-way feedback referencing a newer revision.
         if let Some(orig_rev) = self.messages[index]
@@ -4116,6 +4154,12 @@ impl Conversation {
         }
         let has_persist = persist_ctx.is_some();
         let notify_now = has_persist && waiting_id.is_none();
+        let release_on_drop = match (&persist_ctx, &waiting_id) {
+            (Some((profile_id, key, _)), Some(wid)) => {
+                Some((profile_id.clone(), key.clone(), wid.clone()))
+            }
+            _ => None,
+        };
         message.delivery = Delivery::Sending;
         if notify_now {
             drafts::notify_changed(cx);
@@ -4281,7 +4325,7 @@ impl Conversation {
             if has_persist {
                 cx.update(drafts::notify_changed);
             }
-            let _ = this.update(cx, |conversation, cx| {
+            let updated = this.update(cx, |conversation, cx| {
                 if promoted {
                     conversation.messages[index].waiting_entry = false;
                     conversation.messages[index].request_id = sent_request_id.clone();
@@ -4306,6 +4350,15 @@ impl Conversation {
                 }
                 conversation.complete(index, outcome, cx)
             });
+            if updated.is_err()
+                && !promoted
+                && let Some((profile_id, key, wid)) = release_on_drop
+            {
+                cx.update(|cx| {
+                    drafts::release_waiting(&profile_id, &key, &[wid], cx);
+                    drafts::flush_profile_in_background(&profile_id, cx);
+                });
+            }
         })
         .detach();
         self.redraw(cx);

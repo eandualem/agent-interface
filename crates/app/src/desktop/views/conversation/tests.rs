@@ -4631,7 +4631,7 @@ mod view_tests {
                 .is_some_and(|m| matches!(m.delivery, Delivery::NotSent(_)))
         });
 
-        // Retry after the first mark consumed captured_draft_gen and cleared the draft.
+        // Retry after the first send cleared the draft and Core refused the POST.
         win.update(&mut vis, |c, _, cx| c.retry(0, cx)).unwrap();
         wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
             c.messages
@@ -4784,6 +4784,257 @@ mod view_tests {
             json!("alice"),
             "retry after failed mark_outgoing switched recipients: {posts:?}"
         );
+    }
+
+    #[gpui::test]
+    fn closing_pane_during_image_upload_hides_waiting_row_until_upload_fails(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::io::Write;
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let upload_path = format!("{conv_base}/attachments");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-close-during-upload");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &upload_path,
+            FakeReply::refused(400, "too_large", "Image refused."),
+        );
+
+        let (win_a, mut vis_a) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), true, cx);
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live)
+        });
+        let mut file = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile()
+            .expect("temp png");
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+        let weak_a = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("With picture", cx);
+                cx.entity().downgrade()
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "With picture"
+                )
+            })
+        });
+
+        // Send starts the upload worker without running it yet, then close pane A's window.
+        let first_id = win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                assert_eq!(c.messages.len(), 1);
+                assert!(c.messages[0].waiting_worker_active());
+                c.messages[0].request_id.clone()
+            })
+            .unwrap();
+        win_a
+            .update(&mut vis_a, |_, window, _| window.remove_window())
+            .unwrap();
+        drop(vis_a);
+        assert!(
+            weak_a.upgrade().is_none(),
+            "pane A must be released before pane B opens"
+        );
+
+        // Open pane B while the upload worker is still pending: no waiting row is shown.
+        let (win_b, mut vis_b) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), true, cx);
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane B must not show waiting row while upload worker holds it (count={})",
+                    c.messages.len()
+                );
+            })
+            .unwrap();
+        assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
+
+        // Let the upload worker run and fail: worker releases ownership and raises Changed,
+        // so pane B shows the row once as NotSent without any message POST.
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.messages.len() == 1
+        });
+        win_b.update(&mut vis_b, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_b);
+        cx.update(drafts::notify_changed);
+        vis_b.run_until_parked();
+
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].request_id, first_id);
+                assert_eq!(c.messages[0].text, "With picture");
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::NotSent(drafts::WAITING_NOT_SENT_REASON.into())
+                );
+                assert!(c.messages[0].waiting_entry);
+            })
+            .unwrap();
+        let recorded = core.requests();
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|r| r.method == "POST" && r.path == upload_path)
+                .count(),
+            1
+        );
+        assert!(
+            recorded
+                .iter()
+                .all(|r| !(r.method == "POST" && r.path == msg_path)),
+            "failed upload must never post message"
+        );
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+    }
+
+    #[gpui::test]
+    fn two_waiting_messages_post_first_and_keep_second_not_sent_in_store(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-two-waiting-order");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(371, true, "First waiting", Some("delivered"))
+            })),
+        );
+
+        let (win, mut vis) = open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win.update(&mut vis, |c, _, cx| {
+            c.active = true;
+            c.open = true;
+            c.stored.as_mut().expect("stored").reading = true;
+            c.set_draft_for_test("First waiting", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "First waiting"
+                )
+            })
+        });
+        let first_id = win
+            .update(&mut vis, |c, _, cx| {
+                c.send(cx);
+                c.messages[0].request_id.clone()
+            })
+            .unwrap();
+
+        win.update(&mut vis, |c, _, cx| {
+            c.set_draft_for_test("Second waiting", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Second waiting"
+                )
+            })
+        });
+        let second_id = win
+            .update(&mut vis, |c, _, cx| {
+                c.send(cx);
+                assert_eq!(c.messages.len(), 2);
+                assert_eq!(c.messages[0].delivery, Delivery::Sending);
+                assert_eq!(c.messages[1].delivery, Delivery::Sending);
+                c.messages[1].request_id.clone()
+            })
+            .unwrap();
+
+        // Release first GET: route_waiting sends the first and marks the second NotSent.
+        win.update(&mut vis, |c, _, cx| {
+            c.stored.as_mut().expect("stored").reading = false;
+            c.refresh(cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+        vis.run_until_parked();
+
+        win.read_with(&vis, |c, _| {
+            assert_eq!(c.messages[0].delivery, Delivery::Stored);
+            assert!(
+                matches!(c.messages[1].delivery, Delivery::NotSent(_)),
+                "second waiting row should be NotSent, got {:?}",
+                c.messages[1].delivery
+            );
+            assert!(c.messages[1].waiting_entry);
+        })
+        .unwrap();
+
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win, &mut vis);
+        drafts::reload_profile_for_test(&profile_id);
+        let remaining = drafts::unowned_waiting(&profile_id, &draft_key);
+        drop(core);
+
+        assert_eq!(
+            posts.len(),
+            1,
+            "only the first waiting row must post: {posts:?}"
+        );
+        assert_eq!(posts[0].0.as_deref(), Some(first_id.as_str()));
+        assert_eq!(posts[0].1["text"], json!("First waiting"));
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0, second_id);
     }
 
     #[gpui::test]

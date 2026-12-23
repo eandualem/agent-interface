@@ -1875,6 +1875,9 @@ fn promote_waiting_with(
         if !has_waiting {
             return Err("This message was already sent or discarded elsewhere. Nothing was sent.");
         }
+        if merged.held.contains(&storage_key) {
+            return Err("An earlier submission for this draft is still pending or unconfirmed.");
+        }
         if let Some(existing) = merged
             .entries
             .get(&storage_key)
@@ -1891,9 +1894,6 @@ fn promote_waiting_with(
             .entries
             .remove(&waiting_key)
             .is_some_and(|r| r.prior_may_have_arrived);
-        merged
-            .held
-            .retain(|k| k != &waiting_key && k != &storage_key);
         let record = merged.entries.entry(storage_key.clone()).or_default();
         outgoing.was_uncertain = false;
         outgoing.replay_conflicted = false;
