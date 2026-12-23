@@ -229,6 +229,12 @@ impl Open {
         Ok(())
     }
 
+    /// End the step that letters typed now would become part of, as the person
+    /// has said something about the text in between.
+    pub fn end_step(&mut self) {
+        self.steps.end();
+    }
+
     /// Edit the text for the person, as [`Text::edit`] does, and put the
     /// cursor where they are then. No step comes of this: what they do goes
     /// through [`Open::change`].

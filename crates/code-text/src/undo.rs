@@ -139,6 +139,11 @@ impl Steps {
         }));
     }
 
+    /// What is typed from now on is no part of the last step.
+    pub fn end(&mut self) {
+        self.grows = false;
+    }
+
     /// Keep what a text from the disk changed. `again` if the person did
     /// nothing since the one before it: then it takes the place of that one,
     /// and both were compared with the same text.
