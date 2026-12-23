@@ -9,7 +9,9 @@
 //! What the person opened is kept in lines of the base text. Those stay as
 //! they are while changes come, join and go.
 
-use std::{cmp::Ordering, ops::Range};
+use std::{cmp::Ordering, ops::Range, sync::Arc};
+
+use crate::wraps::Wraps;
 
 /// Unchanged lines that stay in sight on each side of a change.
 const AROUND: usize = 3;
@@ -80,6 +82,19 @@ pub struct Rows {
     opened: Vec<Range<usize>>,
     /// The lines of the current text.
     lines: usize,
+    /// `None` where no line is broken.
+    wrapped: Option<Wrapped>,
+}
+
+/// The screen lines that the lines of both texts take, as they were counted
+/// last. Lines can have been typed in since then, so what is made of it is
+/// only right enough for the thumb.
+#[derive(Clone, Debug)]
+pub struct Wrapped {
+    /// Of the base text.
+    pub base: Arc<Wraps>,
+    /// Of the current text.
+    pub current: Arc<Wraps>,
 }
 
 /// How much there is above something.
@@ -88,6 +103,8 @@ struct Above {
     rows: usize,
     /// How many of these are folds.
     folds: usize,
+    /// The screen lines of these beyond one for each.
+    more: usize,
 }
 
 /// Where a step to another change starts from.
@@ -110,9 +127,16 @@ impl Rows {
             opened: Vec::new(),
             changes,
             lines,
+            wrapped: None,
         };
         rows.count(0, usize::MAX);
         rows
+    }
+
+    /// Take how many screen lines each line has, or that no line is broken.
+    pub fn wrap(&mut self, wrapped: Option<Wrapped>) {
+        self.wrapped = wrapped;
+        self.count(0, usize::MAX);
     }
 
     /// What is shown of the file.
@@ -157,6 +181,34 @@ impl Rows {
             is_above
         });
         above.folds + higher.count()
+    }
+
+    /// How many screen lines the rows above `row` take beyond one for each.
+    /// Past the last row, all.
+    pub fn more_above(&self, row: usize) -> usize {
+        if self.wrapped.is_none() {
+            return 0;
+        }
+        if self.mode == Mode::Whole {
+            return self.more(0..0, 0..row.min(self.lines));
+        }
+        let gap = self.gaps.partition_point(|above| above.rows <= row) - 1;
+        let above = self.gaps[gap];
+        if gap > self.changes.len() {
+            return above.more;
+        }
+        let within = row - above.rows;
+        let in_gap = within.min(self.gap_rows(gap));
+        let more = above.more + self.more_in_gap(gap, in_gap);
+        let Some(Hunk { base, current }) = self.changes.get(gap) else {
+            return more;
+        };
+        let removed = (within - in_gap).min(base.len());
+        let added = within - in_gap - removed;
+        more + self.more(
+            base.start..base.start + removed,
+            current.start..current.start + added,
+        )
     }
 
     /// What stands on `row`, or `None` past the last one.
@@ -336,15 +388,44 @@ impl Rows {
         for gap in from..=self.changes.len() {
             let mut above = self.gaps[gap];
             above.rows += self.gap(gap).len() + self.changes.get(gap).map_or(0, Hunk::rows);
+            above.more += self.more(0..0, self.gap(gap));
+            if let Some(change) = self.changes.get(gap) {
+                above.more += self.more(change.base.clone(), change.current.clone());
+            }
             for fold in self.folds(gap) {
                 above.rows -= fold.len() - 1;
                 above.folds += 1;
+                above.more -= self.more(0..0, fold);
             }
             let before = std::mem::replace(&mut self.gaps[gap + 1], above);
             if gap >= same && before == above {
                 break;
             }
         }
+    }
+
+    /// The screen lines that lines of both texts take beyond one for each.
+    fn more(&self, base: Range<usize>, current: Range<usize>) -> usize {
+        self.wrapped.as_ref().map_or(0, |wrapped| {
+            let more = |wraps: &Wraps, lines: Range<usize>| {
+                wraps.above(lines.end) - wraps.above(lines.start) - lines.len()
+            };
+            more(&wrapped.base, base) + more(&wrapped.current, current)
+        })
+    }
+
+    /// The same for the first rows of a gap. A fold is one screen line.
+    fn more_in_gap(&self, gap: usize, rows: usize) -> usize {
+        let start = self.gap(gap).start;
+        let (mut end, mut folded) = (start + rows, 0);
+        for fold in self.folds(gap) {
+            if fold.start >= end {
+                break;
+            }
+            end += fold.len() - 1;
+            folded += self.more(0..0, fold);
+        }
+        self.more(0..0, start..end) - folded
     }
 
     /// The number of the change that holds `line`, else of the next one.
@@ -424,6 +505,10 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        text::Text,
+        wraps::{Room, Widths},
+    };
 
     fn hunk(base: Range<usize>, current: Range<usize>) -> Hunk {
         Hunk { base, current }
@@ -671,5 +756,59 @@ mod tests {
             rows.set_mode(Mode::Whole);
             check(&rows);
         }
+    }
+
+    #[test]
+    fn the_screen_lines_above_a_row_are_those_of_the_rows_there() {
+        let text = |lines: usize| -> Text {
+            let lines = (0..lines).map(|line| "word ".repeat(line * 7 % 5) + "\n");
+            Text::new(&lines.collect::<String>())
+        };
+        let room = Room {
+            columns: 8,
+            wide: 2.0,
+            widths: Widths::default(),
+        };
+        let (base, current) = (text(61), text(63));
+        let count = |text: &Text| Arc::new(Wraps::new(text, &room));
+        let wrapped = Wrapped {
+            base: count(&base),
+            current: count(&current),
+        };
+        let taken = |rows: &Rows, row| {
+            let (wraps, line) = match rows.row(row).unwrap() {
+                Row::Fold(_) => return 0,
+                Row::Removed { base, .. } => (&wrapped.base, base),
+                Row::Same { current, .. } | Row::Added { current, .. } => {
+                    (&wrapped.current, current)
+                }
+            };
+            wraps.above(line + 1) - wraps.above(line) - 1
+        };
+        let check = |rows: &Rows| {
+            let mut more = 0;
+            for row in 0..rows.count_rows() {
+                assert_eq!(rows.more_above(row), more, "row {row}");
+                more += taken(rows, row);
+            }
+            assert!(more > 0);
+            assert_eq!(rows.more_above(rows.count_rows()), more);
+            assert_eq!(rows.more_above(rows.count_rows() + 9), more);
+        };
+        let changes = vec![hunk(12..15, 12..14), hunk(40..40, 39..42)];
+        let mut rows = Rows::new(Mode::Changed, changes, 63);
+        assert_eq!(rows.more_above(20), 0);
+        rows.wrap(Some(wrapped.clone()));
+        check(&rows);
+        rows.open(25);
+        check(&rows);
+        rows.set_mode(Mode::Whole);
+        check(&rows);
+        // Until they are counted again, lines count as those that stood there.
+        rows.set_mode(Mode::Changed);
+        rows.replace(1..2, vec![hunk(40..41, 39..47)], 4);
+        check(&rows);
+        rows.wrap(None);
+        assert_eq!(rows.more_above(20), 0);
     }
 }
