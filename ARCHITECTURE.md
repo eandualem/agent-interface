@@ -3078,7 +3078,7 @@ any line of the current text in it, folded ones too, it is of that text, and
 only among removed lines is it of the base. It shapes nothing. The pointer is
 followed on the window, so a release anywhere ends a drag. Held past an edge, it
 scrolls with the next frame, which is asked for only while something still
-moves.
+moves, the view is drawn and its window is the active one.
 
 A row that stands for hidden lines says how many, and the innermost name that
 goes on in the line after them. A click opens it. It is a click until the

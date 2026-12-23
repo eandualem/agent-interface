@@ -238,6 +238,7 @@ impl Surface {
 
         lines.end_frame();
         self.lines = Some(lines);
+        self.drawn = true;
     }
 }
 

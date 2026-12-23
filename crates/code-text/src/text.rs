@@ -158,7 +158,8 @@ impl Text {
 
     /// The word at a place, or the one that ends there. Where there is none:
     /// the blanks, or else the one character that follows. A word is made as
-    /// in code, so `_` belongs to it and `.` does not.
+    /// in code, so `_` belongs to it and `.` does not. An accent or another
+    /// mark without a width goes with the character it stands on.
     pub fn word(&self, byte: usize) -> Range<usize> {
         #[derive(PartialEq)]
         enum Kind {
@@ -166,19 +167,20 @@ impl Text {
             Blank,
             Other,
         }
+        // `None` for a mark: that is as what it stands on.
         let kind = |c: char| match c {
             // A line ending, and the mark some files start with.
-            '\r' | '\n' | '\u{feff}' => Kind::Other,
-            c if c.is_alphanumeric() || c == '_' => Kind::Word,
-            // What is added to a letter, such as an accent.
-            c if c.width() == Some(0) => Kind::Word,
-            c if c.is_whitespace() => Kind::Blank,
-            _ => Kind::Other,
+            '\r' | '\n' | '\u{feff}' => Some(Kind::Other),
+            c if c.is_alphanumeric() || c == '_' => Some(Kind::Word),
+            c if c.width() == Some(0) => None,
+            c if c.is_whitespace() => Some(Kind::Blank),
+            _ => Some(Kind::Other),
         };
         let byte = self.stop(byte);
-        let at = self.rope.byte_to_char(byte);
-        let after = self.rope.get_char(at).map(kind);
-        let before = at.checked_sub(1).map(|at| kind(self.rope.char(at)));
+        let following = self.rope.chars_at(self.rope.byte_to_char(byte));
+        let preceding = following.clone().reversed();
+        let after = following.clone().next().and_then(kind);
+        let before = preceding.clone().find_map(kind);
         let wanted = match (before, after) {
             (_, Some(Kind::Word)) | (Some(Kind::Word), _) => Kind::Word,
             (_, Some(Kind::Blank)) => Kind::Blank,
@@ -190,12 +192,18 @@ impl Text {
                 return byte..byte + next;
             }
         };
-        let long = |chars: ropey::iter::Chars| -> usize {
-            let same = chars.take_while(|c| kind(*c) == wanted);
-            same.map(char::len_utf8).sum()
-        };
-        let chars = self.rope.chars_at(at);
-        byte - long(chars.clone().reversed())..byte + long(chars)
+        let same = |c: &char| kind(*c).is_none_or(|kind| kind == wanted);
+        let after: usize = following.take_while(same).map(char::len_utf8).sum();
+        // Going back, a mark comes before what it stands on, and only counts
+        // once that belongs to the word.
+        let (mut before, mut passed) = (0, 0);
+        for c in preceding.take_while(same) {
+            passed += c.len_utf8();
+            if kind(c).is_some() {
+                before = passed;
+            }
+        }
+        byte - before..byte + after
     }
 
     /// The start of the character a byte is in.
@@ -440,6 +448,25 @@ mod tests {
         assert_eq!(text.word(line.len() - 2).len(), 0, "the end of the line");
         assert_eq!(text.word(line.len()).len(), 0, "the end of the text");
         assert_eq!(Text::new("").word(0), 0..0);
+    }
+
+    #[test]
+    fn a_mark_is_never_a_word_without_what_it_stands_on() {
+        for (line, at, expected) in [
+            ("a ⚠\u{fe0f} b", "a ⚠\u{fe0f}", " "),
+            ("a ∉\u{20d2};", "a ∉\u{20d2}", ";"),
+            ("a ⚠\u{fe0f}", "a ", "⚠\u{fe0f}"),
+            ("⚠\u{fe0f}word", "⚠\u{fe0f}", "word"),
+            ("⚠\u{fe0f}word", "⚠\u{fe0f}wo", "word"),
+            (
+                "e\u{301}te\u{301} ",
+                "e\u{301}te\u{301}",
+                "e\u{301}te\u{301}",
+            ),
+        ] {
+            let found = Text::new(line).word(at.len());
+            assert_eq!(&line[found], expected, "{line} after {at}");
+        }
     }
 
     #[test]

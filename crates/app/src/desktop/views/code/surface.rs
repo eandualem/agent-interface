@@ -42,6 +42,8 @@ pub(super) struct Surface {
     /// Since when the next frame is waited for, to scroll on under a pointer
     /// held past an edge.
     past_edge: Option<Instant>,
+    /// Drawn since the last step past an edge.
+    drawn: bool,
     focus: FocusHandle,
 }
 
@@ -69,6 +71,7 @@ impl Surface {
             removed: None,
             drag: None,
             past_edge: None,
+            drawn: false,
             focus: cx.focus_handle(),
         }
     }

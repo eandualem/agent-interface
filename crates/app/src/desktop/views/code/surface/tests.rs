@@ -72,6 +72,7 @@ pub(super) fn columns(open: &Open) -> usize {
 fn shown(open: Open, cx: &mut TestAppContext) -> (Entity<Surface>, &mut VisualTestContext) {
     let columns = columns(&open);
     let (surface, cx) = cx.add_window_view(|_, cx| Surface::new(open, columns, cx));
+    cx.update(|window, _| window.activate_window());
     cx.simulate_resize(size(px(600.0), px(400.0)));
     cx.run_until_parked();
     (surface, cx)
@@ -561,20 +562,23 @@ fn copying_gives_the_bytes_of_the_file(cx: &mut TestAppContext) {
     });
 }
 
+/// How far it is to the end after another frame, and whether it goes on.
+fn next_frame(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> (f64, bool) {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    surface.read_with(cx, |surface, _| {
+        let (rows, heights) = (surface.open.rows(), surface.heights());
+        let (top, most) = surface.open.place().scrolled(rows, heights);
+        (most - top, surface.past_edge.is_some())
+    })
+}
+
 #[gpui::test]
 fn a_drag_held_past_an_edge_scrolls_to_the_end_and_no_further(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(1000, Mode::Whole), cx);
-    let frame = |cx: &mut VisualTestContext| {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        cx.update(|window, cx| {
-            window.simulate_next_frame(cx);
-        });
-        surface.read_with(cx, |surface, _| {
-            let (rows, heights) = (surface.open.rows(), surface.heights());
-            let (top, most) = surface.open.place().scrolled(rows, heights);
-            (most - top, surface.past_edge.is_some())
-        })
-    };
+    let frame = |cx: &mut VisualTestContext| next_frame(&surface, cx);
     wheel(0.0, 1e6, cx);
     wheel(0.0, -400.0, cx);
     press(point(px(300.0), px(200.0)), 1, cx);
@@ -606,4 +610,49 @@ fn a_drag_held_past_an_edge_scrolls_to_the_end_and_no_further(cx: &mut TestAppCo
     release(above, cx);
     assert_eq!(frame(cx), (left, false));
     assert_eq!(frame(cx), (left, false));
+}
+
+struct Pane {
+    surface: Entity<Surface>,
+    shown: bool,
+}
+
+impl Render for Pane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let surface = self.shown.then(|| self.surface.clone());
+        div().size_full().children(surface)
+    }
+}
+
+#[gpui::test]
+fn nothing_scrolls_on_out_of_sight_or_behind_another_window(cx: &mut TestAppContext) {
+    for replaced in [true, false] {
+        let open = file(1000, Mode::Whole);
+        let columns = columns(&open);
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane {
+            surface: cx.new(|cx| Surface::new(open, columns, cx)),
+            shown: true,
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(600.0), px(400.0)));
+        cx.run_until_parked();
+        let surface = pane.read_with(cx, |pane, _| pane.surface.clone());
+        press(point(px(300.0), px(200.0)), 1, cx);
+        drag(point(px(300.0), px(600.0)), cx);
+        assert!(next_frame(&surface, cx).1, "it goes on");
+
+        if replaced {
+            pane.update(cx, |pane, cx| {
+                pane.shown = false;
+                cx.notify();
+            });
+        } else {
+            cx.deactivate_window();
+        }
+        cx.run_until_parked();
+        let (left, _) = next_frame(&surface, cx);
+        assert!(left > 0.0);
+        assert_eq!(next_frame(&surface, cx), (left, false), "{replaced}");
+        assert!(surface.read_with(cx, |surface, _| surface.drag.is_none()));
+    }
 }

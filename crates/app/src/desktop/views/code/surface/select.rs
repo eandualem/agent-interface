@@ -275,6 +275,11 @@ impl Surface {
         let Some(since) = self.past_edge.take() else {
             return;
         };
+        // Out of sight or behind another window, nobody tells us of a release.
+        if !self.drawn || !window.is_window_active() {
+            self.drag = None;
+            return;
+        }
         // After a frame that took long, it does not jump.
         let seconds = since.elapsed().as_secs_f64().min(0.05);
         let Heights { row, view, .. } = self.heights();
@@ -289,6 +294,7 @@ impl Surface {
         self.scroll(step(down), cx);
         // Where nothing moves any more, no other frame is asked for.
         if before != (self.across, *self.open.place()) {
+            self.drawn = false;
             cx.notify();
             self.reach(window, cx);
             self.go_on_past_edge(window, cx);
