@@ -10,8 +10,8 @@ use gpui::{Context, Window, prelude::*};
 use super::{
     Browser, Create, EditingName, NameEvent, NameField, ReconcileCache, Selection, Target,
     agent_status, creation_origin, edit_key, follow_agent::new_input, layout_edit,
-    leave_view_proposal, navigation_origin, open_browser_with_status, profile_shells, recent_agents,
-    tab_name, watch_swarm, workspace, workspace_profiles,
+    leave_view_proposal, navigation_origin, open_browser_with_status, profile_shells,
+    recent_agents, tab_name, watch_swarm, workspace, workspace_profiles,
 };
 use crate::library::{Library, Update, WindowLayout};
 
