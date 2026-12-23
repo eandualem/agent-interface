@@ -30,6 +30,7 @@ fn repository(top: &Path, names: &[&str]) {
 
 /// A pane that has the repository open, and the keyboard.
 fn pane(top: &Path, cx: &mut TestAppContext) -> (WindowHandle<Code>, VisualTestContext) {
+    cx.executor().allow_parking();
     let top = top.canonicalize().unwrap();
     let common = place::find(&top).unwrap().common;
     let (repos, _) = new_test_repos("p-next-file", BTreeMap::new(), cx);

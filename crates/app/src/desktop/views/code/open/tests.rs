@@ -3007,17 +3007,17 @@ fn messages_and_file_switch_cancellation_through_code(cx: &mut gpui::TestAppCont
         })
         .unwrap();
     wt_gate.wait_entered(cx);
+    // Whether an answer is still awaited, and whether the thread is told to
+    // stop.
+    let read_of_a = |code: &Code, cx: &gpui::App| {
+        let (tell, cancel) = &code.file.read(cx).by_hand.as_ref().unwrap()[0];
+        (!tell.is_closed(), cancel.load(Ordering::Acquire))
+    };
     window
         .update(&mut visual, |code, _, cx| {
-            // Whether an answer is still awaited, and whether the thread is
-            // told to stop.
-            let read_of_a = |code: &Code, cx: &gpui::App| {
-                let (tell, cancel) = &code.file.read(cx).by_hand.as_ref().unwrap()[0];
-                (!tell.is_closed(), cancel.load(Ordering::Acquire))
-            };
             assert_eq!(read_of_a(code, cx), (true, false));
             code.select_file("src/other.rs".into(), cx);
-            assert_eq!(read_of_a(code, cx), (false, true));
+            assert!(read_of_a(code, cx).1, "the thread is told at once");
             assert!(
                 !code
                     .open
@@ -3031,6 +3031,13 @@ fn messages_and_file_switch_cancellation_through_code(cx: &mut gpui::TestAppCont
                     .load(Ordering::Acquire),
                 "switching files must not cancel worktree reads"
             );
+        })
+        .unwrap();
+    // A task that was dropped is only gone once the executor runs again.
+    cx.run_until_parked();
+    window
+        .update(&mut visual, |code, _, cx| {
+            assert_eq!(read_of_a(code, cx), (false, true));
             // From here on it is read from the disk again.
             code.file.update(cx, |file, _| file.by_hand = None);
             code.select_file("src/other.rs".into(), cx);
