@@ -59,6 +59,8 @@ impl Surface {
             && pointer.and_then(|at| self.fold_at(at)).as_ref() == Some(&fold)
         {
             self.change(cx, |open, _| open.unfold(fold.start));
+            // The lines that are in sight now are to stay there.
+            self.switched = None;
         }
     }
 }

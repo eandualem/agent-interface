@@ -98,6 +98,7 @@ pub(super) struct Surface {
     /// change cannot be put there, and in the whole file several can share a
     /// row. Not its number, which another change above it moves.
     stepped: Option<Hunk>,
+    /// Until the reader scrolls, takes a step or opens a fold.
     switched: Option<switch::Switched>,
     /// The change the reader was last said to be at, and of how many.
     told: Option<(usize, usize)>,
@@ -191,7 +192,7 @@ impl Surface {
         self.open.scroll(self.heights(), down);
         // A trackpad glides on past an end, and a frame draws all around us.
         if before != *self.open.place() {
-            (self.wanted, self.stepped) = (None, None);
+            (self.wanted, self.stepped, self.switched) = (None, None, None);
             cx.notify();
         }
     }

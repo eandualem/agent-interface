@@ -12,7 +12,6 @@ use super::{Surface, lines::Side};
 /// line that lies in a fold for a moment would be lost to the first one there.
 pub(super) struct Switched {
     before: Place,
-    after: Place,
     /// Of the text.
     version: u64,
 }
@@ -50,8 +49,7 @@ impl Surface {
             return;
         }
         let (before, version) = (*self.open.place(), self.open.text().version());
-        let back = self.switched.take();
-        let back = back.filter(|last| last.after == before && last.version == version);
+        let back = self.switched.take().filter(|last| last.version == version);
         let (read, rows, heights) = (self.read(), self.open.rows(), self.heights());
         let height = top_of(rows, heights, read.row(rows)) - before.scrolled(rows, heights).0;
 
@@ -63,11 +61,7 @@ impl Surface {
             None => top_of(rows, heights, read.row(rows)) - height,
         };
         self.open.scroll_to(heights, top);
-        self.switched = Some(Switched {
-            before,
-            after: *self.open.place(),
-            version,
-        });
+        self.switched = Some(Switched { before, version });
     }
 
     /// The change last gone to while it is in sight, else the line where the

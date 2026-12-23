@@ -974,26 +974,58 @@ fn switch(surface: &Entity<Surface>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// How far down the view the row of a line starts.
+fn height_of(line: usize, surface: &Entity<Surface>, cx: &mut VisualTestContext) -> f64 {
+    surface.read_with(cx, |surface, _| {
+        let (rows, heights) = (surface.open.rows(), surface.heights());
+        let top = top_of(rows, heights, rows.row_of(line));
+        top - surface.open.place().scrolled(rows, heights).0
+    })
+}
+
 #[gpui::test]
 fn a_line_stays_at_its_height_when_the_file_is_shown_the_other_way(cx: &mut TestAppContext) {
     // Line 150 is beside a change, line 165 lies in a fold among the changes.
     for (mode, line) in [(Mode::Changed, 150), (Mode::Whole, 150), (Mode::Whole, 165)] {
         let (surface, cx) = shown(file(300, mode), cx);
-        let height = |cx: &mut VisualTestContext| {
-            surface.read_with(cx, |surface, _| {
-                let (rows, heights) = (surface.open.rows(), surface.heights());
-                let top = top_of(rows, heights, rows.row_of(line));
-                top - surface.open.place().scrolled(rows, heights).0
-            })
-        };
         // To where the reader is taken to read.
-        let down = height(cx) - 150.0;
+        let down = height_of(line, &surface, cx) - 150.0;
         wheel(0.0, down as f32, cx);
         for _ in 0..3 {
-            let now = height(cx);
+            let now = height_of(line, &surface, cx);
             assert!((now - 150.0).abs() < 1e-3, "{line} from {mode:?}: {now}");
             switch(&surface, cx);
         }
+    }
+}
+
+#[gpui::test]
+fn a_switch_is_not_taken_back_once_the_reader_did_something(cx: &mut TestAppContext) {
+    for opens in [true, false] {
+        let (surface, cx) = shown(file(300, Mode::Whole), cx);
+        let down = height_of(165, &surface, cx) - 150.0;
+        wheel(0.0, down as f32, cx);
+        switch(&surface, cx);
+        // The fold over line 165 starts with line 155.
+        let row = surface.read_with(cx, |surface, _| surface.open.rows().row_of(165));
+        if opens {
+            let fold = spot(&surface, row, 4, cx);
+            press(fold, 1, cx);
+            release(fold, cx);
+        } else {
+            wheel(0.0, 30.0, cx);
+            wheel(0.0, -30.0, cx);
+        }
+        let is_open = surface.read_with(cx, |surface, _| {
+            matches!(
+                surface.open.rows().row(row),
+                Some(Row::Same { current: 155, .. })
+            )
+        });
+        assert_eq!(is_open, opens);
+        switch(&surface, cx);
+        let now = height_of(155, &surface, cx);
+        assert!((now - 150.0).abs() < 1e-3, "opened {opens}: {now}");
     }
 }
 
