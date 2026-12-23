@@ -116,7 +116,7 @@ fn build(
         "terminal": terminal,
     });
     let mut theme = super::overlay(&theme.to_string(), "", &mut Vec::new())?;
-    made::read_code(&mut theme.table);
+    made::read_import(&mut theme.table);
     let design = Design::from_table(&theme.table, name, light)
         .map_err(|error| Error::new(error.to_string()))?;
     Ok((name.to_owned(), super::full_json(&design, name)))
@@ -405,7 +405,7 @@ fn found(
         ("code_string", "string.quoted"),
         ("code_number", "constant.numeric"),
     ] {
-        // However faint: `made::read_code` makes it read once all is known.
+        // However dim: `made::read_import` makes it read once all is known.
         put(
             token,
             token_colour(tokens, scope).map(|colour| over(colour, surface)),
@@ -621,6 +621,19 @@ mod tests {
             let made = design::hex(color[token].as_str().unwrap()).unwrap();
             assert!(made.b > made.r + 0.05, "{token}: {}", color[token]);
         }
+    }
+
+    #[test]
+    fn imported_line_numbers_become_quiet_shapes_that_show() {
+        // Tokyo Night's: 1.6:1 on its editor.
+        let theme = r##"{ "colors": { "editor.background": "#1a1b26",
+            "foreground": "#a9b1d6", "editorLineNumber.foreground": "#363b54" } }"##;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), theme).unwrap();
+        let (_, json) = import_file(file.path(), None, None).unwrap();
+        let c = super::super::resolve_text("mine", &json).unwrap().colors;
+        assert!(contrast(c.faint, c.surface) >= 3.0);
+        assert!(contrast(c.faint, c.surface) < contrast(c.muted, c.surface));
     }
 
     #[test]

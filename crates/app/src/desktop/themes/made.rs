@@ -25,23 +25,33 @@ const READS: f32 = 4.5;
 /// The contrast that leaves half a terminal's pair as it is beside the half a
 /// file chose: a dim text chosen on purpose must not move the ground.
 const STAYS: f32 = 3.0;
-/// What the code view's words stand on: the pane and its changed lines.
-const CODE: &[&str] = &[SURFACE, "color.added_wash", "color.removed_wash"];
 
+/// What a colour is drawn on, and the contrast it needs there.
+type Grounds = &'static [(&'static str, f32)];
+const PANE: Grounds = &[(SURFACE, READS)];
+/// What the code view's words stand on: the pane and its changed lines.
+const CODE: Grounds = &[
+    (SURFACE, READS),
+    ("color.added_wash", READS),
+    ("color.removed_wash", READS),
+];
 /// The window at its foot, where it has faded toward the accent. No token.
 const FOOT: &str = "the window's foot";
 /// What unselected names stand on: the pane, and the window from top to foot.
-const NAMES: &[&str] = &[SURFACE, "color.chrome", FOOT];
+const NAMES: Grounds = &[(SURFACE, READS), ("color.chrome", READS), (FOOT, READS)];
+/// What quiet shapes stand on, as an idle agent's ring in the panel. A shape
+/// needs less than a word; Light's own have this at the window's foot.
+const SHAPES: Grounds = &[(SURFACE, 3.0), (FOOT, 2.4)];
 
 /// How one colour is made.
 pub(super) struct Rule {
     /// Its token, such as `color.menu`.
     name: &'static str,
     how: How,
-    /// What it must read on, if words are drawn in it. Until it does, a step
-    /// goes on toward the text; any other colour keeps its hue and becomes
-    /// lighter in a dark theme, darker in a light one.
-    on: &'static [&'static str],
+    /// What it must stand out on, if words or shapes are drawn in it. Until
+    /// it does, a step goes on toward the text; any other colour keeps its
+    /// hue and becomes lighter in a dark theme, darker in a light one.
+    on: Grounds,
 }
 
 /// Where two are named, the first is for a dark theme, the second for a light
@@ -82,7 +92,7 @@ const fn rule(name: &'static str, how: How) -> Rule {
     Rule { name, how, on: &[] }
 }
 
-const fn words(on: &'static [&'static str], rule: Rule) -> Rule {
+const fn words(on: Grounds, rule: Rule) -> Rule {
     Rule { on, ..rule }
 }
 
@@ -112,14 +122,14 @@ const RULES: &[Rule] = &[
     step("color.line", 0.05, 0.11),
     step("color.line_strong", 0.11, 0.18),
     words(NAMES, step("color.text_2", 0.84, 0.84)),
-    words(&[SURFACE], step("color.muted", 0.66, 0.7)),
-    step("color.faint", 0.44, 0.5),
-    words(&[SURFACE], like("color.accent_text", "color.accent")),
+    words(PANE, step("color.muted", 0.66, 0.7)),
+    words(SHAPES, step("color.faint", 0.44, 0.5)),
+    words(PANE, like("color.accent_text", "color.accent")),
     rule("color.on_accent", How::On("color.accent")),
     like("color.accent_soft", "color.accent"),
     like("color.focus", "color.accent"),
     like("color.focus_halo", "color.accent"),
-    words(&[SURFACE], like("color.attention_text", "color.attention")),
+    words(PANE, like("color.attention_text", "color.attention")),
     rule("color.on_attention", How::On("color.attention")),
     like("color.attention_soft", "color.attention"),
     like("color.added_wash", "color.ok"),
@@ -152,7 +162,7 @@ impl Rule {
         // A step follows the surface and the text alone: text_2 must read on
         // the window too, but an accent of its own leaves it as it was.
         if !matches!(self.how, How::Step(..)) {
-            sources.extend(self.on);
+            sources.extend(self.on.iter().map(|&(ground, _)| ground));
         }
         sources
     }
@@ -207,15 +217,20 @@ impl Rule {
             return Some(words);
         }
         let surface = colour(table, SURFACE)?;
-        let grounds: Vec<Rgba> = self
+        let grounds: Vec<(Rgba, f32)> = self
             .on
             .iter()
-            .map(|ground| match *ground {
-                FOOT => foot(table),
-                ground => Some(over(colour(table, ground)?, surface)),
+            .map(|&(ground, least)| {
+                let ground = match ground {
+                    FOOT => foot(table)?,
+                    ground => over(colour(table, ground)?, surface),
+                };
+                Some((ground, least))
             })
             .collect::<Option<_>>()?;
         let end = match self.how {
+            // Disabled words are drawn as shapes are: never past the muted.
+            How::Step(..) if self.on == SHAPES => colour(table, "color.muted")?,
             How::Step(..) => colour(table, TEXT)?,
             _ if is_light(table, SURFACE, TEXT) => gpui::rgb(0x000000),
             _ => gpui::rgb(0xffffff),
@@ -226,7 +241,7 @@ impl Rule {
             .find(|step| {
                 grounds
                     .iter()
-                    .all(|ground| contrast(*step, *ground) >= READS)
+                    .all(|(ground, least)| contrast(*step, *ground) >= *least)
             })
             .or(Some(end))
     }
@@ -310,10 +325,12 @@ fn pair(table: &mut Table, kept: &str, other: &str, own: &str, least: f32) {
     }
 }
 
-/// Make the code colours an import found read on the pane and on changed
-/// lines, whose grounds may be made here and unknown to the theme's author.
-pub(super) fn read_code(table: &mut Table) {
-    for rule in RULES.iter().filter(|rule| rule.on == CODE) {
+/// Make the code colours and the quiet shapes an import found stand out where
+/// they are drawn: on changed lines and on the window, whose grounds may be
+/// made here and unknown to the theme's author.
+pub(super) fn read_import(table: &mut Table) {
+    let drawn = |rule: &&Rule| rule.on == CODE || rule.on == SHAPES;
+    for rule in RULES.iter().filter(drawn) {
         if let Some(words) = colour(table, rule.name).and_then(|words| rule.read(table, words)) {
             put(table, rule.name, words);
         }

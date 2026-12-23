@@ -297,6 +297,21 @@ fn words_read_where_the_themes_own_colours_give_little_contrast() {
 }
 
 #[test]
+fn quiet_shapes_show_on_the_window_but_never_outshine_muted_words() {
+    // The plain step from this pane has 2.6:1 on it.
+    let low = r##"{ "color": { "surface": "#1a1b26", "text": "#a9b1d6" } }"##;
+    let c = resolve_text("mine", low).unwrap().colors;
+    let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
+    assert!(made::contrast(c.faint, c.surface) >= 3.0);
+    assert!(made::contrast(c.faint, foot) >= 2.4);
+    // On a window of a middle tone no quiet colour shows.
+    let middle =
+        r##"{ "color": { "surface": "#ffffff", "text": "#222222", "chrome": "#705697" } }"##;
+    let c = resolve_text("mine", middle).unwrap().colors;
+    assert_eq!(c.faint, c.muted);
+}
+
+#[test]
 fn a_child_theme_remakes_what_its_parent_did_not_choose() {
     // Nord's file writes its tints as the rules make them, its window not.
     let nord = resolve("nord").unwrap().colors;
