@@ -1453,6 +1453,8 @@ impl Render for TerminalView {
             || self.panes().closed(),
             || self.panes().failure(),
         );
+        // Above a card over the last output, as the screen is.
+        let foot = self.grid.borrow().clear_foot;
         div()
             .id(("terminal-input", cx.entity_id()))
             .size_full()
@@ -1642,7 +1644,7 @@ impl Render for TerminalView {
                 el.child(
                     div()
                         .absolute()
-                        .bottom_0()
+                        .bottom(foot)
                         .left_0()
                         .bg(alert)
                         .text_color(alert_text)
