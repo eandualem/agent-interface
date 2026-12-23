@@ -163,6 +163,41 @@ fn only_the_home_takes_a_removal_for_a_machine_out_of_reach() {
     }
 }
 
+/// The kind of error that comes of an open the service answers with `wire`.
+fn refused_with(wire: String) -> io::ErrorKind {
+    use agent_interface_test_support::unix_http;
+    let (_directory, listener, path) = crate::transport::tests::local_listener();
+    let service = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let headers = unix_http::read_headers(&mut socket).unwrap();
+        unix_http::read_body(&mut socket, &headers.to_ascii_lowercase(), FRAME).unwrap();
+        socket.write_all(wire.as_bytes()).unwrap();
+    });
+    let opened = open(Path::new(&path), "0a1b2c3d4e5f", "worker", 80, 24);
+    service.join().unwrap();
+    opened.err().expect("no terminal").kind()
+}
+
+/// Core answers so when it was too slow for an open, or could not reach the
+/// home or the agent's machine. The status alone says it, however little of the
+/// answer arrives.
+#[test]
+fn an_open_that_was_too_slow_is_a_machine_out_of_reach() {
+    use io::ErrorKind::{HostUnreachable, Other};
+    for (status, kind) in [
+        (500, Other),
+        (502, HostUnreachable),
+        (503, HostUnreachable),
+        (504, HostUnreachable),
+    ] {
+        for (length, body) in [(0, ""), (6, "Failed"), (20, "Fail")] {
+            let wire =
+                format!("HTTP/1.1 {status} Refused\r\nContent-Length: {length}\r\n\r\n{body}");
+            assert_eq!(refused_with(wire.clone()), kind, "{wire}");
+        }
+    }
+}
+
 #[test]
 fn service_wire_examples_over_private_sockets() {
     let fixtures: Fixtures = serde_json::from_str(include_str!("wire.json")).unwrap();

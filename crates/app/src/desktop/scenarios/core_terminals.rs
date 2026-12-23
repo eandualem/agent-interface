@@ -49,7 +49,9 @@ fn local_agents_fixture(core: &FakeCore, state: &str) -> Value {
     parsed
 }
 
-fn retained_run(core: &FakeCore) -> (String, String) {
+/// Keep a finished run's output at `core`, and give the path that looks it up and
+/// the session of its view.
+pub(super) fn retained_run(core: &FakeCore) -> (String, String) {
     let run: Value = serde_json::from_str(include_str!(
         "../../../../roster/src/profiles/runs/fixtures/run-stop-confirmed.json"
     ))
