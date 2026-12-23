@@ -1038,6 +1038,10 @@ fn a_click_on_an_agents_name_ticks_it_and_a_drag_over_it_does_not(cx: &mut gpui:
     let selects = harness.update(|_, _, cx| dialog.read(cx).selection.borrow().has_selection());
     assert!(selects);
     assert!(chosen(&mut harness).is_empty());
+    // With the name still selected, the box left of it takes a click.
+    let square = gpui::point(name.left() - gpui::px(12.0), name.center().y);
+    harness.visual.simulate_click(square, none);
+    assert_eq!(chosen(&mut harness), ["r1"]);
     harness.finish();
 }
 
