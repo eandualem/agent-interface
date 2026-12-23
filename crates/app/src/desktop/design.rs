@@ -761,7 +761,7 @@ const BLACK: Rgba = Rgba {
 /// A dark theme's colours for a lifted view: its page a step lighter than
 /// the window, with darker wells, lighter rows and white rules laid over it.
 /// A light theme's lifted views keep its colours.
-fn lift(design: &Design) -> Colors {
+pub(super) fn lift(design: &Design) -> Colors {
     let c = &design.colors;
     if design.light {
         return c.clone();
@@ -793,7 +793,7 @@ fn lift(design: &Design) -> Colors {
 /// a step toward its muted text and rows lighter still; a light theme keeps
 /// its page, with wells a step toward the window and rules a step toward its
 /// strong lines.
-fn quick_colors(design: &Design) -> Colors {
+pub(super) fn quick_colors(design: &Design) -> Colors {
     let c = &design.colors;
     if design.light {
         let rule = over(c.surface, c.line_strong, 0.72);

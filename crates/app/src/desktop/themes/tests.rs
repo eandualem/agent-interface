@@ -1,6 +1,6 @@
-use gpui::Rgba;
-
 use super::*;
+
+mod contrast;
 
 #[test]
 fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
@@ -10,64 +10,6 @@ fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
     let design = resolve_text("mine", theme).expect("a 0.4.2 theme loads");
     let accent = resolve_text("mine", r##"{ "color": { "accent": "#112233" } }"##).unwrap();
     assert_eq!(design.colors.accent, accent.colors.accent);
-}
-
-#[test]
-fn every_shipped_theme_keeps_its_words_readable_on_the_window() {
-    // The navigation panel and the status row stand on the window, from
-    // its top to its accent-faded foot.
-    let mut designs = vec![
-        ("dark", design::builtin(false).clone()),
-        ("light", design::builtin(true).clone()),
-    ];
-    for (id, text) in BUNDLED {
-        designs.push((id, resolve_text(id, text).unwrap()));
-    }
-    for (id, design) in designs {
-        let c = &design.colors;
-        let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
-        for (name, colour, floor) in [
-            ("text", c.text, 4.5),
-            ("text_2", c.text_2, 4.5),
-            ("muted", c.muted, 3.5),
-            ("attention_text", c.attention_text, 3.5),
-        ] {
-            for window in [c.chrome, foot] {
-                let ratio = made::contrast(colour, window);
-                assert!(ratio >= floor, "{id} {name}: {ratio:.2} < {floor}");
-            }
-        }
-    }
-}
-
-#[test]
-fn code_is_readable_on_the_pane_and_on_changed_lines() {
-    let ids = ["dark", "light"].into_iter();
-    for id in ids.chain(BUNDLED.iter().map(|(id, _)| *id)) {
-        let c = &resolve(id).unwrap().colors;
-        let washed = |wash: Rgba| {
-            let full = Rgba { a: 1.0, ..wash };
-            crate::desktop::components::mix(c.surface, full, wash.a)
-        };
-        for (name, colour) in [
-            ("violet", c.violet),
-            ("info", c.info),
-            ("code", c.code),
-            ("muted", c.muted),
-            ("text_2", c.text_2),
-            ("code_string", c.code_string),
-            ("code_number", c.code_number),
-        ] {
-            // The bundled themes' other colours are their projects' own.
-            if !name.starts_with("code_") && !matches!(id, "dark" | "light") {
-                continue;
-            }
-            for ground in [c.surface, washed(c.added_wash), washed(c.removed_wash)] {
-                let ratio = made::contrast(colour, ground);
-                assert!(ratio >= 4.5, "{id}, {name}: {ratio:.2}");
-            }
-        }
-    }
 }
 
 #[test]
