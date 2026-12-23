@@ -94,6 +94,31 @@
       ? `rgb(${part(r)}, ${part(g)}, ${part(b)})`
       : `rgba(${part(r)}, ${part(g)}, ${part(b)}, ${+alpha.toFixed(3)})`;
   };
+  const BLACK = { r: 0, g: 0, b: 0 };
+  const WHITE = { r: 1, g: 1, b: 1 };
+  // Move `fg` towards white or black until it reads at 4.5:1 on every fill in
+  // `fills`, taking the smaller move; null if already readable or neither works.
+  const readableOn = (fg, fills) => {
+    const byte = (v) => Math.round(Math.min(1, Math.max(0, v)) * 255) / 255;
+    const reads = (cand) =>
+      fills.every((bg) => contrast(fg.a < 1 ? mix(bg, cand, fg.a) : cand, bg) >= 4.5);
+    if (reads(fg)) return null;
+    let best = null;
+    for (const pole of [WHITE, BLACK]) {
+      if (!reads(pole)) continue;
+      let lo = 0;
+      let hi = 1;
+      let hit = pole;
+      for (let i = 0; i < 12; i += 1) {
+        const mid = (lo + hi) / 2;
+        const m = mix(fg, pole, mid);
+        const cand = { r: byte(m.r), g: byte(m.g), b: byte(m.b) };
+        if (reads(cand)) { hit = cand; hi = mid; } else lo = mid;
+      }
+      if (!best || hi < best.at) best = { at: hi, color: hit };
+    }
+    return best ? css(best.color, fg.a) : null;
+  };
 
   const theme = Object.fromEntries(
     Object.entries(T.ramp || {}).map(([name, value]) => [name, parse(value)]),
@@ -447,7 +472,7 @@
       }
     }
     for (const element of document.querySelectorAll('[style]')) {
-      if (!element.closest('svg')) out.push([element.style, null]);
+      if (!element.closest('svg')) out.push([element.style, null, element]);
     }
     return out;
   };
@@ -674,6 +699,67 @@
     };
   };
 
+  // Keep mapped chromatic text readable against its backdrops by correcting
+  // the colour in its declaration; reads all declarations and backdrops first.
+  const recontrast = (all) => {
+    const kept = new Set(S.kept || []);
+    const cache = new Map();
+    const writes = [];
+    const match = (rule, element) => {
+      if (element) return [element];
+      if (!rule?.selectorText) return [];
+      try { return document.querySelectorAll(rule.selectorText.replace(ONLY, '').replace(STATE, '')); }
+      catch { return []; }
+    };
+    for (const [style, rule, element] of all) {
+      if ((rule && kept.has(rule)) || element?.closest('svg, .ai-git, .ai-json')) continue;
+      const raw = style.getPropertyValue('color');
+      if (!raw || KEEP.has(raw.trim().toLowerCase())) continue;
+      let fg = parse(raw);
+      if (fg && (fg.a <= 0 || oklch(fg).c < 0.045)) continue;
+      const bgImg = style.getPropertyValue('background-image');
+      const ownBg = !bgImg || bgImg === 'none' ? parse(style.getPropertyValue('background-color')) : null;
+      const fills = new Map();
+      if (ownBg && ownBg.a >= 0.999) {
+        if (!fg) {
+          for (const el of match(rule, element)) {
+            if (el.closest('svg, .ai-git, .ai-json')) continue;
+            fg = parse(getComputedStyle(el).color);
+            break;
+          }
+          if (!fg || fg.a <= 0 || oklch(fg).c < 0.045) continue;
+        }
+        fills.set(css(ownBg, 1), ownBg);
+      } else {
+        let fgCss = fg && css(fg, fg.a);
+        let image = false;
+        for (const el of match(rule, element)) {
+          if (el.closest('svg, .ai-git, .ai-json')) continue;
+          const computed = parse(getComputedStyle(el).color);
+          if (!fg) {
+            if (!computed || computed.a <= 0 || oklch(computed).c < 0.045) continue;
+            fg = computed;
+            fgCss = css(fg, fg.a);
+          } else if (!computed || css(computed, computed.a) !== fgCss) continue;
+          const bg = behind(el, cache);
+          if (!bg) { image = true; break; }
+          fills.set(css(bg, 1), bg);
+        }
+        if (image || !fills.size) continue;
+      }
+      const next = readableOn(fg, [...fills.values()]);
+      if (next) writes.push([style, raw, style.getPropertyPriority('color'), next]);
+    }
+    for (const [style, before, priority, next] of writes) {
+      style.setProperty('color', next, priority);
+      const applied = style.getPropertyValue('color');
+      const saved = S.saved.get(style) || [];
+      const entry = saved.find(([name]) => name === 'color');
+      if (entry) entry[3] = applied;
+      else { saved.push(['color', before, priority, applied]); S.saved.set(style, saved); }
+    }
+  };
+
   // Mark the wrappers near the top that hold the document's text and limit
   // its width, as `main { max-width: 60rem; margin: 0 auto }` does, so the
   // reader's column replaces them. An element set to one side is left alone.
@@ -762,6 +848,7 @@
       }${held}`;
       style.textContent = HOLD + css;
       readable(document);
+      recontrast(all);
       column();
       // Releasing the hold after the new colours are in place animates nothing.
       settle();
@@ -787,6 +874,7 @@
     if (learn(element.style.cssText)) S.schedule();
     restore(element.style);
     remap(element.style);
+    recontrast([[element.style, null, element]]);
   };
 
   // Map the whole document again, once, shortly after a change to its rules.
