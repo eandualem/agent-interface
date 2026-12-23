@@ -1,6 +1,6 @@
 //! Colours and names, one line at a time.
 //!
-//! A [`Lexer`] is not a parser: it tells words, strings and comments apart by
+//! A `Lexer` is not a parser: it tells words, strings and comments apart by
 //! simple rules per language. All it carries from one line to the next is a
 //! [`State`], so a line can be coloured alone, and after an edit the lines
 //! below need another look only until a state comes out as it was. A very long
