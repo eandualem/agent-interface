@@ -19,6 +19,7 @@ use crate::desktop::{Copy, SelectAll, design::tokens};
 mod bench;
 mod element;
 mod fold;
+mod jobs;
 mod lines;
 mod seen;
 mod select;
@@ -56,8 +57,10 @@ pub(super) enum GoTo {
 pub(super) struct Surface {
     /// Only [`Surface::change`] and the wheel change it.
     open: Open,
-    /// The columns of the longest line of both texts.
+    /// The columns of the longest line of both texts, once the background has
+    /// found it.
     widest: usize,
+    jobs: jobs::Jobs,
     /// How far the text is scrolled sideways, in pixels. Numbers and marks
     /// stay where they are.
     across: f64,
@@ -96,10 +99,12 @@ struct Frame {
 }
 
 impl Surface {
-    pub(super) fn new(open: Open, widest: usize, cx: &mut Context<Self>) -> Self {
-        Self {
+    /// What was not yet found out about the file is left to the background.
+    pub(super) fn new(open: Open, cx: &mut Context<Self>) -> Self {
+        let mut surface = Self {
             open,
-            widest,
+            widest: 0,
+            jobs: jobs::Jobs::default(),
             across: 0.0,
             lines: None,
             last: Frame::default(),
@@ -112,7 +117,9 @@ impl Surface {
             told: None,
             seen: seen::Seen::default(),
             focus: cx.focus_handle(),
-        }
+        };
+        surface.work(cx);
+        surface
     }
 
     /// Edit the file, take what the background made for it or go somewhere in
@@ -129,6 +136,7 @@ impl Surface {
         if let Some(lines) = &mut self.lines {
             lines.forget();
         }
+        self.work(cx);
         cx.notify();
         answer
     }

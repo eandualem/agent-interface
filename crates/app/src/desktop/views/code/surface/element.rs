@@ -91,6 +91,7 @@ impl Surface {
         let past = f64::from(t.size.code_past);
         let furthest = |longest: f64| (longest + past - shown).max(0.0);
         lines.longest = lines.longest.max(self.widest as f64 * width(lines.advance));
+        lines.in_sight = 0.0;
         self.last = Frame {
             text,
             numbers: gutter,
@@ -239,7 +240,9 @@ impl Surface {
                     }
                 });
                 let rest = words.columns.width() - words.columns.column(piece);
-                lines.longest = lines.longest.max(x + rest as f64 * width(lines.advance));
+                let end = x + rest as f64 * width(lines.advance);
+                lines.in_sight = lines.in_sight.max(end);
+                lines.longest = lines.longest.max(end);
             }
         });
 

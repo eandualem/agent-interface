@@ -21,11 +21,7 @@ use gpui::{
     WindowHandle, point, size,
 };
 
-use super::{
-    element::in_sight,
-    tests::{columns, compared},
-    *,
-};
+use super::{element::in_sight, tests::compared, *};
 
 const SAMPLES: usize = 1000;
 
@@ -78,8 +74,7 @@ impl Bench {
         let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
         let window = cx
             .open_window(size(px(width), px(height)), |_, cx| {
-                let columns = columns(&open);
-                cx.new(|cx| Surface::new(open, columns, cx))
+                cx.new(|cx| Surface::new(open, cx))
             })
             .unwrap();
         cx.run_until_parked();

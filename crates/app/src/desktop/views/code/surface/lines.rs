@@ -67,8 +67,11 @@ pub(super) struct Lines {
     /// The width of a character that is thought to take two columns.
     wide: Pixels,
     /// Where the line that goes on furthest ends, of all that were in sight.
-    /// It never gets less, or the text would move sideways on the way down.
+    /// It gets less only when the whole text was measured again, or the text
+    /// would move sideways on the way down.
     pub(super) longest: f64,
+    /// The same of the lines in the last frame.
+    pub(super) in_sight: f64,
     lines: Kept<(Side, usize), Rc<Line>>,
     /// By text, line and piece of the line.
     pieces: Kept<(Side, usize, usize), Rc<Piece>>,
@@ -104,6 +107,7 @@ impl Lines {
             font,
             wide: wide.width,
             longest: 0.0,
+            in_sight: 0.0,
             lines: Kept::new(),
             pieces: Kept::new(),
             labels: Kept::new(),

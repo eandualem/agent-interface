@@ -68,14 +68,9 @@ fn colour(open: &mut Open) {
     }
 }
 
-pub(super) fn columns(open: &Open) -> usize {
-    widest(open.base()).max(widest(open.text()))
-}
-
 /// The file in a window of its own, drawn once.
 fn shown(open: Open, cx: &mut TestAppContext) -> (Entity<Surface>, &mut VisualTestContext) {
-    let columns = columns(&open);
-    let (surface, cx) = cx.add_window_view(|_, cx| Surface::new(open, columns, cx));
+    let (surface, cx) = cx.add_window_view(|_, cx| Surface::new(open, cx));
     cx.update(|window, _| window.activate_window());
     cx.simulate_resize(size(px(600.0), px(400.0)));
     cx.run_until_parked();
@@ -189,6 +184,50 @@ fn the_end_of_a_line_that_an_edit_made_long_can_be_reached(cx: &mut TestAppConte
         // Not all of the 600 pixels are for text.
         assert!(surface.across + 600.0 > end, "{}", surface.across);
     });
+    // Without that line, there is nowhere to go any more.
+    surface.update(cx, |surface, cx| {
+        surface.change(cx, |open, heights| {
+            let end = open.text().line(3).end;
+            open.edit(heights, &[(end - 500..end, "")], Selection::default());
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(surface.read_with(cx, |surface, _| surface.last.across), 0.0);
+}
+
+/// The stand-in for a font draws each part of a joined character by itself, so
+/// this line is longer than its columns say.
+#[gpui::test]
+fn measuring_the_text_again_does_not_move_someone_at_the_end_of_a_line(cx: &mut TestAppContext) {
+    let text = Text::new(&("👩‍💻".repeat(300) + "\nuse one;\n"));
+    let open = compared(text.clone(), text, Mode::Whole);
+    let (surface, cx) = shown(open, cx);
+    for _ in 0..5 {
+        wheel(1e6, 0.0, cx);
+    }
+    let longest = |surface: &Surface| surface.lines.as_ref().unwrap().longest;
+    let before = surface.read_with(cx, |surface, _| {
+        let lines = surface.lines.as_ref().unwrap();
+        assert!(lines.longest > surface.widest as f64 * width(lines.advance));
+        lines.longest
+    });
+    // Seen before every frame.
+    let least = Rc::new(Cell::new(f64::INFINITY));
+    cx.update(|_, cx| {
+        let least = least.clone();
+        cx.observe(&surface, move |surface, cx| {
+            least.set(least.get().min(longest(surface.read(cx))));
+        })
+        .detach();
+    });
+    surface.update(cx, |surface, cx| {
+        surface.change(cx, |open, heights| {
+            let end = open.text().end();
+            open.edit(heights, &[(end..end, "use two;\n")], Selection::default());
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(least.get(), before);
 }
 
 #[gpui::test]
@@ -200,10 +239,6 @@ fn only_a_line_that_looks_different_is_shaped_again(cx: &mut TestAppContext) {
                 let at = open.text().line(line).end;
                 open.edit(heights, &[(at..at, text)], Selection::default());
             });
-        });
-        cx.run_until_parked();
-        surface.update(cx, |surface, cx| {
-            surface.change(cx, |open, _| colour(open));
         });
         cx.run_until_parked();
     };
@@ -664,9 +699,8 @@ impl Render for Pane {
 fn nothing_scrolls_on_out_of_sight_or_behind_another_window(cx: &mut TestAppContext) {
     for replaced in [true, false] {
         let open = file(1000, Mode::Whole);
-        let columns = columns(&open);
         let (pane, cx) = cx.add_window_view(|_, cx| Pane {
-            surface: cx.new(|cx| Surface::new(open, columns, cx)),
+            surface: cx.new(|cx| Surface::new(open, cx)),
             shown: true,
         });
         cx.update(|window, _| window.activate_window());
@@ -772,6 +806,13 @@ fn a_step_back_from_within_a_change_goes_to_its_start(cx: &mut TestAppContext) {
     assert_eq!(events.take(), [SurfaceEvent::Moved { change: 1, of: 2 }]);
 }
 
+/// A file that nothing is known of but its two texts.
+fn unread(lines: usize) -> Open {
+    let made = file(lines, Mode::Changed);
+    let (base, text) = (made.base().clone(), made.text().clone());
+    Open::new(Some(Language::Rust), base, text, Mode::Changed)
+}
+
 #[gpui::test]
 fn a_change_to_go_to_waits_for_the_comparison(cx: &mut TestAppContext) {
     for (wanted, scrolls, change) in [
@@ -779,25 +820,66 @@ fn a_change_to_go_to_waits_for_the_comparison(cx: &mut TestAppContext) {
         (GoTo::Last, false, 8),
         (GoTo::Last, true, 0),
     ] {
-        let made = file(300, Mode::Changed);
-        let open = Open::new(None, made.base().clone(), made.text().clone(), made.mode());
-        let (surface, cx) = shown(open, cx);
+        let (surface, cx) = shown(file(10, Mode::Changed), cx);
         let events = told(&surface, cx);
-        surface.update(cx, |surface, cx| surface.go_to_change(wanted, cx));
-        key("f7", &surface, cx);
-        if scrolls {
-            wheel(0.0, 10.0, cx);
-        }
-        assert!(events.take().is_empty(), "nobody knows the changes yet");
         surface.update(cx, |surface, cx| {
-            surface.change(cx, |open, heights| {
-                let changes = diff::compare(open.base(), open.text());
-                assert!(open.compared(heights, open.text().version(), changes));
-            });
+            surface.open = unread(300);
+            surface.work(cx);
+            surface.go_to_change(wanted, cx);
+            // Nobody knows yet whether there is a next change.
+            assert!(surface.key(&Keystroke::parse("f7").unwrap(), cx));
+            if scrolls {
+                surface.scroll(10.0, cx);
+            }
         });
         cx.run_until_parked();
         assert_eq!(events.take(), [SurfaceEvent::Moved { change, of: 9 }]);
     }
+}
+
+/// That the background has done all there is to do, for the text there is now.
+fn is_settled(surface: &Entity<Surface>, cx: &mut VisualTestContext) {
+    surface.read_with(cx, |surface, _| {
+        let open = &surface.open;
+        assert!(!open.wants_comparison());
+        assert_eq!(open.rows().mode(), Mode::Changed);
+        let changes = diff::compare(open.base(), open.text());
+        assert_eq!(open.rows().changes(), changes);
+        for colours in [open.colours(), open.base_colours()] {
+            assert!(!colours.unwrap().wants_reading());
+        }
+        let columns = widest(open.base()).max(widest(open.text()));
+        assert_eq!(surface.widest, columns);
+    });
+}
+
+#[gpui::test]
+fn the_background_finds_out_what_nobody_knew_of_a_file(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(unread(300), cx);
+    is_settled(&surface, cx);
+}
+
+#[gpui::test(iterations = 20)]
+fn an_answer_for_a_text_that_has_changed_is_dropped(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(unread(300), cx);
+    let edit = |text: &str, surface: &mut Surface, cx: &mut Context<Surface>| {
+        surface.change(cx, |open, heights| {
+            open.edit(heights, &[(0..0, text)], Selection::default());
+        });
+    };
+    let long = "/* ".to_owned() + &"long ".repeat(100) + "\n";
+    surface.update(cx, |surface, cx| {
+        surface.open = unread(500);
+        surface.work(cx);
+        edit(&long, surface, cx);
+    });
+    // Some of the jobs are done by then, others run or wait.
+    for _ in 0..3 {
+        cx.executor().tick();
+    }
+    surface.update(cx, |surface, cx| edit("*/\n", surface, cx));
+    cx.run_until_parked();
+    is_settled(&surface, cx);
 }
 
 #[gpui::test]
@@ -852,9 +934,8 @@ fn a_file_is_seen_once_its_last_change_was_in_the_view_for_a_moment(cx: &mut Tes
 #[gpui::test]
 fn a_file_is_not_seen_while_its_view_is_not_shown(cx: &mut TestAppContext) {
     let open = file(300, Mode::Changed);
-    let columns = columns(&open);
     let (pane, cx) = cx.add_window_view(|_, cx| Pane {
-        surface: cx.new(|cx| Surface::new(open, columns, cx)),
+        surface: cx.new(|cx| Surface::new(open, cx)),
         shown: true,
     });
     cx.simulate_resize(size(px(600.0), px(400.0)));

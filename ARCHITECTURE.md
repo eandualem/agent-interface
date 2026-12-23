@@ -3074,6 +3074,12 @@ The changed words of a change in sight are found once and kept until the file
 changes. Another theme throws all of it away. `surface/bench.rs` measures frames
 with the system's own fonts.
 
+The background compares the text with its base and then looks for its longest
+line, and beside that reads the colours, of the text before those of the base.
+Each of the two does one job at a time. An answer carries the version of its
+text and is dropped when that has changed: a comparison cannot be stopped, so
+the next one waits for it, while colours stop at once.
+
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and
 only among removed lines is it of the base. It shapes nothing. The pointer is
