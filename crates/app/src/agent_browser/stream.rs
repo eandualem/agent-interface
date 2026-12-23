@@ -811,6 +811,15 @@ fn hide(latest: &mut Latest) {
     }
 }
 
+/// The page shows, as Chrome also says after each start. If it was hidden,
+/// only a frame that comes from now on is sure to be sent since, so one still
+/// being decoded is not drawn.
+fn unhide(latest: &mut Latest) {
+    if std::mem::take(&mut latest.hidden) {
+        latest.shown = latest.arrived;
+    }
+}
+
 /// The screenshots asked for on one connection.
 #[derive(Default)]
 struct Shots {
@@ -1141,7 +1150,7 @@ fn watch(
                     Received::Late | Received::Shot | Received::Stale => wake(),
                     Received::Shown(true) => {
                         hidden = None;
-                        lock(shared).hidden = false;
+                        unhide(&mut lock(shared));
                     }
                     Received::Shown(false) => {
                         hidden.get_or_insert_with(Instant::now);
@@ -1885,7 +1894,7 @@ mod tests {
         assert_eq!(heard(&shot, awaited), ((4., 2.), 1.));
         stream.limit((2, 1));
         assert_eq!(lock(&stream.shared).asked(), None);
-        lock(&stream.shared).hidden = false;
+        unhide(&mut lock(&stream.shared));
         assert_eq!(heard(&frame(1, &jpeg()), None), ((2., 1.), 2.));
         assert_eq!(lock(&stream.shared).asked(), Some((2, 1)));
         // Limited to half, then hidden, it stays the same page.
@@ -1924,20 +1933,27 @@ mod tests {
         // The page was hidden, and shows again.
         let late = png(4);
         hide(&mut lock(&stream.shared));
-        lock(&stream.shared).hidden = false;
+        unhide(&mut lock(&stream.shared));
         late.show(&stream.shared);
         assert!(drawn().is_none() && stream.still());
         assert_eq!(acks(), [4]);
-        // Its connection ended: its number means nothing on the next.
+        // It came while the page was hidden, which shows again.
+        hide(&mut lock(&stream.shared));
         let late = png(5);
+        unhide(&mut lock(&stream.shared));
+        late.show(&stream.shared);
+        assert!(drawn().is_none() && stream.still());
+        assert_eq!(acks(), [5]);
+        // Its connection ended: its number means nothing on the next.
+        let late = png(6);
         restart(&stream.shared);
         assert!(!late.show(&stream.shared));
         assert_eq!((drawn(), acks()), (None, vec![]));
         assert_eq!(stream.state(), State::Connecting);
         // One that comes once JPEG is asked for is not even decoded.
         let png = picture(4, 2, image::ImageFormat::Png);
-        assert_eq!(heard(6, &png), Received::Nothing);
-        assert_eq!((drawn(), acks()), (None, vec![6]));
+        assert_eq!(heard(7, &png), Received::Nothing);
+        assert_eq!((drawn(), acks()), (None, vec![7]));
     }
 
     #[test]
@@ -2098,7 +2114,7 @@ mod tests {
             ),
             Received::Shown(true)
         );
-        lock(&stream.shared).hidden = false;
+        unhide(&mut lock(&stream.shared));
         lock(&stream.shared).frame = decode(Some(7), &jpeg(), &Value::Null);
         assert!(stream.take_frame().is_some() && !stream.still());
         stream.send(Input::Text("x".into()));
