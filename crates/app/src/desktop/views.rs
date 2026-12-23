@@ -1024,18 +1024,9 @@ impl ViewPane {
     }
 
     #[cfg(test)]
-    pub(super) fn open_bar_menu_for_test(&mut self, share: bool, cx: &mut Context<Self>) {
-        if share {
-            if let Some(menu) = self.share.clone() {
-                menu.update(cx, |menu, cx| {
-                    menu.show(Some(share_menu::Shown::Document { revision_id: 41 }), cx);
-                    menu.reopen_for_test(cx);
-                });
-            }
-        } else {
-            self.documents.open_more_for_test();
-            cx.notify();
-        }
+    pub(super) fn open_bar_menu_for_test(&mut self, cx: &mut Context<Self>) {
+        self.documents.open_more_for_test();
+        cx.notify();
     }
 
     #[cfg(test)]

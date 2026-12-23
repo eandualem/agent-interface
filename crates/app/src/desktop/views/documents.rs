@@ -3490,6 +3490,23 @@ mod tests {
                 false,
             );
 
+            // Page focus closes Share too, through close_bar_menu.
+            harness.update(|pane, _, cx| {
+                if let Some(share) = pane.share.clone() {
+                    share.update(cx, |share, cx| share.reopen_for_test(cx));
+                }
+            });
+            harness.draw();
+            assert!(harness.read(|pane, cx| pane.has_bar_menu_open_for_test(cx)));
+            assert!(harness.update(|pane, _, cx| pane.close_bar_menu(cx)));
+            assert!(!harness.read(|pane, cx| pane.has_bar_menu_open_for_test(cx)));
+            harness.draw();
+            assert_eq!(
+                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                None,
+                "close_bar_menu must close Share and clear Surface::menu"
+            );
+
             harness.finish();
         }
 

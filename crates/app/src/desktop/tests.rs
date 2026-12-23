@@ -1383,7 +1383,7 @@ impl BrowserHarness {
 }
 
 #[gpui::test]
-fn page_focus_event_closes_open_bar_menu_and_share(cx: &mut gpui::TestAppContext) {
+fn page_focus_event_closes_open_bar_menu(cx: &mut gpui::TestAppContext) {
     let (harness, mut vcx) = BrowserHarness::start(
         Some("bar-menu-page-focus"),
         true,
@@ -1407,28 +1407,25 @@ fn page_focus_event_closes_open_bar_menu_and_share(cx: &mut gpui::TestAppContext
         .read_with(&vcx, |browser, _| browser.views[&leaf].0.clone())
         .unwrap();
 
-    for share in [false, true] {
-        let label = if share { "Share" } else { "More" };
-        vcx.update(|_, cx| {
-            view.update(cx, |pane, cx| {
-                pane.occlude_web(false);
-                pane.open_bar_menu_for_test(share, cx);
-            });
+    vcx.update(|_, cx| {
+        view.update(cx, |pane, cx| {
+            pane.occlude_web(false);
+            pane.open_bar_menu_for_test(cx);
         });
-        vcx.run_until_parked();
-        assert!(
-            view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx)),
-            "{label} should be open before page focus"
-        );
-        vcx.update(|_, cx| {
-            view.update(cx, |_, cx| cx.emit(views::ViewEvent::Focus));
-        });
-        vcx.run_until_parked();
-        assert!(
-            !view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx)),
-            "{label} should close when a shown page reports ViewEvent::Focus"
-        );
-    }
+    });
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx)),
+        "More should be open before page focus"
+    );
+    vcx.update(|_, cx| {
+        view.update(cx, |_, cx| cx.emit(views::ViewEvent::Focus));
+    });
+    vcx.run_until_parked();
+    assert!(
+        !view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx)),
+        "More should close when a shown page reports ViewEvent::Focus"
+    );
 
     harness.close(&mut vcx);
 }
