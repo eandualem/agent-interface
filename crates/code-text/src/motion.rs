@@ -166,12 +166,12 @@ fn over_word<'a>(characters: impl Iterator<Item = &'a str>, behind: &str) -> usi
 }
 
 fn line_start(text: &Text, byte: usize) -> usize {
-    let Range { start, end } = text.line(text.line_of(byte));
-    let start = start.max(text.first());
-    let blanks = text.slice(start..end).find(|c: char| !c.is_whitespace());
-    match start + blanks.unwrap_or(0) {
-        first if first == byte => start,
-        first => first,
+    let line = text.line_of(byte);
+    let blanks = text.blanks(line);
+    if blanks.end == byte || blanks.end == text.line(line).end {
+        blanks.start
+    } else {
+        blanks.end
     }
 }
 

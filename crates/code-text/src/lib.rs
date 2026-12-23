@@ -9,6 +9,7 @@ pub mod colour;
 pub mod coloured;
 pub mod columns;
 pub mod diff;
+pub mod indent;
 pub mod motion;
 pub mod open;
 pub mod place;
@@ -17,3 +18,6 @@ pub mod rows;
 pub mod stops;
 pub mod text;
 pub mod undo;
+
+#[cfg(test)]
+mod marked;

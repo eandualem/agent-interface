@@ -96,6 +96,14 @@ impl Text {
         start..end
     }
 
+    /// The spaces and tabs a line starts with.
+    pub(crate) fn blanks(&self, line: usize) -> Range<usize> {
+        let start = self.start_of(line).max(self.first());
+        let bytes = self.rope.bytes_at(start);
+        let blanks = bytes.take_while(|byte| matches!(byte, b' ' | b'\t'));
+        start..start + blanks.count()
+    }
+
     /// A piece of the text, between two whole characters.
     pub fn slice(&self, bytes: Range<usize>) -> Cow<'_, str> {
         self.rope.byte_slice(bytes).into()
@@ -481,6 +489,14 @@ impl Selection {
     /// The bytes selected.
     pub fn bytes(self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    /// The lines it is in. One it only reaches the start of is none of them.
+    pub(crate) fn lines(self, text: &Text) -> Range<usize> {
+        let Range { start, end } = self.bytes();
+        let (first, last) = (text.line_of(start), text.line_of(end));
+        let reaches = last > first && end == text.start_of(last);
+        first..last + usize::from(!reaches)
     }
 
     /// The same selection after an edit that was not made at it. What is put

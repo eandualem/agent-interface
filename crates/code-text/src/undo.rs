@@ -37,6 +37,28 @@ pub struct Typed {
     pub kind: Kind,
 }
 
+impl Typed {
+    /// A command that leaves the same text selected, as far as it is still
+    /// there. What it puts in right at an end goes behind that end.
+    pub(crate) fn around(edits: Vec<(Range<usize>, String)>, selection: Selection) -> Self {
+        let after = |byte: usize| {
+            let above = edits.iter().take_while(|(bytes, _)| bytes.start < byte);
+            above.fold(byte, |at, (bytes, with)| {
+                at + with.len() - (bytes.end.min(byte) - bytes.start)
+            })
+        };
+        let selection = Selection {
+            anchor: after(selection.anchor),
+            head: after(selection.head),
+        };
+        Self {
+            edits,
+            selection,
+            kind: Kind::Command,
+        }
+    }
+}
+
 /// The steps of one text.
 #[derive(Debug, Default)]
 pub struct Steps {
