@@ -4923,12 +4923,12 @@ mod view_tests {
             "field height {field_shown} shrunk below one line ({line}) in ultra-short pane"
         );
 
-        // At 220 px with quote and attached picture, `conversation-above` keeps
-        // at least `2 * icon_button` so attachments stay visible, and Send stays
-        // whole inside the card.
+        // At 175 px (155 px card) with quote and attached picture,
+        // `conversation-above` keeps at least `1 * icon_button` so attachments
+        // stay visible while Send stays whole inside the card.
         window
             .update(&mut visual, |pane, _, cx| {
-                pane.height = px(220.);
+                pane.height = px(175.);
                 cx.notify();
             })
             .unwrap();
@@ -4938,13 +4938,13 @@ mod view_tests {
             .debug_bounds("conversation-above")
             .expect("missing debug bounds for conversation-above");
         assert!(
-            above.size.height >= px(2.0 * t.size.icon_button) - tol,
-            "conversation-above shrunk below 2 * icon_button: {:?}",
+            above.size.height >= px(t.size.icon_button) - tol,
+            "conversation-above shrunk below icon_button: {:?}",
             above.size.height
         );
         assert!(
             send.top() >= card.top() - tol && send.bottom() <= card.bottom() + tol,
-            "send {send:?} clipped past 220 px card {card:?}"
+            "send {send:?} clipped past 175 px card {card:?}"
         );
 
         // At 250 px with a multi-line dropped-images notice naming three long

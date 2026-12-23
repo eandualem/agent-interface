@@ -1318,9 +1318,7 @@ impl Conversation {
             true,
             cx,
         );
-        let above_min = px(if pictures.is_some() {
-            2.0 * t.size.icon_button
-        } else if chooser.is_some() {
+        let above_min = px(if pictures.is_some() || chooser.is_some() {
             t.size.icon_button
         } else {
             0.0
