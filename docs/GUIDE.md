@@ -2810,6 +2810,13 @@ and `−` counts; dimmed when a worktree has no changes) and **All files** (fold
 tree with change dots and `M`/`A`/`D`/`R` badges). When a repository has more
 than one worktree, **Worktrees** appears at the foot of the column (up to five
 rows visible before scrolling) so you can switch between worktrees while each
-remembers its mode, file, and open folders. Returning to the list keeps your
-search, filter, sort order, and scroll position, and switching to another
+remembers its mode, file, line, and open folders.
+
+Beside the files column, Code shows the chosen file in a read-only monospace
+view with line numbers, keeping your place across refreshes and worktree
+switches, and refreshing quietly when new changes arrive or you click the open
+file again. Empty, deleted, missing, binary, oversized, submodule, and
+symlinked files show a clear notice instead of a blank page (Code never follows
+symlinks and never writes to your repositories). Returning to the list keeps
+your search, filter, sort order, and scroll position, and switching to another
 section and back keeps the repository open.
