@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod blob;
 pub mod changes;
 pub mod git;
 pub mod known;

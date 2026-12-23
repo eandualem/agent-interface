@@ -13,8 +13,10 @@ use gpui::{
 };
 
 use super::{
-    Frame, Surface, fold,
+    Frame, Surface,
+    fold::{self, Button},
     lines::{Label, Lines, Piece, Side, text as text_of, width},
+    next,
     select::part_of,
 };
 use crate::desktop::{
@@ -126,7 +128,7 @@ impl Surface {
                 let bar = t.size.code_bar;
                 let (side, line, sign, change) = match row {
                     Row::Fold(hidden) => {
-                        let pointed = self.last.pointed == Some(hidden.start);
+                        let pointed = self.last.pointed == Some(Button::Fold(hidden.start));
                         window.paint_quad(fill(ground, wash(pointed)));
                         // What is hidden is copied too, so it is to be seen.
                         let text = open.text();
@@ -241,6 +243,16 @@ impl Surface {
                     }
                 });
                 ends = ends.max(x + lines.rest(&words, piece));
+            }
+            if let Some((next, row)) = self.leads_on().zip(self.next_row())
+                && row.start < heights.view
+            {
+                let ground = Bounds::from_corners(
+                    point(bounds.left(), edge(row.start)),
+                    point(bounds.right(), edge(row.end)),
+                );
+                let pointed = self.last.pointed == Some(Button::Next);
+                next::draw(ground, next, pointed, &lines, window, cx);
             }
         });
 
