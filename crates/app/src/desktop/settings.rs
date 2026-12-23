@@ -934,8 +934,11 @@ static WRITTEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
 /// Save these settings on a background thread, so slow storage never blocks
 /// the windows. Saves run one at a time and an older one never replaces a
-/// newer one. `done` receives the outcome.
-pub fn save_in_background(settings: Settings, done: impl FnOnce(io::Result<()>) + Send + 'static) {
+/// newer one. `done` receives the outcome, as [`save`] answers it.
+pub fn save_in_background(
+    settings: Settings,
+    done: impl FnOnce(io::Result<Option<String>>) + Send + 'static,
+) {
     spawn_save(settings, done, |task| {
         std::thread::Builder::new().spawn(task).map(|_| ())
     });
@@ -943,7 +946,7 @@ pub fn save_in_background(settings: Settings, done: impl FnOnce(io::Result<()>) 
 
 fn spawn_save(
     settings: Settings,
-    done: impl FnOnce(io::Result<()>) + Send + 'static,
+    done: impl FnOnce(io::Result<Option<String>>) + Send + 'static,
     spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
 ) {
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
@@ -957,7 +960,7 @@ fn spawn_save(
         let done = callback.lock().unwrap().take().unwrap();
         let mut written = WRITTEN.lock().unwrap_or_else(|error| error.into_inner());
         if *written > generation {
-            return done(Ok(()));
+            return done(Ok(None));
         }
         let result = path()
             .ok_or_else(|| io::Error::other("no home directory"))
@@ -966,11 +969,6 @@ fn spawn_save(
             *written = generation;
             tracing::debug!(event = "settings_saved", generation, "Settings saved");
         }
-        // All but these shortcuts is saved, and the person is told.
-        let result = result.and_then(|refused| match refused {
-            Some(refused) => Err(io::Error::other(refused)),
-            None => Ok(()),
-        });
         if let Err(error) = &result {
             tracing::warn!(event = "settings_save_failed", generation, error_kind = ?error.kind(), os_error = error.raw_os_error(), "Settings save failed");
         }
@@ -1745,6 +1743,27 @@ mod tests {
         assert_eq!(taken("window_width"), Some(1400));
         assert_eq!(taken("window_height"), Some(900));
         assert_eq!(saved, table(newer));
+    }
+
+    /// Such as the acceptance of the terms, which waits for its save.
+    #[test]
+    fn a_refused_shortcut_does_not_fail_the_save_of_the_rest() {
+        use super::super::shortcuts::Bindings;
+        let path = path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        let mut ours = load_preferences(&path);
+        std::fs::write(&path, "[shortcuts]\nnew-tab = \"ctrl-alt-j\"\n").unwrap();
+        ours.shortcuts = Bindings::from_entries([("next-pane", "ctrl-alt-j")]);
+        ours.interface_size = 125;
+        let (told, outcome) = std::sync::mpsc::channel();
+        save_in_background(ours, move |result| told.send(result).unwrap());
+        let refused = outcome
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .expect("the rest is saved");
+        assert!(refused.unwrap().contains("Next pane"));
+        assert_eq!(load_from(&path).unwrap().interface_size, 125);
     }
 
     #[test]

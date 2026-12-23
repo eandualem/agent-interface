@@ -618,7 +618,8 @@ impl SettingsWindow {
         cx.spawn(async move |this, cx| {
             if let Ok(result) = saved.await {
                 let _ = this.update(cx, |view, cx| {
-                    view.error = result.err().map(|error| format!("Not saved: {error}"));
+                    let unsaved = result.unwrap_or_else(|error| Some(error.to_string()));
+                    view.error = unsaved.map(|what| format!("Not saved: {what}"));
                     cx.notify();
                 });
             }
