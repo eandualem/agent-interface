@@ -65,6 +65,7 @@ token: where a drawing and a principle disagree, the principle wins.
 | --- | --- | --- |
 | Every colour, size, radius, type style and timing | [`crates/app/assets/design/tokens.toml`](crates/app/assets/design/tokens.toml) | restyle the app without touching Rust |
 | The bundled themes | [`crates/app/assets/themes/`](crates/app/assets/themes/) | change or add a shipped theme |
+| The colours a theme leaves out, made from its own | `crates/app/src/desktop/themes/made.rs` | change a rule or add one for a new token |
 | Theme files, the editor and VS Code import | `crates/app/src/desktop/themes.rs`, `crates/app/src/desktop/themes/vscode.rs`, `crates/app/src/desktop/theme_editor.rs` | change how themes are read |
 | The typed loader and its checks | `crates/app/src/desktop/design.rs` | add a new token |
 | Shared pieces (rows, buttons, keycaps, menus, agent symbols, view/card/conversation/interaction primitives…) | `crates/app/src/desktop/components.rs`, `crates/app/src/desktop/components/{views,cards,conversation,interactions,reveal,scrolls}.rs` | change how a component is built |
@@ -287,6 +288,12 @@ theme in use through `design::colors()`, every other token through
 any theme can change them. The bundled themes are JSON in
 `crates/app/assets/themes/`.
 
+A colour that belongs to another (a menu's ground to the surface, a wash to
+its state colour) has a rule in `themes/made.rs`, so a theme that leaves it
+out never shows the built-in theme's. A new colour token gets a rule there
+unless every theme must choose it; a test holds each rule close to what Dark
+and Light themselves use.
+
 The code view colours what a word is, with these tokens and no others:
 
 | In the code | Token |
@@ -302,7 +309,8 @@ The code view colours what a word is, with these tokens and no others:
 | Behind a line taken out, and the words taken out there | `removed_wash`, `removed_strong` |
 
 In the built-in themes each colour of the text keeps 4.5:1 on the pane and on
-both washes, which a test checks.
+both washes, and in every bundled theme strings and numbers do, which a test
+checks.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal
