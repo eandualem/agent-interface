@@ -1014,7 +1014,9 @@ remove its tab, open another library, or close its native window. The source’s
 session-lifetime policy still applies to an explicit detach. Connections preserve
 the session environment. A displayed
 terminal sizes its session to the pane under tmux's `window-size` option; text
-scales to fit when the shared grid is larger. The last output of an ended session
+scales to fit when the shared grid is larger. With one session open in two places,
+as on two computers, it has the size of the pane used last: click in the other one,
+type in it or bring its window to the front, and the session takes that pane's size. The last output of an ended session
 stays readable in a smaller pane: it scales down a little, then its lines are cut
 at the pane's edge until the pane is wider again. An agent tile reflows at its own width like any other. Hiding or closing an agent tile releases its size and lets tmux use other attached clients or the session’s default dimensions, at least 80 columns, so its prompt stays usable in the background.
 

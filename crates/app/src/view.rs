@@ -236,7 +236,11 @@ fn apply_screen_update(grid: &mut Grid, update: Update) -> Vec<Screen> {
     grid.text_rows = None;
     if grid.layout != update.layout {
         grid.selection = None;
+        let size = grid.session_size();
         grid.layout = update.layout;
+        if grid.session_size() != size {
+            grid.asked_back = false;
+        }
         if grid.layout.len() <= 8 {
             grid.screens
                 .retain(|id, _| grid.layout.iter().any(|pane| pane.id == *id));
@@ -398,6 +402,9 @@ struct Grid {
     /// The size last declared to tmux for an embedded view, in cells.
     requested: Option<(u16, u16)>,
     contributes_size: bool,
+    /// Whether [`TerminalView::take_size_back`] has asked since the session
+    /// last changed size.
+    asked_back: bool,
     /// While set, an embedded view keeps the size it last declared and scales
     /// to its bounds instead: its pane is moving, not resizing.
     hold_size: bool,
@@ -563,6 +570,7 @@ impl TerminalView {
                 selection: None,
                 requested: None,
                 contributes_size: false,
+                asked_back: false,
                 hold_size: false,
                 ended: false,
                 clear_foot: px(0.),
@@ -833,6 +841,25 @@ impl TerminalView {
         }
     }
 
+    /// The person uses this view. Another client of its session, in another
+    /// window or on another machine, may have sized it since: declare this
+    /// view's size again, as a terminal's tmux client takes the size back with
+    /// the first key. Asked once for each size the session is given, so where
+    /// tmux decides otherwise, as with `window-size manual`, it stays at that.
+    fn take_size_back(&self, cx: &mut Context<Self>) {
+        let mut grid = self.grid.borrow_mut();
+        if grid.contributes_size
+            && !grid.asked_back
+            && grid
+                .requested
+                .is_some_and(|size| size != grid.session_size())
+        {
+            grid.asked_back = true;
+            grid.requested = None;
+            cx.notify();
+        }
+    }
+
     /// Keep `room` clear at the foot, as under a card over the last output.
     pub(crate) fn clear_foot(&mut self, room: Pixels, cx: &mut Context<Self>) {
         let mut grid = self.grid.borrow_mut();
@@ -1044,6 +1071,7 @@ impl TerminalView {
     }
 
     fn send_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
+        self.take_size_back(cx);
         // Scrolling keeps the selection: it follows its rows.
         let scroll = matches!(operation, Input::Scroll(_));
         // Both keyboard pastes and drops use the same ordered, bounded queue.
@@ -1413,8 +1441,10 @@ impl Render for TerminalView {
             self.pointer_subscriptions
                 .push(cx.on_blur(&self.focus, window, |view, _, _| view.release_mouse()));
             self.pointer_subscriptions
-                .push(cx.observe_window_activation(window, |view, window, _| {
-                    if !window.is_window_active() {
+                .push(cx.observe_window_activation(window, |view, window, cx| {
+                    if window.is_window_active() {
+                        view.take_size_back(cx);
+                    } else {
                         view.release_mouse();
                     }
                 }));
@@ -1473,10 +1503,12 @@ impl Render for TerminalView {
                     })
             })
             .on_key_down(cx.listener(Self::key_down))
+            .capture_any_mouse_down(cx.listener(|view, _, _, cx| view.take_size_back(cx)))
             .on_action(cx.listener(|view, _: &crate::desktop::Copy, _, cx| view.copy(cx)))
             .on_drop(cx.listener(Self::drop_files))
             .on_mouse_move(cx.listener(Self::hover_mouse))
             .on_scroll_wheel(cx.listener(|view, event: &gpui::ScrollWheelEvent, window, cx| {
+                view.take_size_back(cx);
                 let previous_gesture = view.wheel_gesture.id();
                 let gesture = matches!(event.delta, gpui::ScrollDelta::Pixels(_))
                     .then(|| view.wheel_gesture.update(event.touch_phase, std::time::Instant::now()));
@@ -2003,28 +2035,25 @@ impl Grid {
         )
     }
 
+    /// The size of the session's window, in cells, as its panes cover it.
+    fn session_size(&self) -> (u16, u16) {
+        self.layout.iter().fold((1, 1), |(cols, rows), pane| {
+            (
+                cols.max(pane.left.saturating_add(pane.cols)),
+                rows.max(pane.top.saturating_add(pane.rows)),
+            )
+        })
+    }
+
     /// Scale the grid into `bounds`. A live session is about to take its new
     /// size, so all of it shows until then. An ended one never does: its text
     /// stays readable, cut at the right, with its last lines in sight.
     fn fit(&mut self, bounds: Bounds<Pixels>) {
-        let cols = self
-            .layout
-            .iter()
-            .map(|p| u32::from(p.left) + u32::from(p.cols))
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let rows = self
-            .layout
-            .iter()
-            .map(|p| u32::from(p.top) + u32::from(p.rows))
-            .max()
-            .unwrap_or(1)
-            .max(1);
+        let (cols, rows) = self.session_size();
         let across =
-            f32::from(bounds.size.width) / (f32::from(self.original_cell.width) * cols as f32);
-        let down =
-            f32::from(bounds.size.height) / (f32::from(self.original_cell.height) * rows as f32);
+            f32::from(bounds.size.width) / (f32::from(self.original_cell.width) * f32::from(cols));
+        let down = f32::from(bounds.size.height)
+            / (f32::from(self.original_cell.height) * f32::from(rows));
         let scale = if self.ended {
             across.clamp(ENDED_SCALE, 1.0)
         } else {
@@ -3229,6 +3258,51 @@ mod tests {
                 backend.sizes.lock().unwrap().len() >= 2,
                 "repainting after hide+show re-declares size to the backend"
             );
+        }
+
+        #[gpui::test]
+        fn a_view_in_use_takes_its_size_back_from_another_client_once(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let backend = TestBackend::with_text(pane, b"ready");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let own = *backend.sizes.lock().unwrap().last().unwrap();
+            let given = |(cols, rows): (u16, u16), vcx: &mut gpui::VisualTestContext| {
+                *backend.pending.lock().unwrap() = Some(Update {
+                    layout: vec![PaneLayout {
+                        id: pane,
+                        left: 0,
+                        top: 0,
+                        cols,
+                        rows,
+                    }],
+                    screens: Vec::new(),
+                });
+                view.update_in(vcx, |view, _, cx| view.refresh_connection(cx));
+                vcx.refresh().unwrap();
+                vcx.run_until_parked();
+                backend.sizes.lock().unwrap().clear();
+            };
+            let used = |vcx: &mut gpui::VisualTestContext| {
+                let at = view.read_with(vcx, |view, _| {
+                    view.grid_bounds_and_cell().unwrap().0.center()
+                });
+                vcx.simulate_click(at, Modifiers::default());
+                vcx.refresh().unwrap();
+                vcx.run_until_parked();
+                std::mem::take(&mut *backend.sizes.lock().unwrap())
+            };
+            // Its own size: using it asks for nothing.
+            given(own, vcx);
+            assert_eq!(used(vcx), []);
+            // Another client makes it small: the first use takes it back, and
+            // where that changes nothing the next one leaves it.
+            given((20, 5), vcx);
+            assert_eq!(used(vcx), [own]);
+            assert_eq!(used(vcx), []);
+            // Taken back, then made as small again.
+            given(own, vcx);
+            given((20, 5), vcx);
+            assert_eq!(used(vcx), [own]);
         }
 
         /// How far a ten-row screen holding `text`, in a view 20px taller,

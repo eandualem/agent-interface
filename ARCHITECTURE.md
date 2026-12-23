@@ -70,7 +70,16 @@ its tab. An attached session retains its own lifetime policy, including tmux's
 A displayed terminal, profile agent or ordinary shell, declares the native viewport dimensions, so a narrow tile reflows at its own width. When a profile agent is hidden or detached, its control client withdraws using the session’s configured default dimensions, at least 80 columns, so a background prompt stays usable. tmux applies its window sizing policy if other clients are present. Hidden
 clients keep their connections with `ignore-size`; their next paint restores
 sizing participation at the current viewport dimensions. Resizing a viewport can
-change the geometry seen by other clients of the same window. Choosing a tmux
+change the geometry seen by other clients of the same window. With tmux's default
+`window-size latest` the client used last decides, and tmux counts neither a control
+client's size nor its keys as use, only a change of session: so a declaration first
+switches the client to the session it is already in. A view whose session another
+client has sized since, in another window or on another machine, declares its size
+again when it is used: a key, a paste, a click, the wheel, or its window coming to
+the front (`TerminalView::take_size_back`). It asks once for each size the session is
+given, so a session tmux keeps at another size is left at that. For a remote
+terminal the same size is sent to Agent Interface Core again, which sizes the
+session on the agent's machine. Choosing a tmux
 window within an attachment is local to that native leaf; it does not switch
 another client's selected window.
 
