@@ -3483,15 +3483,17 @@ bring back the text of before.
 A program that had the file open before a save writes into the one that gave way.
 What it wrote stands nowhere else, and it is never taken for what is at the path.
 `Disk::look` finds it, and is to be asked for with the read after each save, with
-all news and when the file is closed. It has nothing to look at while another
-look, or what that one found, has the files: so whoever closes waits for it,
-stores what it found and then looks for the last time. It hands out bytes, which
-need not be text. Once they are stored in a file of their own, the old file is
-read once more and goes only if it still holds just those: the program may have
-been in the middle of writing. The last one is kept as long as the file is open.
-One before it goes once two looks have found nothing in it. Which one is the last
-is told by the number that the end of its save took, as looks can come back in any
-order.
+all news and when the file is left or closed. A look finds what is there when it
+runs, and nothing while another look, or what that one found, has the files. So
+the last one is asked for before `Unsaved::new` and run if that gives nothing,
+once the look before it is through and what it found is stored: a save can end
+between the two calls, and nobody else has the file that gave way to it. A look
+hands out bytes, which need not be text. Once they are stored in a file of their
+own, the old file is read once more and goes only if it still holds just those:
+the program may have been in the middle of writing. The last one is kept as long
+as the file is open. One before it goes once two looks have found nothing in it.
+Which one is the last is told by the number that the end of its save took, as
+looks can come back in any order.
 
 A file that is left with something unsaved, or while a save runs, stays as an
 `Unsaved`: the text, its steps, the selection and the `Disk`. The save goes on to

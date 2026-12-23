@@ -23,8 +23,8 @@ pub struct Unsaved {
 
 impl Unsaved {
     /// Leave a file. `None` if nothing is unsaved and no save runs. The files
-    /// that gave way to a saved one go then too, so [`Disk::look`] comes before
-    /// this.
+    /// that gave way to a saved one go then too, unless a [`Disk::look`] was
+    /// asked for before this. It is to be run after this.
     pub fn new(open: Open, mut disk: Disk) -> Option<Self> {
         let stand = disk.weigh(open.text());
         // What the file holds when it is opened again counts then, and this may
@@ -84,7 +84,7 @@ impl Unsaved {
     }
 
     /// See [`Disk::look`].
-    pub fn look(&self) -> Option<Look> {
+    pub fn look(&self) -> Look {
         self.disk.look()
     }
 }

@@ -2,7 +2,7 @@
 //! comes back from its draft.
 
 use super::*;
-use crate::undo::Unmade;
+use crate::{diff, rows::Row, undo::Unmade};
 
 impl File {
     fn leave(self) -> Option<Unsaved> {
@@ -57,6 +57,22 @@ fn a_file_that_was_left_goes_on_where_it_was() {
     file.undo();
     assert_eq!((&*file.text(), &*file.stand()), ("a\n", "even"));
     assert!(file.leave().is_none());
+}
+
+/// The first comparison folds away what no change is near.
+#[test]
+fn the_line_of_the_cursor_is_in_no_fold_once_the_file_is_open_again() {
+    let text = numbered("quay");
+    let mut file = File::new(&text);
+    file.type_in("b");
+    let cursor = Selection::at(file.open.text().start_of(50));
+    file.open.select(HEIGHTS, cursor);
+    let kept = file.leave().unwrap();
+    let (mut open, _) = kept.open(None, Text::new(&text), Mode::Changed);
+    let changes = diff::compare(open.base(), open.text());
+    assert!(open.compared(HEIGHTS, open.text().version(), changes));
+    let row = open.rows().row(open.rows().row_of(50));
+    assert!(matches!(row, Some(Row::Same { current: 50, .. })));
 }
 
 #[test]
@@ -266,10 +282,31 @@ fn what_is_written_into_a_file_that_gave_way_is_found_after_the_file_was_left() 
     file.type_in("b");
     let save = file.save().unwrap();
     let kept = file.leave().unwrap();
-    assert!(kept.look().is_none());
     End::Saved.of(save, &folder, &mut || {});
     agent.write_all(b"x").unwrap();
-    let found = kept.look().unwrap().run();
+    let found = kept.look().run();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].bytes(), b"x\n");
+}
+
+/// The save ends while the file is being left, and nobody but the look has the
+/// file that gave way then.
+#[test]
+fn a_look_finds_what_a_save_hands_over_after_it_was_asked_for() {
+    let (folder, mut file) = opened("a\n");
+    let mut agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    file.type_in("b");
+    let save = file.save().unwrap();
+    let mut look = None;
+    folder.run(save, &mut |step| {
+        if step == Step::Sync {
+            agent.write_all(b"x").unwrap();
+            look = Some(file.disk.look());
+        }
+        Ok(())
+    });
+    assert!(file.leave().is_none());
+    let found = look.unwrap().run();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].bytes(), b"x\n");
 }

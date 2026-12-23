@@ -67,7 +67,7 @@ impl File {
     }
 
     fn look(&self) -> Vec<Found> {
-        self.disk.look().map_or_else(Vec::new, Look::run)
+        self.disk.look().run()
     }
 
     /// The last letter goes.
@@ -549,7 +549,6 @@ fn the_last_file_that_gave_way_is_kept_though_something_was_found_in_it() {
 #[test]
 fn only_the_last_file_that_gave_way_is_kept() {
     let (folder, mut file) = opened("a\n");
-    assert!(file.disk.look().is_none());
     let save = |file: &mut File| {
         file.type_in("b");
         let save = file.save().unwrap();

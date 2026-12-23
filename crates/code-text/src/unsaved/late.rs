@@ -27,16 +27,17 @@ pub struct Found {
 impl Disk {
     /// Look for what another program wrote into a file after it gave way. To be
     /// asked for with the read after each save, then with all news, and when the
-    /// file is closed.
+    /// file is left or closed.
     ///
-    /// `None` if there is no such file, and also while another look or a
-    /// [`Found`] has them. So whoever closes the file waits for that one, stores
-    /// what it found, and then looks for the last time.
-    pub fn look(&self) -> Option<Look> {
-        let is_none = lock(&self.state).lates.is_empty();
-        (!is_none).then(|| Look {
+    /// It finds what is there when it runs, and nothing while another look or a
+    /// [`Found`] has the files. So the last one is asked for before
+    /// [`Unsaved::new`](super::Unsaved::new) and run if that gives `None`, once
+    /// the look before it is through and what it found is stored. A save can end
+    /// between the two calls, and nobody else has the file that gave way to it.
+    pub fn look(&self) -> Look {
+        Look {
             state: self.state.clone(),
-        })
+        }
     }
 }
 
