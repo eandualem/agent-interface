@@ -34,13 +34,13 @@ impl LiveTerminal {
     }
 
     /// Whether the roster's agent `name` is the one this pane was attached to,
-    /// not another registered under its name since. True while the pane or the
-    /// roster does not know the registration.
+    /// not another registered under its name since. True while the pane does not
+    /// know the registration; a roster that gives none changes nothing.
     fn is_own(&self, agents: &LiveAgents, name: &str) -> bool {
         self.registration.as_ref().is_none_or(|own| {
             agents
                 .registration_id(name)
-                .is_none_or(|listed| listed == *own)
+                .map_or(!self.renamed, |listed| listed == *own)
         })
     }
 
@@ -49,10 +49,8 @@ impl LiveTerminal {
     /// an open goes by the name.
     pub(super) fn another_agent(&self) -> Option<&str> {
         let name = self.target.leaf.attachment.as_ref()?.session.as_str();
-        let own = self.registration.as_ref()?;
-        let listed = self.roster.as_ref()?.registration_id(name);
-        let another = listed.map_or(self.renamed, |listed| listed != *own);
-        another.then_some(name)
+        let agents = self.roster.as_ref()?;
+        (!self.is_own(agents, name)).then_some(name)
     }
 
     /// A person opens or starts whichever agent has the pane's name now.
