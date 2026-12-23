@@ -66,7 +66,7 @@ fn shown(open: Open, cx: &mut TestAppContext) -> (Entity<Surface>, &mut VisualTe
 
 fn wheel(across: f32, down: f32, cx: &mut VisualTestContext) {
     cx.simulate_event(ScrollWheelEvent {
-        position: point(px(300.0), px(200.0)),
+        position: point(px(100.0), px(200.0)),
         delta: ScrollDelta::Pixels(point(px(-across), px(-down))),
         ..Default::default()
     });
