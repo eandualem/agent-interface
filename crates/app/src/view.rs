@@ -811,7 +811,7 @@ impl TerminalView {
 
     pub(crate) fn suspend_input(&mut self) {
         self.input = None;
-        self.release_mouse();
+        self.leave();
         // Retained output can still receive mouse events while reconnecting.
         // Only the replacement view may accept new terminal input.
         // Keep the drain acknowledgment for the view's shutdown handler.
@@ -1286,8 +1286,14 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn release_mouse(&mut self) {
+    /// The keys or the window go elsewhere: a held button is let go, and the
+    /// last click asks for nothing any more.
+    fn leave(&mut self) {
         self.click = None;
+        self.release_mouse();
+    }
+
+    fn release_mouse(&mut self) {
         if let Some((pane, button, pointer)) = self.program_press.take() {
             let _ = self
                 .input_queue
@@ -1472,11 +1478,11 @@ impl Render for TerminalView {
         }
         if self.pointer_subscriptions.is_empty() {
             self.pointer_subscriptions
-                .push(cx.on_blur(&self.focus, window, |view, _, _| view.release_mouse()));
+                .push(cx.on_blur(&self.focus, window, |view, _, _| view.leave()));
             self.pointer_subscriptions
                 .push(cx.observe_window_activation(window, |view, window, cx| {
                     if !window.is_window_active() {
-                        view.release_mouse();
+                        view.leave();
                     } else if view.focus.is_focused(window) {
                         view.declare_size_again(cx);
                     }
@@ -3397,6 +3403,26 @@ mod tests {
             assert_eq!(asked(vcx), []);
             vcx.update(|window, _| window.activate_window());
             assert_eq!(asked(vcx), [own]);
+        }
+
+        #[gpui::test]
+        fn a_click_a_program_takes_takes_the_size_back_too(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"\x1b[?1000h\x1b[?1006hready");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let own = *backend.sizes.lock().unwrap().last().unwrap();
+            let at = view.read_with(vcx, |view, _| {
+                let grid = view.grid.borrow();
+                assert!(grid.screens[&PaneId(1)].mouse_input());
+                assert_ne!(grid.session_size(), own, "the session has another size");
+                grid.bounds.unwrap().center()
+            });
+            backend.sizes.lock().unwrap().clear();
+            vcx.simulate_click(at, Modifiers::none());
+            vcx.executor().advance_clock(Duration::from_secs(1));
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+            assert_eq!(*backend.sizes.lock().unwrap(), [own]);
         }
 
         #[gpui::test]
