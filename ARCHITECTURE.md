@@ -3440,8 +3440,10 @@ and `Input.insertText` for what the person does in the view. No script,
 page or emulation method reaches the page, so the agent's screenshots and
 commands are unchanged by it, and agent-browser's own stream keeps working
 beside it. Chrome keeps a few frames in flight and sends
-more only after they are acknowledged. The client's thread decodes each JPEG
-frame into one slot that a newer frame replaces, and acknowledges frames only
+more only after they are acknowledged. Each frame is decoded into one slot that
+a newer one replaces: a JPEG on the client's thread, a PNG, which takes up to
+33 ms at 2880x1800, on a thread of its own, so that input never waits for it.
+One overtaken while it was decoded is dropped. The client acknowledges frames only
 when the view takes one to paint, together with those it replaced; a frame
 that cannot be decoded is acknowledged at once. Frames
 never queue, and a view that is not painting pauses Chrome after a few frames
@@ -3479,9 +3481,16 @@ stops and starts the screencast once, 1.5 seconds later, which sends the
 page as it is. No frame cancels it, since a frame may still be the old
 page's. A page that keeps its address is never restarted, and neither is a
 reload or a quick return to the same address within one two-second listing.
-If Chrome refuses the restart, as during a change of renderer, the client
-connects again at once and the view keeps its picture; only if that
-connection fails does the view say the page can't be reached.
+Chrome refuses a restart for a moment while the next page takes over from the
+last. The client then stays connected, and stops and starts the screencast
+again, as JPEG, every 50 ms; the view keeps its picture and the client keeps
+sending input, though a key sent just before the next page takes over can be
+lost. After a second of refusals the client connects again at once, and only
+if that connection fails does the view say the page can't be reached. This
+holds for every restart the client makes itself, also for another size or
+format (below). In 160 navigations with restarts, most timed to meet that
+moment (Chrome 159 on a Mac, 23 Dec 2026), 31 were refused, and all were
+accepted again within 51 ms.
 
 Chrome sends no screencast frames of a page in the background, behind the
 page its agent uses (it attaches and takes input, but is not visible), and
@@ -3489,15 +3498,19 @@ Core gives each page no window of its own. Chrome says so with
 `Page.screencastVisibilityChanged`, both when the screencast starts and
 within milliseconds of the agent switching pages (measured with Chrome 158
 headless). While it says the page is hidden, and the view has taken the
-picture before, the client sends `Page.captureScreenshot` (JPEG, same
-quality) once a second, one at a time, waiting up to five seconds for each.
+picture before, the client sends `Page.captureScreenshot` (JPEG 90)
+once a second, one at a time, waiting up to five seconds for each.
 Three consecutive unusable captures or one timeout mark the picture stale
 until the view takes a new screenshot or live frame. Screenshots are never
 acknowledged. From the moment the page is hidden the
 header marks the view **View only** and the client drops the person's input,
 but a release, since a picture up to a second old is no safe target for a
 click; this holds across reconnections, and only the view drawing a
-screencast frame of the page ends it.
+screencast frame of the page ends it. A known limit: a screenshot does not
+tell the page's scale, so a page of a 2x browser that is hidden when the view
+opens fills a pane both wider and taller than the page (1440x900 points)
+until its first live frame, larger than its own size and, on a 2x screen,
+slightly soft.
 
 Core runs the browsers it watches through its endpoint at a desktop size (a
 1440x900 page), which the view never changes: it draws the whole page scaled
@@ -3511,10 +3524,36 @@ it, so the request is the same at any browser scale: a 2880x1800 page in a
 is asked exactly, and the other rounded up from the page's proportions, so
 its rounding costs no pixel of the first, and a pane that changes only the
 room the page leaves free restarts nothing. While the screencast restarts, the view keeps the last frame
-and the page keeps taking input. If Chrome refuses the restart, the picture
-stays, but input is dropped until the first frame of the new connection.
+and the page keeps taking input.
 
-Frames and screenshots are JPEG 90. At one frame pixel per device pixel, 80
+A page at rest is shown as PNG, a moving one as JPEG. Chrome's JPEG frames
+halve the colour resolution (4:2:0) at every quality, so coloured text is
+duller in them than on the page; a PNG holds the page's own pixels, but takes
+longer to encode, send and decode. One screencast serves both: the client
+stops it and starts it in the other format, with the same limit, so the
+picture keeps its size and place, and the view keeps the last frame until the
+next comes. A page rests once it has had neither input nor a new frame for
+400 ms, the view has taken the last frame, and the page is not hidden. The
+rest ends with any input but a mouse move with no button held, or with two
+frames less than 250 ms apart by Chrome's own times. The first frame after a
+start does not count for that: it is sent for the start. So a caret blinking
+every half second leaves the page in PNG, and a page that changes about three
+times a second keeps the format it has. The input that ends a rest is sent right
+behind the stop and the start as JPEG and waits for no answer; no rest begins
+while input waits to be sent. A frame that still comes in the format no longer
+asked for is acknowledged and dropped undecoded, so it never takes the place
+of a newer one. Every new connection starts as JPEG.
+
+The switch costs the first input nothing. Measured on 23 Dec 2026 with Chrome
+159 on a Mac, for a key and a wheel turn after a rest, on a text page and a
+photo, at 2026x1266 and 2880x1800, 20 times each, up to the arrival of the
+frame that shows the input, without the app's decoding and painting: the
+median was 5 to 14 ms shorter with the switch than with JPEG 90 throughout.
+With PNG throughout, a key on the photo at 2880x1800 took 152 ms, against 42
+with the switch. The PNG came 26 to 47 ms after the stop for text, and up to
+153 ms for the photo.
+
+Moving frames and all screenshots are JPEG 90. At one frame pixel per device pixel, 80
 leaves marks around letters and smooths fine grain in photos. On 2880x1800
 frames (23 Dec 2026, Chrome 159 on a Mac, one run each), 95 looks the same as
 90 on text and code but sends 27 to 28% more bytes there and 82% more for a
