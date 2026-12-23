@@ -3830,9 +3830,9 @@ mod view_tests {
             })
             .unwrap();
         wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
-            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
-                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "あ")
-            })
+            drafts::get(&profile_id, &draft_key).is_some_and(
+                |r| matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "あ"),
+            )
         });
         vis_b.run_until_parked();
 
