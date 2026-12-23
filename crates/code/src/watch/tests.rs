@@ -108,11 +108,14 @@ impl Told {
         while self.calls.recv_timeout(QUIET).is_ok() {}
     }
 
-    /// Nothing was told since `quiet`. What happened before the change this
-    /// makes is told with it at the latest, so only that one is expected.
+    /// Nothing is told since `quiet` but the change this makes.
     fn assert_silent(&self, repo: &Repo) {
         repo.write("witness", "text\n");
-        assert_eq!(self.until_named(&["witness"]), named(&["witness"]));
+        let mut told = self.until_named(&["witness"]);
+        while let Ok((_, later)) = self.calls.recv_timeout(QUIET) {
+            told.merge(later);
+        }
+        assert_eq!(told, named(&["witness"]));
     }
 }
 
@@ -238,6 +241,38 @@ fn follows_new_and_moved_folders() {
 }
 
 #[test]
+fn tells_a_new_folder_that_is_gone_before_it_is_watched() {
+    let repo = Repo::new();
+    let told = Told::of(&repo.place());
+
+    // While paused nobody watches it, but a read may have seen its file.
+    told.watch.set_active(false);
+    repo.write("new/file", "text\n");
+    fs::remove_dir_all(repo.top.join("new")).unwrap();
+    told.watch.set_active(true);
+    told.until_named(&["new/file"]);
+}
+
+#[test]
+fn stays_complete_when_a_changed_folder_became_a_link() {
+    let repo = Repo::new();
+    repo.write("a/file", "text\n");
+    repo.write("b/file", "text\n");
+    let told = Told::of(&repo.place());
+
+    // The change to the file is known, that of its folder still waits in the
+    // kernel. Git refuses to judge a name beyond a link.
+    told.watch.set_active(false);
+    fs::remove_dir_all(repo.top.join("a")).unwrap();
+    std::os::unix::fs::symlink("b", repo.top.join("a")).unwrap();
+    told.watch.shared.desk().file("a/file".into());
+    told.watch.set_active(true);
+    told.until_named(&["a/file"]);
+    told.quiet();
+    assert!(told.watch.complete());
+}
+
+#[test]
 fn what_is_ignored_costs_nothing_until_it_is_not() {
     let repo = Repo::new();
     for number in 0..20 {
@@ -251,6 +286,12 @@ fn what_is_ignored_costs_nothing_until_it_is_not() {
     repo.write("src/run.log", "line\n");
     told.assert_silent(&repo);
     assert_eq!(instances(), before, "no folder in target/ is watched");
+
+    // Git can no longer see that this was a folder, which the rule is about.
+    fs::remove_dir_all(repo.top.join("target")).unwrap();
+    told.assert_silent(&repo);
+    repo.write("target/3/out", "text\n");
+    told.assert_silent(&repo);
 
     repo.write(".gitignore", "*.log\n");
     let changed = told.until(|told| told.has(Path::new("target/3/out")) && told.git);
@@ -336,6 +377,36 @@ fn tells_what_git_records_in_a_linked_worktree() {
     told.quiet();
     git(&repo.top, &["update-ref", "refs/heads/feature/x", &commit]);
     assert_eq!(told.until(|told| told.git), only_git, "that branch moved");
+}
+
+#[test]
+fn tells_a_commit_in_a_submodule() {
+    let (repo, other) = (Repo::new(), Repo::new());
+    let told = Told::of(&repo.place());
+
+    // It comes while the worktree is watched, and its name has a slash.
+    let from = other.top.to_str().unwrap();
+    let allowed = "protocol.file.allow=always";
+    let logs = "core.logAllRefUpdates=true";
+    let add = ["submodule", "add", "-q", from, "libs/sub"];
+    git(
+        &repo.top,
+        &[&["-c", allowed, "-c", logs][..], &add[..]].concat(),
+    );
+    told.until_named(&["libs/sub"]);
+    told.quiet();
+    let sub = repo.top.join("libs/sub");
+    fs::write(sub.join("src/main.rs"), "fn main() { }\n").unwrap();
+    git(&sub, &["-c", logs, "commit", "-qam", "second"]);
+    let only_git = Touched {
+        git: true,
+        ..Touched::default()
+    };
+    assert_eq!(told.until(|told| told.git), only_git, "a commit");
+    told.quiet();
+    // This writes neither its HEAD nor its index.
+    git(&sub, &["-c", logs, "reset", "-q", "--soft", "HEAD~1"]);
+    assert_eq!(told.until(|told| told.git), only_git, "a branch moved");
 }
 
 #[test]
@@ -541,4 +612,8 @@ fn keeps_what_it_has_when_no_more_folders_can_be_watched() {
     assert!(!told.watch.complete());
     assert_eq!(instances(), [12]);
     told.assert_silent(&repo);
+
+    // It is seen to come, though nothing in it will be.
+    repo.write("new/file", "text\n");
+    told.until_named(&["new/file"]);
 }

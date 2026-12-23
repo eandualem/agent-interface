@@ -62,6 +62,7 @@ mod linux {
             );
             if run == "again" {
                 changes(&top, &calls);
+                ignored_beside_sources(&top, &calls);
                 quiet(&top, &calls);
             }
         }
@@ -72,13 +73,13 @@ mod linux {
         time("first change to a file", calls, 1, |_| {
             fs::write(&known, "one\n").expect("a write");
         });
-        time("later changes to it", calls, 50, |turn| {
+        time("later changes to it", calls, 20, |turn| {
             fs::write(&known, turn.to_string()).expect("a write");
         });
-        time("changes to other files", calls, 20, |turn| {
+        time("changes to other files", calls, 10, |turn| {
             fs::write(top.join(format!("d2/s{turn}/f1")), "one\n").expect("a write");
         });
-        time("new folders with a file", calls, 20, |turn| {
+        time("new folders with a file", calls, 10, |turn| {
             let folder = top.join(format!("d3/new{turn}/in"));
             fs::create_dir_all(&folder).expect("a folder");
             fs::write(folder.join("file"), "one\n").expect("a write");
@@ -91,6 +92,26 @@ mod linux {
             fs::write(top.join(".gitignore"), format!("target/\n*.log\n#{turn}\n"))
                 .expect("a write");
         });
+    }
+
+    /// New ignored files among the sources, as a build in the tree makes them.
+    fn ignored_beside_sources(top: &Path, calls: &Calls) {
+        let git_before = git::spawned_count();
+        let children_before = children();
+        let start = Instant::now();
+        for number in 0..1_000 {
+            fs::write(top.join(format!("d1/s1/x{number}.log")), "one\n").expect("a write");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let taken = start.elapsed();
+        let told = calls.recv_timeout(QUIET).is_ok();
+        println!(
+            "1,000 new ignored files beside sources in {:.1} s: told {told}, {} Git processes, \
+             {} ticks of their CPU",
+            taken.as_secs_f64(),
+            git::spawned_count() - git_before,
+            children() - children_before
+        );
     }
 
     fn quiet(top: &Path, calls: &Calls) {
@@ -119,8 +140,8 @@ mod linux {
     fn time(what: &str, calls: &Calls, turns: usize, change: impl Fn(usize)) {
         let mut taken = Vec::new();
         let mut processes = 0;
+        while calls.recv_timeout(QUIET).is_ok() {}
         for turn in 0..turns {
-            while calls.recv_timeout(QUIET).is_ok() {}
             let git_before = git::spawned_count();
             let start = Instant::now();
             change(turn);
@@ -168,6 +189,20 @@ mod linux {
             .sum()
     }
 
+    /// The CPU time of every Git process that has ended, in ticks of 10 ms.
+    fn children() -> u64 {
+        let stat = fs::read_to_string("/proc/self/stat").expect("this process");
+        ticks(&stat, 13)
+    }
+
+    /// Two neighbouring numbers of a `stat` file, for user and system, added.
+    /// The first field after the name counts as 0.
+    fn ticks(stat: &str, at: usize) -> u64 {
+        let (_, fields) = stat.rsplit_once(") ").expect("a name in brackets");
+        let fields = fields.split(' ').skip(at).take(2);
+        fields.filter_map(|field| field.parse::<u64>().ok()).sum()
+    }
+
     /// The CPU time of the threads that watch, in ticks of 10 ms.
     fn busy() -> u64 {
         let threads = fs::read_dir("/proc/self/task").expect("this process");
@@ -175,16 +210,7 @@ mod linux {
             .flatten()
             .filter_map(|thread| fs::read_to_string(thread.path().join("stat")).ok())
             .filter(|stat| stat.contains("(code-watch"))
-            .filter_map(|stat| {
-                let (_, fields) = stat.rsplit_once(") ")?;
-                let fields: Vec<u64> = fields
-                    .split(' ')
-                    .skip(11)
-                    .take(2)
-                    .flat_map(str::parse)
-                    .collect();
-                Some(fields.iter().sum::<u64>())
-            })
+            .map(|stat| ticks(&stat, 11))
             .sum()
     }
 

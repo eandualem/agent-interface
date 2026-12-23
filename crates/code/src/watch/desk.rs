@@ -66,6 +66,8 @@ pub(super) struct Work {
     pub(super) folders: BTreeSet<PathBuf>,
     /// Files that changed and may be ignored.
     pub(super) names: BTreeSet<PathBuf>,
+    /// Folders that went and were not watched. They may have been ignored.
+    pub(super) gone: BTreeSet<PathBuf>,
     answers: u64,
 }
 
@@ -79,7 +81,12 @@ impl Work {
     }
 
     fn is_empty(&self) -> bool {
-        !self.anew && !self.git && !self.index && self.folders.is_empty() && self.names.is_empty()
+        !self.anew
+            && !self.git
+            && !self.index
+            && self.folders.is_empty()
+            && self.names.is_empty()
+            && self.gone.is_empty()
     }
 }
 
@@ -128,6 +135,19 @@ impl Desk {
         } else {
             self.work.folders.clear();
             self.work.anew = true;
+        }
+    }
+
+    /// A folder that was not watched was deleted or moved away.
+    pub(super) fn folder_gone(&mut self, path: PathBuf) {
+        if self.out.all {
+            return;
+        }
+        if self.work.gone.len() < MOST {
+            self.work.gone.insert(path);
+        } else {
+            self.work.gone.clear();
+            self.out.lose();
         }
     }
 

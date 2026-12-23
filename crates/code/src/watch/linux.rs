@@ -565,10 +565,16 @@ impl State {
         }
         let path = folder.path.join(name);
         if flags.contains(ReadFlags::ISDIR) {
-            if flags.intersects(GONE) && self.let_go(instance, id, &Folder::of_files(&path)) {
-                shared.desk().out.add(path);
+            let gone = flags.intersects(GONE);
+            let held = gone && self.let_go(instance, id, &Folder::of_files(&path));
+            let mut desk = shared.desk();
+            if held {
+                desk.out.add(path);
+            } else if gone {
+                // Ignored, or gone before it was watched. Git has to say.
+                desk.folder_gone(path);
             } else if flags.intersects(MADE) {
-                shared.desk().folder(path);
+                desk.folder(path);
             }
             return;
         }

@@ -3138,10 +3138,11 @@ ignored file wakes nobody. A folder is watched before it is listed, and the
 call that ends a pass names each new folder, because a file may have been
 written there before. Of a repository inside the worktree only its folder is
 watched, for whether it stays one. Of Git's own folders those are watched that
-hold what `repository::stamp` looks at, the index and `info/exclude`
-(`watch/records.rs`). Not noticed are writes through a memory map, changes made
-by another machine on a network folder, a changed `core.excludesFile`, and a
-commit inside a submodule. `cargo run --release -p agent-interface-code
+hold what `repository::stamp` looks at, the index, `info/exclude`, and the
+`HEAD`, its log and the index of each submodule (`watch/records.rs`). Not
+noticed are writes through a memory map, changes made by another machine on a
+network folder, a changed `core.excludesFile`, and a commit in a submodule whose
+`.git` is a folder of its own. `cargo run --release -p agent-interface-code
 --example watch_bench` measures it on 50,000 files.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in

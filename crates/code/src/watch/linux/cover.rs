@@ -66,15 +66,18 @@ impl Cover {
     fn answer(&mut self, mut work: Work) {
         let mut learned = Touched::default();
         let mut done = self.go_through(&mut work, &mut learned);
+        if done.is_err() {
+            // What nobody could judge counts.
+            let unjudged = [&mut work.names, &mut work.gone, &mut work.folders];
+            for path in unjudged.into_iter().flat_map(mem::take) {
+                learned.add(path);
+            }
+        }
         if matches!(done, Err(Failed::Git)) {
             // Git also gives up when a folder it is asked about has just become
-            // a link. A second look finds it as it is now.
+            // a link. A second look finds what is there now.
             work.anew = true;
             done = self.go_through(&mut work, &mut learned);
-        }
-        // What nobody could judge counts.
-        for name in mem::take(&mut work.names) {
-            learned.add(name);
         }
         match done {
             Ok(()) if work.anew => self.hub.settle(self.id, true),
@@ -118,11 +121,16 @@ impl Cover {
                 .into_iter()
                 .partition(|folder| with_files.contains(folder));
         }
-        // The folder of a name is gone if it is not watched, and was told.
-        work.names.retain(|name| {
+        // What a name stood in is gone if it is not watched, and was told.
+        let stands = |name: &PathBuf| {
             let folder = name.parent().unwrap_or(Path::new(""));
             self.hub.holds(self.id, &Folder::of_files(folder))
-        });
+        };
+        work.names.retain(stands);
+        // A file that took the place of a folder tells for both.
+        let names = &work.names;
+        work.gone
+            .retain(|folder| stands(folder) && !names.contains(folder));
 
         loop {
             while let Some(folder) = enter.pop() {
@@ -134,17 +142,22 @@ impl Cover {
                     }
                 }
             }
-            if unsure.is_empty() && work.names.is_empty() {
+            if unsure.is_empty() && work.names.is_empty() && work.gone.is_empty() {
                 break;
             }
-            let asked: Vec<PathBuf> = unsure.iter().chain(&work.names).cloned().collect();
+            // Git cannot see any more that these were folders. A slash at the
+            // end says so, and is no part of the path that is told.
+            let gone = work.gone.iter().map(|folder| folder.join(""));
+            let there = unsure.iter().chain(&work.names).cloned();
+            let asked: Vec<PathBuf> = there.chain(gone).collect();
             let ignored = rules.ignored(&asked, &self.soon())?;
             self.shared
                 .desk()
                 .answered(work, |name| ignored.contains(name));
-            for name in mem::take(&mut work.names) {
-                if !ignored.contains(&name) {
-                    learned.add(name);
+            let changed = [&mut work.names, &mut work.gone];
+            for path in changed.into_iter().flat_map(mem::take) {
+                if !ignored.contains(&path) {
+                    learned.add(path);
                 }
             }
             for folder in mem::take(&mut unsure) {
