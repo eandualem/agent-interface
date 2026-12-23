@@ -1632,8 +1632,12 @@ fn implementation(rest: &[u8]) -> Option<Range<usize>> {
 
 /// The name in a TOML table's heading, unlike a list that starts a line.
 fn table(rest: &[u8]) -> Option<Range<usize>> {
-    let start = if rest.starts_with(b"[[") { 2 } else { 1 };
+    let double = rest.starts_with(b"[[");
+    let start = if double { 2 } else { 1 };
     let end = memchr::memchr(b']', rest)?;
+    if double && rest.get(end + 1) != Some(&b']') {
+        return None;
+    }
     let after = rest[end..]
         .iter()
         .find(|byte| !blank(**byte) && **byte != b']');

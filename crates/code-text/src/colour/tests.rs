@@ -39,6 +39,15 @@ fn draw(language: Language, text: &str) -> (String, Vec<(String, Kind, usize)>) 
     while !below.is_empty() {
         let (line, rest) = below.split_once('\n').unwrap_or((below, ""));
         below = rest;
+        // Someone who types it makes every beginning of the line first.
+        for (end, _) in line.char_indices() {
+            let mut out = Drawn {
+                line: vec![b' '; end],
+                ..Drawn::default()
+            };
+            language.line(state, &line.as_bytes()[..end], below.as_bytes(), &mut out);
+            assert!(out.names.iter().all(|(name, ..)| name.end <= end));
+        }
         let mut out = Drawn {
             line: vec![b' '; line.len()],
             ..Drawn::default()
@@ -483,6 +492,15 @@ fn a_toml_list_holds_lists_and_a_heading_ends_one_left_open() {
 }
 
 #[test]
+fn a_heading_of_toml_needs_all_its_brackets() {
+    assert_names(
+        Language::Toml,
+        "[[bin]\n[bin\n[[bin]]\n",
+        &[("bin", Kind::Section)],
+    );
+}
+
+#[test]
 fn a_json_key_may_have_its_colon_below() {
     let text = "{\n  \"a\"\n    : \"b\"\n}\n";
     assert_seen(
@@ -519,6 +537,7 @@ fn a_line_in_pieces_is_coloured_as_the_whole() {
         ),
     ];
     for (language, text) in cases {
+        draw(language, text);
         let mut whole = Drawn {
             line: vec![b' '; text.len()],
             ..Drawn::default()
