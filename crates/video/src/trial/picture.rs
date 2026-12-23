@@ -71,7 +71,8 @@ impl Picture {
                 luma[row * luma_row + x..][..wide].fill(colour[0]);
             }
             for row in y / 2..(y + high) / 2 {
-                for pair in chroma[row * chroma_row + x..][..wide].chunks_exact_mut(2) {
+                let line = &mut chroma[row * chroma_row + x..][..wide];
+                for pair in line.as_chunks_mut::<2>().0 {
                     pair.copy_from_slice(&colour[1..]);
                 }
             }
