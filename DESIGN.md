@@ -362,7 +362,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
 | `icon`, `tick`, `icon_button` | Lucide icon in one colour; the check that marks the one chosen on a menu or a pane, in `accent_text` (`on_accent` on an accent fill); square button, `selected` fill on hover |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
-| `button` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text) |
+| `button`, `button_if` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text). One that is not `ready` has no hover and no hand |
 | `dot` | Small filled mark: needs you on tabs and slots, and the status row's presence dot |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |

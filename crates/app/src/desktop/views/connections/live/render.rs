@@ -30,7 +30,9 @@ impl Pane {
         self.live_control(button, cx, action)
     }
 
-    fn live_control(
+    /// `button` as a control of the pane: reached with Tab, and `action` on
+    /// a press.
+    pub(in crate::desktop::views::connections) fn live_control(
         &self,
         button: gpui::Stateful<Div>,
         cx: &Context<Self>,
@@ -442,7 +444,7 @@ impl Pane {
             );
             self.in_view(send, None, &scroll, window, cx)
         } else {
-            ui::button("live-submit", "Send request", ui::Button::Primary).opacity(0.35)
+            ui::button_if(false, "live-submit", "Send request", ui::Button::Primary).opacity(0.35)
         };
         let copied = self.copied.as_deref() == Some("copy-local-id-popover");
         let mine = local.to_owned();

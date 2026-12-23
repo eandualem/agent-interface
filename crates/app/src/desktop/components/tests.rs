@@ -3,14 +3,21 @@ use gpui::{
     VisualTestContext, Window, div, prelude::*,
 };
 
-use super::menu_item_if;
+use super::{Button, button_if, menu_item_if};
 
 /// What can be `ready` or not, by name.
-fn parts(ready: bool) -> [(&'static str, Stateful<Div>); 1] {
-    [(
-        "menu item",
-        menu_item_if(ready, "item", None, "Rename", None),
-    )]
+fn parts(ready: bool) -> [(&'static str, Stateful<Div>); 5] {
+    let button = |name: &'static str, kind| (name, button_if(ready, name, "Apply", kind));
+    [
+        (
+            "menu item",
+            menu_item_if(ready, "item", None, "Rename", None),
+        ),
+        button("primary", Button::Primary),
+        button("secondary", Button::Secondary),
+        button("quiet", Button::Quiet),
+        button("danger", Button::Danger),
+    ]
 }
 
 struct Parts {
@@ -45,7 +52,9 @@ fn only_what_is_ready_answers_the_pointer(cx: &mut TestAppContext) {
         for (name, mut part) in parts(ready) {
             let rest = painted(Point::default(), cx);
             let at = cx.debug_bounds(name).unwrap().center();
-            assert_eq!(painted(at, cx) != rest, ready, "{name}, ready: {ready}");
+            // A primary button has no hover, only the hand.
+            let answers = ready && name != "primary";
+            assert_eq!(painted(at, cx) != rest, answers, "{name}, ready: {ready}");
             let hand = part.style().mouse_cursor == Some(CursorStyle::PointingHand);
             assert_eq!(hand, ready, "{name}, ready: {ready}");
         }

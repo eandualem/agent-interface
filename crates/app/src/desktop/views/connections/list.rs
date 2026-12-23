@@ -595,11 +595,14 @@ impl Pane {
     ) -> Div {
         let t = tokens();
         let button = self
-            .live_icon_button(
-                "connect-profile",
-                "plus",
-                "Connect a profile",
-                ui::Button::Primary,
+            .live_control(
+                ui::icon_label_button_if(
+                    can_send || self.connecting(),
+                    "connect-profile",
+                    "plus",
+                    "Connect a profile",
+                    ui::Button::Primary,
+                ),
                 cx,
                 // Sending is paused while Agent Interface Core isn't answering.
                 move |pane, window, cx| {

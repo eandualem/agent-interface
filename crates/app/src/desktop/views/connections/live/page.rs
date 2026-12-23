@@ -341,10 +341,13 @@ impl Pane {
                             .track_focus(&self.rename_focus),
                         )
                         .child(
-                            self.live_button(
-                                "header-withdraw",
-                                "Withdraw request",
-                                ui::Button::Secondary,
+                            self.live_control(
+                                ui::button_if(
+                                    actions,
+                                    "header-withdraw",
+                                    "Withdraw request",
+                                    ui::Button::Secondary,
+                                ),
                                 cx,
                                 move |pane, window, cx| {
                                     if actions {
@@ -1074,10 +1077,8 @@ impl Pane {
                     .gap(px(t.space.s8))
                     .pt(px(t.space.s4))
                     .child(
-                        self.live_button(
-                            "live-confirm",
-                            confirm,
-                            ui::Button::Danger,
+                        self.live_control(
+                            ui::button_if(actions, "live-confirm", confirm, ui::Button::Danger),
                             cx,
                             move |pane, window, cx| {
                                 if actions {
@@ -1111,10 +1112,13 @@ impl Pane {
         }
         let selection = selection.clone();
         Some(
-            self.live_button(
-                "remove-from-list",
-                "Remove from list",
-                ui::Button::Secondary,
+            self.live_control(
+                ui::button_if(
+                    actions,
+                    "remove-from-list",
+                    "Remove from list",
+                    ui::Button::Secondary,
+                ),
                 cx,
                 move |pane, window, cx| {
                     if actions {

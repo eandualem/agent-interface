@@ -811,15 +811,21 @@ impl Pane {
             // included.
             let writable = self.chosen != self.local() || self.writable(&self.chosen);
             actions.push(
-                ui::icon_label_button("usage-add-account", "plus", "Add account", Button::Quiet)
-                    .debug_selector(|| "accounts-add".into())
-                    .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
-                    .when(writable, |el| {
-                        el.on_click(
-                            cx.listener(|pane, _, window, cx| pane.add_account(None, window, cx)),
-                        )
-                    })
-                    .into_any_element(),
+                ui::icon_label_button_if(
+                    writable,
+                    "usage-add-account",
+                    "plus",
+                    "Add account",
+                    Button::Quiet,
+                )
+                .debug_selector(|| "accounts-add".into())
+                .when(!writable, |el| el.opacity(c.pane_dim))
+                .when(writable, |el| {
+                    el.on_click(
+                        cx.listener(|pane, _, window, cx| pane.add_account(None, window, cx)),
+                    )
+                })
+                .into_any_element(),
             );
         }
         actions

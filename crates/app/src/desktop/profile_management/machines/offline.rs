@@ -390,7 +390,8 @@ impl Section {
         {
             card = card.child(
                 div().flex().flex_wrap().gap(px(t.space.s8)).child(
-                    ui::button(
+                    ui::button_if(
+                        !self.offline.busy,
                         "offline-continue",
                         "Continue offline",
                         ui::Button::Secondary,

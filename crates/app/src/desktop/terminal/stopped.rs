@@ -415,13 +415,13 @@ impl LiveTerminal {
             // The main button is the accent's, which has no hover, at the
             // quiet buttons' size; a quiet one's hover is set once, by it.
             let frame = if main {
-                ui::button_frame(id, ui::Button::Primary)
+                ui::button_frame(true, id, ui::Button::Primary)
                     .h(px(t.size.button - t.space.s4))
                     .px(px(t.space.s10))
                     .gap(px(t.space.s6))
                     .text_size(t.text.body.size())
             } else {
-                ui::button_frame(id, ui::Button::Quiet)
+                ui::button_frame(true, id, ui::Button::Quiet)
             };
             frame
                 .debug_selector(move || id.into())

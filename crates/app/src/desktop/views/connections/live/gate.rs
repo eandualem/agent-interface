@@ -300,7 +300,12 @@ impl Pane {
                 .on_click(cx.listener(move |pane, _, _, cx| pane.claim(id.clone(), cx))),
             None => button.opacity(0.35),
         };
-        let claim = start(ui::button("live-submit", label, ui::Button::Primary));
+        let claim = start(ui::button_if(
+            id.is_some(),
+            "live-submit",
+            label,
+            ui::Button::Primary,
+        ));
         let sign_in = start(ui::text_action("connect-sign-in", "Sign in"));
         let not_now = ui::text_action("connect-not-now", "Not now").on_click(cx.listener(
             |pane, _, window, cx| {

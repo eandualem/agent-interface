@@ -233,7 +233,8 @@ impl Pane {
             Some(false) => {
                 let note = self.input.read(cx).value().trim().to_owned();
                 let send = if note.is_empty() {
-                    ui::button(
+                    ui::button_if(
+                        false,
                         "send-revise",
                         format!("Send back to {local}"),
                         ui::Button::Secondary,
