@@ -222,8 +222,8 @@ impl Run {
     fn name(self) -> String {
         match self {
             Self::End => "to the end, page after page".into(),
-            Self::Wheel(_, by) => format!("wheel, {by} points a frame"),
-            Self::Jumps(_) => "jumps over the whole list".into(),
+            Self::Wheel(turns, by) => format!("{turns} turns of the wheel, {by} points each"),
+            Self::Jumps(jumps) => format!("{jumps} jumps over the whole list"),
         }
     }
 }
@@ -254,19 +254,21 @@ fn scroll(count: usize, how: &str) {
         still: wait(20),
     });
     let (opened, before) = (Instant::now(), memory());
-    let mut runs = if build_all {
-        vec![Run::End, Run::Wheel(15, 120.0)]
-    } else {
+    let mut runs = vec![Run::End];
+    // The same way with every card built and without.
+    if !stills {
+        runs.push(Run::Wheel(15, 120.0));
+    }
+    if !build_all {
         // The same place at any length: what a frame costs there must not
         // grow with the list.
-        vec![
-            Run::End,
+        runs.extend([
             Run::Wheel(300, 120.0),
             Run::Wheel(200, 1_500.0),
             Run::Jumps(100),
-        ]
+        ]);
     }
-    .into_iter();
+    let mut runs = runs.into_iter();
     let mut run = runs.next();
     let (mut turn, mut shown, mut times) = (0, false, Vec::new());
     let step = move |look: &Look| {
