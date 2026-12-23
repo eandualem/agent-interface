@@ -10,11 +10,11 @@ use std::{
 };
 
 use agent_interface_code::{place, tree::VisibleRow};
-use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle, px, size};
+use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle, point, px, size};
 
 use super::*;
 use crate::desktop::views::{
-    code::{surface::SurfaceEvent, test_support::*, *},
+    code::{files::FILE_ROW_HEIGHT, surface::SurfaceEvent, test_support::*, *},
     test_core,
 };
 
@@ -272,6 +272,40 @@ impl Pane {
             let tree = &code.open.as_ref().unwrap().tree.as_ref().unwrap().tree;
             let rows = (0..tree.visible_len()).filter_map(|at| tree.visible_row(at));
             rows.map(words).collect()
+        })
+    }
+
+    /// Make forty files, and scroll this list down until a quarter of the row at
+    /// 10 is cut off.
+    fn scroll_down(&mut self, mode: FilesMode, cx: &mut TestAppContext) {
+        for number in 10..50 {
+            self.write(&format!("m{number}.rs"), "new\n");
+        }
+        self.tell(&["m10.rs"]);
+        self.settle(cx);
+        self.code(|code, cx| {
+            code.set_files_mode(mode, cx);
+            let open = code.open.as_ref().unwrap();
+            let down = px(-10.25 * FILE_ROW_HEIGHT);
+            open.files_scroll.set_offset(point(px(0.0), down));
+        });
+        self.settle(cx);
+    }
+
+    /// The first row in sight, and which part of it is cut off.
+    fn first_row(&mut self) -> (String, f32) {
+        self.code(|code, _| {
+            let open = code.open.as_ref().unwrap();
+            let down = -f32::from(open.files_scroll.offset().y) / FILE_ROW_HEIGHT;
+            let at = down as usize;
+            let path = match open.mode {
+                FilesMode::Changed => open.read.as_ref().unwrap().rows[at].path.as_str(),
+                FilesMode::AllFiles => {
+                    let tree = &open.tree.as_ref().unwrap().tree;
+                    tree.visible_row(at).unwrap().path
+                }
+            };
+            (path.to_owned(), down.fract())
         })
     }
 }
@@ -791,6 +825,69 @@ fn an_open_file_that_is_not_tracked_goes_and_comes_back(cx: &mut TestAppContext)
     pane.settle(cx);
     let text = Some("again\n".to_owned());
     assert_eq!((pane.words(), pane.text()), (None, text));
+}
+
+#[gpui::test]
+fn the_rows_of_changed_stay_when_a_file_is_made_above_them(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.scroll_down(FilesMode::Changed, cx);
+    let first = ("m19.rs".to_owned(), 0.25);
+    assert_eq!(pane.first_row(), first);
+    pane.write("c.rs", "new\n");
+    pane.tell(&["c.rs"]);
+    pane.settle(cx);
+    assert_eq!(pane.changed()[1].0, "c.rs");
+    assert_eq!(pane.first_row(), first);
+
+    // Then all of them fit.
+    for number in 10..50 {
+        fs::remove_file(pane.top.join(format!("m{number}.rs"))).unwrap();
+    }
+    pane.tell(&["m10.rs"]);
+    pane.settle(cx);
+    assert_eq!(pane.first_row(), ("a.rs".to_owned(), 0.0));
+}
+
+#[gpui::test]
+fn the_rows_of_all_files_stay_when_a_file_is_made_above_them(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.scroll_down(FilesMode::AllFiles, cx);
+    let first = ("m18.rs".to_owned(), 0.25);
+    assert_eq!(pane.first_row(), first);
+    pane.write("c.rs", "new\n");
+    pane.tell(&["c.rs"]);
+    pane.settle(cx);
+    assert_eq!(pane.rows()[2], "c.rs Untracked +1");
+    assert_eq!(pane.first_row(), first);
+}
+
+/// In a hidden pane, where the rows of Changed are still the old ones by then.
+#[gpui::test]
+fn all_files_begin_at_the_top_once_nothing_is_changed_any_more(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.scroll_down(FilesMode::Changed, cx);
+    let tree = pane.trees.hold();
+    pane.tell_git();
+    tree.wait_entered(cx);
+    let read = pane.hold();
+    fixtures::git(&pane.top, &["add", "-A"]);
+    fixtures::git(&pane.top, &["commit", "-qm", "second"]);
+    pane.tell_git();
+    read.wait_entered(cx);
+    pane.visible.set(false);
+    read.release();
+    wait_code(cx, &pane.window, |code| {
+        !code.open.as_ref().unwrap().is_reading()
+    });
+    assert_eq!(pane.first_row(), ("m19.rs".to_owned(), 0.25));
+
+    tree.release();
+    wait_code(cx, &pane.window, |code| {
+        code.open.as_ref().unwrap().is_idle()
+    });
+    let mode = pane.code(|code, _| code.open.as_ref().unwrap().mode);
+    assert_eq!(mode, FilesMode::AllFiles);
+    assert_eq!(pane.first_row(), ("a.rs".to_owned(), 0.0));
 }
 
 /// The one test with a real watch.

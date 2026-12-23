@@ -2886,6 +2886,8 @@ keeps your place across refreshes and worktree switches, and refreshes quietly
 when new changes arrive or you click the open file again. On Linux it follows the
 open worktree by itself: while an agent writes, the open file, its marks, the
 changed files with their counts and the tree under **All files** stay up to date.
+The rows you look at in the files column stay where they are when files come and
+go above them; at the very top of the column you see new ones come in.
 Empty, deleted,
 missing, binary, oversized, submodule, and symlinked files, and those that are
 not UTF-8 text, show a clear notice instead of a blank page (Code never follows symlinks

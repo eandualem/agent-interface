@@ -3289,6 +3289,11 @@ chosen. Whether the open file is still there is said by the disk
 Both file-column lists draw only the rows in sight, inside `scrolls_y`
 rather than `uniform_list`, so that `row_text` registers before
 `Selection::finish`; a selection goes when its rows scroll away.
+Before other rows come into the list on screen, `desktop::views::code::first_row`
+takes the first one in sight that is still among them and scrolls so that it
+stays where it is. If none that was in sight is left, the next one below comes to
+the top. A column at its very top stays there, so that new rows are seen, and All
+files begins at the top when it shows because nothing is changed any more.
 
 What is written in the open worktree is followed by `desktop::views::code::watch`.
 A thread finds the worktree and has it watched (`watch::Watch`). Each call comes

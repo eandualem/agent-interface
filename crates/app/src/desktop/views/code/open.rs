@@ -900,6 +900,9 @@ impl Code {
                 (None, Some(_)) => true,
                 (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
             };
+            if read_advanced && let Some(new) = &store_read {
+                open.keep_row_of_changes(new);
+            }
             open.read = store_read.clone();
             if read_advanced {
                 open.watched.read_failed = false;
@@ -1049,8 +1052,11 @@ impl Code {
                                 }
                             }
                         }
-                    } else if newest.changes.files.is_empty() {
+                    } else if open.mode == FilesMode::Changed && newest.changes.files.is_empty() {
                         open.mode = FilesMode::AllFiles;
+                        open.files_scroll.set_offset(point(px(0.0), px(0.0)));
+                    } else {
+                        open.keep_row_of_tree(&tree);
                     }
                     let old_tree = open.tree.replace(TreeStanding { of: job.of, tree });
                     open.failed_tree_of = None;

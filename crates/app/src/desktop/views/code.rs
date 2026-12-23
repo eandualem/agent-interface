@@ -25,6 +25,7 @@ use crate::desktop::{
 
 mod file;
 mod files;
+mod first_row;
 mod list;
 mod next_file;
 mod open;
