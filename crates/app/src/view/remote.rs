@@ -65,8 +65,9 @@ struct State {
     size: Option<(u16, u16)>,
 }
 
-/// Why a stream ended. After a lost connection or an ended access the pane opens
-/// it again by itself; an agent whose process exited has to run again first.
+/// Why a stream ended. After a lost connection, and at the profile's home after
+/// an ended access, the pane opens it again by itself; an agent whose process
+/// exited has to run again first.
 pub(crate) const CONNECTION_LOST: &str = "Remote terminal connection lost";
 pub(crate) const PROCESS_EXITED: &str = "Remote agent process exited";
 pub(crate) const ACCESS_ENDED: &str = "Remote terminal access ended";

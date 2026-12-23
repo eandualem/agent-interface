@@ -127,6 +127,8 @@ pub struct Stream {
     pub access: Access,
     /// Initial size reported by the host.
     pub size: (u16, u16),
+    /// Whether it was opened at the profile's home.
+    pub at_home: bool,
     repaint: bool,
 }
 
@@ -247,6 +249,12 @@ struct Open<'a> {
 impl Connection {
     /// Verify the selected instance before opening an agent or a run view.
     /// Core grants access on the host. Run views require a watch grant.
+    ///
+    /// A machine that is stopping refuses an open as if the one that asks had
+    /// been removed from the profile. Told so by the home, that one ends all its
+    /// agents and leaves. So away from the home a terminal is asked for only
+    /// after a read that the home has just answered, whoever wants it. That
+    /// makes it unlikely to meet a home that is stopping, not impossible.
     pub fn open_terminal(&self, agent: &str) -> io::Result<(Stream, Writer, Close)> {
         if !crate::valid_agent(agent) {
             return Err(invalid());
@@ -255,7 +263,7 @@ impl Connection {
             self.handshake(Some(&self.instance))
                 .map_err(|error| verify_error(error, socket_rejected(&self.socket)))
         };
-        verify()?;
+        let at_home = verify()?.home;
         // Saved panes can outlive a run's retained output. Recheck the
         // exact view before every upgrade, including after a lost stream.
         if let Some(id) = super::runs::view_id(agent) {
@@ -267,9 +275,27 @@ impl Connection {
                 Err(error) => return Err(run_error(error, socket_rejected(&self.socket))),
             }
         }
-        let stream = open(&self.socket, &self.identity.profile_id, agent, 80, 24)?;
+        if !at_home {
+            self.hear_from_home()?;
+        }
+        let (mut stream, writer, close) =
+            open(&self.socket, &self.identity.profile_id, agent, 80, 24)?;
+        stream.at_home = at_home;
         verify()?;
-        Ok(stream)
+        Ok((stream, writer, close))
+    }
+
+    /// Read something of the profile that only its home can answer, now. A home
+    /// that is stopping refuses it for most of that time.
+    fn hear_from_home(&self) -> io::Result<()> {
+        self.response("/api/agents", None, crate::RESPONSE_LIMIT)
+            .and_then(|response| super::successful(&response))
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::HostUnreachable,
+                    "Cannot reach the profile's home.",
+                )
+            })
     }
 }
 
@@ -512,6 +538,7 @@ fn open(
             reader,
             access,
             size: (cols, rows),
+            at_home: false,
             repaint: true,
         },
         Writer { socket, access },

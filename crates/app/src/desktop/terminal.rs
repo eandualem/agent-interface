@@ -1231,11 +1231,11 @@ impl LiveTerminal {
             let agent = &target.leaf.attachment.as_ref().unwrap().session;
             let (stream, writer, close) = connection.open_terminal(agent)?;
             let (wake, updates) = mpsc::unbounded();
-            let (size, access) = (stream.size, stream.access);
+            let (size, access, at_home) = (stream.size, stream.access, stream.at_home);
             let remote = Remote::start(stream, writer, close, move || {
                 let _ = wake.unbounded_send(());
             })?;
-            Ok::<_, std::io::Error>((remote, size, access, updates))
+            Ok::<_, std::io::Error>((remote, size, access, at_home, updates))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -1243,7 +1243,7 @@ impl LiveTerminal {
                 terminal.connecting = false;
                 match result {
                     Ok(_) if terminal.another_agent().is_some() => terminal.refuse_another(cx),
-                    Ok((remote, size, access, updates)) => {
+                    Ok((remote, size, access, at_home, updates)) => {
                         terminal.error = None;
                         terminal.error_is_end = false;
                         terminal.remote_retry = false;
@@ -1286,7 +1286,7 @@ impl LiveTerminal {
                                 {
                                     error = RUN_VIEW_ENDED.into();
                                 }
-                                terminal.remote_retry = retries_after_end(&error);
+                                terminal.remote_retry = retries_after_end(&error, at_home);
                                 terminal.remote_restarting =
                                     error == crate::view::remote::PROCESS_EXITED;
                                 if opened.elapsed() >= STABLE {

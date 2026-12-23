@@ -5,13 +5,15 @@ use agent_interface_roster::Restart;
 use std::time::Instant;
 
 /// Whether a remote stream that ended with this reason may be opened again
-/// automatically: when its connection was lost or its access ended, not when
-/// its agent exited or the stream broke the protocol. Access also ends when a
-/// grant's renewal came too late, and the service decides afresh at each open:
-/// one it refuses waits for a person.
-pub(super) fn retries_after_end(reason: &str) -> bool {
+/// automatically: when its connection was lost, not when its agent exited or
+/// the stream broke the protocol. Access also ends when a grant's renewal came
+/// too late, and the service decides afresh at each open, so one it refuses
+/// waits for a person. But a home that is stopping ends its terminals with this
+/// reason too, and an open then could cost this machine its place in the
+/// profile. So away from the home (`at_home`) a person decides.
+pub(super) fn retries_after_end(reason: &str, at_home: bool) -> bool {
     use crate::view::remote::{ACCESS_ENDED, CONNECTION_LOST};
-    matches!(reason, CONNECTION_LOST | ACCESS_ENDED)
+    reason == CONNECTION_LOST || (at_home && reason == ACCESS_ENDED)
 }
 
 /// Whether a remote pane opens its stream again automatically: after a
@@ -581,11 +583,15 @@ mod tests {
     #[test]
     fn a_remote_pane_retries_only_a_transient_loss() {
         use std::io::ErrorKind;
-        assert!(retries_after_end(crate::view::remote::CONNECTION_LOST));
-        // Core also says so when a grant was renewed too late.
-        assert!(retries_after_end(crate::view::remote::ACCESS_ENDED));
-        assert!(!retries_after_end("Invalid remote terminal response"));
-        assert!(!retries_after_end(crate::view::remote::PROCESS_EXITED));
+        for at_home in [true, false] {
+            let retries = |reason| retries_after_end(reason, at_home);
+            assert!(retries(crate::view::remote::CONNECTION_LOST));
+            // Core also says so when a grant was renewed too late, and a home
+            // that stops says so to every other machine.
+            assert_eq!(retries(crate::view::remote::ACCESS_ENDED), at_home);
+            assert!(!retries("Invalid remote terminal response"));
+            assert!(!retries(crate::view::remote::PROCESS_EXITED));
+        }
         let refused = |kind, code: &str| {
             std::io::Error::new(
                 kind,

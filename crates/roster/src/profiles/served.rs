@@ -228,6 +228,8 @@ pub(super) fn show(bytes: &[u8]) -> Result<Profile, Error> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct LocalMachine {
     pub name: Option<String>,
+    /// Whether it said that it is the profile's home. Only a plain `true` does.
+    pub home: bool,
     /// Whether the connected Core listed `document_streams_v1` in
     /// `GET /api/profile`'s `capabilities`.
     pub document_streams_listed: bool,
@@ -261,6 +263,8 @@ pub(super) fn verify(
         instance_id: String,
         machine: VerifiedMachine,
         #[serde(default, deserialize_with = "crate::lenient")]
+        home: Option<bool>,
+        #[serde(default, deserialize_with = "crate::lenient")]
         capabilities: Option<Vec<String>>,
     }
     let reply: Reply = object(bytes)?;
@@ -282,6 +286,7 @@ pub(super) fn verify(
     let listed = |token: &str| capabilities.iter().any(|cap| cap == token);
     Ok(LocalMachine {
         name,
+        home: reply.home == Some(true),
         document_streams_listed: listed("document_streams_v1"),
         reviews_listed: listed("review_runs_v1"),
         conversations_changed_listed: listed("conversations_changed_v1"),

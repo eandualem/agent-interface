@@ -977,7 +977,9 @@ never starts an agent or creates a session on its own. A pane showing an agent o
 another machine retries in the same way after a dropped connection, after its
 access ended, and while its agent restarts, and opens again once Agent Interface
 Core lists its agent running. If Agent Interface Core refuses the access, the pane
-shows the reason and waits for **Open again**. When Agent Interface Core moves an
+shows the reason and waits for **Open again**. On a machine that is not the
+profile's home, it does so whenever its access ended, and no terminal of another
+machine opens before the home answers. When Agent Interface Core moves an
 agent to another machine, its open panes follow it there, and back, and show its
 last screen until then. What you type while a pane has no session is not sent, and
 the pane says so. If another agent has been registered under the name since, the
