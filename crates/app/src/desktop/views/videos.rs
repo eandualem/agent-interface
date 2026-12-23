@@ -140,6 +140,9 @@ enum Next {
     After(u64),
     /// The last page is held.
     End,
+    /// This Core has no videos: it is older, or the home of a joined machine
+    /// is. Read again after a change, as an update may bring them.
+    Absent,
     /// The read failed: the person asks for it again.
     Failed(Option<u64>),
 }
@@ -361,7 +364,7 @@ impl Videos {
         let before = match self.next {
             Next::First => None,
             Next::After(before) => Some(before),
-            Next::End | Next::Failed(_) => return,
+            Next::End | Next::Absent | Next::Failed(_) => return,
         };
         if self.reading.is_none() {
             self.read(before, false, cx);
@@ -408,6 +411,7 @@ impl Videos {
                 self.held.add(page.items, listing::today());
                 next.map_or(Next::End, Next::After)
             }
+            Err(api::Error::Missing) if before.is_none() => Next::Absent,
             Err(_) => Next::Failed(before),
         };
     }
@@ -456,6 +460,7 @@ impl Videos {
                     "No videos yet"
                 }
                 Next::End => "Nothing matches",
+                Next::Absent => "Videos need a newer Agent Interface Core",
                 _ => "Reading…",
             }));
         }

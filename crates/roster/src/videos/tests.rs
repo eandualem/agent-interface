@@ -230,11 +230,12 @@ fn the_fake_pages_orders_and_filters_as_core_does() {
         created_at: format!("2026-01-{day:02}T10:00:00Z"),
         ..serde_json::from_value(boats()).unwrap()
     };
+    // The IDs order them, also against their times.
     let fake = Fake::new(
         vec![
-            record(1, "Stone bridge", 1),
+            record(1, "Stone bridge", 3),
             record(2, "paper kites", 2),
-            record(3, "Paper boats", 3),
+            record(3, "Paper boats", 1),
         ],
         |_| None,
     );
@@ -259,6 +260,7 @@ fn the_fake_pages_orders_and_filters_as_core_does() {
     assert_eq!(ids(ordered(Order::Title)), [3, 2, 1]);
     let found = Query {
         search: "PAPER".into(),
+        from: Some("2026-01-02T00:00:00Z".into()),
         until: Some("2026-01-03T00:00:00Z".into()),
         ..Query::default()
     };

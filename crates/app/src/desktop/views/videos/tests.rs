@@ -73,6 +73,8 @@ struct Shelf {
     slow: Option<&'static str>,
     /// Whether nothing answers.
     away: std::sync::atomic::AtomicBool,
+    /// Whether it is a Core without videos.
+    without: std::sync::atomic::AtomicBool,
     /// How many stills wait to be cancelled, when they are not refused.
     waiting: Option<std::sync::atomic::AtomicUsize>,
     /// How many stills were asked for.
@@ -85,6 +87,9 @@ impl Shelf {
     fn answers(&self) -> Result<(), api::Error> {
         if self.away.load(Ordering::SeqCst) {
             return Err(api::Error::Unavailable);
+        }
+        if self.without.load(Ordering::SeqCst) {
+            return Err(api::Error::Missing);
         }
         Ok(())
     }
@@ -340,6 +345,30 @@ fn trying_again_brings_back_the_list_and_who_made_it(cx: &mut gpui::TestAppConte
     view.update(cx, |view, cx| view.try_again(cx));
     until(cx, &view, "the list", |view| {
         view.held.records.len() == 3 && view.authors.as_ref().is_some_and(|all| all.len() == 1)
+    });
+}
+
+#[gpui::test]
+fn a_core_without_videos_is_no_failure_and_its_first_ones_come(cx: &mut gpui::TestAppContext) {
+    let source = Arc::new(Shelf {
+        records: shelf(3).into(),
+        without: true.into(),
+        ..Shelf::default()
+    });
+    cx.executor().allow_parking();
+    let shown = source.clone();
+    let (view, cx) = cx.add_window_view(|window, cx| Videos::new(shown, window, cx));
+    // Only a failure offers to try again.
+    until(cx, &view, "the answer", |view| view.next == Next::Absent);
+    source.without.store(false, Ordering::SeqCst);
+    view.update(cx, |view, cx| view.changed(cx));
+    until(cx, &view, "the list", |view| {
+        view.held.records.len() == 3 && view.authors.as_ref().is_some_and(|all| all.len() == 1)
+    });
+    // A page after the first cannot be missing for that reason.
+    view.update(cx, |view, _| {
+        view.take(Some(1), Err(api::Error::Missing));
+        assert_eq!(view.next, Next::Failed(Some(1)));
     });
 }
 
