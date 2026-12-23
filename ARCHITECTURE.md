@@ -3409,7 +3409,8 @@ versions tell what changed.
 screen. It knows no repository: `Code::sync_file` tells it the file, the base
 and whether only the changes are wanted, and has it read again when
 `Repositories` advances to a newer `WorktreeRead` (`!Arc::ptr_eq`) or the
-person clicks the open file. The file before stays on screen until the view of
+person clicks the open file. One that the changes name as deleted is not read, so
+that click has the changes read again. The file before stays on screen until the view of
 the next one can draw its first frame, so nothing flashes. After 150 ms the
 text is shown without marks if its base is still awaited, and "Reading…" if
 there is no text either. A read belongs to one `Job`. Opening another file

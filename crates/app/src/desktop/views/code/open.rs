@@ -194,6 +194,14 @@ impl Opened {
         self.read_job.is_some()
     }
 
+    /// Whether the changes name the open file as deleted.
+    fn is_deleted(&self) -> bool {
+        let mut changes = self.read.iter().flat_map(|read| &read.changes.files);
+        changes.any(|file| {
+            file.status == ChangeStatus::Deleted && self.file.as_deref() == Some(&*file.path)
+        })
+    }
+
     /// Whether the tree could have this file or folder. Nobody knows yet what
     /// one finds that is being read.
     pub(super) fn may_have(&self, path: &str) -> bool {
@@ -574,13 +582,7 @@ impl Code {
             return;
         }
         if let Some(path) = open.file.as_deref() {
-            let is_deleted = open.read.as_ref().is_some_and(|read| {
-                read.changes
-                    .files
-                    .iter()
-                    .any(|f| f.path == path && f.status == ChangeStatus::Deleted)
-            });
-            if is_deleted {
+            if open.is_deleted() {
                 self.file.update(cx, |file, cx| {
                     file.show_message("Deleted in this worktree", cx);
                 });
@@ -619,7 +621,8 @@ impl Code {
     }
 
     /// Select a file in the open worktree without cancelling any worktree read
-    /// or tree job. Clicking the already-open file quietly rereads it in place.
+    /// or tree job. Clicking the already-open file quietly rereads it in place, or
+    /// the changes if they say that it is deleted, as it can be back.
     pub(super) fn select_file(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -631,6 +634,10 @@ impl Code {
         }
         open.user_picked_file = true;
         open.user_touched = true;
+        if same_file && open.is_deleted() {
+            open.watched.turn.changed(Instant::now());
+            self.start_read_if_stale(cx);
+        }
         self.sync_file(same_file.then(Instant::now), cx);
         self.save_open_memory(cx);
         cx.notify();
