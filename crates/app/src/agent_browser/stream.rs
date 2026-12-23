@@ -1308,6 +1308,9 @@ fn watch(
                     Received::Shown(false) => {
                         hidden.get_or_insert_with(Instant::now);
                         cast.rests = false;
+                        // Another page may show next: it gets no turn that
+                        // ends a scroll of this one.
+                        (inputs.open, inputs.quiet) = (false, None);
                         hide(&mut lock(shared));
                         wake();
                     }
@@ -2571,6 +2574,62 @@ mod tests {
         page.write_all(b"ge").unwrap();
         assert_eq!(socket.read().unwrap(), Message::text("page"));
         assert!(start.elapsed() < RETRY * 10);
+    }
+
+    #[test]
+    fn one_turn_without_distance_follows_a_swipe_of_turns_under_way_together() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent, turns) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            // No target list, and no wait for one.
+            thread::spawn(move || listener.incoming().for_each(drop));
+            let live = Message::text(frame(1, &jpeg()));
+            socket.send(live).unwrap();
+            let mut held = Vec::new();
+            while let Ok(message) = socket.read() {
+                let Message::Text(text) = message else { break };
+                let message: Value = serde_json::from_str(&text).unwrap();
+                if message["params"]["type"] != "mouseWheel" {
+                    continue;
+                }
+                let down = message["params"]["deltaY"].as_f64().unwrap();
+                held.push(message["id"].clone());
+                // The turn of 2 px is answered only with the one after it.
+                if down != 2. {
+                    for id in held.drain(..) {
+                        let answer = serde_json::json!({"id": id, "result": {}});
+                        socket.send(Message::text(answer.to_string())).unwrap();
+                    }
+                }
+                sent.send(down).unwrap();
+            }
+        });
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            || {},
+        );
+        let next = || turns.recv_timeout(Duration::from_secs(10)).unwrap();
+        let nothing = || turns.recv_timeout(SWIPE * 6).is_err();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stream.take_frame().is_none() {
+            assert!(Instant::now() < deadline, "the page never delivered");
+            thread::sleep(Duration::from_millis(5));
+        }
+        stream.send(wheel(5., 1.));
+        assert_eq!(next(), 1.);
+        assert!(nothing(), "a turn answered alone ends its own scroll");
+        stream.send(wheel(5., 2.));
+        assert_eq!(next(), 2.);
+        stream.send(wheel(5., 3.));
+        assert_eq!((next(), next()), (3., 0.));
+        assert!(nothing());
+        drop(stream);
+        server.join().unwrap();
     }
 
     #[test]

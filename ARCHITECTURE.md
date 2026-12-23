@@ -4006,7 +4006,8 @@ When turns are under way together Chrome can keep the scroll open after the last
 one: the page then does not settle on its snap point or say `scrollend`, and the
 next turn still moves the area the last one did. So 50 ms after the last answer,
 if no turn waits, the client sends one more turn without distance, which ends the
-scroll. Turns that were each answered before the next need none. On a page of our
+scroll; a page that listens for wheel events sees that one event more. Turns that
+were each answered before the next need none. On a page of our
 own, 30 swipes each: with one turn at a time neither fault came, with four and no
 closing turn the page stood off its snap point once and the next turn moved the
 old area 5 times, with the closing turn neither came.
