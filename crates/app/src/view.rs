@@ -3305,6 +3305,47 @@ mod tests {
             assert_eq!(used(vcx), [own]);
         }
 
+        #[gpui::test]
+        fn the_view_with_the_keys_says_its_size_as_its_window_comes_to_the_front(
+            cx: &mut TestAppContext,
+        ) {
+            let pane = PaneId(1);
+            let backend = TestBackend::with_text(pane, b"ready");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let own = *backend.sizes.lock().unwrap().last().unwrap();
+            // The window goes behind another one and comes back, holding that
+            // the session has this size.
+            let returned = |(cols, rows): (u16, u16), vcx: &mut gpui::VisualTestContext| {
+                *backend.pending.lock().unwrap() = Some(Update {
+                    layout: vec![PaneLayout {
+                        id: pane,
+                        left: 0,
+                        top: 0,
+                        cols,
+                        rows,
+                    }],
+                    screens: Vec::new(),
+                });
+                view.update_in(vcx, |view, _, cx| view.refresh_connection(cx));
+                vcx.refresh().unwrap();
+                vcx.deactivate_window();
+                backend.sizes.lock().unwrap().clear();
+                vcx.update(|window, _| window.activate_window());
+                vcx.run_until_parked();
+                vcx.refresh().unwrap();
+                vcx.run_until_parked();
+                std::mem::take(&mut *backend.sizes.lock().unwrap())
+            };
+            // Behind another window it heard nothing of what another client
+            // did: the size it holds may be the one from before.
+            let focus = view.read_with(vcx, |view, _| view.focus.clone());
+            vcx.update(|window, cx| window.focus(&focus, cx));
+            assert_eq!(returned(own, vcx), [own]);
+            // Another view here has the keys, perhaps one of this session.
+            vcx.update(|window, _| window.blur());
+            assert_eq!(returned((20, 5), vcx), []);
+        }
+
         /// How far a ten-row screen holding `text`, in a view 20px taller,
         /// is drawn up with 62px kept clear at its foot; its rows' height;
         /// how far the view is clear of their foot; and the row a selection
