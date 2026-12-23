@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use agent_interface_code::changes::ChangeStatus;
-use gpui::{AnyElement, Context, SharedString, Window, canvas, div, px};
+use gpui::{AnyElement, Context, SharedString, Window, canvas, div, point, px};
 
 use super::*;
 use crate::desktop::{

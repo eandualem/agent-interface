@@ -463,8 +463,19 @@ pub(super) fn format_count(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+
+    use agent_interface_code::known::{KnownRepository, KnownWorktree};
+
     use super::*;
-    use crate::desktop::views::test_core::{close_window, draw_window, open_window};
+    use crate::desktop::{
+        agent_status::LocalAgent,
+        views::test_core::{close_window, draw_window, open_window},
+    };
 
     #[test]
     fn format_count_adds_thousands_commas() {
