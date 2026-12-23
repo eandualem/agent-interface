@@ -1,0 +1,20 @@
+[package]
+name = "agent-interface-code"
+description = "Safe local Git execution, repository discovery, worktrees, changes and file trees for Agent Interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+fixtures = []
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

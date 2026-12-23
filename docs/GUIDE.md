@@ -65,7 +65,7 @@ in native panes too; see [Agents on other machines](#agents-on-other-machines).
 
 A **workspace** is a collection of tabs. A **tab** contains one or more
 **panes**. Each pane holds a terminal session or a native view such as an
-agent's card, Connections, or Documents and Sheets.
+agent's card, Connections, or Documents, Sheets and Code.
 A session is the running work shown inside a terminal pane; closing its pane
 does not send a session-termination command, except for the shell a profile's
 workspace opened for that pane (see Close Pane below).
@@ -764,7 +764,7 @@ revision, rereading only if there is one or its last read failed; the Sheets lis
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
-Documents or Sheets, when you open the library again.
+Documents, Sheets or Code, when you open the library again.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
@@ -2767,3 +2767,36 @@ workbook features, while CSV/TSV save one tab as values only. Read any
 warnings it reports. This is not a claim of full
 Excel or Google Sheets compatibility. Cell editing, workbook creation and import
 are managed by agents, with no editing controls in this view.
+
+## Code
+
+Choose **code** under **VIEWS** in an empty pane, or switch to **Code** in the
+workspace bar beside Documents and Sheets, to see the Git repositories checked
+out for this profile's local agents and your open workspace panes.
+
+Repositories that share one Git directory appear once across all their
+worktrees, grouped by the day they were last worked on (the newer of the latest
+commit and changed files on disk). Each row shows the repository name, up to
+two worktrees currently being changed (those with changes from their base
+worked on within the last 14 days) with their `+` and `−` line counts (only the
+newest one in a pane narrower than 1,100 points), the newest commit subject (or
+any read error in place), the local agents
+working there, and when it last changed. Use the left column (or the bar's
+search and choices menu in a narrow pane) to search by repository, worktree,
+agent or commit subject, filter to **All repositories**, **Being changed** (marked
+with a dot whenever any worktree is being changed), or a single agent under
+**Agents** (which shows the working symbol in place of the time while that
+agent is running). Press `/` to focus search, up and down arrows to move
+through the list, and Escape to close an open menu or leave the view.
+
+The last-known list is kept in `code.json` beside your settings so reopening
+Code draws right away before Git runs; a worktree is marked as being changed
+once its changes have been read, never with zeros in the meantime. Code checks
+again when shown or woken,
+and when an agent's folder changes—never on a background timer. A terminal that
+moves to another folder is seen the next time Code is shown. A second pane
+joins a scan that is already running when it brings no new folders (with new
+folders, a new scan replaces it); once a scan finishes, unchanged repositories
+start no Git and a worktree is read again only when its last read is older than
+30 seconds, while a repository with new commits, branches or worktrees is read
+again at once.
