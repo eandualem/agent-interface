@@ -160,7 +160,8 @@ fn same_ends(old: &str, new: &str) -> (usize, usize) {
 }
 
 /// The words that differ in one change, as bytes of the lines taken out and
-/// of those put in. No range goes over the end of a line.
+/// of those put in. No range goes over the end of a line or holds the blanks at
+/// its start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Words {
     /// In the lines taken out.
@@ -261,10 +262,12 @@ fn marks<'a>(
     let mut start = 0;
     for line in text.split_inclusive('\n') {
         let first = marks.len();
+        // Marked, the blanks before the words would be a bar of nothing.
+        let words = start + line.len() - line.trim_start().len();
         let end = start + line.trim_end_matches(['\r', '\n']).len();
         let next = start + line.len();
         while let Some(stretch) = stretches.peek() {
-            let mark = stretch.start.max(start)..stretch.end.min(end);
+            let mark = stretch.start.max(words)..stretch.end.min(end);
             if mark.start < mark.end {
                 marks.push(mark);
             }
@@ -491,6 +494,10 @@ mod tests {
             marked("a 👩 b c\n", "a 👩\u{200d}💻 b c\n"),
             is(&["👩"], &["👩\u{200d}💻"])
         );
+        // The blanks at the start of a line are not marked.
+        assert_eq!(marked("a(b);\n", "    a(b);\n"), is(&[], &[]));
+        assert_eq!(marked("\t\tx = 1;\n", "\tx = 2;\n"), is(&["1"], &["2"]));
+        assert_eq!(marked("6 => x,\n", "    0..6 => x,\n"), is(&[], &["0.."]));
         // Nothing in common, or nothing on one side.
         assert_eq!(marked("quay\n", "ferry\n"), is(&[], &[]));
         assert_eq!(marked("", "ferry\n"), is(&[], &[]));
