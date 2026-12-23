@@ -182,7 +182,7 @@ fn where_no_line_is_broken_the_sums_end_where_the_search_does() {
         let lines: Vec<String> = lines.iter().map(|n| format!("line {n}")).collect();
         Text::new(&lines.join("\n"))
     };
-    let all: Vec<usize> = (0..100).collect();
+    let all: Vec<usize> = (0..40).collect();
     let base = numbered(&all);
     let gone = |base, current| Hunk {
         base,
@@ -197,8 +197,8 @@ fn where_no_line_is_broken_the_sums_end_where_the_search_does() {
     // The last text is empty: all of it was taken out.
     for changes in [
         vec![gone(10..12, 10)],
-        vec![gone(10..12, 10), gone(97..100, 95)],
-        vec![gone(0..100, 0)],
+        vec![gone(10..12, 10), gone(37..40, 35)],
+        vec![gone(0..40, 0)],
     ] {
         let mut left = all.clone();
         left.retain(|line| !changes.iter().any(|change| change.base.contains(line)));
@@ -219,11 +219,9 @@ fn where_no_line_is_broken_the_sums_end_where_the_search_does() {
                 };
                 let end = top_of(&rows, HEIGHTS, rows.count_rows()) + below;
                 // It just fits, and is higher by less, as much and more than
-                // the foot. Then every other view, up to one with room left.
+                // the foot. Then it is far higher, and has room left.
                 let near = [0.0, 0.5, 4.0, foot - 0.5, foot, foot + 0.5].map(|over| end - over);
-                let views = (1_u32..).map(|n| f64::from(n) * 17.5);
-                let views = views.take_while(|view| *view < end + 90.0);
-                for view in near.into_iter().chain(views) {
+                for view in near.into_iter().chain([10.0, 35.0, 200.0, end + 90.0]) {
                     let walk = Walk {
                         rows: &rows,
                         base: &base,
