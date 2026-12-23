@@ -346,6 +346,62 @@ fn an_agents_pane_opens_again_after_its_access_ended_until_core_refuses(cx: &mut
     close_browser(window, &mut vcx);
 }
 
+/// A stream that opens says nothing until the whole screen has been sent again.
+/// Until then the pane keeps the last one, and what is typed waits for it.
+#[gpui::test]
+fn a_reconnected_pane_keeps_its_last_screen_and_its_keys_until_the_new_one(
+    cx: &mut TestAppContext,
+) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let core = FakeCore::start("last-screen");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    focus_terminal_pane(window, &mut vcx, &pane);
+
+    // Open again, with no screen yet.
+    let received = core.enable_remote_terminal("worker", "type", 80, 24, Vec::new());
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(4));
+    wait_until(&mut vcx, window, |browser, cx| {
+        let terminal = browser.terminals[&pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    });
+    let shown = terminal_screen_text(window, &vcx, &pane);
+    type_terminal_text(&mut vcx, "z");
+    let said = window
+        .read_with(&vcx, |browser, cx| {
+            let view = browser.terminals[&pane].read(cx).terminal_view();
+            view.unwrap().read(cx).input_error()
+        })
+        .unwrap();
+    core.repaint_remote_terminal(b"SECOND_SCREEN");
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert!(
+        shown.contains("FIRST_SCREEN"),
+        "once reconnected: {shown:?}"
+    );
+    assert_eq!(said, None, "typed before the new screen");
+    assert!(!terminal_screen_text(window, &vcx, &pane).contains("FIRST_SCREEN"));
+
+    let typed = || {
+        let frames = received.lock().unwrap();
+        let inputs = frames.iter().filter(|frame| frame["type"] == "input");
+        inputs
+            .map(|frame| frame["data_b64"].clone())
+            .collect::<Vec<_>>()
+    };
+    wait_until(&mut vcx, window, |_, _| !typed().is_empty());
+    assert_eq!(typed(), [json!(STANDARD.encode("z"))]);
+    close_browser(window, &mut vcx);
+}
+
 /// The message outlives the view it was said in: a pane whose connection is
 /// lost has another a moment later.
 #[gpui::test]
