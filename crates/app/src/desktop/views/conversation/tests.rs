@@ -3506,12 +3506,181 @@ mod view_tests {
         );
     }
 
+    fn doc_report_item(rev_id: u64, doc_id: &str) -> ReportItem {
+        let meta: agent_interface_roster::views::DocumentMetadata = serde_json::from_value(
+            doc_revision_payload(rev_id, doc_id, "Draft test doc", None, None, "<p>Body</p>"),
+        )
+        .expect("document metadata");
+        ReportItem {
+            id: meta.id,
+            author: meta.author_name.clone(),
+            author_id: Some(meta.author_id.clone()),
+            registered: true,
+            created_at: meta.created_at.clone(),
+            conversation_id: None,
+            content: ReportContent::Document(meta),
+        }
+    }
+
+    fn open_record_doc_conv(
+        core: &FakeCore,
+        item: ReportItem,
+        active: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> (WindowHandle<Conversation>, VisualTestContext) {
+        let connection = core.connection();
+        open_window(cx, move |window, cx| {
+            let mut conv = Conversation::new(
+                crate::desktop::agent_status::LiveAgents::default(),
+                item,
+                connection,
+                Rc::new(RefCell::new(
+                    crate::desktop::views::artifact_web::Surface::default(),
+                )),
+                Rc::new(Cell::new(true)),
+                window,
+                cx,
+            );
+            if active {
+                conv.set_active(true, cx);
+            }
+            conv
+        })
+    }
+
     #[gpui::test]
-    fn empty_profile_id_draft_stays_across_changes_and_sends(cx: &mut gpui::TestAppContext) {
+    fn ime_cancelled_composition_preserves_other_panes_edit(cx: &mut gpui::TestAppContext) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let core = FakeCore::start("conv-ime-cancel");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+
+        let (win_a, mut vis_a) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("41", "rev #41")), cx);
+
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("Check total", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Check total"
+                )
+            })
+        });
+        vis_b.run_until_parked();
+
+        // A starts an IME composition: uncommitted text stays local to A.
+        win_a
+            .update(&mut vis_a, |c, window, cx| {
+                c.field.update(cx, |field, cx| {
+                    gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                        field,
+                        None,
+                        " nihao",
+                        None,
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        vis_a.run_until_parked();
+        vis_b.run_until_parked();
+
+        let a_composing = win_a
+            .read_with(&vis_a, |c, cx| c.field.read(cx).composing())
+            .unwrap();
+        let b_while_a_composes = win_b
+            .read_with(&vis_b, |c, cx| c.draft(cx).to_owned())
+            .unwrap();
+        let stored_while_composing =
+            match drafts::get(&profile_id, &draft_key).and_then(|r| r.draft) {
+                Some(DraftData::Discussion { text, .. }) => Some(text),
+                _ => None,
+            };
+        assert!(a_composing);
+        assert_eq!(b_while_a_composes, "Check total");
+        assert_eq!(stored_while_composing.as_deref(), Some("Check total"));
+
+        // B edits while A is still composing.
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                c.set_draft_for_test("Check total and VAT", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Check total and VAT"
+                )
+            })
+        });
+        vis_a.run_until_parked();
+
+        // A cancels the IME composition: B's edit stays in both panes and the store.
+        win_a
+            .update(&mut vis_a, |c, window, cx| {
+                c.field.update(cx, |field, cx| {
+                    gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                        field,
+                        None,
+                        "",
+                        None,
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        vis_a.run_until_parked();
+        vis_b.run_until_parked();
+
+        let a_after = win_a
+            .read_with(&vis_a, |c, cx| c.draft(cx).to_owned())
+            .unwrap();
+        let b_after = win_b
+            .read_with(&vis_b, |c, cx| c.draft(cx).to_owned())
+            .unwrap();
+        let stored_after = match drafts::get(&profile_id, &draft_key).and_then(|r| r.draft) {
+            Some(DraftData::Discussion { text, .. }) => Some(text),
+            _ => None,
+        };
+        close_doc_conv(win_b, &mut vis_b);
+        close_doc_conv(win_a, &mut vis_a);
+        drop(core);
+
+        assert_eq!(a_after, "Check total and VAT");
+        assert_eq!(b_after, "Check total and VAT");
+        assert_eq!(stored_after.as_deref(), Some("Check total and VAT"));
+    }
+
+    #[gpui::test]
+    fn ime_committed_word_after_other_pane_send_keeps_only_new_word(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let conv_base = format!("/api/conversations/document/{DOC_ID}");
         let conv_path = format!("{conv_base}?limit=50");
         let msg_path = format!("{conv_base}/messages");
-        let core = FakeCore::start("conv-empty-profile-draft");
+        let core = FakeCore::start("conv-ime-commit-after-send");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
         core.route(
             "GET",
             &conv_path,
@@ -3522,39 +3691,595 @@ mod view_tests {
             &msg_path,
             FakeReply::ok(json!({
                 "result": "accepted",
-                "entry": entry_json(301, true, "No profile draft", Some("delivered"))
+                "entry": entry_json(311, true, "Check total ", Some("delivered"))
             })),
         );
-        let (win, mut vis) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
-        win.update(&mut vis, |c, _, cx| {
-            if let Some(binding) = &mut c.draft_binding {
-                binding.profile_id.clear();
-            }
-            c.set_draft_for_test("No profile draft", cx);
-            drafts::notify_changed(cx);
-        })
-        .unwrap();
-        vis.run_until_parked();
-        let kept = win.read_with(&vis, |c, cx| c.draft(cx).to_owned()).unwrap();
-        assert_eq!(kept, "No profile draft");
 
-        win.update(&mut vis, |c, _, cx| c.send(cx)).unwrap();
-        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
-            c.messages
-                .last()
-                .is_some_and(|m| m.delivery == Delivery::Stored)
+        let (win_a, mut vis_a) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("41", "rev #41")), cx);
+
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("Check total ", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Check total "
+                )
+            })
         });
-        let sent: Vec<Value> = core
+        vis_b.run_until_parked();
+
+        // A starts composing; B does not see the uncommitted text and sends the shared draft.
+        win_a
+            .update(&mut vis_a, |c, window, cx| {
+                c.field.update(cx, |field, cx| {
+                    gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                        field,
+                        None,
+                        "ni",
+                        None,
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        vis_a.run_until_parked();
+        vis_b.run_until_parked();
+
+        win_b.update(&mut vis_b, |c, _, cx| c.send(cx)).unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            let settled = c
+                .messages
+                .last()
+                .is_some_and(|m| m.delivery == Delivery::Stored);
+            let cleared = drafts::get(&profile_id, &draft_key)
+                .is_none_or(|r| r.draft.is_none() && r.outgoing.is_none());
+            settled && cleared
+        });
+        vis_a.run_until_parked();
+
+        // A commits "next": only "next" remains (not the already-sent prefix).
+        win_a
+            .update(&mut vis_a, |c, window, cx| {
+                c.field.update(cx, |field, cx| {
+                    gpui::EntityInputHandler::replace_text_in_range(
+                        field,
+                        None,
+                        "next",
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "next")
+            })
+        });
+        vis_a.run_until_parked();
+        vis_b.run_until_parked();
+
+        let a_after = win_a
+            .read_with(&vis_a, |c, cx| c.draft(cx).to_owned())
+            .unwrap();
+        let b_after = win_b
+            .read_with(&vis_b, |c, cx| c.draft(cx).to_owned())
+            .unwrap();
+        let posts: Vec<Value> = core
             .requests()
             .into_iter()
             .filter(|r| r.method == "POST" && r.path == msg_path)
             .map(|r| r.json())
             .collect();
+        close_doc_conv(win_b, &mut vis_b);
+        close_doc_conv(win_a, &mut vis_a);
+        drop(core);
+
+        assert_eq!(a_after, "next");
+        assert_eq!(b_after, "next");
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["text"], json!("Check total "));
+    }
+
+    #[gpui::test]
+    fn waiting_send_before_first_get_is_not_posted_after_other_pane_sends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-send-other-pane");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(321, true, "Verify total", Some("delivered"))
+            })),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(322, true, "Verify total", Some("delivered"))
+            })),
+        );
+
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                c.set_draft_for_test("Verify total", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Verify total"
+                )
+            })
+        });
+
+        // Open A while its first GET is still held in flight (`supported == None`).
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                assert_eq!(c.draft(cx), "Verify total");
+                c.send(cx);
+                assert_eq!(c.messages.len(), 1);
+                assert!(c.messages[0].via.is_none());
+                assert_eq!(c.messages[0].delivery, Delivery::Sending);
+            })
+            .unwrap();
+        // Draft stays on disk while A's row waits for Core's first answer.
+        assert!(
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| r.draft.is_some()),
+            "waiting send must keep the draft on disk until posted"
+        );
+
+        // B sends the same draft while A's first GET is still running.
+        win_b.update(&mut vis_b, |c, _, cx| c.send(cx)).unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            let settled = c
+                .messages
+                .last()
+                .is_some_and(|m| m.delivery == Delivery::Stored);
+            let cleared = drafts::get(&profile_id, &draft_key)
+                .is_none_or(|r| r.draft.is_none() && r.outgoing.is_none());
+            settled && cleared
+        });
+
+        // Release A's first GET: route_waiting must see the draft is gone and refuse to post.
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.stored.as_mut().expect("stored").reading = false;
+                c.refresh(cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live)
+                && c.messages[0].delivery != Delivery::Sending
+        });
+
+        let a_delivery = win_a
+            .read_with(&vis_a, |c, _| c.messages[0].delivery.clone())
+            .unwrap();
+        let posts: Vec<Value> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| r.json())
+            .collect();
+        close_doc_conv(win_a, &mut vis_a);
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+
+        assert!(
+            matches!(&a_delivery, Delivery::NotSent(why) if why.contains("another pane")),
+            "expected NotSent noting change/send in another pane, got {a_delivery:?}"
+        );
+        assert_eq!(posts.len(), 1, "waiting send posted a duplicate: {posts:?}");
+    }
+
+    #[gpui::test]
+    fn waiting_send_posts_and_keeps_newer_draft_typed_in_same_pane(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-send-type-two");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(331, true, "one", Some("delivered"))
+            })),
+        );
+
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                c.set_draft_for_test("one", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "one")
+            })
+        });
+
+        // Send "one" while GET is still held, then immediately type "two" in the same pane.
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.send(cx);
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].delivery, Delivery::Sending);
+            })
+            .unwrap();
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("two", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "two")
+            })
+        });
+
+        // Release GET: "one" must post and "two" must stay the draft.
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.stored.as_mut().expect("stored").reading = false;
+                c.refresh(cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+        vis_a.run_until_parked();
+
+        let draft_after = win_a
+            .read_with(&vis_a, |c, cx| c.draft(cx).to_owned())
+            .unwrap();
+        let stored_after = match drafts::get(&profile_id, &draft_key).and_then(|r| r.draft) {
+            Some(DraftData::Discussion { text, .. }) => Some(text),
+            _ => None,
+        };
+        let posts: Vec<Value> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| r.json())
+            .collect();
+        close_doc_conv(win_a, &mut vis_a);
+        drop(core);
+
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["text"], json!("one"));
+        assert_eq!(draft_after, "two");
+        assert_eq!(stored_after.as_deref(), Some("two"));
+    }
+
+    #[gpui::test]
+    fn waking_hidden_pane_when_follow_panel_opens_chat_clears_sent_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (mut harness, _meta42, profile_id, draft_key, _msg_path) =
+            open_two_revision_document(
+                "doc-wake-follow-panel-sync",
+                |core, conv_base| {
+                    let msg_path = format!("{conv_base}/messages");
+                    let read_path = format!("{conv_base}/read");
+                    core.route(
+                        "POST",
+                        &read_path,
+                        FakeReply::ok(json!({ "read_through": 341, "unread": 0, "total": 1 })),
+                    );
+                    core.enqueue(
+                        "POST",
+                        &msg_path,
+                        FakeReply::ok(json!({
+                            "result": "accepted",
+                            "entry": entry_json(
+                                341,
+                                true,
+                                "Sent while hidden",
+                                Some("delivered")
+                            )
+                        })),
+                    );
+                },
+                cx,
+            );
+
+        // Type draft in pane A, close its chat panel, then hide pane A.
+        harness.update(|pane, _, cx| {
+            let conv = pane.conversation.clone().expect("pane A conversation");
+            conv.update(cx, |c, cx| c.set_draft_for_test("Sent while hidden", cx));
+        });
+        harness.wait_until(|_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Sent while hidden"
+                )
+            })
+        });
+        let item = harness.read(|pane, _| pane.reports.open.clone().expect("open document"));
+        harness.update(|pane, window, cx| {
+            let conv = pane.conversation.clone().expect("pane A conversation");
+            conv.update(cx, |c, cx| c.close(window, cx));
+            let _ = pane.set_visible(false, false, cx);
+        });
+
+        // Pane B opens Chat for the same document (recording PANELS open) and sends the draft.
+        let (win_b, mut vis_b) = open_record_doc_conv(&harness.core, item, true, cx);
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live)
+        });
+        win_b
+            .update(&mut vis_b, |c, window, cx| {
+                c.open_panel(window, cx);
+                c.send(cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            let settled = c
+                .messages
+                .last()
+                .is_some_and(|m| m.delivery == Delivery::Stored);
+            let cleared = drafts::get(&profile_id, &draft_key)
+                .is_none_or(|r| r.draft.is_none() && r.outgoing.is_none());
+            settled && cleared
+        });
+        close_doc_conv(win_b, &mut vis_b);
+
+        // Show pane A again: wake() calls follow_panel() which opens Chat and returns true,
+        // skipping read_now(); follow_panel() must still sync and clear the sent draft.
+        harness.update(|pane, _, cx| {
+            let _ = pane.set_visible(true, false, cx);
+            pane.wake(cx);
+        });
+        harness.visual.run_until_parked();
+
+        let (panel_open, draft_after, can_send_after) = harness.read(|pane, cx| {
+            let conv = pane.conversation.as_ref().expect("pane A conversation");
+            let c = conv.read(cx);
+            (c.panel_is_open(), c.draft(cx).to_owned(), c.can_send(cx))
+        });
+        harness.finish();
+
+        assert!(panel_open, "follow_panel should reopen chat on wake");
+        assert!(
+            draft_after.is_empty(),
+            "waking pane kept sent draft {draft_after:?}"
+        );
+        assert!(!can_send_after);
+    }
+
+    #[gpui::test]
+    fn syncing_other_panes_edit_does_not_mark_live_local_images_dropped_or_double_labels(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::io::Write;
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let core = FakeCore::start("conv-live-image-label-sync");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+
+        let (win_a, mut vis_a) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("41", "rev #41")), cx);
+
+        let mut file = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile()
+            .expect("temp png");
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+        let label = win_a
+            .read_with(&vis_a, |c, _| c.draft_images[0].label.clone())
+            .unwrap();
+
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("First", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "First")
+            })
+        });
+        vis_b.run_until_parked();
+
+        // B edits the draft; A syncs B's text while keeping its live local picture.
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                c.set_draft_for_test("Second", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "Second")
+            })
+        });
+        vis_a.run_until_parked();
+
+        let (a_text, a_live_imgs, a_restored_dropped, a_notice) = win_a
+            .read_with(&vis_a, |c, cx| {
+                (
+                    c.draft(cx).to_owned(),
+                    c.draft_images.len(),
+                    c.restored_dropped_images.clone(),
+                    c.dropped_images_notice.clone(),
+                )
+            })
+            .unwrap();
+
+        // A edits again: the picture label must be stored once, not doubled.
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("Third", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "Third")
+            })
+        });
+        let stored_labels = match drafts::get(&profile_id, &draft_key).and_then(|r| r.draft) {
+            Some(DraftData::Discussion { dropped_images, .. }) => dropped_images,
+            _ => Vec::new(),
+        };
+        close_doc_conv(win_b, &mut vis_b);
+        close_doc_conv(win_a, &mut vis_a);
+        drop(core);
+
+        assert_eq!(a_text, "Second");
+        assert_eq!(a_live_imgs, 1);
+        assert!(
+            a_restored_dropped.is_empty(),
+            "live local picture marked dropped: {a_restored_dropped:?}"
+        );
+        assert!(
+            a_notice.is_none(),
+            "unexpected not-recovered notice for live local picture: {a_notice:?}"
+        );
+        assert_eq!(
+            stored_labels,
+            vec![label],
+            "picture label was doubled in store"
+        );
+    }
+
+    #[gpui::test]
+    fn replacing_draft_with_spaces_keeps_spaces_without_sync_clearing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-spaces-draft");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(351, true, "hello", Some("delivered"))
+            })),
+        );
+
+        let (win, mut vis) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+
+        // Replacing text with only spaces drops the record from the store to (0, false)
+        // while the composer holds (gen, false); sync_draft must not wipe the spaces.
+        win.update(&mut vis, |c, _, cx| {
+            c.set_draft_for_test("hello", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| r.draft.is_some())
+        });
+        win.update(&mut vis, |c, _, cx| {
+            c.set_draft_for_test("   ", cx);
+        })
+        .unwrap();
+        vis.run_until_parked();
+        let spaces_after_replace = win.read_with(&vis, |c, cx| c.draft(cx).to_owned()).unwrap();
+        let store_empty_after_replace =
+            drafts::get(&profile_id, &draft_key).is_none_or(|r| r.draft.is_none());
+
+        // Also when an in-flight send settles and removes the empty record from the map
+        // ((gen, false) -> (0, false)), spaces typed in the composer stay intact.
+        win.update(&mut vis, |c, _, cx| {
+            c.set_draft_for_test("hello", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| r.draft.is_some())
+        });
+        win.update(&mut vis, |c, _, cx| {
+            c.send(cx);
+            c.set_draft_for_test("   ", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .last()
+                .is_some_and(|m| m.delivery == Delivery::Stored)
+        });
+        vis.run_until_parked();
+        let spaces_after_settle = win.read_with(&vis, |c, cx| c.draft(cx).to_owned()).unwrap();
         close_doc_conv(win, &mut vis);
         drop(core);
 
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0]["text"], json!("No profile draft"));
+        assert!(store_empty_after_replace);
+        assert_eq!(spaces_after_replace, "   ");
+        assert_eq!(spaces_after_settle, "   ");
     }
 }
 
