@@ -602,7 +602,8 @@ impl LiveTerminal {
         self.follow_agent(&agents, &name, &seen, cx);
         self.sync_reconnect_task(cx);
         let renamed = self.another_agent().is_some();
-        if !self.attached(cx) {
+        // No roster lists a run view. Its end, or its next open, says it is over.
+        if !self.attached(cx) && !self.target.is_run_view() {
             self.session_over |= renamed || self.restarts.under_way() || !seen.running_since(None);
         }
         if self.restarts != before || self.renamed != renamed {
