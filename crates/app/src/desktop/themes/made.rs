@@ -39,9 +39,15 @@ const CODE: Grounds = &[
 const FOOT: &str = "the window's foot";
 /// What unselected names stand on: the pane, and the window from top to foot.
 const NAMES: Grounds = &[(SURFACE, READS), ("color.chrome", READS), (FOOT, READS)];
-/// What quiet shapes stand on, as an idle agent's ring in the panel. A shape
-/// needs less than a word; Light's own have this at the window's foot.
-const SHAPES: Grounds = &[(SURFACE, 3.0), (FOOT, 2.4)];
+/// What quiet shapes stand on, as an idle agent's ring in the panel, and a
+/// code view's line numbers, on changed lines too. These need less than a
+/// word; Light's own have this at the window's foot and on the washes.
+const SHAPES: Grounds = &[
+    (SURFACE, 3.0),
+    (FOOT, 2.4),
+    ("color.added_wash", 2.9),
+    ("color.removed_wash", 2.9),
+];
 
 /// How one colour is made.
 pub(super) struct Rule {
@@ -123,7 +129,6 @@ const RULES: &[Rule] = &[
     step("color.line_strong", 0.11, 0.18),
     words(NAMES, step("color.text_2", 0.84, 0.84)),
     words(PANE, step("color.muted", 0.66, 0.7)),
-    words(SHAPES, step("color.faint", 0.44, 0.5)),
     words(PANE, like("color.accent_text", "color.accent")),
     rule("color.on_accent", How::On("color.accent")),
     like("color.accent_soft", "color.accent"),
@@ -136,6 +141,7 @@ const RULES: &[Rule] = &[
     like("color.added_strong", "color.ok"),
     like("color.removed_wash", "color.attention"),
     like("color.removed_strong", "color.attention"),
+    words(SHAPES, step("color.faint", 0.44, 0.5)),
     words(CODE, like("color.code_string", "color.green")),
     words(
         CODE,

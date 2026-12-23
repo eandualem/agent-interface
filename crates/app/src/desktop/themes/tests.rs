@@ -304,6 +304,11 @@ fn quiet_shapes_show_on_the_window_but_never_outshine_muted_words() {
     let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
     assert!(made::contrast(c.faint, c.surface) >= 3.0);
     assert!(made::contrast(c.faint, foot) >= 2.4);
+    // A changed line's number is drawn in it too.
+    for wash in [c.added_wash, c.removed_wash] {
+        let line = crate::desktop::components::over(wash, c.surface);
+        assert!(made::contrast(c.faint, line) >= 2.9);
+    }
     // On a window of a middle tone no quiet colour shows.
     let middle =
         r##"{ "color": { "surface": "#ffffff", "text": "#222222", "chrome": "#705697" } }"##;

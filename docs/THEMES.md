@@ -132,7 +132,7 @@ built-in settings that a theme file cannot override.
 | `line`, `line_strong` | Hairlines and rules; field and keycap borders |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
-| `faint` | Quiet shapes (idle ring, chevrons, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
+| `faint` | Quiet shapes (idle ring, chevrons, the code view's line numbers, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
 | `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text and the tick of the one chosen; text on an accent fill; tint fills |
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
@@ -169,7 +169,7 @@ parent's own colours is made again. A theme counts as light here when its
 | `raised_hover`, `menu_line` | `surface`, `text` | 8% and 22% toward `text` (3% and 17%) |
 | `hover`, `selected` | `surface`, `text` | 2.5% and 5.5% toward `text` (6.5% and 10%) |
 | `line`, `line_strong` | `surface`, `text` | 5% and 11% toward `text` (11% and 18%) |
-| `text_2`, `muted`, `faint` | `surface`, `text` | 84%, 66% and 44% of the way to `text` (84%, 70% and 50%); `text_2` and `muted` go on until they read or are `text` itself, `text_2` on `chrome` and at the window's foot too; `faint` goes on until it has 3:1 on `surface` and 2.4:1 at the window's foot, or is `muted` itself |
+| `text_2`, `muted`, `faint` | `surface`, `text` | 84%, 66% and 44% of the way to `text` (84%, 70% and 50%); `text_2` and `muted` go on until they read or are `text` itself, `text_2` on `chrome` and at the window's foot too; `faint` goes on until it has 3:1 on `surface`, 2.4:1 at the window's foot and 2.9:1 on the changed lines' washes, or is `muted` itself |
 | `accent_text`, `attention_text` | `accent`, `attention` | The same colour, made to read |
 | `on_accent`, `on_attention` | `accent`, `attention`, `surface`, `text` | `surface` or `text`, whichever reads better on the fill; black or white where neither reaches 4.5:1 |
 | `accent_soft`, `focus`, `focus_halo`, `attention_soft` | `accent`, `attention` | The same colour at the built-in theme's opacity |
