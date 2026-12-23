@@ -110,16 +110,17 @@ At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
 open, so a right that is gone is refused there, and the pane shows that refusal
-and stops. A home that is stopping also ends its terminals with that reason, and
-refuses an open with `machine_removed` until it is down. A machine that hears that
-from the home ends all its agents and leaves the profile. So on every other machine
-a pane whose access ended waits for **Open again**, and `Connection::open_terminal`,
-the only place that asks for a terminal, first reads `GET /api/agents` anew. Only
-once the home has answered does it ask; until then the home counts as out of reach,
-and the pane tries again later. A home that is stopping ends its terminals first and
-refuses that read soon after, so this makes such an open unlikely, not impossible.
-Whether this machine is the home is what `GET /api/profile` says in `home` at the
-check before the open.
+and stops. A machine that is stopping also ends its terminals with that reason,
+and refuses an open with `machine_removed` until it is down. The home is never
+removed, so there it means that the agent's machine is out of reach, and the pane
+goes on trying. Any other machine that hears it from the home ends all its agents
+and leaves the profile. So on those a pane whose access ended waits for **Open
+again**, and `Connection::open_terminal`, the only place that asks for a terminal,
+first reads `GET /api/agents` anew. Only once the home has answered does it ask;
+until then the home counts as out of reach, and the pane tries again later. A home
+that is stopping ends its terminals first and refuses that read soon after, so
+this makes such an open unlikely, not impossible. Whether this machine is the home
+is what `GET /api/profile` says in `home` at the check before the open.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
 goes on trying while the agent has no session yet. A pane takes its agent's

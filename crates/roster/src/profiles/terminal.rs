@@ -279,7 +279,17 @@ impl Connection {
             self.hear_from_home()?;
         }
         let (mut stream, writer, close) =
-            open(&self.socket, &self.identity.profile_id, agent, 80, 24)?;
+            open(&self.socket, &self.identity.profile_id, agent, 80, 24).map_err(|error| {
+                // Nobody removes the home. The agent's machine is stopping.
+                if at_home && refusal_code(&error) == Some("machine_removed") {
+                    io::Error::new(
+                        io::ErrorKind::HostUnreachable,
+                        "The agent's machine is not answering.",
+                    )
+                } else {
+                    error
+                }
+            })?;
         stream.at_home = at_home;
         verify()?;
         Ok((stream, writer, close))
