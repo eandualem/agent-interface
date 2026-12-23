@@ -266,9 +266,7 @@ impl WorktreeRead {
         let mut pairs = a.files.iter().zip(&b.files);
         a.base == b.base
             && a.files.len() == b.files.len()
-            && pairs.all(|(a, b)| {
-                (&a.path, &a.from, a.status) == (&b.path, &b.from, b.status)
-            })
+            && pairs.all(|(a, b)| (&a.path, &a.from, a.status) == (&b.path, &b.from, b.status))
     }
 }
 

@@ -1055,9 +1055,8 @@ impl Code {
                     let old_tree = open.tree.replace(TreeStanding { of: job.of, tree });
                     open.failed_tree_of = None;
                     open.error = None;
-                    let has_moved = resolved_intent
-                        && open.file == prev_file
-                        && open.first_line != prev_line;
+                    let has_moved =
+                        resolved_intent && open.file == prev_file && open.first_line != prev_line;
                     (has_moved.then_some(open.first_line), old_tree)
                 };
                 // One with many files takes a while to go.
