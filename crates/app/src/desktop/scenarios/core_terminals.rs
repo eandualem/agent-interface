@@ -19,10 +19,10 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::{
-    SCENARIO_TIMEOUT, close_browser, copy_chord, focus_terminal_pane, open_bound_browser,
-    paste_chord, reload_layout, route_default_core, start_tmux_session, terminal_screen_text,
-    type_terminal_command, type_terminal_text, wait_for_save, wait_for_sh_prompt_ready,
-    wait_for_terminal_ready, wait_for_terminal_text, wait_until,
+    SCENARIO_TIMEOUT, close_browser, copy_chord, end_session, focus_terminal_pane,
+    open_bound_browser, paste_chord, reload_layout, route_default_core, start_tmux_session,
+    terminal_screen_text, type_terminal_command, type_terminal_text, wait_for_save,
+    wait_for_sh_prompt_ready, wait_for_terminal_ready, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     Browser,
@@ -95,12 +95,13 @@ fn remote_run_rechecks_retained_output_on_reconnect_and_stops_when_access_ends(
     wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
 
     let end = |vcx: &mut gpui::VisualTestContext, reason| {
-        core.end_remote_terminal(reason);
-        wait_until(vcx, window, |browser, cx| {
-            let terminal = browser.terminals[&pane].read(cx);
-            assert_eq!(terminal.access(), Some(Access::Watch));
-            terminal.end_handled()
-        });
+        end_session(window, vcx, &pane, || core.end_remote_terminal(reason));
+        let access = window
+            .read_with(vcx, |browser, cx| {
+                browser.terminals[&pane].read(cx).access()
+            })
+            .unwrap();
+        assert_eq!(access, Some(Access::Watch));
         vcx.executor()
             .advance_clock(std::time::Duration::from_secs(4));
         vcx.run_until_parked();
@@ -176,11 +177,13 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
     // The message crosses each reconnect before the click.
     for screen in ["SECOND_SCREEN", "THIRD_SCREEN"] {
         core.enable_remote_terminal("worker", "type", 80, 20, screen.into());
-        core.end_remote_terminal("connection_lost");
+        end_session(window, &mut vcx, &pane, || {
+            core.end_remote_terminal("connection_lost");
+        });
         wait_until(&mut vcx, window, |browser, cx| {
             let terminal = browser.terminals[&pane].read(cx);
             let said = terminal.terminal_view().unwrap().read(cx).input_error();
-            terminal.end_handled() && said.is_some_and(|said| said.contains("may have arrived"))
+            said.is_some_and(|said| said.contains("may have arrived"))
         });
         vcx.executor()
             .advance_clock(std::time::Duration::from_secs(4));

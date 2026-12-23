@@ -848,11 +848,10 @@ impl LiveTerminal {
         self.view.clone()
     }
 
-    /// Whether the pane has acted on the end of its session, after which a
-    /// retry is already timed.
+    /// Whether an open of its session is under way.
     #[cfg(test)]
-    pub(super) fn end_handled(&self) -> bool {
-        self.error_is_end
+    pub(super) fn is_connecting(&self) -> bool {
+        self.connecting
     }
 
     #[cfg(test)]
