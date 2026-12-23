@@ -2738,6 +2738,7 @@ impl Conversation {
                 if follow_up {
                     conversation.refresh(cx);
                 }
+                conversation.keep_pace(cx);
             });
         })
         .detach();
@@ -3226,6 +3227,7 @@ impl Conversation {
                 if let Some(stored) = conversation.stored.as_mut() {
                     stored.redelivery.insert(entry, state);
                 }
+                conversation.keep_pace(cx);
                 conversation.redraw(cx);
             });
         })
