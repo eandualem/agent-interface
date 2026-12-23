@@ -204,6 +204,7 @@ dependencies = [
 name = "agent-interface-code-text"
 version = "0.5.5"
 dependencies = [
+ "agent-interface-native-fs",
  "imara-diff",
  "memchr",
  "ropey",
