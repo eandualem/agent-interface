@@ -1841,9 +1841,11 @@ fn write_file(page: &Page, path: &Path) -> Result<(), &'static str> {
 }
 
 pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
-    // Drop any rectangle left by a menu drawn while no page canvas ran
-    // (still loading, error, or too large), before this frame's prepaint.
+    // Drop any rectangle left by a menu or covering chat drawn while no page
+    // canvas ran (still loading, error, or too large), before this frame's
+    // prepaint.
     pane.documents.room.menu().set(None);
+    pane.documents.room.chat().set(None);
     let (t, c) = (tokens(), colors());
     let selected_meta = selected(pane).expect("selected document reader");
     let metadata = pane.documents.loaded.as_ref().unwrap_or(selected_meta);
@@ -1937,6 +1939,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         super::artifact_web::canvas(
             pane.documents.surface.clone(),
             pane.documents.room.menu(),
+            pane.documents.room.chat(),
             page.clone(),
             content_policy(metadata),
             pane.documents.figure_script(),
@@ -1977,15 +1980,33 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         };
         fallback(message.into(), c.muted)
     };
-    let content = div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .child(div().flex_1().min_h_0().child(body));
+    let content = div().size_full().flex().flex_col().child(
+        div()
+            .debug_selector(|| "document-page-body".into())
+            .flex_1()
+            .min_h_0()
+            .child(body),
+    );
     let measure = pane
         .conversation
         .as_ref()
         .map(|conversation| super::conversation::Conversation::measure_pane(conversation, cx));
+    let covering = pane
+        .conversation
+        .as_ref()
+        .is_some_and(|conversation| conversation.read(cx).covers());
+    let chat_panel = pane.conversation.clone().map(|conversation| {
+        if covering {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .child(conversation)
+                .into_any_element()
+        } else {
+            conversation.into_any_element()
+        }
+    });
     let page = div()
         .relative()
         .size_full()
@@ -2000,7 +2021,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 .flex_col()
                 .child(content),
         )
-        .children(pane.conversation.clone());
+        .children(chat_panel);
     let reader = super::reader_bar::Reader {
         title: metadata.title.clone(),
         writer: metadata.author().to_owned(),
@@ -3554,6 +3575,227 @@ mod tests {
                 harness.read(|pane, _| pane.documents.room.menu().get()),
                 None,
                 "closing a menu while loading must clear Room's menu slot on the next reader build"
+            );
+
+            harness.finish();
+        }
+
+        // `debug_bounds` is recorded only with debug assertions.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn narrow_document_chat_covers_via_cutout_and_caps_side_by_side_width(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let list_item = fixture_doc_41();
+            let rev_id = list_item["id"].as_u64().unwrap();
+            let doc_id = list_item["document_id"].as_str().unwrap().to_owned();
+            let doc = revision_payload(
+                rev_id,
+                &doc_id,
+                "Narrow Chat Spec",
+                None,
+                None,
+                "<h1>Narrow</h1><p>Body text</p>",
+            );
+            let revisions = json!({
+                "items": [{
+                    "revision_id": rev_id.to_string(),
+                    "created_at": "2026-11-10T10:00:00Z",
+                    "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                    "author_name": "builder",
+                    "agent_name": "builder",
+                }],
+                "has_more": false,
+                "next_before_id": null,
+            });
+            let revisions_50 = revisions.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-narrow-chat",
+                Section::Documents,
+                move |core| {
+                    core.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_item])),
+                    );
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{rev_id}"),
+                        FakeReply::ok(doc),
+                    );
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(revisions),
+                    );
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=50"),
+                        FakeReply::ok(revisions_50),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+            let meta = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(true);
+                open(pane, meta, cx);
+            });
+            harness.wait_until(|pane, _| {
+                pane.documents
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|m| m.id == rev_id)
+                    && pane.documents.page().is_some()
+            });
+
+            // At 414 px (< 320 + 180): opening chat covers the page via cutout,
+            // keeping the page's bounds identical to when chat is closed.
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(414.0), px(720.0)));
+            harness.draw();
+            harness.draw();
+            let page_closed = harness
+                .visual
+                .debug_bounds("document-page-body")
+                .expect("document page bounds while chat is closed");
+            assert_eq!(
+                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                None,
+                "closed covering chat must leave no cut"
+            );
+
+            harness.update(|pane, _, cx| {
+                let conv = pane.conversation.clone().expect("document conversation");
+                conv.update(cx, |c, cx| c.request_toggle(cx));
+            });
+            harness.draw();
+            let page_open = harness
+                .visual
+                .debug_bounds("document-page-body")
+                .expect("document page bounds while covering chat is open");
+            let panel_open = harness
+                .visual
+                .debug_bounds("conversation-panel")
+                .expect("covering conversation panel bounds");
+            assert_eq!(
+                page_open, page_closed,
+                "covering chat must not resize the page underneath"
+            );
+            assert_eq!(
+                harness.visual.debug_bounds("conversation-resize"),
+                None,
+                "covering chat must not draw a resize handle"
+            );
+            let cut = harness
+                .read(|pane, _| pane.documents.surface.borrow().menu())
+                .expect("covering chat must record a cut rectangle");
+            assert_eq!(
+                cut, panel_open,
+                "cut rectangle should match covering chat bounds"
+            );
+            assert!(
+                cut.origin.x <= page_open.origin.x
+                    && cut.origin.y <= page_open.origin.y
+                    && cut.right() >= page_open.right()
+                    && cut.bottom() >= page_open.bottom(),
+                "covering chat cut {cut:?} must cover page {page_open:?}"
+            );
+
+            // With a bar menu also open, the cut spans both the chat and the menu.
+            harness.update(|pane, _, cx| {
+                pane.documents.more = true;
+                cx.notify();
+            });
+            harness.draw();
+            let menu_bounds = harness
+                .visual
+                .debug_bounds("document-more-menu")
+                .expect("More menu bounds over covering chat");
+            let cut_both = harness
+                .read(|pane, _| pane.documents.surface.borrow().menu())
+                .expect("cut rectangle with both covering chat and More menu open");
+            assert_eq!(
+                cut_both,
+                menu_bounds.union(&panel_open),
+                "cut with bar menu and covering chat must cover both"
+            );
+            harness.update(|pane, _, cx| more::close(pane, cx));
+            harness.draw();
+
+            // Closing the chat clears the cut in the same frame.
+            harness.update(|pane, _, cx| {
+                let conv = pane.conversation.clone().expect("document conversation");
+                conv.update(cx, |c, cx| c.request_toggle(cx));
+            });
+            harness.draw();
+            assert_eq!(
+                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                None,
+                "closing covering chat must remove the cut"
+            );
+            assert_eq!(
+                harness
+                    .visual
+                    .debug_bounds("document-page-body")
+                    .expect("page bounds after closing covering chat"),
+                page_closed
+            );
+
+            // At 575 px (>= 500): side by side, drawn chat width capped at
+            // min(0.75 * pane, pane - conversation_page_min) = 395 px, leaving
+            // at least 180 px for the page without altering stored width.
+            crate::desktop::settings::set_conversation_width(450);
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(575.0), px(720.0)));
+            harness.update(|pane, _, cx| {
+                let conv = pane.conversation.clone().expect("document conversation");
+                conv.update(cx, |c, cx| c.request_toggle(cx));
+            });
+            harness.draw();
+            harness.draw();
+            let panel_575 = harness
+                .visual
+                .debug_bounds("conversation-panel")
+                .expect("side-by-side chat bounds at 575 px");
+            let page_575 = harness
+                .visual
+                .debug_bounds("document-page-body")
+                .expect("page bounds at 575 px");
+            assert!(
+                panel_575.size.width <= px(395.0) + px(1.0),
+                "chat at 575 px must be at most 395 px: {panel_575:?}"
+            );
+            assert!(
+                page_575.size.width >= px(180.0) - px(1.0),
+                "page at 575 px must keep at least 180 px: {page_575:?}"
+            );
+            assert!(
+                panel_575.left() >= page_575.right() - px(1.0),
+                "chat at 575 px should sit beside page: chat={panel_575:?} page={page_575:?}"
+            );
+            assert!(
+                harness.visual.debug_bounds("conversation-resize").is_some(),
+                "side-by-side chat at 575 px should keep its resize handle"
+            );
+            assert_eq!(
+                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                None,
+                "side-by-side chat at 575 px must not record a cover cut"
+            );
+            assert_eq!(
+                crate::desktop::settings::conversation_width(),
+                Some(450),
+                "capping drawn chat width must not overwrite stored conversation_width"
             );
 
             harness.finish();

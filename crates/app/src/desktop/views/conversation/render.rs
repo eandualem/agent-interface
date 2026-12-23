@@ -2,13 +2,14 @@
 
 use crate::desktop::components::Scrolling as _;
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
     time::Duration,
 };
 
 use agent_interface_roster::conversations::{self as stored, Author, Body, Kind};
-use gpui::{AnyElement, App, Context, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Pixels, SharedString, Window, div, prelude::*, px};
 
 use super::super::{
     clock::{Local, epoch},
@@ -64,6 +65,7 @@ impl Conversation {
         let entity = cx.entity().downgrade();
         let handle = div()
             .id("conversation-resize")
+            .debug_selector(|| "conversation-resize".into())
             .absolute()
             .top_0()
             .bottom_0()
@@ -370,6 +372,8 @@ impl Conversation {
     pub(super) fn own_body(
         &self,
         key: BodyKey,
+        row_key: Key,
+        row_top: Rc<Cell<Option<Pixels>>>,
         group: &SharedString,
         text: &str,
         cx: &mut Context<Self>,
@@ -380,6 +384,7 @@ impl Conversation {
         };
         let open = self.expanded.contains(group);
         let expand_key = group.clone();
+        let selector = format!("{group}-expand");
         let blocks = if open {
             self.blocks(key, text)
         } else {
@@ -393,7 +398,8 @@ impl Conversation {
             .child(self.render_blocks(&blocks, true, cx))
             .child(ui::text(
                 div()
-                    .id(SharedString::from(format!("{group}-expand")))
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector.clone())
                     .flex_shrink_0()
                     .self_start()
                     .mt(px(t.space.s2))
@@ -405,7 +411,15 @@ impl Conversation {
                     .focus_visible(|el| el.underline().text_color(colors().text))
                     .child(if open { "Show less" } else { "Show more" })
                     .on_click(cx.listener(move |conversation, _, _, cx| {
-                        if !conversation.expanded.remove(&expand_key) {
+                        let folding = conversation.expanded.contains(&expand_key);
+                        if let Some(top) = row_top.get() {
+                            let down = top - conversation.thread.list.viewport_bounds().top();
+                            let down = if folding { down.max(px(0.0)) } else { down };
+                            conversation.thread.put(row_key.clone(), Down::By(down));
+                        }
+                        if folding {
+                            conversation.expanded.remove(&expand_key);
+                        } else {
                             conversation.expanded.insert(expand_key.clone());
                         }
                         cx.notify();
@@ -625,22 +639,34 @@ impl Conversation {
             return div().into_any_element();
         };
         self.selection.borrow_mut().resume(row.part);
-        let drawn = match row.key {
-            Key::Earlier => Some(Self::earlier_button(cx)),
-            Key::Day(_) => Some(ui::chat_day(row.label.clone())),
-            Key::New => Some(ui::thread_divider("New", true)),
-            Key::Stored(id, occurrence) => self.stored_row(row, id, occurrence, cx),
-            Key::AfterNote => Some(ui::interaction_after_note()),
-            Key::Local(message) => self.local_row(row, message, cx),
-            Key::Live => self.status().map(|status| {
-                ui::thread_live(
-                    ui::agent_symbol(status.state),
-                    &self.agent(),
-                    ui::agent_status_text(&status),
-                )
-            }),
+        let (top, drawn) = match row.key {
+            Key::Earlier => (None, Some(Self::earlier_button(cx))),
+            Key::Day(_) => (None, Some(ui::chat_day(row.label.clone()))),
+            Key::New => (None, Some(ui::thread_divider("New", true))),
+            Key::Stored(id, occurrence) => {
+                let top = Rc::new(Cell::new(None));
+                let drawn = self.stored_row(row, id, occurrence, Rc::clone(&top), cx);
+                (Some(top), drawn)
+            }
+            Key::AfterNote => (None, Some(ui::interaction_after_note())),
+            Key::Local(message) => {
+                let top = Rc::new(Cell::new(None));
+                let drawn = self.local_row(row, message, Rc::clone(&top), cx);
+                (Some(top), drawn)
+            }
+            Key::Live => (
+                None,
+                self.status().map(|status| {
+                    ui::thread_live(
+                        ui::agent_symbol(status.state),
+                        &self.agent(),
+                        ui::agent_status_text(&status),
+                    )
+                }),
+            ),
         };
         div()
+            .relative()
             .w_full()
             .flex()
             .flex_col()
@@ -650,6 +676,14 @@ impl Conversation {
             .when(index + 1 == self.thread.rows.len(), |el| {
                 el.pb(px(t.space.s10))
             })
+            .children(top.map(|top| {
+                gpui::canvas(
+                    move |bounds, _, _| top.set(Some(bounds.top())),
+                    |_, (), _, _| (),
+                )
+                .absolute()
+                .inset_0()
+            }))
             .children(drawn)
             .into_any_element()
     }
@@ -688,6 +722,7 @@ impl Conversation {
         row: &Row,
         id: u64,
         occurrence: usize,
+        row_top: Rc<Cell<Option<Pixels>>>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         let (t, c) = (tokens(), colors());
@@ -763,7 +798,14 @@ impl Conversation {
                         false,
                         cx,
                     );
-                    let body = self.own_body(BodyKey::Stored(id), &group, text, cx);
+                    let body = self.own_body(
+                        BodyKey::Stored(id),
+                        Key::Stored(id, occurrence),
+                        row_top,
+                        &group,
+                        text,
+                        cx,
+                    );
                     let body = div()
                         .flex()
                         .flex_col()
@@ -904,7 +946,13 @@ impl Conversation {
     }
 
     /// A message sent from here.
-    fn local_row(&self, row: &Row, index: usize, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn local_row(
+        &self,
+        row: &Row,
+        index: usize,
+        row_top: Rc<Cell<Option<Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         let (t, c) = (tokens(), colors());
         let message = self.messages.get(index)?;
         // A retry waits, like Send, while an earlier message's images go up.
@@ -1021,7 +1069,14 @@ impl Conversation {
             false,
             cx,
         );
-        let body = self.own_body(BodyKey::Local(index), &group, &message.text, cx);
+        let body = self.own_body(
+            BodyKey::Local(index),
+            Key::Local(index),
+            row_top,
+            &group,
+            &message.text,
+            cx,
+        );
         let body = div()
             .flex()
             .flex_col()
@@ -1463,7 +1518,8 @@ impl Conversation {
         let card = ui::conversation_card()
             .child(self.reading(said, cx))
             .child(composer);
-        Self::takes_drops(ui::conversation_panel(self.pane.get()), cx)
+        let covering = !self.fills && self.covers();
+        Self::takes_drops(ui::conversation_panel(self.pane.get(), self.page_min()), cx)
             .when(self.fills, |panel| {
                 panel
                     .flex_1()
@@ -1471,11 +1527,31 @@ impl Conversation {
                     .max_w(gpui::relative(1.))
                     .pl(px(t.space.s8))
             })
+            .when(covering, |panel| {
+                panel
+                    .w_full()
+                    .min_w(px(0.))
+                    .max_w(gpui::relative(1.))
+                    .pl(px(t.space.s10))
+                    .bg(colors().surface)
+                    .occlude()
+            })
+            .children(
+                self.cover
+                    .as_ref()
+                    .filter(|_| covering)
+                    .cloned()
+                    .map(|slot| {
+                        gpui::canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, (), _, _| ())
+                            .absolute()
+                            .inset_0()
+                    }),
+            )
             .child(card)
             .children(viewer)
             // Last, so the edge is above the thread where they overlap.
             .children(
-                (!self.fills)
+                (!self.fills && !covering)
                     .then(|| self.resize_handle(cx))
                     .into_iter()
                     .flatten(),

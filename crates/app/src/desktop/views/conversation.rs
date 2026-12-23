@@ -369,6 +369,10 @@ pub(super) struct Conversation {
     /// The width of the pane beside which the panel opens, which sets its
     /// width until it is dragged.
     pane: super::listing::Width,
+    /// When set (documents only), the slot recording this panel's outer bounds
+    /// during prepaint while it covers a narrow pane instead of sitting beside
+    /// the page.
+    cover: Option<Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>>,
     /// The panel was just made or opened: the first thread drawn with a New
     /// line scrolls it into sight, until a read finds nothing unread.
     reveal_new: bool,
@@ -1196,6 +1200,33 @@ impl Conversation {
         self
     }
 
+    /// Record an open covering panel's outer bounds into `slot` when a
+    /// document pane is too narrow to keep `conversation_page_min` beside it.
+    pub(super) fn with_document_cover(
+        mut self,
+        slot: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    ) -> Self {
+        self.cover = Some(slot);
+        self
+    }
+
+    /// Minimum width a document page keeps beside this panel, or `None` for
+    /// readers that always lay out side by side (such as Sheets).
+    pub(super) fn page_min(&self) -> Option<f32> {
+        self.cover
+            .is_some()
+            .then(|| crate::desktop::design::tokens().size.conversation_page_min)
+    }
+
+    /// Whether this conversation covers its pane instead of sitting beside the
+    /// page: true once measured and narrower than `conversation_width + page_min`.
+    pub(super) fn covers(&self) -> bool {
+        let pane = self.pane.get();
+        self.page_min().is_some_and(|min| {
+            pane > 0.0 && pane < crate::desktop::design::tokens().size.conversation_width + min
+        })
+    }
+
     /// A conversation bound to no record yet, in a pane that can be seen
     /// while `visible`.
     pub fn unbound(visible: Rc<Cell<bool>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -1324,6 +1355,7 @@ impl Conversation {
             bounds: Rc::new(Cell::new(None)),
             resizing: None,
             pane: super::listing::Width::default(),
+            cover: None,
             reveal_new: true,
             copied: None,
             expanded: std::collections::HashSet::new(),

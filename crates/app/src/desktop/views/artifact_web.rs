@@ -392,6 +392,7 @@ pub(super) fn content_policy(scripts: bool) -> &'static str {
 pub(super) fn canvas<V: 'static>(
     surface: std::rc::Rc<std::cell::RefCell<Surface>>,
     menu: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    chat: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     page: Page,
     policy: &'static str,
     figure_script: Option<std::sync::Arc<str>>,
@@ -409,7 +410,11 @@ pub(super) fn canvas<V: 'static>(
         move |bounds, (), window, cx| {
             let focus_entity = focus_entity.clone();
             let async_cx = async_cx.clone();
-            surface.borrow_mut().set_menu(menu.take());
+            let overlay = match (menu.take(), chat.take()) {
+                (Some(menu), Some(chat)) => Some(menu.union(&chat)),
+                (menu, chat) => menu.or(chat),
+            };
+            surface.borrow_mut().set_menu(overlay);
             let painted = surface.borrow_mut().paint(
                 bounds,
                 window,
@@ -738,29 +743,19 @@ impl Surface {
             return;
         };
         let scale = self.scale;
-        // Wry places the page at whole points (pixels on Linux), rounded:
-        // the hole is cut against where it stands.
-        let page = Bounds::new(
-            gpui::point(page.origin.x.round(), page.origin.y.round()),
-            gpui::size(page.size.width.round(), page.size.height.round()),
-        );
-        let hole = self.cut_bounds().and_then(|over| {
+        // The cut is made against the rounded page's size: a page sized again
+        // needs it again, even with the hole where it was.
+        let cut = self.cut_bounds().and_then(|over| {
             let over = Bounds::new(
                 gpui::point(over.origin.x * scale, over.origin.y * scale),
                 gpui::size(over.size.width * scale, over.size.height * scale),
             );
-            page.intersects(&over).then(|| {
-                let cut = page.intersect(&over);
-                Bounds::new(cut.origin - page.origin, cut.size)
-            })
+            page_hole(page, over)
         });
-        // The cut is made against the page's size: a page sized again
-        // needs it again, even with the hole where it was.
-        let cut = hole.map(|hole| (page.size, hole));
         if self.hole == cut && !self.stale {
             return;
         }
-        let rect = hole.map(|hole| {
+        let rect = cut.map(|(_, hole)| {
             #[cfg(target_os = "macos")]
             let rect = wry::Rect {
                 position: wry::dpi::LogicalPosition::new(
@@ -1214,6 +1209,53 @@ pub(in crate::desktop) fn note_card(window: &Window, id: &str, inside: Bounds<Pi
     CARDS.with(|cards| {
         cards.borrow_mut().insert(key, inside);
     });
+}
+
+/// The rounded page's size and the part of it cut out by `over`, relative to
+/// the rounded page's top-left. Wry places the page at whole points (pixels on
+/// Linux), rounded; any edge of `over` that reaches the unrounded page's edge
+/// goes to the rounded page's edge so a full-page cover leaves no strip. All
+/// other edges stay where they are.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn page_hole(
+    page: Bounds<Pixels>,
+    over: Bounds<Pixels>,
+) -> Option<(gpui::Size<Pixels>, Bounds<Pixels>)> {
+    if over.size.width <= gpui::px(0.) || over.size.height <= gpui::px(0.) {
+        return None;
+    }
+    let rounded = Bounds::new(
+        gpui::point(page.origin.x.round(), page.origin.y.round()),
+        gpui::size(page.size.width.round(), page.size.height.round()),
+    );
+    let tolerance = gpui::px(0.01);
+    let left = if over.left() <= page.left() + tolerance {
+        rounded.left()
+    } else {
+        over.left().max(rounded.left())
+    };
+    let top = if over.top() <= page.top() + tolerance {
+        rounded.top()
+    } else {
+        over.top().max(rounded.top())
+    };
+    let right = if over.right() >= page.right() - tolerance {
+        rounded.right()
+    } else {
+        over.right().min(rounded.right())
+    };
+    let bottom = if over.bottom() >= page.bottom() - tolerance {
+        rounded.bottom()
+    } else {
+        over.bottom().min(rounded.bottom())
+    };
+    (left < right && top < bottom).then(|| {
+        let hole = Bounds::new(
+            gpui::point(left - rounded.left(), top - rounded.top()),
+            gpui::size(right - left, bottom - top),
+        );
+        (rounded.size, hole)
+    })
 }
 
 /// Which bottom corners of a view at `bounds` meet a bottom corner of one of
@@ -1753,5 +1795,29 @@ mod tests {
         assert_eq!(surface.cut_bounds(), Some(over));
         surface.over = None;
         assert_eq!(surface.cut_bounds(), None);
+    }
+
+    #[test]
+    fn page_hole_reaches_rounded_edges_and_keeps_inner_menu_fraction() {
+        use gpui::{point, px, size};
+
+        let page = Bounds::new(point(px(1.25), px(56.25)), size(px(517.5), px(841.25)));
+        let rounded_size = size(px(518.), px(841.));
+        assert_eq!(
+            page_hole(page, page),
+            Some((
+                rounded_size,
+                Bounds::new(point(px(0.), px(0.)), rounded_size)
+            ))
+        );
+
+        let menu = Bounds::new(point(px(100.25), px(80.5)), size(px(180.75), px(220.25)));
+        assert_eq!(
+            page_hole(page, menu),
+            Some((
+                rounded_size,
+                Bounds::new(point(px(99.25), px(24.5)), size(px(180.75), px(220.25))),
+            ))
+        );
     }
 }

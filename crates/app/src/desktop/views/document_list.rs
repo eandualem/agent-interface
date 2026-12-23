@@ -646,10 +646,15 @@ fn card(
         // the page; a wider card shows less of its height.
         Some(shot) => {
             let fallback = SharedString::from(cover_words(entry).to_owned());
+            let image = if slim {
+                shot.slim.as_ref().unwrap_or(&shot.path)
+            } else {
+                &shot.path
+            };
             cover
                 .child(
                     div().w_full().aspect_ratio(1. / pictures::RATIO).child(
-                        gpui::img(shot.path.clone())
+                        gpui::img(image.clone())
                             .size_full()
                             // On its side the picture ends above the
                             // card's foot: only its top left is a corner.

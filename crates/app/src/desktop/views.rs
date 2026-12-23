@@ -3227,6 +3227,7 @@ impl ViewPane {
                             window,
                             cx,
                         )
+                        .with_document_cover(self.documents.room.chat())
                     });
                     let keep = created.clone();
                     self.conversations.insert(

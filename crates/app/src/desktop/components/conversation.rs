@@ -105,8 +105,11 @@ pub fn conversation_toggle(
 /// (0 before it is measured): the width it was dragged to, else
 /// `conversation_wide`, or `conversation_slim` in a pane narrower than
 /// `conversation_slim_pane`; never narrower than `conversation_width`, or
-/// than the pane where that is narrower still. It holds a [`conversation_card`], inset from the reader's edges.
-pub fn conversation_panel(pane: f32) -> Div {
+/// than the pane where that is narrower still. When `page_min` is given and
+/// `pane` is known, the drawn width leaves at least `page_min` for the page
+/// beside it (at most `min(0.75 * pane, pane - page_min)`), without changing
+/// the stored width. It holds a [`conversation_card`], inset from the reader's edges.
+pub fn conversation_panel(pane: f32, page_min: Option<f32>) -> Div {
     let t = tokens();
     let width = match super::super::settings::conversation_width() {
         Some(width) => width as f32,
@@ -117,12 +120,17 @@ pub fn conversation_panel(pane: f32) -> Div {
         true => t.size.conversation_width.min(pane),
         false => t.size.conversation_width,
     };
-    div()
+    let panel = div()
+        .debug_selector(|| "conversation-panel".into())
         .relative()
         .flex_shrink_0()
         .w(px(width))
-        .min_w(px(least))
-        .max_w(gpui::relative(0.75))
+        .min_w(px(least));
+    let panel = match page_min.filter(|_| pane > 0.0) {
+        Some(min) => panel.max_w(px((pane * 0.75).min((pane - min).max(0.0)))),
+        None => panel.max_w(gpui::relative(0.75)),
+    };
+    panel
         .h_full()
         .min_h_0()
         .flex()

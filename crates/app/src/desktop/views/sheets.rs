@@ -3565,6 +3565,25 @@ mod tests {
                 "sheet footer controls must not overflow into Chat: tabs={tabs:?} paging={paging:?} column={column:?}"
             );
 
+            // At 414 px, Sheets stays side by side (no document cover threshold).
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(414.0), px(720.0)));
+            harness.draw();
+            harness.draw();
+            let sheet_414 = harness.visual.debug_bounds("sheet-column").unwrap();
+            let chat_414 = harness.visual.debug_bounds("conversation-card").unwrap();
+            assert!(
+                chat_414.left() >= sheet_414.right() - px(1.0)
+                    && sheet_414.size.width > px(0.0)
+                    && chat_414.right() <= px(414.0) + px(1.0),
+                "sheets chat at 414 px should stay beside the sheet: chat={chat_414:?} sheet={sheet_414:?}"
+            );
+            assert!(
+                harness.visual.debug_bounds("conversation-resize").is_some(),
+                "sheets chat at 414 px should keep its resize handle"
+            );
+
             // A pane narrower than the chat's least width: the chat keeps to
             // the pane, its button to put it away included.
             harness
