@@ -34,6 +34,11 @@ const MARK: char = '\u{feff}';
 /// The bytes on each side of a place that tell where characters start.
 const AROUND: usize = 128;
 
+/// Edits with no more than so many bytes between two, about a line or two, are
+/// written into the text as one piece. Finding the place of each takes longer
+/// than copying what stands between them.
+const NEAR: usize = 256;
+
 /// Counted for all texts together, so no two of different files are equal.
 static VERSIONS: AtomicU64 = AtomicU64::new(0);
 
@@ -167,11 +172,22 @@ impl Text {
             "edits are given in order and apart"
         );
         let before = self.clone();
+        let is_near = |above: &(Range<usize>, S), below: &(Range<usize>, S)| {
+            below.0.start - above.0.end <= NEAR
+        };
         // The last one first, so the ranges above it still hold.
-        for (bytes, with) in edits.iter().rev() {
+        for near in edits.chunk_by(is_near).rev() {
+            let (bytes, with) = match near {
+                [] => continue,
+                [(bytes, with)] => (bytes.clone(), Cow::Borrowed(with.as_ref())),
+                [(first, _), .., (last, _)] => {
+                    let bytes = first.start..last.end;
+                    (bytes.clone(), Cow::Owned(before.with(bytes, near)))
+                }
+            };
             let start = self.rope.byte_to_char(bytes.start);
             self.rope.remove(start..self.rope.byte_to_char(bytes.end));
-            self.rope.insert(start, with.as_ref());
+            self.rope.insert(start, &with);
         }
         self.version = next_version();
         let mut longer = 0_isize;
@@ -189,6 +205,22 @@ impl Text {
             before,
             after: self.clone(),
         }
+    }
+
+    /// A piece of the text with some edits made in it, the first at its start
+    /// and the last at its end.
+    fn with<S: AsRef<str>>(&self, bytes: Range<usize>, edits: &[(Range<usize>, S)]) -> String {
+        let start = bytes.start;
+        let old = self.slice(bytes);
+        let longer: usize = edits.iter().map(|(_, with)| with.as_ref().len()).sum();
+        let mut new = String::with_capacity(old.len() + longer);
+        let mut above = 0;
+        for (bytes, with) in edits {
+            new.push_str(&old[above..bytes.start - start]);
+            new.push_str(with.as_ref());
+            above = bytes.end - start;
+        }
+        new
     }
 
     /// The lines that hold some bytes, and the line they end in, of all
@@ -825,6 +857,39 @@ mod tests {
                 let wanted: Vec<_> = lines.map(|line| (line, text.blanks(line))).collect();
                 assert_eq!(found, wanted);
             }
+        }
+    }
+
+    #[test]
+    fn edits_near_each_other_and_far_apart_give_the_text_together() {
+        let mut dice = Dice(10);
+        let plain = MIXED.repeat(100);
+        let mut starts: Vec<usize> = plain.char_indices().map(|(at, _)| at).collect();
+        starts.push(plain.len());
+        for _ in 0..50 {
+            // From the first byte to the last one.
+            let (mut edits, mut next) = (Vec::new(), 0);
+            while next < starts.len() {
+                let last = (next + dice.below(4)).min(starts.len() - 1);
+                let with = ["", "a", "\r\n", "界\n"][dice.below(4)];
+                edits.push((starts[next]..starts[last], with));
+                let apart = [20, 20, 20, 2 * NEAR][dice.below(4)];
+                next = last + 1 + dice.below(apart);
+                if last < starts.len() - 1 {
+                    next = next.min(starts.len() - 1);
+                }
+            }
+            let mut wanted = plain.clone();
+            for (bytes, with) in edits.iter().rev() {
+                wanted.replace_range(bytes.clone(), with);
+            }
+            let mut text = Text::new(&plain);
+            let edited = text.edit(&edits);
+            assert_eq!(all(&text), wanted);
+            assert_eq!(text.lines(), wanted.split_inclusive('\n').count());
+            // Each one is still a change of its own.
+            assert_eq!(edited.changes.len(), edits.len());
+            assert_eq!(replayed(&edited), wanted);
         }
     }
 
