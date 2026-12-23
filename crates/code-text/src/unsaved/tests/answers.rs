@@ -65,9 +65,12 @@ fn only_the_newest_text_takes_the_place_of_what_was_typed() {
     assert_eq!((&*file.text(), &*file.stand()), ("y\n", "even"));
 }
 
+/// What happens, and then the text there is and how it stands.
+type Case = (fn(&mut File), &'static str, &'static str);
+
 #[test]
 fn the_new_text_stays_out_once_there_is_nothing_to_choose() {
-    let cases: [(fn(&mut File), &str, &str); 4] = [
+    let cases: [Case; 4] = [
         (|file| file.hears(Err(Unread::Missing)), "a\nb", "ask: gone"),
         (|file| file.holds("a\n"), "a\nb", "unsaved"),
         (|file| assert!(file.keep_mine()), "a\nb", "unsaved"),
