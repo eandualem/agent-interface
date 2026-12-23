@@ -1,4 +1,14 @@
 //! Plays a video whose bytes arrive in ranges, as frames for the app to draw.
+//!
+//! # State
+//!
+//! An unfinished trial and no part of the app. No player has been chosen yet.
+//!
+//! - The macOS player and its trial compiled and linked at `c79c469`. They
+//!   were never run, so nothing has been measured.
+//! - The Linux player (`linux.rs`), its trial (`trial/linux.rs`) and the script
+//!   both systems have shared since then (`trial/runs.rs`) were never compiled,
+//!   on either system. For macOS, start from `c79c469`.
 
 use std::ops::Range;
 
