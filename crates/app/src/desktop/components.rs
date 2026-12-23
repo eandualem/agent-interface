@@ -394,6 +394,19 @@ pub fn menu_item(
     label: impl Into<SharedString>,
     right: Option<String>,
 ) -> Stateful<Div> {
+    menu_item_if(true, id, mark, label, right)
+}
+
+/// A [`menu_item`] that can be chosen only while it is `ready`. While it is
+/// not, it does not answer the pointer; the caller dims it and leaves out
+/// what a press does.
+pub fn menu_item_if(
+    ready: bool,
+    id: impl Into<SharedString>,
+    mark: Option<Svg>,
+    label: impl Into<SharedString>,
+    right: Option<String>,
+) -> Stateful<Div> {
     let t = tokens();
     div()
         .id(id.into())
@@ -403,8 +416,10 @@ pub fn menu_item(
         .h(px(t.size.menu_row))
         .px(px(t.space.s8))
         .rounded(px(t.radius.menu_item))
-        .cursor_pointer()
-        .hover(|el| el.bg(wash(true)))
+        .when(ready, |el| el.cursor_pointer())
+        .when(!ready, |el| el.cursor_default())
+        // As in `choice_pill`: always registered, so the hover stays tracked.
+        .hover(|el| if ready { el.bg(wash(true)) } else { el })
         .child(
             div()
                 .w(px(t.size.icon_large))
