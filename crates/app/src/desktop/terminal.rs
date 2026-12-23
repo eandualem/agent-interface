@@ -2425,9 +2425,8 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             vcx.run_until_parked();
-            let opened = terminal.read_with(vcx, |terminal, _| {
-                !terminal.connecting && !terminal.awaited
-            });
+            let opened =
+                terminal.read_with(vcx, |terminal, _| !terminal.connecting && !terminal.awaited);
             if opened {
                 break;
             }

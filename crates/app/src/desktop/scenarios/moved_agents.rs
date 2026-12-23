@@ -120,7 +120,10 @@ fn an_open_pane_follows_its_agent_to_another_machine_and_back(cx: &mut TestAppCo
     wait_for_terminal_text(window, &mut vcx, &pane, "MOVED_AWAY");
     let away = saved(dir.path(), &pane);
     assert_eq!(away.remote_profile.as_deref(), Some(core.profile_id()));
-    assert_eq!((away.session.as_str(), away.source_socket), ("worker", None));
+    assert_eq!(
+        (away.session.as_str(), away.source_socket),
+        ("worker", None)
+    );
 
     // And back.
     core.stop_remote_terminal("worker");
@@ -316,7 +319,9 @@ fn a_pane_stays_with_a_live_session_and_leaves_another_agent_of_its_name(cx: &mu
     core.route("GET", "/api/agents", FakeReply::ok(agents));
     wait_until(&mut vcx, window, |browser, _| {
         let agents = browser.active_agents();
-        agents.and_then(|agents| agents.registration_id("worker")).as_deref()
+        agents
+            .and_then(|agents| agents.registration_id("worker"))
+            .as_deref()
             == Some("another-registration")
     });
     tmux.run(&["kill-session", "-t", "=worker"]).unwrap();
@@ -325,13 +330,19 @@ fn a_pane_stays_with_a_live_session_and_leaves_another_agent_of_its_name(cx: &mu
     });
     // Past the next roster read.
     let read = window
-        .read_with(&vcx, |browser, _| browser.active_agents().unwrap().observed_at())
+        .read_with(&vcx, |browser, _| {
+            browser.active_agents().unwrap().observed_at()
+        })
         .unwrap();
     wait_until(&mut vcx, window, |browser, _| {
         browser.active_agents().unwrap().observed_at() > read
     });
     wait_for_save(window, &mut vcx);
-    assert_eq!(saved(dir.path(), &pane), home, "another agent's is not followed");
+    assert_eq!(
+        saved(dir.path(), &pane),
+        home,
+        "another agent's is not followed"
+    );
     assert!(!terminal_screen_text(window, &vcx, &pane).contains("SOMEONE_ELSE"));
     close_browser(window, &mut vcx);
 }
