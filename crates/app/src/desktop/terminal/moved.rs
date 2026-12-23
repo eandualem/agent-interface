@@ -44,6 +44,14 @@ impl LiveTerminal {
         })
     }
 
+    /// The name of this pane's agent while the roster lists another agent under
+    /// it. The pane then opens nothing by itself: an open goes by the name.
+    pub(super) fn another_agent(&self) -> Option<&str> {
+        let name = self.target.leaf.attachment.as_ref()?.session.as_str();
+        let agents = self.roster.as_ref()?;
+        (!self.is_own(agents, name)).then_some(name)
+    }
+
     /// Whether the pane may go where the roster places its agent `name` now. A
     /// session it still shows is never taken away; the first roster read after
     /// its end decides. An open under way holds none yet.
@@ -76,7 +84,8 @@ impl LiveTerminal {
         };
         let here =
             placed(agents, name, connection).map(|profile| profile == attachment.remote_profile);
-        if here == Some(true) && self.attached(cx) {
+        // Once a session: a name that changes hands meanwhile is not its agent's.
+        if self.registration.is_none() && here == Some(true) && self.attached(cx) {
             self.registration = agents.registration_id(name);
         }
         // Its own restart opens it again by itself, and is followed until then.
@@ -129,7 +138,10 @@ impl LiveTerminal {
         if self.attached(cx) {
             self.restarts.disconnected();
         }
-        self.start(cx);
+        // Drawn late, it may find the name another agent's by now.
+        if self.another_agent().is_none() {
+            self.start(cx);
+        }
         self.sync_maintenance(cx);
         self.redraw(cx);
     }

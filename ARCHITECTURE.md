@@ -108,7 +108,10 @@ encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
-goes on trying while the agent has no session yet.
+goes on trying while the agent has no session yet. A pane takes its agent's
+registration once per attached session. While the roster lists another one under
+the name, no pane, local or remote, opens by itself: it says so, and only a
+person's **Open again** goes to the agent that has the name now.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact

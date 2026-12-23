@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use agent_interface_model::{Attachment, Layout, Leaf};
+use agent_interface_model::{Attachment, Layout, Leaf, Workspace};
 use agent_interface_roster::profiles::Connection;
 use gpui::Context;
 
@@ -129,7 +129,7 @@ impl Browser {
                     if saved.is_some_and(|saved| saved.remote_profile == profile) {
                         return;
                     }
-                    if self.may_follow(leaf, agents, &name, cx) {
+                    if self.may_follow(space, leaf, agents, &name, cx) {
                         let to = profile_attachment(connection, name, profile);
                         moved.insert(leaf.id.clone(), to);
                     }
@@ -142,11 +142,21 @@ impl Browser {
     /// Whether every window with a terminal for the pane `leaf` lets it go where
     /// the roster places its agent `name`: they all share what one saves. A pane
     /// that none has drawn yet knows its agent by name alone.
-    fn may_follow(&self, leaf: &Leaf, agents: &LiveAgents, name: &str, cx: &Context<Self>) -> bool {
+    fn may_follow(
+        &self,
+        space: &Workspace,
+        leaf: &Leaf,
+        agents: &LiveAgents,
+        name: &str,
+        cx: &Context<Self>,
+    ) -> bool {
         let allows = |browser: &Self| {
             browser.terminals.get(&leaf.id).is_none_or(|terminal| {
                 let terminal = terminal.read(cx);
-                !terminal.target.matches_leaf(leaf) || terminal.may_move(agents, name, cx)
+                let target = &terminal.target;
+                // One not drawn since an earlier move still names the old place.
+                let shows = target.matches_leaf(leaf) || target.moved_to(space, leaf);
+                !shows || terminal.may_move(agents, name, cx)
             })
         };
         allows(self)
