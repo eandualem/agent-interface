@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod git;
+pub mod place;
 pub mod until;
 
 pub use until::Until;

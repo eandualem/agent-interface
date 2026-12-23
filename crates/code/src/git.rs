@@ -3,22 +3,76 @@
 //! Nothing here writes to a checkout, runs a configured program or fetches.
 
 use std::{
+    collections::BTreeSet,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use crate::Until;
 
-/// The most output one Git command may write.
+/// The most output one Git command may write for code figures.
 pub const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
-/// The longest one Git command may run.
-const TIMEOUT: Duration = Duration::from_secs(3);
+/// The longest one Git command may run by default.
+pub const TIMEOUT: Duration = Duration::from_secs(3);
 /// The `core.bigFileThreshold` every read sets: Git compares two regular
 /// files over it by size alone, but reads any other changed blob whole.
-const BIG: usize = 16 * 1024 * 1024;
+pub const BIG: usize = 16 * 1024 * 1024;
+
+static SPAWNED: AtomicU64 = AtomicU64::new(0);
+
+/// Number of `git` processes spawned through this module in the current process.
+pub fn spawned_count() -> u64 {
+    SPAWNED.load(Ordering::Relaxed)
+}
+
+/// Options for running a read-only Git command.
+#[derive(Clone, Debug)]
+pub struct RunOptions<'a> {
+    /// Maximum bytes read from stdout (`None` for unbounded listings, still
+    /// bounded by `timeout` and `until`).
+    pub limit: Option<usize>,
+    /// Maximum time this single command may run (also capped by `until`).
+    pub timeout: Duration,
+    /// Explicit `GIT_WORK_TREE` for commands that read the working tree.
+    /// Never sets `GIT_DIR` so Git retains its ownership check.
+    pub work_tree: Option<&'a Path>,
+    /// Extra Git configuration key/value pairs passed via `GIT_CONFIG_COUNT`.
+    pub config: &'a [(String, String)],
+}
+
+impl Default for RunOptions<'_> {
+    fn default() -> Self {
+        Self {
+            limit: Some(OUTPUT_LIMIT),
+            timeout: TIMEOUT,
+            work_tree: None,
+            config: &[],
+        }
+    }
+}
+
+/// The exit code and standard output of a Git command that ran to completion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandOutput {
+    /// Exit status code, or `None` if terminated by a signal.
+    pub status: Option<i32>,
+    /// Standard output bytes.
+    pub stdout: Vec<u8>,
+}
+
+impl CommandOutput {
+    /// Whether the command exited with status 0.
+    pub fn success(&self) -> bool {
+        self.status == Some(0)
+    }
+}
 /// The most rows read from one diff, and lines shown from one file.
 pub const ROW_LIMIT: usize = 20_000;
 /// The most changed entries one diff may list before renames are paired (a
@@ -52,7 +106,39 @@ pub fn run_checked(
     limit: usize,
     until: &Until,
 ) -> Result<Vec<u8>, ReadError> {
-    run_with_input(dir, args, None, limit, until, "git output")
+    let options = RunOptions {
+        limit: Some(limit),
+        ..RunOptions::default()
+    };
+    let output = run_with_options(dir, args, None, &options, until, "git output")?;
+    if output.success() {
+        Ok(output.stdout)
+    } else {
+        Err(ReadError::Unchanged)
+    }
+}
+
+/// Run `git -C dir args…` with explicit options and return its exit status
+/// alongside stdout so callers can distinguish exit codes (for example
+/// `merge-base` exit 1 vs 128 or `config --get-regexp` exit 1 vs 128).
+pub fn run_status(
+    dir: &Path,
+    args: &[&str],
+    options: &RunOptions<'_>,
+    until: &Until,
+) -> Result<CommandOutput, ReadError> {
+    run_with_options(dir, args, None, options, until, "git output")
+}
+
+struct NotifyDone(Arc<(Mutex<u8>, Condvar)>);
+
+impl Drop for NotifyDone {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        let mut remaining = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        *remaining = remaining.saturating_sub(1);
+        cvar.notify_all();
+    }
 }
 
 fn run_with_input(
@@ -63,6 +149,26 @@ fn run_with_input(
     until: &Until,
     reader_name: &str,
 ) -> Result<Vec<u8>, ReadError> {
+    let options = RunOptions {
+        limit: Some(limit),
+        ..RunOptions::default()
+    };
+    let output = run_with_options(dir, args, stdin_bytes, &options, until, reader_name)?;
+    if output.success() {
+        Ok(output.stdout)
+    } else {
+        Err(ReadError::Unchanged)
+    }
+}
+
+fn run_with_options(
+    dir: &Path,
+    args: &[&str],
+    stdin_bytes: Option<Vec<u8>>,
+    options: &RunOptions<'_>,
+    until: &Until,
+    reader_name: &str,
+) -> Result<CommandOutput, ReadError> {
     if until.is_cancelled() {
         return Err(ReadError::Unchanged);
     }
@@ -79,10 +185,11 @@ fn run_with_input(
     if until.passed() {
         return Err(ReadError::TimedOut);
     }
-    let mut cmd = command(dir, args);
+    let mut cmd = command_with_options(dir, args, options);
     if stdin_bytes.is_some() {
         cmd.stdin(Stdio::piped());
     }
+    SPAWNED.fetch_add(1, Ordering::Relaxed);
     let mut child = cmd.spawn().map_err(|_| ReadError::Unchanged)?;
     let stop = |child: &mut std::process::Child| {
         let _ = child.kill();
@@ -102,15 +209,28 @@ fn run_with_input(
         stop(&mut child);
         return Err(ReadError::Unchanged);
     };
+    let io_threads = 1u8 + u8::from(stdin.is_some());
+    let done = Arc::new((Mutex::new(io_threads), Condvar::new()));
+    let limit = options.limit;
+    let reader_done = NotifyDone(Arc::clone(&done));
     let reader = thread::Builder::new()
         .name(reader_name.into())
         .spawn(move || {
+            let _guard = reader_done;
             let mut out = Vec::new();
-            let read = (&mut stdout).take(limit as u64 + 1).read_to_end(&mut out);
-            match read {
-                Ok(_) if out.len() <= limit => Ok(out),
-                Ok(_) => Err(ReadError::OutputLimit),
-                Err(_) => Err(ReadError::Unchanged),
+            match limit {
+                Some(limit) => {
+                    let read = (&mut stdout).take(limit as u64 + 1).read_to_end(&mut out);
+                    match read {
+                        Ok(_) if out.len() <= limit => Ok(out),
+                        Ok(_) => Err(ReadError::OutputLimit),
+                        Err(_) => Err(ReadError::Unchanged),
+                    }
+                }
+                None => match stdout.read_to_end(&mut out) {
+                    Ok(_) => Ok(out),
+                    Err(_) => Err(ReadError::Unchanged),
+                },
             }
         });
     let Ok(reader) = reader else {
@@ -122,9 +242,11 @@ fn run_with_input(
         (Some(mut stdin), Some(input)) => {
             // Write stdin on a dedicated thread so a stalled child with a full pipe
             // buffer cannot block the deadline/cancellation loop below.
+            let writer_done = NotifyDone(Arc::clone(&done));
             let writer = thread::Builder::new()
                 .name(format!("{reader_name} in"))
                 .spawn(move || {
+                    let _guard = writer_done;
                     let ok = stdin.write_all(&input).is_ok();
                     drop(stdin);
                     ok
@@ -137,20 +259,31 @@ fn run_with_input(
         }
         _ => None,
     };
-    let deadline = until.at().min(Instant::now() + TIMEOUT);
+    let deadline = until.at().min(Instant::now() + options.timeout);
     let over = || Instant::now() >= deadline || until.passed();
-    while !reader.is_finished() || writer.as_ref().is_some_and(|w| !w.is_finished()) {
-        if over() {
-            // The reader ends when the output closes; it is not waited for,
-            // in case something Git started still holds the output open.
-            stop(&mut child);
-            return Err(if until.is_cancelled() {
-                ReadError::Unchanged
-            } else {
-                ReadError::TimedOut
-            });
+    {
+        let (lock, cvar) = &*done;
+        let mut remaining = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        while *remaining > 0 {
+            if over() {
+                drop(remaining);
+                // The reader ends when the output closes; it is not waited for,
+                // in case something Git started still holds the output open.
+                stop(&mut child);
+                return Err(if until.is_cancelled() {
+                    ReadError::Unchanged
+                } else {
+                    ReadError::TimedOut
+                });
+            }
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(10));
+            let (guard, _) = cvar
+                .wait_timeout(remaining, wait)
+                .unwrap_or_else(|poison| poison.into_inner());
+            remaining = guard;
         }
-        thread::sleep(Duration::from_millis(2));
     }
     if let Some(writer) = writer
         && !writer.join().ok().unwrap_or(false)
@@ -172,13 +305,12 @@ fn run_with_input(
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                return if status.success() {
-                    Ok(out)
-                } else {
-                    Err(ReadError::Unchanged)
-                };
+                return Ok(CommandOutput {
+                    status: status.code(),
+                    stdout: out,
+                });
             }
-            Ok(None) if !over() => thread::sleep(Duration::from_millis(2)),
+            Ok(None) if !over() => thread::sleep(Duration::from_millis(1)),
             Ok(None) => {
                 stop(&mut child);
                 return Err(if until.is_cancelled() {
@@ -285,6 +417,10 @@ fn shim_runs(git: Option<&Path>, tools: &[Option<std::path::PathBuf>]) -> bool {
 /// `git -C dir args…` as every read runs it: no inherited Git environment,
 /// and no system or user configuration or attribute files.
 fn command(dir: &Path, args: &[&str]) -> Command {
+    command_with_options(dir, args, &RunOptions::default())
+}
+
+pub(crate) fn command_with_options(dir: &Path, args: &[&str], options: &RunOptions<'_>) -> Command {
     let mut command = git_alone();
     command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -297,7 +433,21 @@ fn command(dir: &Path, args: &[&str]) -> Command {
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
         // A commit ID names that commit, not a local replacement.
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
+    if let Some(work_tree) = options.work_tree {
+        // Explicit working tree so `core.worktree` in repository config cannot
+        // redirect reads outside `top`. Never sets `GIT_DIR` so Git keeps its
+        // safe.directory ownership check.
+        command.env("GIT_WORK_TREE", work_tree);
+    }
+    if !options.config.is_empty() {
+        command.env("GIT_CONFIG_COUNT", options.config.len().to_string());
+        for (i, (key, value)) in options.config.iter().enumerate() {
+            command.env(format!("GIT_CONFIG_KEY_{i}"), key);
+            command.env(format!("GIT_CONFIG_VALUE_{i}"), value);
+        }
+    }
+    command
         .arg("-C")
         .arg(dir)
         .args(["-c", "core.pager=cat", "-c", "protocol.allow=never"])
@@ -311,6 +461,112 @@ fn command(dir: &Path, args: &[&str]) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     command
+}
+
+/// The user's global `core.excludesFile` path, read once per session.
+///
+/// Ordinary reads set `GIT_CONFIG_GLOBAL=/dev/null` so user config cannot run
+/// hooks or alter diffs; reading this single path once keeps personal ignores
+/// such as `.DS_Store` or editor folders out of untracked listings.
+pub fn global_excludes_file() -> Option<&'static Path> {
+    static EXCLUDES: OnceLock<Option<PathBuf>> = OnceLock::new();
+    EXCLUDES
+        .get_or_init(|| {
+            if !runs_git() {
+                return None;
+            }
+            let mut cmd = git_alone();
+            cmd.env("GIT_OPTIONAL_LOCKS", "0")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "")
+                .args([
+                    "config",
+                    "--global",
+                    "--includes",
+                    "--type=path",
+                    "--get",
+                    "core.excludesFile",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            let out = cmd.output().ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let text = String::from_utf8(out.stdout).ok()?;
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+        })
+        .as_deref()
+}
+
+/// Read all configured `filter.*` driver names as Git sees them for the
+/// worktree at `top` (including included config and `config.worktree`), and
+/// build `GIT_CONFIG_COUNT` overrides that blank every `clean`, `smudge` and
+/// `process` program and set `required=false`.
+///
+/// Must be called right before each working-tree diff and never cached across
+/// reads. If this read fails, the caller must not run the diff.
+pub fn filter_overrides(
+    top: &Path,
+    timeout: Duration,
+    until: &Until,
+) -> Result<Vec<(String, String)>, ReadError> {
+    let options = RunOptions {
+        limit: None,
+        timeout,
+        work_tree: Some(top),
+        config: &[],
+    };
+    let output = run_status(
+        top,
+        &[
+            "config",
+            "-z",
+            "--includes",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\.",
+        ],
+        &options,
+        until,
+    )?;
+    match output.status {
+        Some(0) => {}
+        // Exit 1 means no `filter.*` keys are configured in this worktree.
+        Some(1) => return Ok(Vec::new()),
+        _ => return Err(ReadError::Unchanged),
+    }
+    let mut names = BTreeSet::new();
+    for raw in output
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Ok(key) = std::str::from_utf8(raw) else {
+            return Err(ReadError::Unchanged);
+        };
+        let rest = if key.len() >= 7 && key[..7].eq_ignore_ascii_case("filter.") {
+            &key[7..]
+        } else {
+            continue;
+        };
+        if let Some((name, _var)) = rest.rsplit_once('.')
+            && !name.is_empty()
+        {
+            names.insert(name.to_owned());
+        }
+    }
+    let mut overrides = Vec::with_capacity(names.len() * 4);
+    for name in names {
+        overrides.push((format!("filter.{name}.clean"), String::new()));
+        overrides.push((format!("filter.{name}.smudge"), String::new()));
+        overrides.push((format!("filter.{name}.process"), String::new()));
+        overrides.push((format!("filter.{name}.required"), "false".into()));
+    }
+    Ok(overrides)
 }
 
 /// `git`, with no inherited Git environment to choose another repository,
