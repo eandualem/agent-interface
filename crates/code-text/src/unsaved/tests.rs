@@ -82,10 +82,15 @@ impl File {
         }
     }
 
+    fn to_show(&mut self) -> (OnDisk, Reading) {
+        match self.disk.weigh(self.open.text()) {
+            Stand::Show(on_disk, reading) => (on_disk, reading),
+            other => panic!("there is nothing to show: {other:?}"),
+        }
+    }
+
     fn prepare(&mut self) -> Prepared {
-        let Stand::Show(on_disk, reading) = self.disk.weigh(self.open.text()) else {
-            panic!("there is nothing to show");
-        };
+        let (on_disk, reading) = self.to_show();
         Prepared::new(self.open.base(), self.open.left(), on_disk, reading)
     }
 
@@ -163,6 +168,19 @@ fn a_new_text_never_goes_over_what_was_typed_while_it_was_prepared() {
     file.undo();
     assert!(file.take(prepared));
     assert_eq!((&*file.text(), &*file.stand()), ("x\n", "even"));
+}
+
+/// A text can wait until another one is prepared. `Open` would take it then, as
+/// it was compared with the text that has the letter in it.
+#[test]
+fn a_new_text_never_goes_over_what_was_typed_before_it_was_prepared() {
+    let mut file = File::new("a\n");
+    file.holds("x\n");
+    let (on_disk, reading) = file.to_show();
+    file.type_in("b");
+    let prepared = Prepared::new(file.open.base(), file.open.left(), on_disk, reading);
+    assert!(!file.take(prepared));
+    assert_eq!((&*file.text(), &*file.stand()), ("a\nb", "ask x\n"));
 }
 
 #[test]

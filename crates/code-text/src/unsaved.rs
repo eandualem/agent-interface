@@ -22,10 +22,10 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct OnDisk {
     /// What is shown of it.
-    pub text: Text,
+    text: Text,
     /// The file is not UTF-8, so some signs stand for bytes that are none. It
     /// is never typed in and never written back.
-    pub damaged: bool,
+    damaged: bool,
     /// The versions of texts this one was compared with, and whether they read
     /// the same.
     compared: Vec<(u64, bool)>,
