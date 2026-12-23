@@ -1010,7 +1010,7 @@ impl ViewPane {
 
     /// Hide its page while something is over it; returns whether the page
     /// is shown again and so must be drawn.
-    pub fn occlude_web(&self, occluded: bool, _: &gpui::App) -> bool {
+    pub fn occlude_web(&self, occluded: bool) -> bool {
         self.documents.surface.borrow_mut().occlude(occluded)
     }
 

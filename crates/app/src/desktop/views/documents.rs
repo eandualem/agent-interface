@@ -1836,6 +1836,9 @@ fn write_file(page: &Page, path: &Path) -> Result<(), &'static str> {
 }
 
 pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
+    // Drop any rectangle left by a menu drawn while no page canvas ran
+    // (still loading, error, or too large), before this frame's prepaint.
+    pane.documents.room.menu().set(None);
     let (t, c) = (tokens(), colors());
     let selected_meta = selected(pane).expect("selected document reader");
     let metadata = pane.documents.loaded.as_ref().unwrap_or(selected_meta);
@@ -2594,7 +2597,7 @@ mod tests {
                 let folder = checkout.path().to_owned();
                 harness.update(|pane, _, cx| {
                     pane.folders = std::rc::Rc::new(move |_| vec![folder.clone()]);
-                    pane.occlude_web(true, cx);
+                    pane.occlude_web(true);
                     let is_streamed = streamed(pane);
                     select(
                         &mut pane.documents,
@@ -2733,7 +2736,7 @@ mod tests {
             });
             harness.update(|pane, _, cx| {
                 // Keep native webview occluded in headless test windows so no OS WebView is spawned.
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 open(pane, meta.clone(), cx);
             });
             harness.drive_until_request(since, "GET", &format!("/api/documents/{rev_id}"));
@@ -2811,7 +2814,7 @@ mod tests {
                 _ => panic!("expected reports"),
             });
             harness.update(|pane, _, cx| {
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 open(pane, meta42, cx);
             });
             harness.wait_until(|pane, _| {
@@ -2867,7 +2870,7 @@ mod tests {
             let hidden_task = Arc::clone(&hidden_stopped);
 
             let (current_gen, cancel_before) = harness.update(|pane, _, cx| {
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 pane.documents.surface.borrow_mut().clear();
                 let current_gen = pane.documents.surface.borrow().page_generation();
                 let mut figures = Figures::new(Arc::clone(&prepared), Vec::new());
@@ -2971,7 +2974,7 @@ mod tests {
                 _ => panic!("expected reports"),
             });
             harness.update(|pane, _, cx| {
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 open(pane, meta, cx);
             });
             harness.wait_until(|pane, _| pane.documents.loaded.is_some());
@@ -3066,7 +3069,7 @@ mod tests {
                 pane.reports
                     .previous
                     .push(ReportQuery::Documents(None, Some(author_id.clone())));
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 open(pane, meta, cx);
             });
             harness.wait_until(|pane, _| {
@@ -3246,7 +3249,7 @@ mod tests {
                     );
                 },
                 |pane, window, cx| {
-                    pane.occlude_web(true, cx);
+                    pane.occlude_web(true);
                     pane.open_on(
                         Opening::Link(Link {
                             title: "How the queue works".into(),
@@ -3362,7 +3365,7 @@ mod tests {
                 _ => panic!("expected reports"),
             });
             harness.update(|pane, _, cx| {
-                pane.occlude_web(true, cx);
+                pane.occlude_web(true);
                 open(pane, meta, cx);
             });
             harness.wait_until(|pane, _| {
@@ -3381,13 +3384,13 @@ mod tests {
                     pane.documents.surface.borrow().set_focused_for_test(true);
                     open_fn(pane, cx);
                     // Unoccluded, opening the bar menu must keep the page shown.
-                    pane.occlude_web(false, cx);
+                    pane.occlude_web(false);
                     assert!(
                         pane.page_shown(),
                         "{name}: opening bar menu must cut rather than occlude page"
                     );
                     // Keep native webview occluded during headless draw so no OS WebView spawns.
-                    pane.occlude_web(true, cx);
+                    pane.occlude_web(true);
                 });
                 harness.draw();
 
@@ -3410,12 +3413,24 @@ mod tests {
                 );
 
                 if scroll_check {
+                    let row_before = harness
+                        .visual
+                        .debug_bounds("document-heading-1")
+                        .expect("Headings: missing first heading row bounds");
                     harness.visual.simulate_event(gpui::ScrollWheelEvent {
                         position: drawn.center(),
                         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-240.))),
                         ..Default::default()
                     });
                     harness.draw();
+                    let row_after = harness
+                        .visual
+                        .debug_bounds("document-heading-1")
+                        .expect("Headings: missing first heading row bounds after scroll");
+                    assert!(
+                        row_after.origin.y < row_before.origin.y,
+                        "{name}: Headings list did not scroll: before={row_before:?} after={row_after:?}"
+                    );
                     let after = harness.read(|pane, _| pane.documents.surface.borrow().menu());
                     assert_eq!(
                         after,
@@ -3472,6 +3487,89 @@ mod tests {
                 },
                 "share-popover",
                 false,
+            );
+
+            harness.finish();
+        }
+
+        // `debug_bounds` is recorded only with debug assertions.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn a_menu_closed_while_loading_leaves_no_hole_when_the_page_arrives(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let doc_id = "019a7b2c5d107c3e9a412f6b8c0d1e23";
+            let rev_id = 41u64;
+            let list_item = fixture_doc_41();
+            let doc = revision_payload(
+                rev_id,
+                doc_id,
+                "How the queue works",
+                "builder",
+                "<h1>Plan</h1><p>Body</p>",
+                None,
+            );
+            let mut harness = BoundViewHarness::open_section(
+                "doc-menu-while-loading",
+                Section::Documents,
+                move |core| {
+                    core.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_item])),
+                    );
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{rev_id}"),
+                        FakeReply::ok(doc),
+                    );
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({
+                            "items": [],
+                            "has_more": false,
+                            "next_before_id": null,
+                        })),
+                    );
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+            let meta = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+
+            // Simulate the reader showing "Reading document..." before the page arrives.
+            harness.update(|pane, _, cx| {
+                pane.occlude_web(true);
+                pane.reports.open = Some(item(meta.clone()));
+                pane.documents.more = true;
+                cx.notify();
+            });
+            harness.draw();
+            assert!(
+                harness.read(|pane, _| pane.documents.room.menu().get().is_some()),
+                "More drawn while loading should record its bounds in Room"
+            );
+
+            // Close More while still loading, then let the page arrive.
+            harness.update(|pane, _, cx| more::close(pane, cx));
+            harness.draw();
+            harness.update(|pane, _, cx| open(pane, meta, cx));
+            harness.wait_until(|pane, _| {
+                pane.documents.loaded.as_ref().is_some_and(|m| m.id == rev_id)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+            assert_eq!(
+                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                None,
+                "a menu closed while loading must not leave a hole when the page first paints"
             );
 
             harness.finish();

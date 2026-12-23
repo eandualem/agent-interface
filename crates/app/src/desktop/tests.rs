@@ -1411,7 +1411,7 @@ fn page_focus_event_closes_open_bar_menu_and_share(cx: &mut gpui::TestAppContext
         let label = if share { "Share" } else { "More" };
         vcx.update(|_, cx| {
             view.update(cx, |pane, cx| {
-                pane.occlude_web(false, cx);
+                pane.occlude_web(false);
                 pane.open_bar_menu_for_test(share, cx);
             });
         });

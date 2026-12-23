@@ -2910,7 +2910,7 @@ mod view_tests {
     ) {
         let target_id = metadata.id;
         harness.update(|pane, _, cx| {
-            pane.occlude_web(true, cx);
+            pane.occlude_web(true);
             crate::desktop::views::documents::open(pane, metadata, cx);
         });
         harness.wait_until(|pane, _| {

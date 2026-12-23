@@ -248,6 +248,7 @@ pub(super) fn control(pane: &ViewPane, cx: &mut Context<ViewPane>) -> Option<gpu
                 ui::text(
                     div()
                         .id(SharedString::from(format!("document-heading-{index}")))
+                        .debug_selector(move || format!("document-heading-{index}"))
                         .flex()
                         .flex_shrink_0()
                         .items_center()

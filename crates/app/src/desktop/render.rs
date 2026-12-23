@@ -932,7 +932,7 @@ impl Render for Browser {
         for (view, _) in self.views.values() {
             let pane = view.read(cx);
             pane.cut_web(lifted);
-            if pane.occlude_web(occluded, cx) {
+            if pane.occlude_web(occluded) {
                 shown.push(view.clone());
             }
         }
