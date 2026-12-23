@@ -85,7 +85,7 @@ impl Surface {
         let last = rows.changes().last()?;
         let first_row = rows.row_of_change(rows.changes().len() - 1)?;
         let below = first_row + last.base.len() + last.current.len();
-        let (top, _) = self.open.place().scrolled(rows, heights);
+        let (top, _) = self.open.place().scrolled(&self.walk());
         let (start, end) = (
             top_of(rows, heights, below - 1),
             top_of(rows, heights, below),

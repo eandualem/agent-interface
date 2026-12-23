@@ -17,6 +17,7 @@ use crate::{
     syntax::Syntax,
     text::{Edited, Selection, Text},
     undo::{Steps, Typed, Unmade},
+    walk::Walk,
 };
 
 /// One open file.
@@ -163,6 +164,17 @@ impl Open {
         &self.place
     }
 
+    /// Its screen lines, as a view of these heights has them.
+    pub fn walk(&self, heights: Heights) -> Walk<'_> {
+        Walk {
+            rows: &self.rows,
+            base: &self.base,
+            text: &self.text,
+            room: None,
+            heights,
+        }
+    }
+
     /// What is selected, and the cursor.
     pub fn selection(&self) -> Selection {
         self.selection
@@ -199,7 +211,8 @@ impl Open {
         let in_sight = self.cursor_in_sight();
         self.take_changes(changes, 0, in_sight);
         if keep && !self.cursor_in_view(heights) {
-            self.place.show(&self.rows, heights, self.cursor_row());
+            let row = self.cursor_row();
+            self.move_place(heights, |place, walk| place.show(walk, row));
         }
         true
     }
@@ -245,8 +258,7 @@ impl Open {
 
     /// Show the text after an edit of the one there is.
     fn take(&mut self, heights: Heights, edited: &Edited, selection: Selection) {
-        self.place.settle(&self.rows, heights);
-        self.place.hold(&self.rows, heights);
+        self.hold_place(heights);
         self.text = edited.after().clone();
         if let Some(colours) = &mut self.colours {
             colours.follow(edited);
@@ -285,8 +297,7 @@ impl Open {
         }
         self.steps.arrived(&edited, self.left.is_some());
         let left = self.left.take().unwrap_or_else(|| {
-            self.place.settle(&self.rows, heights);
-            self.place.hold(&self.rows, heights);
+            self.hold_place(heights);
             Left {
                 text: self.text.clone(),
                 colours: self.colours.clone(),
@@ -315,27 +326,35 @@ impl Open {
 
     /// Scroll by some pixels, down if positive.
     pub fn scroll(&mut self, heights: Heights, pixels: f64) {
-        let before = self.place;
-        self.place.scroll(&self.rows, heights, pixels);
-        self.left_from(before);
+        if self.move_place(heights, |place, walk| place.scroll(walk, pixels)) {
+            self.left = None;
+        }
     }
 
-    /// Start the view some pixels down.
-    pub fn scroll_to(&mut self, heights: Heights, top: f64) {
-        self.place.set(&self.rows, heights, top);
+    /// Start the view so that a row begins some pixels below its edge, or as
+    /// near to that as there is text.
+    pub fn scroll_to(&mut self, heights: Heights, row: usize, below: f64) {
+        self.move_place(heights, |place, walk| place.put(walk, row, below));
+        self.left = None;
+    }
+
+    /// Start the view where it was before, in the same text.
+    pub fn scroll_back(&mut self, heights: Heights, place: Place) {
+        self.place = place;
+        self.hold_place(heights);
         self.left = None;
     }
 
     /// Bring a row into sight.
     pub fn show(&mut self, heights: Heights, row: usize) {
-        let before = self.place;
-        self.place.show(&self.rows, heights, row);
-        self.left_from(before);
+        if self.move_place(heights, |place, walk| place.show(walk, row)) {
+            self.left = None;
+        }
     }
 
     /// Select something, or put the cursor somewhere.
     pub fn select(&mut self, heights: Heights, selection: Selection) {
-        self.place.settle(&self.rows, heights);
+        self.move_place(heights, Place::settle);
         self.selection = selection.within(&self.text);
         self.aimed = None;
         self.pairs.keep_around(self.selection.head);
@@ -381,10 +400,22 @@ impl Open {
         (self.compared, self.settled) = (true, true);
     }
 
-    fn left_from(&mut self, before: Place) {
-        if self.place != before {
-            self.left = None;
-        }
+    /// Move the place by the screen lines there are now. Returns whether it is
+    /// another one.
+    fn move_place(&mut self, heights: Heights, to: impl FnOnce(&mut Place, &Walk)) -> bool {
+        let mut place = self.place;
+        to(&mut place, &self.walk(heights));
+        let moves = place != self.place;
+        self.place = place;
+        moves
+    }
+
+    /// Take what is in sight as the place, before the text changes.
+    fn hold_place(&mut self, heights: Heights) {
+        self.move_place(heights, |place, walk| {
+            place.settle(walk);
+            place.hold(walk);
+        });
     }
 
     fn cursor_row(&self) -> usize {
@@ -392,7 +423,7 @@ impl Open {
     }
 
     fn cursor_in_view(&self, heights: Heights) -> bool {
-        self.place.sees(&self.rows, heights, self.cursor_row())
+        self.place.sees(&self.walk(heights), self.cursor_row())
     }
 
     fn cursor_in_sight(&self) -> bool {
@@ -444,7 +475,7 @@ mod tests {
 
     /// The text of the line at the top, and the pixels of it above the edge.
     fn top(open: &Open) -> (String, f64) {
-        let (row, above) = open.place().at(open.rows(), HEIGHTS);
+        let (row, above) = open.place().at(&open.walk(HEIGHTS));
         let (text, line) = match open.rows().row(row).unwrap() {
             Row::Same { current, .. } | Row::Added { current, .. } => (open.text(), current),
             Row::Removed { base, .. } => (open.base(), base),
@@ -461,7 +492,7 @@ mod tests {
     fn reading(mode: Mode) -> Open {
         // All of it is new, so that no fold hides a line.
         let mut open = open("", &numbered(0..200), mode);
-        open.scroll_to(HEIGHTS, 150.0 * 20.0 + 5.0);
+        open.scroll_to(HEIGHTS, 150, -5.0);
         let line = open.text().line(160);
         let head = line.start;
         open.select(
@@ -534,7 +565,7 @@ mod tests {
         let text = numbered(1..100);
         for clicks in [true, false] {
             let mut open = open(&numbered(0..100), &text, Mode::Changed);
-            open.scroll_to(HEIGHTS, 0.0);
+            open.scroll_to(HEIGHTS, 0, 0.0);
             // A look at the whole file and back changes nothing.
             for _ in 0..2 {
                 open.set_mode(Mode::Changed);
@@ -565,19 +596,19 @@ mod tests {
                 open.select(HEIGHTS, cursor);
             }
             if scrolls {
-                open.scroll_to(HEIGHTS, 120.0 * 20.0);
+                open.scroll_to(HEIGHTS, 120, 0.0);
             }
             let changes = diff::compare(open.base(), open.text());
             let version = open.text().version();
             assert!(open.compared(HEIGHTS, version, changes));
             // The twenty lines taken out stand above it now.
             assert_eq!(open.rows().row_of(2), 22);
-            let sees = open.place().sees(open.rows(), HEIGHTS, 22);
+            let sees = open.place().sees(&open.walk(HEIGHTS), 22);
             assert_eq!(sees, clicks && !scrolls);
             if scrolls {
                 assert_eq!(top(&open), ("ferry".to_owned(), 0.0));
             } else if !clicks {
-                assert_eq!(open.place().at(open.rows(), HEIGHTS), (0, 0.0));
+                assert_eq!(open.place().at(&open.walk(HEIGHTS)), (0, 0.0));
             }
         }
     }
@@ -606,7 +637,7 @@ mod tests {
             })
         );
         compare(&mut open);
-        assert_eq!(open.place().at(open.rows(), HEIGHTS), (0, 0.0));
+        assert_eq!(open.place().at(&open.walk(HEIGHTS)), (0, 0.0));
         assert_eq!(open.rows().row(0), Some(Row::Fold(0..47)));
 
         // Someone typed already: they go on in a line they see.

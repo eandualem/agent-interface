@@ -145,8 +145,7 @@ impl Bench {
     /// Steps down, and back up from the end, so that each one moves.
     fn down(&mut self, what: &str, step: f64) {
         self.steps(what, (0.0, step), |surface| {
-            let (rows, heights) = (surface.open.rows(), surface.heights());
-            surface.open.place().scrolled(rows, heights)
+            surface.open.place().scrolled(&surface.walk())
         });
     }
 
@@ -174,16 +173,12 @@ impl Bench {
     /// in.
     fn letters(&mut self) -> Vec<usize> {
         let mut lines: Vec<usize> = self.with(|surface| {
-            in_sight(
-                surface.open.rows(),
-                *surface.open.place(),
-                surface.heights(),
-            )
-            .filter_map(|placed| match placed.row {
-                Row::Same { current, .. } | Row::Added { current, .. } => Some(current),
-                Row::Removed { .. } | Row::Fold(_) => None,
-            })
-            .collect()
+            in_sight(surface.walk(), *surface.open.place())
+                .filter_map(|placed| match placed.row {
+                    Row::Same { current, .. } | Row::Added { current, .. } => Some(current),
+                    Row::Removed { .. } | Row::Fold(_) => None,
+                })
+                .collect()
         });
         // Where changes are shown, each line typed in gets one more above it.
         lines.truncate(lines.len() / 2);

@@ -1,13 +1,16 @@
 //! Where the reader is in a file.
 //!
-//! The place is a line and how far into its row the view starts, not a
-//! distance from the top. So lines put in above do not move the reader, if
-//! every edit is given to [`Place::follow`], and no precision is lost far down
-//! in a long file.
+//! The place is a line, a byte in it and how far into the screen line of that
+//! byte the view starts, not a distance from the top. So lines put in above do
+//! not move the reader, if every edit is given to [`Place::follow`], nor does a
+//! line that is broken elsewhere, and no precision is lost far down in a long
+//! file.
 
 use crate::{
     rows::{Mode, Row, Rows},
-    text::{Edited, Fate},
+    text::{Edited, Fate, Keeps},
+    walk::{Part, Spot, Walk},
+    wraps::Side,
 };
 
 /// A line of one of the two texts.
@@ -49,8 +52,10 @@ pub struct Place {
     /// The line on the row at the top, the first one hidden there for a fold.
     /// `None` until the first scroll: the first row, whatever stands on it.
     line: Option<Line>,
-    /// The pixels of that row above the edge. Less than 0 where some of the
-    /// space above the first row is in sight.
+    /// Where in that line its screen line at the top starts.
+    byte: usize,
+    /// The pixels of that screen line above the edge. Less than 0 where some
+    /// of the space above the first row is in sight.
     above: f64,
 }
 
@@ -61,8 +66,9 @@ const FLUSH: f64 = 0.01;
 impl Place {
     /// The row at the top, and the pixels of it above the edge. Less than 0
     /// where the space above the first row is in sight.
-    pub fn at(&self, rows: &Rows, heights: Heights) -> (usize, f64) {
-        split(rows, heights, self.top(rows, heights))
+    pub fn at(&self, walk: &Walk) -> (usize, f64) {
+        self.spot(walk)
+            .map_or((0, -walk.heights.head), |spot| (spot.part.row, spot.above))
     }
 
     /// Scroll by `pixels`, down if positive, but not past an end. Every step
@@ -72,69 +78,116 @@ impl Place {
     /// A step that moves nothing leaves the place as it is. A program that
     /// writes a file in two steps makes it short for a moment, and a trackpad
     /// that still glides then must not cost the reader their line.
-    pub fn scroll(&mut self, rows: &Rows, heights: Heights, pixels: f64) {
-        let top = self.top(rows, heights);
-        let to = (top + pixels).clamp(0.0, most(rows, heights));
-        if to != top {
-            self.set(rows, heights, to);
+    pub fn scroll(&mut self, walk: &Walk, pixels: f64) {
+        let Some(from) = self.spot(walk) else {
+            return;
+        };
+        let to = walk.scrolled(from.clone(), pixels);
+        if to != from {
+            self.stand(walk, Some(to));
         }
     }
 
     /// Bring a row into sight, a third down the view, unless all of it is.
-    pub fn show(&mut self, rows: &Rows, heights: Heights, row: usize) {
-        let (start, end) = (top_of(rows, heights, row), top_of(rows, heights, row + 1));
-        let top = self.top(rows, heights);
-        let hidden = (top - start).max(end - top - heights.view);
-        if hidden > FLUSH {
-            self.set(rows, heights, start - heights.view / 3.0);
+    pub fn show(&mut self, walk: &Walk, row: usize) {
+        let view = walk.heights.view;
+        let is_in_sight = self.in_sight(walk).any(|(part, top)| {
+            part.row == row && top >= -FLUSH && top + part.height <= view + FLUSH
+        });
+        if !is_in_sight {
+            self.put(walk, row, view / 3.0);
         }
     }
 
     /// The pixels above the view, and how many there can be: for the thumb.
-    pub fn scrolled(&self, rows: &Rows, heights: Heights) -> (f64, f64) {
-        (self.top(rows, heights), most(rows, heights))
+    pub fn scrolled(&self, walk: &Walk) -> (f64, f64) {
+        let (rows, heights) = (walk.rows, walk.heights);
+        let most = most(rows, heights);
+        let row = self.line.map(|line| line.row(rows));
+        // An `f64` holds every row of any file to far less than a pixel.
+        let top = row.map_or(0.0, |row| top_of(rows, heights, row) + self.above);
+        (top.min(most), most)
     }
 
     /// Whether any of a row is in the view.
-    pub fn sees(&self, rows: &Rows, heights: Heights, row: usize) -> bool {
-        let (start, end) = (top_of(rows, heights, row), top_of(rows, heights, row + 1));
-        let top = self.top(rows, heights);
-        end > top && start < top + heights.view
+    pub fn sees(&self, walk: &Walk, row: usize) -> bool {
+        self.in_sight(walk).any(|(part, _)| part.row == row)
     }
 
-    /// An `f64` holds every row of any file to far less than a pixel.
-    fn top(&self, rows: &Rows, heights: Heights) -> f64 {
-        let row = match self.line {
-            None => return 0.0,
-            Some(Line::Current { line, .. }) => rows.row_of(line),
-            Some(Line::Base(line)) => rows.row_of_base(line),
-        };
-        (top_of(rows, heights, row) + self.above).min(most(rows, heights))
-    }
-
-    /// Start the view `top` pixels down, or as near to it as there is text.
-    pub fn set(&mut self, rows: &Rows, heights: Heights, top: f64) {
-        let top = top.clamp(0.0, most(rows, heights));
-        let (row, above) = split(rows, heights, top);
-        self.above = above;
-        self.line = line_on(rows, row);
+    /// Start the view so that a row begins `below` pixels under its edge, or
+    /// as near to that as there is text.
+    pub fn put(&mut self, walk: &Walk, row: usize, below: f64) {
+        let has_rows = walk.rows.count_rows() > 0;
+        let spot = has_rows.then(|| {
+            let part = walk.part(row, 0, Side::After);
+            walk.scrolled(Spot { part, above: 0.0 }, -below)
+        });
+        self.stand(walk, spot);
     }
 
     /// Take the line now at the top as the place, also where the first row was
     /// never left. What an agent then puts in above does not push it away.
-    pub fn hold(&mut self, rows: &Rows, heights: Heights) {
+    pub fn hold(&mut self, walk: &Walk) {
         if self.line.is_none() {
-            self.set(rows, heights, 0.0);
+            self.stand(walk, walk.first());
         }
     }
 
     /// Take what is in sight as the place. In a text that got shorter, or
     /// where a line taken out is no longer shown, that is not the place as it
     /// was, and someone who clicks or types there means what they see.
-    pub fn settle(&mut self, rows: &Rows, heights: Heights) {
+    pub fn settle(&mut self, walk: &Walk) {
         if self.line.is_some() {
-            self.set(rows, heights, self.top(rows, heights));
+            self.stand(walk, self.spot(walk));
         }
+    }
+
+    /// The screen line at the top. `None` in a file without a row.
+    fn spot(&self, walk: &Walk) -> Option<Spot> {
+        let first = walk.first()?;
+        let Some(line) = self.line else {
+            return Some(first);
+        };
+        let row = line.row(walk.rows);
+        // In a line that only stands in its place, the byte says nothing.
+        let byte = if self.byte > 0 && line.is_on(walk.rows, row) {
+            walk.start_of(row) + self.byte
+        } else {
+            0
+        };
+        Some(walk.held(Spot {
+            part: walk.part(row, byte, Side::After),
+            above: self.above,
+        }))
+    }
+
+    /// Start the view at a screen line. In a file without a row, there is
+    /// none, and the first one that comes is at the top.
+    fn stand(&mut self, walk: &Walk, spot: Option<Spot>) {
+        let place = spot.and_then(|Spot { part, above }| {
+            Some(Self {
+                line: Some(line_on(walk.rows, part.row)?),
+                byte: part.bytes.start - walk.start_of(part.row),
+                above,
+            })
+        });
+        *self = place.unwrap_or_default();
+    }
+
+    /// The screen lines any of which is in the view, and how far below its
+    /// edge each starts. A cursor can stand below the last one, and what is
+    /// there counts as a row.
+    fn in_sight(&self, walk: &Walk) -> impl Iterator<Item = (Part, f64)> {
+        let (spot, view) = (self.spot(walk), walk.heights.view);
+        let mut top = spot.as_ref().map_or(walk.heights.head, |spot| -spot.above);
+        let parts = spot.into_iter();
+        let parts = parts.flat_map(move |spot| walk.down(spot.part));
+        let end = walk.part(walk.rows.count_rows(), 0, Side::After);
+        parts.chain([end]).map_while(move |part| {
+            let start = top;
+            top += part.height;
+            (start < view).then_some((part, start))
+        })
     }
 
     /// Find the line at the top in the base text, after a new comparison.
@@ -144,19 +197,48 @@ impl Place {
         }
     }
 
-    /// Stay at the same line after an edit of the text it was held in.
+    /// Stay at the same line after an edit of the text it was held in, and in
+    /// it at the same byte: what is put in before that goes above the view.
     pub fn follow(&mut self, mode: Mode, edited: &Edited) {
         let Some(Line::Current { line, base }) = self.line else {
             return;
         };
-        self.line = Some(match (edited.fate(line), base) {
+        let fate = edited.fate(line);
+        if let (Fate::Gone, Some(base), Mode::Changed) = (fate, base, mode) {
             // It is still there to be read, as a line taken out.
-            (Fate::Gone, Some(base)) if mode == Mode::Changed => Line::Base(base),
-            (fate, base) => Line::Current {
-                line: edited.line(line),
-                base: base.filter(|_| fate == Fate::Same),
-            },
-        });
+            self.line = Some(Line::Base(base));
+            return;
+        }
+        let line = if self.byte == 0 {
+            edited.line(line)
+        } else {
+            let byte = edited.before().start_of(line) + self.byte;
+            let byte = edited.follow(byte, Keeps::Before);
+            let line = edited.after().line_of(byte);
+            self.byte = byte - edited.after().start_of(line);
+            line
+        };
+        let base = base.filter(|_| fate == Fate::Same);
+        self.line = Some(Line::Current { line, base });
+    }
+}
+
+impl Line {
+    /// The row it is on. Where it is not shown, the one in its place.
+    fn row(self, rows: &Rows) -> usize {
+        match self {
+            Self::Current { line, .. } => rows.row_of(line),
+            Self::Base(line) => rows.row_of_base(line),
+        }
+    }
+
+    /// Whether that row shows it, or hides it in a fold.
+    fn is_on(self, rows: &Rows, row: usize) -> bool {
+        let Self::Base(line) = self else {
+            return true;
+        };
+        let on = rows.row(row);
+        matches!(on, Some(Row::Same { base, .. } | Row::Removed { base, .. }) if base == line)
     }
 }
 
@@ -207,8 +289,14 @@ pub(crate) fn most(rows: &Rows, heights: Heights) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
-    use crate::{rows::Hunk, text::Text};
+    use crate::{
+        rows::Hunk,
+        text::Text,
+        wraps::{Room, Widths},
+    };
 
     const HEIGHTS: Heights = Heights {
         row: 20.0,
@@ -223,22 +311,39 @@ mod tests {
         Rows::new(Mode::Whole, Vec::new(), lines)
     }
 
+    /// Where no line is broken, nobody asks what stands on them.
+    fn walk(rows: &Rows, heights: Heights) -> Walk<'_> {
+        static NOTHING: LazyLock<Text> = LazyLock::new(|| Text::new(""));
+        Walk {
+            rows,
+            base: &NOTHING,
+            text: &NOTHING,
+            room: None,
+            heights,
+        }
+    }
+
+    /// Start the view some pixels from the top.
+    fn set(place: &mut Place, walk: &Walk, top: f64) {
+        place.put(walk, 0, walk.heights.head - top);
+    }
+
     #[test]
     fn small_steps_add_up_far_down_and_a_turn_at_the_end_counts_at_once() {
         let rows = whole(10_000_000);
         let mut place = Place::default();
-        place.set(&rows, HEIGHTS, 199_000_000.0);
+        set(&mut place, &walk(&rows, HEIGHTS), 199_000_000.0);
         for _ in 0..1000 {
-            place.scroll(&rows, HEIGHTS, 0.1);
+            place.scroll(&walk(&rows, HEIGHTS), 0.1);
         }
-        let (top, _) = place.scrolled(&rows, HEIGHTS);
+        let (top, _) = place.scrolled(&walk(&rows, HEIGHTS));
         assert!((top - 199_000_100.0).abs() < 0.001, "{top}");
 
-        place.scroll(&rows, HEIGHTS, 1e12);
-        let (top, most) = place.scrolled(&rows, HEIGHTS);
+        place.scroll(&walk(&rows, HEIGHTS), 1e12);
+        let (top, most) = place.scrolled(&walk(&rows, HEIGHTS));
         assert_eq!(top, most);
-        place.scroll(&rows, HEIGHTS, -20.0);
-        assert_eq!(place.scrolled(&rows, HEIGHTS).0, most - 20.0);
+        place.scroll(&walk(&rows, HEIGHTS), -20.0);
+        assert_eq!(place.scrolled(&walk(&rows, HEIGHTS)).0, most - 20.0);
     }
 
     #[test]
@@ -246,8 +351,8 @@ mod tests {
         for lines in [0, 3] {
             let rows = whole(lines);
             let mut place = Place::default();
-            place.scroll(&rows, HEIGHTS, 50.0);
-            assert_eq!(place.at(&rows, HEIGHTS), (0, 0.0));
+            place.scroll(&walk(&rows, HEIGHTS), 50.0);
+            assert_eq!(place.at(&walk(&rows, HEIGHTS)), (0, 0.0));
         }
     }
 
@@ -256,7 +361,7 @@ mod tests {
         for (current, lines) in [(0..0, 50), (0..0, 0)] {
             let base = 0..2;
             let rows = Rows::new(Mode::Changed, vec![Hunk { base, current }], lines);
-            let (row, above) = Place::default().at(&rows, HEIGHTS);
+            let (row, above) = Place::default().at(&walk(&rows, HEIGHTS));
             assert_eq!(above, 0.0);
             assert_eq!(rows.row(row), Some(Row::Removed { change: 0, base: 0 }));
         }
@@ -265,66 +370,89 @@ mod tests {
     #[test]
     fn a_shorter_text_or_a_higher_view_leaves_no_empty_space() {
         let mut place = Place::default();
-        place.scroll(&whole(100), HEIGHTS, 1e9);
-        assert_eq!(place.scrolled(&whole(100), HEIGHTS), (1800.0, 1800.0));
+        place.scroll(&walk(&whole(100), HEIGHTS), 1e9);
+        assert_eq!(
+            place.scrolled(&walk(&whole(100), HEIGHTS)),
+            (1800.0, 1800.0)
+        );
 
         let shorter = whole(96);
-        assert_eq!(place.scrolled(&shorter, HEIGHTS), (1720.0, 1720.0));
-        assert_eq!(place.at(&shorter, HEIGHTS), (86, 0.0));
+        assert_eq!(place.scrolled(&walk(&shorter, HEIGHTS)), (1720.0, 1720.0));
+        assert_eq!(place.at(&walk(&shorter, HEIGHTS)), (86, 0.0));
         let higher = Heights {
             view: 400.0,
             ..HEIGHTS
         };
-        assert_eq!(place.at(&whole(100), higher), (80, 0.0));
+        assert_eq!(place.at(&walk(&whole(100), higher)), (80, 0.0));
         // The first step moves by itself alone.
-        place.scroll(&shorter, HEIGHTS, -20.0);
-        assert_eq!(place.at(&shorter, HEIGHTS), (85, 0.0));
+        place.scroll(&walk(&shorter, HEIGHTS), -20.0);
+        assert_eq!(place.at(&walk(&shorter, HEIGHTS)), (85, 0.0));
     }
 
     #[test]
     fn a_step_that_moves_nothing_in_a_short_text_keeps_the_place() {
         let long = whole(200_000);
         let mut place = Place::default();
-        place.set(&long, HEIGHTS, 3_990_007.75);
+        set(&mut place, &walk(&long, HEIGHTS), 3_990_007.75);
         for (lines, step) in [(3, 0.0), (3, 1.0), (3, -1.0), (96, 1.0), (96, 0.0)] {
-            place.scroll(&whole(lines), HEIGHTS, step);
-            let (top, _) = place.scrolled(&long, HEIGHTS);
+            place.scroll(&walk(&whole(lines), HEIGHTS), step);
+            let (top, _) = place.scrolled(&walk(&long, HEIGHTS));
             assert_eq!(top, 3_990_007.75, "{step} in {lines} lines");
         }
         // One that moves counts from what is in sight.
-        place.scroll(&whole(96), HEIGHTS, -1.0);
-        assert_eq!(place.scrolled(&long, HEIGHTS).0, 1719.0);
+        place.scroll(&walk(&whole(96), HEIGHTS), -1.0);
+        assert_eq!(place.scrolled(&walk(&long, HEIGHTS)).0, 1719.0);
     }
 
     #[test]
     fn a_row_out_of_sight_is_brought_in_and_one_in_sight_moves_nothing() {
         let rows = whole(100);
         let mut place = Place::default();
-        place.show(&rows, HEIGHTS, 9);
+        place.show(&walk(&rows, HEIGHTS), 9);
         assert_eq!(place, Place::default());
-        place.show(&rows, HEIGHTS, 50);
-        assert_eq!(place.at(&rows, HEIGHTS).0, 46);
+        place.show(&walk(&rows, HEIGHTS), 50);
+        assert_eq!(place.at(&walk(&rows, HEIGHTS)).0, 46);
         let before = place;
-        place.show(&rows, HEIGHTS, 50);
+        place.show(&walk(&rows, HEIGHTS), 50);
         assert_eq!(place, before);
-        place.show(&rows, HEIGHTS, 99);
-        assert_eq!(place.at(&rows, HEIGHTS), (90, 0.0));
+        place.show(&walk(&rows, HEIGHTS), 99);
+        assert_eq!(place.at(&walk(&rows, HEIGHTS)), (90, 0.0));
     }
 
     #[test]
     fn a_row_flush_with_the_edge_counts_as_in_sight() {
         let rows = whole(200_000);
         let mut place = Place::default();
-        place.set(&rows, HEIGHTS, 3_990_000.0);
+        set(&mut place, &walk(&rows, HEIGHTS), 3_990_000.0);
         for _ in 0..200 {
-            place.scroll(&rows, HEIGHTS, 0.1);
+            place.scroll(&walk(&rows, HEIGHTS), 0.1);
         }
         let before = place;
-        place.show(&rows, HEIGHTS, 199_501);
-        place.show(&rows, HEIGHTS, 199_510);
+        place.show(&walk(&rows, HEIGHTS), 199_501);
+        place.show(&walk(&rows, HEIGHTS), 199_510);
         assert_eq!(place, before);
-        place.show(&rows, HEIGHTS, 199_500);
+        place.show(&walk(&rows, HEIGHTS), 199_500);
         assert_ne!(place, before);
+    }
+
+    #[test]
+    fn the_place_below_the_last_line_counts_as_a_row() {
+        // From 404 to 424, where a fold would reach to 432.
+        let rows = whole(20);
+        let walk = walk(&rows, SPACED);
+        let mut place = Place::default();
+        assert!(!place.sees(&walk, 20));
+        set(&mut place, &walk, 224.0);
+        let before = place;
+        place.show(&walk, 20);
+        assert_eq!(place, before);
+        assert!(place.sees(&walk, 20));
+        set(&mut place, &walk, 223.0);
+        place.show(&walk, 20);
+        assert_eq!(place.scrolled(&walk), (264.0, 264.0));
+
+        let rows = whole(0);
+        assert!(Place::default().sees(&self::walk(&rows, SPACED), 0));
     }
 
     /// Ten numbered lines, of which line 4 was changed.
@@ -369,15 +497,15 @@ mod tests {
                     tops.push(tops[row] + if fold { 28.0 } else { 20.0 });
                 }
                 let end = tops.pop().unwrap();
-                let (_, most) = Place::default().scrolled(&rows, SPACED);
+                let (_, most) = Place::default().scrolled(&walk(&rows, SPACED));
                 assert_eq!(most, end - 200.0 + 60.0);
                 let mut top = 0.0;
                 while top <= most {
                     let mut place = Place::default();
-                    place.set(&rows, SPACED, top);
+                    set(&mut place, &walk(&rows, SPACED), top);
                     let row = tops.iter().rposition(|start| *start <= top).unwrap_or(0);
-                    assert_eq!(place.at(&rows, SPACED), (row, top - tops[row]));
-                    assert_eq!(place.scrolled(&rows, SPACED).0, top);
+                    assert_eq!(place.at(&walk(&rows, SPACED)), (row, top - tops[row]));
+                    assert_eq!(place.scrolled(&walk(&rows, SPACED)).0, top);
                     top += 6.5;
                 }
             }
@@ -386,7 +514,7 @@ mod tests {
 
     #[test]
     fn a_text_that_grows_out_of_the_view_does_not_jump() {
-        let most = |lines| Place::default().scrolled(&whole(lines), SPACED).1;
+        let most = |lines| Place::default().scrolled(&walk(&whole(lines), SPACED)).1;
         assert_eq!(most(9), 0.0, "184 of 200");
         for lines in 9..30 {
             let more = most(lines + 1) - most(lines);
@@ -404,11 +532,11 @@ mod tests {
         let mut rows = Rows::new(Mode::Changed, vec![change], 200);
         rows.open(100);
         let mut place = Place::default();
-        place.set(&rows, SPACED, 400.0);
-        let (row, above) = place.at(&rows, SPACED);
+        set(&mut place, &walk(&rows, SPACED), 400.0);
+        let (row, above) = place.at(&walk(&rows, SPACED));
         let line = rows.row(row);
         assert!(rows.open(10));
-        let (now, still) = place.at(&rows, SPACED);
+        let (now, still) = place.at(&walk(&rows, SPACED));
         assert_eq!((rows.row(now), still), (line, above));
         assert!(now > row);
     }
@@ -421,22 +549,22 @@ mod tests {
                 let mut place = Place::default();
                 if !never_scrolled {
                     let top = rows.row_of(6) as f64 * 20.0 + 7.5;
-                    place.set(&rows, SMALL, top);
+                    set(&mut place, &walk(&rows, SMALL), top);
                 }
-                let (row, above) = place.at(&rows, SMALL);
+                let (row, above) = place.at(&walk(&rows, SMALL));
                 let Some(Row::Same { current: line, .. }) = rows.row(row) else {
                     panic!("a line both have");
                 };
 
                 let edited = text.edit(&[(0..0, "x\ny\nz\n")]);
-                place.hold(&rows, SMALL);
+                place.hold(&walk(&rows, SMALL));
                 place.follow(mode, &edited);
                 let put_in = Hunk {
                     base: 0..0,
                     current: 0..3,
                 };
                 rows.replace(0..0, vec![put_in], 3);
-                let (row, still) = place.at(&rows, SMALL);
+                let (row, still) = place.at(&walk(&rows, SMALL));
                 assert_eq!(still, above);
                 let now = Some(Row::Same {
                     base: line,
@@ -452,7 +580,11 @@ mod tests {
         let (mut text, mut rows) = ten(Mode::Changed);
         let mut place = Place::default();
         let removed = rows.row_of_removed(4).unwrap();
-        place.set(&rows, SMALL, removed as f64 * 20.0 + 10.0);
+        set(
+            &mut place,
+            &walk(&rows, SMALL),
+            removed as f64 * 20.0 + 10.0,
+        );
         // Also when the line put in for it is typed in.
         let at = text.start_of(4);
         let edited = text.edit(&[(0..0, "x\n"), (at..at + 1, "L")]);
@@ -462,12 +594,12 @@ mod tests {
             current: 0..1,
         };
         rows.replace(0..0, vec![put_in], 1);
-        let (row, above) = place.at(&rows, SMALL);
+        let (row, above) = place.at(&walk(&rows, SMALL));
         assert_eq!(above, 10.0);
         assert_eq!(rows.row(row), Some(Row::Removed { change: 1, base: 4 }));
         // Without the lines taken out, it stands where they were.
         rows.set_mode(Mode::Whole);
-        assert_eq!(place.at(&rows, SMALL).0, 5);
+        assert_eq!(place.at(&walk(&rows, SMALL)).0, 5);
     }
 
     #[test]
@@ -495,11 +627,15 @@ mod tests {
                 ..SMALL
             };
             let mut place = Place::default();
-            place.set(&rows, heights, rows.row_of(7) as f64 * 20.0);
+            set(
+                &mut place,
+                &walk(&rows, heights),
+                rows.row_of(7) as f64 * 20.0,
+            );
             let edited = text.edit(&[(text.start_of(6)..text.start_of(9), "")]);
             place.follow(mode, &edited);
             rows.replace(1..1, vec![gone.clone()], -3);
-            assert_eq!(rows.row(place.at(&rows, heights).0), Some(wanted));
+            assert_eq!(rows.row(place.at(&walk(&rows, heights)).0), Some(wanted));
         }
     }
 
@@ -507,7 +643,11 @@ mod tests {
     fn typing_in_the_line_at_the_top_leaves_it_there() {
         let (mut text, mut rows) = ten(Mode::Changed);
         let mut place = Place::default();
-        place.set(&rows, SMALL, rows.row_of(7) as f64 * 20.0);
+        set(
+            &mut place,
+            &walk(&rows, SMALL),
+            rows.row_of(7) as f64 * 20.0,
+        );
         let edited = text.edit(&[(text.line(7).end..text.line(7).end, "!")]);
         place.follow(Mode::Changed, &edited);
         let typed = Hunk {
@@ -515,7 +655,7 @@ mod tests {
             current: 7..8,
         };
         rows.replace(1..1, vec![typed], 0);
-        let top = rows.row(place.at(&rows, SMALL).0);
+        let top = rows.row(place.at(&walk(&rows, SMALL)).0);
         assert_eq!(
             top,
             Some(Row::Added {
@@ -523,5 +663,75 @@ mod tests {
                 current: 7
             })
         );
+    }
+
+    #[test]
+    fn what_is_read_in_a_broken_line_stays_at_the_top() {
+        let words: String = (0..100).map(|n| format!("w{n:03} ")).collect();
+        let text = Text::new(&format!("above\n{words}\nbelow\n{}", "more\n".repeat(20)));
+        // For four of the words.
+        let room = Room {
+            columns: 20,
+            wide: 1.66,
+            widths: Widths::default(),
+        };
+        let reads = |rows: &Rows, now: &Text, place: &Place| {
+            let walk = Walk {
+                rows,
+                base: &text,
+                text: now,
+                room: Some(&room),
+                heights: SMALL,
+            };
+            let Spot { part, above } = place.spot(&walk).unwrap();
+            assert_eq!(above, 5.0);
+            let is_removed = matches!(rows.row(part.row), Some(Row::Removed { .. }));
+            let of = if is_removed { &text } else { now };
+            of.slice(part.bytes).into_owned()
+        };
+        let rows = whole(text.lines());
+        let walk = Walk {
+            base: &text,
+            text: &text,
+            room: Some(&room),
+            ..walk(&rows, SMALL)
+        };
+        let mut place = Place::default();
+        place.put(&walk, 1, 0.0);
+        place.scroll(&walk, 205.0);
+        assert_eq!(reads(&rows, &text, &place), "w040 w041 w042 w043 ");
+
+        let line = text.start_of(1)..text.start_of(2);
+        for (at, put_in) in [
+            // Many screen lines before it, in the same line, and after it.
+            (line.start, "agent ".repeat(80)),
+            (line.start + 400, "agent ".repeat(80)),
+            // The line is parted before it, and one is put in above.
+            (line.start + 100, "\n".to_owned()),
+            (line.start, "agent\n".to_owned()),
+        ] {
+            let edited = text.clone().edit(&[(at..at, &put_in)]);
+            let mut place = place;
+            place.follow(Mode::Whole, &edited);
+            let now = edited.after();
+            let read = reads(&whole(now.lines()), now, &place);
+            assert!(read.contains("w040"), "{read} after {put_in:?} at {at}");
+            place.follow(Mode::Whole, &edited.inverse());
+            assert_eq!(reads(&rows, &text, &place), "w040 w041 w042 w043 ");
+        }
+
+        // The line goes. It can still be read as one taken out, but not in the
+        // whole file, where the start of the next one is in its place.
+        let edited = text.clone().edit(&[(line, "")]);
+        place.follow(Mode::Changed, &edited);
+        let gone = Hunk {
+            base: 1..2,
+            current: 1..1,
+        };
+        let now = edited.after();
+        let mut rows = Rows::new(Mode::Changed, vec![gone], now.lines());
+        assert_eq!(reads(&rows, now, &place), "w040 w041 w042 w043 ");
+        rows.set_mode(Mode::Whole);
+        assert_eq!(reads(&rows, now, &place), "below");
     }
 }

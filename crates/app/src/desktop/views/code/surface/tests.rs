@@ -104,11 +104,12 @@ fn the_rows_in_sight_are_those_a_list_of_all_rows_has_there() {
                 bottom: top_of(rows, HEIGHTS, row + 1),
             })
             .collect();
-        let (_, most) = Place::default().scrolled(rows, HEIGHTS);
+        let walk = open.walk(HEIGHTS);
+        let (_, most) = Place::default().scrolled(&walk);
         let mut top = 0.0;
         while top <= most {
             let mut place = Place::default();
-            place.set(rows, HEIGHTS, top);
+            place.put(&walk, 0, HEIGHTS.head - top);
             let expected = all
                 .iter()
                 .filter(|placed| placed.bottom > top && placed.top < top + HEIGHTS.view)
@@ -117,7 +118,7 @@ fn the_rows_in_sight_are_those_a_list_of_all_rows_has_there() {
                     top: placed.top - top,
                     bottom: placed.bottom - top,
                 });
-            let found: Vec<Placed> = in_sight(rows, place, HEIGHTS).collect();
+            let found: Vec<Placed> = in_sight(walk, place).collect();
             assert_eq!(found, expected.collect::<Vec<_>>(), "{mode:?} at {top}");
             top += 7.5;
         }
@@ -129,8 +130,7 @@ fn the_wheel_goes_down_and_back_and_never_past_an_end(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(1000, Mode::Whole), cx);
     let place = |cx: &mut VisualTestContext| {
         surface.read_with(cx, |surface, _| {
-            let (rows, heights) = (surface.open.rows(), surface.heights());
-            surface.open.place().scrolled(rows, heights)
+            surface.open.place().scrolled(&surface.walk())
         })
     };
     assert_eq!(place(cx).0, 0.0);
@@ -452,7 +452,7 @@ fn spot(
         let (rows, heights) = (surface.open.rows(), surface.heights());
         let middle = (top_of(rows, heights, row) + top_of(rows, heights, row + 1)) / 2.0;
         let advance = surface.lines.as_ref().unwrap().advance;
-        let y = middle - surface.open.place().scrolled(rows, heights).0 + 1.0;
+        let y = middle - surface.open.place().scrolled(&surface.walk()).0 + 1.0;
         surface.last.text.origin + point(advance * column as f32, px(y as f32))
     })
 }
@@ -674,8 +674,7 @@ fn the_keys_scroll_and_leave_the_others_alone(cx: &mut TestAppContext) {
     let mut key = |name: &str| {
         surface.update(cx, |surface, cx| {
             let used = surface.key(&Keystroke::parse(name).unwrap(), cx);
-            let (rows, heights) = (surface.open.rows(), surface.heights());
-            let (top, most) = surface.open.place().scrolled(rows, heights);
+            let (top, most) = surface.open.place().scrolled(&surface.walk());
             (used, top, most - top)
         })
     };
@@ -759,8 +758,7 @@ fn next_frame(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> (f64, bo
         window.simulate_next_frame(cx);
     });
     surface.read_with(cx, |surface, _| {
-        let (rows, heights) = (surface.open.rows(), surface.heights());
-        let (top, most) = surface.open.place().scrolled(rows, heights);
+        let (top, most) = surface.open.place().scrolled(&surface.walk());
         (most - top, surface.past_edge.is_some())
     })
 }
@@ -893,7 +891,7 @@ fn start_of(change: usize, surface: &Entity<Surface>, cx: &mut VisualTestContext
     surface.read_with(cx, |surface, _| {
         let (rows, heights) = (surface.open.rows(), surface.heights());
         let start = top_of(rows, heights, rows.row_of_change(change).unwrap());
-        (start - surface.open.place().scrolled(rows, heights).0) / heights.view
+        (start - surface.open.place().scrolled(&surface.walk()).0) / heights.view
     })
 }
 
@@ -975,18 +973,15 @@ fn a_step_goes_on_from_the_change_that_is_waited_for(cx: &mut TestAppContext) {
 fn going_to_the_first_line_in_the_view_moves_no_more_than_a_part_of_a_row(cx: &mut TestAppContext) {
     for mode in [Mode::Changed, Mode::Whole] {
         let (surface, cx) = shown(file(300, mode), cx);
-        let top = |surface: &Surface| {
-            let (rows, heights) = (surface.open.rows(), surface.heights());
-            surface.open.place().scrolled(rows, heights)
-        };
+        let top = |surface: &Surface| surface.open.place().scrolled(&surface.walk());
         surface.update(cx, |surface, cx| {
             let (_, most) = top(surface);
             let mut to = 0.0;
             while to <= most {
                 let heights = surface.heights();
-                surface.open.scroll_to(heights, to);
+                surface.open.scroll_to(heights, 0, heights.head - to);
                 let rows = surface.open.rows();
-                let (row, _) = surface.open.place().at(rows, heights);
+                let (row, _) = surface.open.place().at(&surface.walk());
                 // Which of the lines taken out was first, no line can say.
                 let taken_out = matches!(rows.row(row), Some(Row::Removed { .. }));
                 let part = top_of(rows, heights, row + 1) - top_of(rows, heights, row);
@@ -1065,7 +1060,7 @@ fn height_of(line: usize, surface: &Entity<Surface>, cx: &mut VisualTestContext)
     surface.read_with(cx, |surface, _| {
         let (rows, heights) = (surface.open.rows(), surface.heights());
         let top = top_of(rows, heights, rows.row_of(line));
-        top - surface.open.place().scrolled(rows, heights).0
+        top - surface.open.place().scrolled(&surface.walk()).0
     })
 }
 
@@ -1316,8 +1311,7 @@ fn the_row_to_the_next_file_comes_into_sight_whole_in_a_file_of_any_length(
         let furthest = |cx: &mut VisualTestContext| {
             wheel(0.0, 1e6, cx);
             surface.read_with(cx, |surface, _| {
-                let (rows, heights) = (surface.open.rows(), surface.heights());
-                surface.open.place().scrolled(rows, heights).0
+                surface.open.place().scrolled(&surface.walk()).0
             })
         };
         let without = furthest(cx);
@@ -1477,14 +1471,7 @@ fn the_last_of_many_writes_is_shown(cx: &mut TestAppContext) {
     is_settled(&surface, cx);
     surface.read_with(cx, |surface, _| {
         assert_eq!(surface.open.text().lines(), unread(300).text().lines() + 7);
-        assert!(
-            surface
-                .open
-                .place()
-                .scrolled(surface.open.rows(), surface.heights())
-                .0
-                > 0.0
-        );
+        assert!(surface.open.place().scrolled(&surface.walk()).0 > 0.0);
     });
 }
 

@@ -48,7 +48,7 @@ impl Surface {
         }
         self.go_to_wanted();
         let (rows, heights) = (self.open.rows(), self.heights());
-        let (top, _) = self.open.place().scrolled(rows, heights);
+        let (top, _) = self.open.place().scrolled(&self.walk());
         let to = self.change_at().and_then(|at| {
             let row = rows.row_of_change(at);
             if row.is_some_and(|row| top_of(rows, heights, row) < top) {
@@ -89,7 +89,7 @@ impl Surface {
             return line;
         }
         let rows = self.open.rows();
-        let (row, _) = self.open.place().at(rows, self.heights());
+        let (row, _) = self.open.place().at(&self.walk());
         let line = match rows.row(row) {
             Some(Row::Same { current, .. } | Row::Added { current, .. }) => current,
             Some(Row::Fold(hidden)) => hidden.start,
@@ -129,17 +129,14 @@ impl Surface {
     }
 
     fn put_line(&mut self, line: usize) {
-        let (rows, heights) = (self.open.rows(), self.heights());
+        let heights = self.heights();
         // The first line comes with the space and the lines taken out above it.
         let row = match line.min(self.last_line()) {
             0 => 0,
-            line => rows.row_of(line),
+            line => self.open.rows().row_of(line),
         };
-        let top = match row {
-            0 => 0.0,
-            row => top_of(rows, heights, row),
-        };
-        self.open.scroll_to(heights, top);
+        let below = if row == 0 { heights.head } else { 0.0 };
+        self.open.scroll_to(heights, row, below);
         (self.stepped, self.switched) = (None, None);
     }
 
@@ -148,8 +145,7 @@ impl Surface {
         let (rows, heights) = (self.open.rows(), self.heights());
         let change = rows.changes()[number].clone();
         if let Some(row) = rows.row_of_change(number) {
-            let top = top_of(rows, heights, row) - PUT_AT * heights.view;
-            self.open.scroll_to(heights, top);
+            self.open.scroll_to(heights, row, PUT_AT * heights.view);
         }
         self.stepped = Some(change);
         // Also where nothing had to be scrolled.
@@ -192,11 +188,11 @@ impl Surface {
 
     /// The row the reader is taken to read, or the last one above it.
     pub(super) fn row_read(&self) -> usize {
-        let (rows, place, heights) = (self.open.rows(), *self.open.place(), self.heights());
-        let line = READ_AT * heights.view;
-        let above = in_sight(rows, place, heights)
+        let (walk, place) = (self.walk(), *self.open.place());
+        let line = READ_AT * walk.heights.view;
+        let above = in_sight(walk, place)
             .take_while(|placed| placed.top <= line)
             .count();
-        place.at(rows, heights).0 + above.saturating_sub(1)
+        place.at(&walk).0 + above.saturating_sub(1)
     }
 }

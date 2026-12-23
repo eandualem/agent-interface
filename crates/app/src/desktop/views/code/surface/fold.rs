@@ -42,7 +42,7 @@ impl Surface {
         if self.next_row().is_some_and(|row| row.contains(&y)) {
             return Some(Button::Next);
         }
-        let mut placed = in_sight(self.open.rows(), *self.open.place(), heights);
+        let mut placed = in_sight(self.walk(), *self.open.place());
         let under = placed.find(|Placed { top, bottom, .. }| (*top..*bottom).contains(&y))?;
         match under.row {
             Row::Fold(hidden) => Some(Button::Fold(hidden.start)),

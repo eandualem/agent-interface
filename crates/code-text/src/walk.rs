@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use crate::{
-    place::{Heights, most, split},
+    place::{Heights, most, split, top_of},
     rows::{Row, Rows},
     text::Text,
     wraps::{Room, Side, screen_line, screen_lines},
@@ -133,20 +133,9 @@ impl Walk<'_> {
     }
 
     /// The last place. A text that fits in the view has only the first one.
-    ///
-    /// Where no line is broken, the heights of the rows add up to it. Only the
-    /// room says so: what `rows` counted can be older than the text.
     pub fn last(&self) -> Option<Spot> {
-        if self.room.is_some() {
-            return self.searched();
-        }
-        (self.rows.count_rows() > 0).then(|| {
-            let (row, above) = split(self.rows, self.heights, most(self.rows, self.heights));
-            Spot {
-                part: self.part(row, 0, Side::After),
-                above,
-            }
-        })
+        let first = self.first()?;
+        Some(self.scrolled(first, f64::INFINITY))
     }
 
     /// The last place, found from the end up.
@@ -177,32 +166,46 @@ impl Walk<'_> {
     }
 
     /// Scroll by some pixels, down if positive, but not past an end. To go to
-    /// one, scroll by infinity.
+    /// one, scroll by infinity: where lines are broken, no other step is longer
+    /// than some views.
+    ///
+    /// Where no line is broken, the heights of the rows add up to every place,
+    /// and nothing is walked. Only the room says so, and only here: what `rows`
+    /// counted can be older than the text.
     pub fn scrolled(&self, from: Spot, pixels: f64) -> Spot {
+        if self.room.is_none() {
+            let top = top_of(self.rows, self.heights, from.part.row) + from.above + pixels;
+            let top = top.clamp(0.0, most(self.rows, self.heights));
+            let (row, above) = split(self.rows, self.heights, top);
+            let part = self.part(row, 0, Side::After);
+            return Spot { part, above };
+        }
         if pixels.is_infinite() {
             let end = if pixels > 0.0 {
-                self.last()
+                self.searched()
             } else {
                 self.first()
             };
             return end.unwrap_or(from);
         }
         let far = FAR * self.heights.view;
-        self.held(self.moved(self.held(from), pixels.clamp(-far, far)))
-    }
-
-    /// The same place, or the last one where it is past that.
-    pub fn held(&self, spot: Spot) -> Spot {
-        let below = self.rows.count_rows().saturating_sub(spot.part.row + 1);
+        let to = self.moved(from, pixels.clamp(-far, far));
+        let below = self.rows.count_rows().saturating_sub(to.part.row + 1);
         let least = self.heights.row.min(self.heights.fold);
         if below as f64 * least >= self.heights.view {
-            return spot;
+            return to;
         }
         let order = |spot: &Spot| (spot.part.row, spot.part.bytes.start, spot.above);
-        match self.last() {
-            Some(last) if order(&last) < order(&spot) => last,
-            _ => spot,
+        match self.searched() {
+            Some(last) if order(&last) < order(&to) => last,
+            _ => to,
         }
+    }
+
+    /// The same place, by the screen line that is at the edge now, or the last
+    /// place where it is past that.
+    pub fn held(&self, spot: Spot) -> Spot {
+        self.scrolled(spot, 0.0)
     }
 
     /// The place some pixels further down. Past the last screen line, it stays
@@ -239,17 +242,23 @@ impl Walk<'_> {
         }
     }
 
+    /// Where the line on a row starts, in the text it is of.
+    pub(crate) fn start_of(&self, row: usize) -> usize {
+        self.line(row).bytes.start
+    }
+
     fn line(&self, row: usize) -> Line<'_> {
+        let nothing = |height| Line {
+            text: None,
+            bytes: 0..0,
+            height,
+        };
         let (text, line) = match self.rows.row(row) {
             Some(Row::Same { current, .. } | Row::Added { current, .. }) => (self.text, current),
             Some(Row::Removed { base, .. }) => (self.base, base),
-            Some(Row::Fold(_)) | None => {
-                return Line {
-                    text: None,
-                    bytes: 0..0,
-                    height: self.heights.fold,
-                };
-            }
+            Some(Row::Fold(_)) => return nothing(self.heights.fold),
+            // A cursor can stand below the last line feed, as on a line.
+            None => return nothing(self.heights.row),
         };
         Line {
             text: Some(text),
@@ -261,7 +270,7 @@ impl Walk<'_> {
 
 /// What stands on a row.
 struct Line<'a> {
-    /// `None` for a fold.
+    /// `None` for a fold, and where there is no row.
     text: Option<&'a Text>,
     /// All of its line.
     bytes: Range<usize>,

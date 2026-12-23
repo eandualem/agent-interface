@@ -40,6 +40,15 @@ fn files() -> (Text, Text, Vec<Hunk>) {
     (Text::new(&base), Text::new(&current), changes)
 }
 
+/// One that has room for every line of a text with short ones.
+fn wide() -> Room {
+    Room {
+        columns: 80,
+        wide: 1.66,
+        widths: Widths::default(),
+    }
+}
+
 /// A walk over those files in every way that they can be shown.
 fn each(heights: Heights, mut check: impl FnMut(Walk)) {
     let (base, text, changes) = files();
@@ -151,19 +160,94 @@ fn every_step_goes_where_a_list_of_all_heights_would_put_it() {
     }
 }
 
+/// The screen lines in the view, and how far below its edge each starts.
+fn drawn(walk: &Walk, spot: &Spot) -> Vec<(Part, f64)> {
+    let mut end = -spot.above;
+    let parts = walk.down(spot.part.clone()).map(|part| {
+        end += part.height;
+        (part, end)
+    });
+    parts
+        .skip_while(|(_, end)| *end <= 0.0)
+        .map(|(part, end)| {
+            let top = end - part.height;
+            (part, top)
+        })
+        .take_while(|(_, top)| *top < walk.heights.view)
+        .collect()
+}
+
+#[test]
+fn a_room_that_breaks_no_line_draws_the_same_as_none() {
+    let numbered = |lines: Range<usize>| -> String {
+        let lines = lines.map(|n| format!("line {n}\n"));
+        lines.collect()
+    };
+    let base = Text::new(&numbered(0..40));
+    let text = Text::new(&(numbered(0..20) + &numbered(23..40) + "put in\n"));
+    let hunk = |base, current| Hunk { base, current };
+    let changes = vec![hunk(20..23, 20..20), hunk(40..40, 37..38)];
+    let wide = wide();
+    for mode in [Mode::Changed, Mode::Whole] {
+        let rows = Rows::new(mode, changes.clone(), text.lines());
+        let end = top_of(&rows, HEIGHTS, rows.count_rows());
+        // The text is far higher than the view, a little higher, and not.
+        for (view, below) in [
+            (90.0, 52.0),
+            (end - 8.0, 0.0),
+            (end, 52.0),
+            (end + 90.0, 0.0),
+        ] {
+            let heights = Heights {
+                view,
+                below,
+                ..HEIGHTS
+            };
+            let walk = |room| Walk {
+                rows: &rows,
+                base: &base,
+                text: &text,
+                room,
+                heights,
+            };
+            let ways = [walk(None), walk(Some(&wide))];
+            let mut spots = ways.map(|walk| walk.first().unwrap());
+            let mut state = 7_u32;
+            for step in 0..80 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let by = match state >> 28 {
+                    0 => f64::INFINITY,
+                    1 => f64::NEG_INFINITY,
+                    // Up to eight views.
+                    views @ 2..=5 => f64::from(views - 1) * 2.0 * view,
+                    views @ 6..=8 => f64::from(views - 4) * -2.0 * view,
+                    // Half pixels, so that all sums are exact.
+                    _ => f64::from((state >> 16) % 400) / 2.0 - 90.0,
+                };
+                for (walk, spot) in ways.iter().zip(&mut spots) {
+                    *spot = walk.scrolled(spot.clone(), by);
+                }
+                let [sums, walked] = [0, 1].map(|way| drawn(&ways[way], &spots[way]));
+                assert_eq!(sums, walked, "{mode:?}, {view}: step {step} by {by}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_step_is_no_longer_than_some_views_and_the_end_is_held() {
     let text = Text::new(&"line\n".repeat(1000));
+    let wide = wide();
     let walk = |rows, heights| Walk {
         rows,
         base: &text,
         text: &text,
-        room: None,
+        room: Some(&wide),
         heights,
     };
     let rows = Rows::new(Mode::Whole, Vec::new(), 1000);
     let long = walk(&rows, HEIGHTS);
-    let spot = long.scrolled(long.first().unwrap(), 1e9);
+    let spot = long.scrolled(long.first().unwrap(), 9.0 * HEIGHTS.view);
     assert_eq!((spot.part.row, spot.above), (79, 16.0), "8 views of 200");
 
     // A text that got shorter, and one without a line.

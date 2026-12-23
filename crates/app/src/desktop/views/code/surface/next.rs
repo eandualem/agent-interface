@@ -59,7 +59,7 @@ impl Surface {
     pub(super) fn next_row(&self) -> Option<Range<f64>> {
         self.leads_on()?;
         let (rows, heights) = (self.open.rows(), self.heights());
-        let (top, _) = self.open.place().scrolled(rows, heights);
+        let (top, _) = self.open.place().scrolled(&self.walk());
         let start = top_of(rows, heights, rows.count_rows()) - top + f64::from(above());
         Some(start..start + f64::from(tokens().size.code_next))
     }

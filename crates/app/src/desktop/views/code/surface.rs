@@ -10,6 +10,7 @@ use agent_interface_code_text::{
     open::Open,
     place::Heights,
     rows::{Hunk, Mode},
+    walk::Walk,
 };
 use gpui::{
     Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HitboxBehavior,
@@ -231,6 +232,11 @@ impl Surface {
     /// taken out of it is shown.
     pub(super) fn is_blank(&self) -> bool {
         self.open.rows().count_rows() == 0
+    }
+
+    /// The screen lines of the file as this view has them.
+    fn walk(&self) -> Walk<'_> {
+        self.open.walk(self.heights())
     }
 
     fn heights(&self) -> Heights {

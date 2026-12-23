@@ -4,8 +4,9 @@ use std::{ops::Range, rc::Rc};
 
 use agent_interface_code_text::{
     open::Open,
-    place::{Heights, Place},
-    rows::{Hunk, Mode, Row, Rows},
+    place::Place,
+    rows::{Hunk, Mode, Row},
+    walk::Walk,
 };
 use gpui::{
     App, Bounds, ContentMask, Context, Pixels, Point, ShapedLine, TextAlign, Window, fill, point,
@@ -34,12 +35,9 @@ pub(super) struct Placed {
 }
 
 /// The rows any of which is in the view, from the top.
-pub(super) fn in_sight(
-    rows: &Rows,
-    place: Place,
-    heights: Heights,
-) -> impl Iterator<Item = Placed> {
-    let (first, above) = place.at(rows, heights);
+pub(super) fn in_sight(walk: Walk<'_>, place: Place) -> impl Iterator<Item = Placed> {
+    let Walk { rows, heights, .. } = walk;
+    let (first, above) = place.at(&walk);
     let mut top = -above;
     (first..).map_while(move |row| {
         let row = rows.row(row).filter(|_| top < heights.view)?;
@@ -131,7 +129,7 @@ impl Surface {
         let (removed, selected) = (self.selected(Side::Base), self.selected(Side::Current));
         let tint = look().selection;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for Placed { row, top, bottom } in in_sight(rows, *open.place(), heights) {
+            for Placed { row, top, bottom } in in_sight(open.walk(heights), *open.place()) {
                 let (top, bottom) = (edge(top), edge(bottom));
                 let ground =
                     Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom));
@@ -290,7 +288,7 @@ impl Surface {
         }
         // Only the text goes sideways, so its thumb has no way over the
         // numbers. Down, both have the same edge.
-        let (top, most) = open.place().scrolled(rows, heights);
+        let (top, most) = open.place().scrolled(&open.walk(heights));
         let pixels = |x: f64, y: f64| point(px(x as f32), px(y as f32));
         let (at, most) = (pixels(across, top), pixels(self.last.across, most));
         paint_thumbs(pane, at, most, window);

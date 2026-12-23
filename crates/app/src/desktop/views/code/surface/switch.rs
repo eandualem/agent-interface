@@ -51,26 +51,25 @@ impl Surface {
         let (before, version) = (*self.open.place(), self.open.text().version());
         let back = self.switched.take().filter(|last| last.version == version);
         let (read, rows, heights) = (self.read(), self.open.rows(), self.heights());
-        let height = top_of(rows, heights, read.row(rows)) - before.scrolled(rows, heights).0;
+        let height = top_of(rows, heights, read.row(rows)) - before.scrolled(&self.walk()).0;
 
         self.change(cx, |open, _| open.set_mode(mode));
         // The space below the last row is another one now.
-        let (rows, heights) = (self.open.rows(), self.heights());
-        let top = match back {
-            Some(last) => last.before.scrolled(rows, heights).0,
-            None => top_of(rows, heights, read.row(rows)) - height,
-        };
-        self.open.scroll_to(heights, top);
+        let (row, heights) = (read.row(self.open.rows()), self.heights());
+        match back {
+            Some(last) => self.open.scroll_back(heights, last.before),
+            None => self.open.scroll_to(heights, row, height),
+        }
         self.switched = Some(Switched { before, version });
     }
 
     /// The change last gone to while it is in sight, else the line where the
     /// reader is taken to read.
     fn read(&self) -> Read {
-        let (rows, heights) = (self.open.rows(), self.heights());
+        let (rows, walk) = (self.open.rows(), self.walk());
         let stepped = self.stepped_to().filter(|change| {
             let row = rows.row_of_change(*change);
-            row.is_some_and(|row| self.open.place().sees(rows, heights, row))
+            row.is_some_and(|row| self.open.place().sees(&walk, row))
         });
         if let Some(change) = stepped {
             return Read::Change(change);
