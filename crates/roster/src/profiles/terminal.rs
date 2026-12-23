@@ -253,7 +253,8 @@ struct Open<'a> {
 }
 
 impl Connection {
-    /// Verify the selected instance before opening an agent or a run view.
+    /// Verify the binding before opening an agent or a run view, as every later
+    /// check does: a service that restarted since still serves the profile.
     /// Core grants access on the host. Run views require a watch grant.
     ///
     /// A machine that is stopping refuses an open as if the one that asks had
@@ -266,7 +267,7 @@ impl Connection {
             return Err(invalid());
         }
         let verify = || {
-            self.handshake(Some(&self.instance))
+            self.handshake(None)
                 .map_err(|error| verify_error(error, socket_rejected(&self.socket)))
         };
         let at_home = verify()?.home;

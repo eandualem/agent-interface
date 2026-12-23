@@ -76,8 +76,9 @@ another client's selected window.
 
 For a remote agent, the roster and new-pane chooser use the agent's machine ID
 and the verified profile's local machine ID to select the transport. The layout
-retains the agent name and profile ID. On restore, the client verifies the selected
-service instance. The profile home resolves the agent's current machine.
+retains the agent name and profile ID. Before each open, the client verifies that
+the service still serves that profile on that machine. The profile home resolves
+the agent's current machine.
 When a roster read places a pane's agent elsewhere than its attachment says,
 each window saves the attachment that reaches it there and points the open
 terminal at it. That terminal keeps its last screen until the next session
@@ -96,8 +97,10 @@ across frame boundaries. A separate worker owns one Ghostty engine and publishes
 screen updates to the same native grid used for local terminals.
 
 Older layout readers retain the agent name with a directory as its socket field,
-so replacing or detaching it clears the stream target. A restarted profile
-instance is resolved again for each workspace that shared its binding.
+so replacing or detaching it clears the stream target. A service that restarted
+since still has the binding: its panes stay, and a remote one opens again.
+Another profile or machine behind the socket makes each workspace that shared
+the binding resolve it again, which closes their panes.
 Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
 A repaint that does not end within 15 seconds of the pane being shown, or a
 write the host does not take in time, counts as a lost connection. Showing the
