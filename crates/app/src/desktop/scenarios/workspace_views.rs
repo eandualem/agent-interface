@@ -1006,6 +1006,51 @@ fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext
     close_browser(window, &mut vcx);
 }
 
+/// Open on the page of a profile just joined, with another profile's
+/// workspace shown: the joined one gets a workspace of its own, without a
+/// tab and so without an agent, and opening it again goes back to that one.
+#[gpui::test]
+fn open_after_a_join_shows_a_workspace_of_the_joined_profile(cx: &mut TestAppContext) {
+    let core = FakeCore::start("join-open");
+    route_default_core(&core);
+    let joined = FakeCore::start("join-open-joined");
+    route_default_core(&joined);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let profile = joined.profile_id().to_owned();
+    let open = |vcx: &mut VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.open_profile_workspace(&profile, "Team", window, cx)
+            })
+            .expect("open the joined profile");
+        wait_until(vcx, window, |browser, _| {
+            !browser.saving && browser.pending_save.is_none()
+        });
+        window
+            .read_with(vcx, |browser, _| {
+                let model = browser.layout.as_ref().unwrap().model();
+                let space = model.workspace().expect("a workspace is shown");
+                assert_eq!(space.profile_id.as_deref(), Some(profile.as_str()));
+                assert_eq!(space.name, "Team");
+                assert!(space.tabs.is_empty());
+                (space.id.clone(), model.workspaces.len())
+            })
+            .expect("read browser")
+    };
+    let made = open(&mut vcx);
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let first = model.workspaces[0].id.clone();
+            assert_ne!(first, made.0);
+            model.choose_workspace(&first);
+            cx.notify();
+        })
+        .expect("show the first workspace");
+    assert_eq!(open(&mut vcx), made);
+    close_browser(window, &mut vcx);
+}
+
 /// Settings › Profiles' Open Usage shows Usage over the profile's
 /// workspace. A profile with none gets one, as Open connections makes it,
 /// with no tab and no agent; Usage opens over it once the profile is

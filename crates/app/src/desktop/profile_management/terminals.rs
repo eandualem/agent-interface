@@ -1,9 +1,10 @@
-//! Where a profile's work and new terminals live: its workspace root on this
-//! machine, which the owner may set once Core has said what the folder would
-//! leave outside it, and the way back to a Flexible profile with no root.
+//! Where a profile's work and new terminals live: its workspace root on each
+//! of its machines, which the owner may set for any of them from here once
+//! Core has said what the folder would leave outside it, and the way back to a Flexible profile with no root.
 //! Where a Flexible profile's new terminals start is each machine's own
 //! setting, changed from its row under Machines.
 
+use super::machines::Listed;
 use super::ui;
 use crate::desktop::{
     design::{colors, tokens},
@@ -17,7 +18,9 @@ use agent_interface_roster::profiles::{
         Conflict, ConflictKind, Mode, PREFLIGHT_STALE, Preflight, Required, Resolution, Roots,
     },
 };
-use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
+use gpui::{
+    Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*, px,
+};
 use std::collections::BTreeMap;
 
 enum Read {
@@ -26,7 +29,7 @@ enum Read {
     Shown(Roots),
 }
 
-/// A root being chosen for this machine.
+/// A root being chosen for a machine of the profile.
 struct Rooting {
     machine_id: String,
     field: Entity<NameField>,
@@ -108,6 +111,8 @@ impl Checked {
 pub(super) struct Section {
     connection: Option<Connection>,
     read: Read,
+    /// What the profile's machines go by, by ID.
+    names: BTreeMap<String, String>,
     rooting: Option<Rooting>,
     /// Going back to Flexible is being confirmed.
     loosening: bool,
@@ -115,15 +120,26 @@ pub(super) struct Section {
     note: Option<String>,
 }
 
+/// The profile's folders, once one was changed from here.
+pub(super) struct Folders(pub Roots);
+
+impl EventEmitter<Folders> for Section {}
+
 impl Section {
     /// Connect to the profile and read its roots on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
         super::connect_and_load(
             profile,
-            |connection| connection.workspace_roots(),
+            |connection| {
+                let roots = connection.workspace_roots()?;
+                // Without the names, machines go by their IDs.
+                let machines = connection.machines_with_membership().unwrap_or_default();
+                Ok((roots, machines))
+            },
             |section, read, _| match read {
-                Ok((connection, Ok(roots))) => {
+                Ok((connection, Ok((roots, machines)))) => {
                     section.read = Read::Shown(roots);
+                    section.names = super::machine_names(&machines);
                     section.connection = Some(connection);
                 }
                 Ok((_, Err(error))) => section.read = Read::Unavailable(unread(error)),
@@ -139,6 +155,7 @@ impl Section {
         Self {
             connection: None,
             read: Read::Loading,
+            names: BTreeMap::new(),
             rooting: None,
             loosening: false,
             busy: false,
@@ -146,7 +163,39 @@ impl Section {
         }
     }
 
-    /// Open a field for the root of this machine, `machine_id`, holding
+    /// The machines were read again: go by their names, and read their
+    /// folders again too. An open field stays.
+    pub(super) fn reload(&mut self, listed: &Listed, cx: &mut Context<Self>) {
+        self.names = listed.names.clone();
+        self.connection = Some(listed.connection.clone());
+        let connection = listed.connection.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.workspace_roots() });
+        cx.spawn(async move |this, cx| {
+            let roots = work.await;
+            let _ = this.update(cx, |section, cx| {
+                section.read = match (roots, &section.read) {
+                    // Read before a folder that was set from here meanwhile.
+                    (Ok(roots), Read::Shown(held)) if roots.revision < held.revision => return,
+                    (Ok(roots), _) => Read::Shown(roots),
+                    (Err(error), _) => Read::Unavailable(unread(error)),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Show the folders as Core holds them after a change made here.
+    fn show(&mut self, roots: Roots, cx: &mut Context<Self>) {
+        if let Read::Shown(held) = &mut self.read {
+            *held = roots.clone();
+        }
+        cx.emit(Folders(roots));
+    }
+
+    /// Open a field for the root of the machine `machine_id`, holding
     /// `current`.
     fn choose_root(
         &mut self,
@@ -185,7 +234,7 @@ impl Section {
         cx.notify();
     }
 
-    /// Ask Core what the folder in the field would leave outside it as this
+    /// Ask Core what the folder in the field would leave outside it as its
     /// machine's root. Nothing is changed.
     fn check(&mut self, cx: &mut Context<Self>) {
         let (Some(connection), Some(rooting)) = (
@@ -275,7 +324,7 @@ impl Section {
         }
     }
 
-    /// Set this machine's root to the folder last checked, with the answers
+    /// Set the machine's root to the folder last checked, with the answers
     /// picked, and show the roots Core holds after.
     fn set_root(&mut self, cx: &mut Context<Self>) {
         let (Some(connection), Some(rooting)) = (
@@ -318,9 +367,7 @@ impl Section {
                 section.busy = false;
                 match result {
                     Ok(roots) => {
-                        if let Read::Shown(held) = &mut section.read {
-                            *held = roots;
-                        }
+                        section.show(roots, cx);
                         // A folder typed while it was sent stays to be checked.
                         if section
                             .rooting
@@ -333,8 +380,8 @@ impl Section {
                     Err(failure) => {
                         let mut shown = Ok(false);
                         if let Some((again, now)) = after {
-                            if let (Some(now), Read::Shown(held)) = (now, &mut section.read) {
-                                *held = now;
+                            if let Some(now) = now {
+                                section.show(now, cx);
                             }
                             shown = section.checked(root, again, cx);
                         }
@@ -394,8 +441,8 @@ impl Section {
                     Ok(roots) => (Some(roots), None),
                     Err(failure) => (now, Some(unsaved(failure))),
                 };
-                if let (Some(roots), Read::Shown(held)) = (roots, &mut section.read) {
-                    *held = roots;
+                if let Some(roots) = roots {
+                    section.show(roots, cx);
                 }
                 section.note = note;
                 cx.notify();
@@ -507,33 +554,31 @@ impl Render for Section {
             .flex_col()
             .gap(px(t.space.s8))
             .child(ui::group_title(
-                "Terminals",
-                "Where the profile\u{2019}s work lives, and where a new terminal starts. A split usually keeps the folder of the pane it splits.",
+                "Folder for this profile\u{2019}s work",
+                "Agents of this profile work inside this folder, one on each machine, and new terminals start there.",
             ));
         let root = match &self.read {
             Read::Loading => return body.child(ui::group_note("Reading where terminals start…")),
             Read::Unavailable(why) => return body.child(ui::group_note(why.clone())),
             Read::Shown(roots) => roots,
         };
-        // The root shown is this machine's: each machine has its own.
-        let entry = self
+        let this = self
             .connection
             .as_ref()
-            .and_then(|connection| root.on(&connection.identity().installation_id));
-        let (mode, here) = (
-            root.workspace_mode,
-            entry.and_then(|here| here.root.as_deref()),
-        );
+            .map(|connection| connection.identity().installation_id.as_str());
+        let mode = root.workspace_mode;
         let mut card = ui::group_card();
-        let (kind, said): (&str, SharedString) = match (mode, here) {
-            (Mode::Dedicated, Some(folder)) => ("Dedicated", folder.to_owned().into()),
-            (Mode::Dedicated, None) => ("Dedicated", "No root on this machine yet.".into()),
-            (Mode::Flexible, _) => ("Flexible", "Agents work wherever you grant them.".into()),
-            (_, folder) => (
-                "Unknown",
-                folder.unwrap_or("Not known to this app").to_owned().into(),
-            ),
+        let (kind, said) = match mode {
+            Mode::Dedicated => ("Dedicated", "Each machine has a folder of its own."),
+            Mode::Flexible => ("Flexible", "Agents work wherever you grant them."),
+            Mode::Unknown => ("Unknown", "Not known to this app"),
         };
+        let idle = !self.busy && self.rooting.is_none() && !self.loosening;
+        // Flexible is open only while no machine must have a root.
+        let loose = idle
+            && mode == Mode::Dedicated
+            && self.connection.is_some()
+            && root.roots.iter().all(|root| !root.root_required);
         card = card.child(
             row()
                 .justify_between()
@@ -542,61 +587,15 @@ impl Render for Section {
                         .text_color(c.text)
                         .child(format!("Workspace root: {kind}")),
                 )
-                .child({
-                    let shown = div().flex().items_center().gap(px(t.space.s8)).min_w_0();
-                    let shown = if mode == Mode::Dedicated && here.is_some() {
-                        // A long root is cut short: Copy gives all of it.
-                        let path = said.clone();
-                        shown.child(ui::mono(said)).child(
-                            ui::text_action("terminal-root-copy", "Copy").on_click(
-                                move |_, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        path.to_string(),
-                                    ))
-                                },
-                            ),
-                        )
-                    } else {
-                        shown.child(meta(said))
-                    };
-                    // Core proposes a folder for a machine that has no root.
-                    let idle = !self.busy && self.rooting.is_none() && !self.loosening;
-                    let offered = entry.filter(|_| mode != Mode::Unknown && idle);
-                    // Flexible is open only while no machine must have a root.
-                    let loose = idle
-                        && mode == Mode::Dedicated
-                        && self.connection.is_some()
-                        && root.roots.iter().all(|root| !root.root_required);
-                    shown
-                        .when_some(offered, |shown, entry| {
-                            let machine_id = entry.machine_id.clone();
-                            let current = here
-                                .or(entry.suggested_root.as_deref())
-                                .unwrap_or_default()
-                                .to_owned();
-                            shown.child(
-                                ui::text_action(
-                                    "terminal-root-change",
-                                    if here.is_some() {
-                                        "Change"
-                                    } else {
-                                        "Set a root"
-                                    },
-                                )
-                                .on_click(cx.listener(
-                                    move |section, _, window, cx| {
-                                        section.choose_root(
-                                            machine_id.clone(),
-                                            &current,
-                                            window,
-                                            cx,
-                                        )
-                                    },
-                                )),
-                            )
-                        })
-                        .when(loose, |shown| {
-                            shown.child(
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .min_w_0()
+                        .child(meta(said.into()))
+                        .when(loose, |el| {
+                            el.child(
                                 ui::text_action("terminal-root-flexible", "Use Flexible").on_click(
                                     cx.listener(|section, _, _, cx| {
                                         section.loosening = true;
@@ -605,8 +604,8 @@ impl Render for Section {
                                     }),
                                 ),
                             )
-                        })
-                }),
+                        }),
+                ),
         );
         if self.loosening {
             card = card.child(
@@ -629,50 +628,35 @@ impl Render for Section {
                     }),
             );
         }
-        if let Some(entry) = entry.filter(|entry| entry.root_required && here.is_none()) {
-            card = card.child(note(match entry.reason {
-                Some(Required::SecondProfile) => {
-                    "This machine serves another profile too, so this profile needs a workspace root here."
-                }
-                Some(Required::SecondMachine) => {
-                    "The profile runs on more than one machine, so it needs a workspace root on this one."
-                }
-                _ => "This machine needs a workspace root.",
-            }));
-        }
+        // The field and what Core says of its folder, under its machine.
+        let mut choosing = None;
         if let Some(rooting) = &self.rooting {
-            let mut choosing = div()
-                .flex()
-                .flex_col()
-                .border_t(px(t.size.hairline))
-                .border_color(c.line)
-                .child(
-                    row()
-                        .child(div().text_color(c.text).child("Root on this machine"))
-                        .child(
-                            div().flex_1().min_w(px(200.)).child(
-                                ui::setup_field(rooting.field.read(cx).focus.is_focused(window))
-                                    .child(rooting.field.clone()),
-                            ),
-                        )
-                        .when(!self.busy, |el| {
-                            el.when(rooting.checked.is_none(), |el| {
-                                el.child(
-                                    ui::button("terminal-root-check", "Check", ui::Button::Primary)
-                                        .on_click(
-                                            cx.listener(|section, _, _, cx| section.check(cx)),
-                                        ),
-                                )
-                            })
-                            .child(
-                                ui::button("terminal-root-cancel", "Cancel", ui::Button::Secondary)
-                                    .on_click(cx.listener(|section, _, _, cx| section.close(cx))),
+            let mut asked = div().flex().flex_col().child(
+                row()
+                    .child(div().text_color(c.text).child("Folder"))
+                    .child(
+                        div().flex_1().min_w(px(200.)).child(
+                            ui::setup_field(rooting.field.read(cx).focus.is_focused(window))
+                                .child(rooting.field.clone()),
+                        ),
+                    )
+                    .when(!self.busy, |el| {
+                        el.when(rooting.checked.is_none(), |el| {
+                            el.child(
+                                ui::button("terminal-root-check", "Check", ui::Button::Primary)
+                                    .debug_selector(|| "terminal-root-check".into())
+                                    .on_click(cx.listener(|section, _, _, cx| section.check(cx))),
                             )
-                        }),
-                );
+                        })
+                        .child(
+                            ui::button("terminal-root-cancel", "Cancel", ui::Button::Secondary)
+                                .on_click(cx.listener(|section, _, _, cx| section.close(cx))),
+                        )
+                    }),
+            );
             if let Some(checked) = &rooting.checked {
                 let said = &checked.preflight;
-                choosing = choosing.child(note(match said.directory {
+                asked = asked.child(note(match said.directory {
                     Some(folder) if folder.exists => "The folder exists.",
                     Some(folder) if folder.creatable => {
                         "The folder isn\u{2019}t there yet: Agent Interface Core makes it."
@@ -683,7 +667,7 @@ impl Render for Section {
                     None => "Agent Interface Core can\u{2019}t look at this folder from here.",
                 }));
                 for overlap in &said.overlaps {
-                    choosing = choosing.child(line(
+                    asked = asked.child(line(
                         match &overlap.root {
                             Some(root) => format!(
                                 "It overlaps {root}, the root of another profile ({}). Type a folder apart from it.",
@@ -721,7 +705,7 @@ impl Render for Section {
                             )),
                         );
                     }
-                    choosing = choosing.child(
+                    asked = asked.child(
                         row()
                             .justify_between()
                             .child(
@@ -738,21 +722,105 @@ impl Render for Section {
                     );
                 }
                 if !said.conflicts.is_empty() {
-                    choosing = choosing.child(note(
+                    asked = asked.child(note(
                         "Choose what happens to each, or type a folder that holds them and check again. Forget removes the agent or the grant from the profile.",
                     ));
                 }
                 if checked.ready() && !self.busy {
-                    choosing = choosing.child(
+                    asked = asked.child(
                         row().child(
-                            ui::button("terminal-root-set", "Set root", ui::Button::Primary)
+                            ui::button("terminal-root-set", "Set folder", ui::Button::Primary)
+                                .debug_selector(|| "terminal-root-set".into())
                                 .on_click(cx.listener(|section, _, _, cx| section.set_root(cx))),
                         ),
                     );
                 }
             }
-            card = card.child(choosing);
+            choosing = Some(asked);
         }
+        // This machine first, then the others as Core lists them: a machine
+        // with nobody at its screen is set up from here.
+        let (mine, others): (Vec<_>, Vec<_>) = root
+            .roots
+            .iter()
+            .partition(|entry| Some(entry.machine_id.as_str()) == this);
+        for (index, entry) in mine.into_iter().chain(others).enumerate() {
+            let here = Some(entry.machine_id.as_str()) == this;
+            // Without its name, a machine goes by its ID.
+            let name = self
+                .names
+                .get(&entry.machine_id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    crate::desktop::agent_groups::machine_display_name("", &entry.machine_id)
+                });
+            let folder = entry.root.clone().map(SharedString::from);
+            let missing = folder.is_none() && entry.root_required;
+            let id = |part: &str| SharedString::from(format!("terminal-root-{part}-{index}"));
+            let mut shown = div().flex().items_center().gap(px(t.space.s8)).min_w_0();
+            shown = match folder.clone() {
+                // A long root is cut short: Copy gives all of it.
+                Some(path) => shown.child(ui::mono(path.clone())).child(
+                    ui::text_action(id("copy"), "Copy").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.to_string()))
+                    }),
+                ),
+                None => shown.child(meta("No folder yet.".into())),
+            };
+            if idle && mode != Mode::Unknown && self.connection.is_some() {
+                let machine_id = entry.machine_id.clone();
+                // Core proposes a folder for a machine that has no root.
+                let current = entry
+                    .root
+                    .as_deref()
+                    .or(entry.suggested_root.as_deref())
+                    .unwrap_or_default()
+                    .to_owned();
+                // A folder the profile can't do without is asked for.
+                let control = match (missing, folder.is_some()) {
+                    (true, _) => ui::button(id("change"), "Set the folder", ui::Button::Primary),
+                    (_, true) => ui::text_action(id("change"), "Change"),
+                    _ => ui::text_action(id("change"), "Set a folder"),
+                };
+                let named = id("change");
+                shown = shown.child(control.debug_selector(move || named.to_string()).on_click(
+                    cx.listener(move |section, _, window, cx| {
+                        section.choose_root(machine_id.clone(), &current, window, cx)
+                    }),
+                ));
+            }
+            card = card.child(
+                row()
+                    .justify_between()
+                    .border_t(px(t.size.hairline))
+                    .border_color(c.line)
+                    .child(div().text_color(c.text).child(if here {
+                        format!("{name} (this computer)")
+                    } else {
+                        name
+                    }))
+                    .child(shown),
+            );
+            if missing {
+                card = card.child(note(match entry.reason {
+                    Some(Required::SecondProfile) => {
+                        "This machine serves another profile too, so this profile needs a folder of its own on it."
+                    }
+                    Some(Required::SecondMachine) => {
+                        "The profile runs on more than one machine, so it needs a folder of its own on each."
+                    }
+                    _ => "This profile needs a folder of its own on this machine.",
+                }));
+            }
+            if self
+                .rooting
+                .as_ref()
+                .is_some_and(|rooting| rooting.machine_id == entry.machine_id)
+            {
+                card = card.children(choosing.take());
+            }
+        }
+        card = card.children(choosing);
         // Core starts a Dedicated profile's terminals in each machine's own
         // root, and a Flexible one's in the folder set for the machine.
         let starts = match mode {
@@ -793,6 +861,131 @@ mod tests {
             serde_json::from_value(preflight).unwrap(),
             before,
         )
+    }
+
+    /// A server with nobody at its screen gets its folder from here.
+    #[gpui::test]
+    fn the_folder_of_another_machine_of_the_profile_is_shown_and_set(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::tests::{FakeCore, FakeReply};
+        use serde_json::json;
+        let server = FakeCore::start("roots");
+        server.route(
+            "GET",
+            "/api/profile/machines",
+            FakeReply::ok(json!({"machines": [
+                {"id": "far", "name": "server", "home": true, "state": "online"},
+                {"id": "machine-roots", "name": "laptop", "home": false, "state": "online"},
+            ]})),
+        );
+        let roots = |revision: u64, far: Option<&str>| {
+            json!({"revision": revision, "workspace_mode": "dedicated", "roots": [
+                {"machine_id": "far", "root": far, "root_required": true,
+                 "reason": "second_machine", "suggested_root": "/home/u/team"},
+                {"machine_id": "machine-roots", "root": "/Users/u/team", "root_required": true,
+                 "reason": "second_machine", "suggested_root": null},
+            ]})
+        };
+        server.route(
+            "GET",
+            "/api/profile/workspace-roots",
+            FakeReply::ok(roots(4, None)),
+        );
+        server.route(
+            "POST",
+            "/api/profile/workspace-roots/preflight",
+            FakeReply::ok(json!({
+                "ok": true, "revision": 4, "directory": {"exists": false, "creatable": true},
+                "conflicts": [], "overlaps": [],
+            })),
+        );
+        server.route(
+            "POST",
+            "/api/profile/workspace-roots",
+            FakeReply::ok(roots(5, Some("/home/u/team"))),
+        );
+        let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let click = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.refresh().unwrap();
+            let bounds = cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("{id} is drawn"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+        };
+        // This machine first; the other one, without a folder, below it.
+        click("terminal-root-change-1", cx);
+        section.read_with(cx, |section, cx| {
+            let rooting = section.rooting.as_ref().unwrap();
+            assert_eq!(rooting.machine_id, "far");
+            assert_eq!(rooting.field.read(cx).value(), "/home/u/team");
+        });
+        click("terminal-root-check", cx);
+        click("terminal-root-set", cx);
+        section.read_with(cx, |section, _| {
+            assert!(section.rooting.is_none() && section.note.is_none());
+            let Read::Shown(roots) = &section.read else {
+                panic!("the roots stay shown");
+            };
+            assert_eq!(
+                roots.on("far").unwrap().root.as_deref(),
+                Some("/home/u/team")
+            );
+        });
+        let sent: Vec<_> = server
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "POST")
+            .map(|request| request.json())
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                json!({"machine_id": "far", "root": "/home/u/team"}),
+                json!({"machine_id": "far", "root": "/home/u/team", "revision": 4,
+                       "resolutions": {}}),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn machines_of_one_name_are_told_apart_by_their_ids(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::tests::{FakeCore, FakeReply};
+        use serde_json::json;
+        let server = FakeCore::start("same");
+        let (one, two) = ("1f".repeat(32), "07".repeat(32));
+        server.route(
+            "GET",
+            "/api/profile/machines",
+            FakeReply::ok(json!({"machines": [
+                {"id": "machine-same", "name": "laptop", "home": true, "state": "online"},
+                {"id": one, "name": "server", "home": false, "state": "online"},
+                {"id": two, "name": "server", "home": false, "state": "online"},
+            ]})),
+        );
+        server.route(
+            "GET",
+            "/api/profile/workspace-roots",
+            FakeReply::ok(
+                json!({"revision": 1, "workspace_mode": "dedicated", "roots": [
+                    {"machine_id": "machine-same", "root": "/ws"},
+                    {"machine_id": one, "root": null, "root_required": true},
+                    {"machine_id": two, "root": null, "root_required": true},
+                ]}),
+            ),
+        );
+        let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        section.read_with(cx, |section, _| {
+            assert_eq!(section.names["machine-same"], "laptop");
+            assert_eq!(section.names[&one], "server \u{b7} 1f1f1f1f");
+            assert_eq!(section.names[&two], "server \u{b7} 07070707");
+        });
     }
 
     #[test]

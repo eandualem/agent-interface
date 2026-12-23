@@ -309,7 +309,7 @@ impl Render for NewPane {
                             .text_color(c.muted),
                         &t.text.body,
                     )
-                    .child(format!("{name} has no tabs")),
+                    .child(format!("Choose what to open first in {name}")),
                 )
             })
             .child(self.listing(cx))

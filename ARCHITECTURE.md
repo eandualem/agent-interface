@@ -4657,18 +4657,24 @@ and a Pro page that says so.
 Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
 adds this machine to a profile another machine is home to. The join itself runs
 as `agent-interface setup` requests, which the roster crate's `profiles::setup::join`
-module builds and reads: `discover_profiles` lists the profiles announced on the
-local network, `join_profile` names one by its profile, home and the addresses
-discovery listed (`"by": "headless"`), or by a join code, and
+module builds and reads: `join_profile` names the profile by a join code
+(`{"by":"code","code":…}`), and
 `cancel_join_profile` is the same request with only its action changed. The
 request's ID is the join's ID on this machine: retries repeat the join request
 under the same ID, while cancellation reuses that ID and fields with action
-`cancel_join_profile`. A join may carry `join.root`, the folder the profile's
-work lives in on this machine, which every send of the request repeats. Core
+`cancel_join_profile`. A join from this page always carries `join.root`, the
+folder the profile's work lives in on this machine, which every send of the
+request repeats: the page suggests `agent-interface/<name>` in the home folder,
+from the profile's name in the code (`named_in`, base64url of a JSON object with
+`v` 2; a code of another form is sent as it is), until the person types or
+chooses one, even the suggested one. A chosen folder whose path can't be sent
+exactly (not UTF-8, a space at its end, a control character) is refused with a
+note, as setup cuts the space around a root off. The app never makes that
+folder. Core
 refuses a join over a root with the result codes `dedicated_root_required`
 (`data.profile` is the profile that lacks one on `data.machine_name`, or null
 when it is the joined profile here), `workspace_root_invalid` and
-`core_internal_path`, each failed with `new_request`: the page asks for a
+`core_internal_path`, each failed with `new_request`: the page asks for another
 folder, or says where a root is missing, and starts the join anew under a new
 ID with what was typed. Each result is read by its code, and its
 `data` only as that code defines it; a fingerprint for another join, or a
@@ -4676,7 +4682,8 @@ cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
 joins alike and checks the process's exit against the result's status.
 
-A join from discovery stops once for people. Setup answers
+The code approves the join. A join that names its profile without one stops once
+for people, and the page handles that answer too: setup answers
 `approval_required` with this machine's fingerprint (`SHA256:…`), which the page
 shows while an approver on the profile checks it and decides; setup is asked
 again for the answer. The page follows the join on this machine's own service,
@@ -4710,20 +4717,25 @@ its own a few times. Quitting
 the app, or closing its last window, first waits up to three seconds for those
 cancellations' first attempt. After a broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
-across restarts: one left behind lapses at its deadline. A join code typed on
-the page starts the same request with `{"by":"code","code":…}` instead; the
-code approves the join, so it has no fingerprint to check.
+across restarts: one left behind lapses at its deadline. The page asks for
+nothing on the local network; first run alone sends `discover_profiles`, for its
+service step.
 
 ### Where profile terminals start
 
-A served profile's page in Settings › Profiles has a Terminals section
+A served profile's page in Settings › Profiles has a section **Folder for this
+profile's work**
 (`crates/app/src/desktop/profile_management/terminals.rs`), read through the
 roster crate's `profiles::workspace` module. It shows `GET
 /api/profile/workspace-roots` (`{revision, workspace_mode, roots}`, one entry
 per machine with its `root`, whether one is required and why, and a folder
 Core suggests): a Dedicated profile's new terminals start in the root of the
 machine they are on (the home folder while it has none or its folder is
-missing), and the section shows this machine's root. The module also checks a
+missing), and the section shows the root of every machine of the profile, this
+one first, and sets any of them, so a server with nobody at its screen needs no
+command line; the machine must be connected. The page ties it to **Machines**:
+a list read again there (`Listed`) reads the folders again, and a folder
+changed here (`Folders`) updates the warning beside a join code. The module also checks a
 root before it is set (`POST /api/profile/workspace-roots/preflight` with
 `{machine_id, root}`: whether the folder exists or can be made, the agents,
 grants and settings it would leave outside with the answers Core takes for
@@ -4731,8 +4743,8 @@ each, and other profiles' roots it overlaps) and sets it (`POST
 /api/profile/workspace-roots` with the checked `revision` and one answer per
 conflict; `preflight_stale` means check again, as does any failure, since
 Core applies the answers one by one). Choosing a different root is an answer
-made in the app, never sent. The section's **Set a root** or **Change** opens
-a field holding this machine's root, or the folder Core suggests; what Core
+made in the app, never sent. A machine's **Set the folder** or **Change** opens
+a field holding its root, or the folder Core suggests; what Core
 said of a folder stands until the field holds another, and a reply for a
 folder the field has left is dropped. No answer is picked for the person, and
 the root can be set once Core said `ok`, or the folder exists or can be made,

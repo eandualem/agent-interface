@@ -16,13 +16,19 @@ use agent_interface_roster::{
     MachineState, ProfileMachine,
     joining::Machine,
     pro::Feature,
-    profiles::{AddError, Connection, Error, Identity, Profile, machines::MachineEntry},
+    profiles::{
+        AddError, Connection, Error, Identity, Profile, machines::MachineEntry, workspace::Roots,
+    },
     views::epoch_seconds,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use gpui::{
-    ClipboardItem, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px,
+    ClipboardItem, Context, Entity, EventEmitter, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 
 mod copy;
@@ -112,6 +118,15 @@ pub(super) struct Section {
     /// share is let go; its sign-in goes on.
     _released: Subscription,
 }
+
+/// The profile's machines were read again, over `connection`: what each goes
+/// by, by ID.
+pub(super) struct Listed {
+    pub connection: Connection,
+    pub names: BTreeMap<String, String>,
+}
+
+impl EventEmitter<Listed> for Section {}
 
 impl Section {
     /// Connect to the profile and read its machines on an I/O worker.
@@ -266,6 +281,12 @@ impl Section {
             return;
         }
         self.apply_machines_list(machines);
+        if let (List::Shown(entries), Some(connection)) = (&self.list, &self.connection) {
+            cx.emit(Listed {
+                connection: connection.clone(),
+                names: super::machine_names(entries),
+            });
+        }
         self.take_undelivered_replace(cx);
         cx.notify();
     }
@@ -409,17 +430,20 @@ impl Section {
         cx.spawn(async move |this, cx| {
             let roots = work.await;
             let _ = this.update(cx, |section, cx| {
-                section.rootless = roots
-                    .map(|read| read.roots)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|entry| entry.root.is_none())
-                    .map(|entry| entry.machine_id)
-                    .collect();
+                section.rootless = roots.as_ref().map(without_folder).unwrap_or_default();
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The folders were changed on this page: what is said beside a share
+    /// made here goes by them.
+    pub(super) fn folders_changed(&mut self, roots: &Roots, cx: &mut Context<Self>) {
+        if self.window.is_some() {
+            self.rootless = without_folder(roots);
+            cx.notify();
+        }
     }
 
     /// What a machine without a workspace root means for a share made here.
@@ -427,16 +451,14 @@ impl Section {
         let List::Shown(entries) = &self.list else {
             return None;
         };
-        let names: Vec<String> = entries
-            .iter()
-            .filter(|entry| self.rootless.contains(&entry.machine.id))
-            .map(|e| {
-                crate::desktop::agent_groups::machine_display_name(&e.machine.name, &e.machine.id)
-            })
+        let names: Vec<String> = super::machine_names(entries)
+            .into_iter()
+            .filter(|(id, _)| self.rootless.contains(id))
+            .map(|(_, name)| name)
             .collect();
         (!names.is_empty()).then(|| {
             format!(
-                "No workspace root is set on {}. Until one is, under Terminals, a new machine may not be able to join.",
+                "No folder for this profile\u{2019}s work is set on {}. Set it below: until every machine has one, a new machine may not be able to join.",
                 names.join(", ")
             )
         })
@@ -636,6 +658,12 @@ impl Section {
     }
 }
 
+/// The machines of `roots` that have no folder, by ID.
+fn without_folder(roots: &Roots) -> Vec<String> {
+    let missing = roots.roots.iter().filter(|entry| entry.root.is_none());
+    missing.map(|entry| entry.machine_id.clone()).collect()
+}
+
 /// Clear a share's request ID once its outcome is known, only while it is
 /// still this share's and not a newer one's.
 fn settle(cx: &mut gpui::App, slot: &(String, Way), key: &str) {
@@ -808,6 +836,7 @@ impl Render for Section {
                 );
         }
         let local_machine = self.local_machine_record().map(|e| e.machine.clone());
+        let names = super::machine_names(entries);
         let mut card = ui::group_card();
         for (index, entry) in entries.iter().enumerate() {
             let machine = &entry.machine;
@@ -848,10 +877,7 @@ impl Render for Section {
                                     .text_ellipsis()
                                     .whitespace_nowrap()
                                     .text_color(c.text)
-                                    .child(crate::desktop::agent_groups::machine_display_name(
-                                        &machine.name,
-                                        &machine.id,
-                                    )),
+                                    .child(names[&machine.id].clone()),
                             )
                             .when(!status.is_empty(), |col| {
                                 col.child(meta(status.into()).min_w_0())
@@ -954,8 +980,8 @@ impl Render for Section {
             .children(self.offline_card(cx))
             .children(replace_card)
             .children(self.settings_card(window, cx));
-        let button = |id: &'static str, label: &'static str, way: Way| {
-            ui::button_if(!self.busy, id, label, ui::Button::Secondary)
+        let button = |id: &'static str, label: &'static str, kind: ui::Button, way: Way| {
+            ui::button_if(!self.busy, id, label, kind)
                 .when(self.busy, |el| el.opacity(0.5))
                 .when(!self.busy, |el| {
                     el.on_click(cx.listener(move |section, _, _, cx| section.share(way, cx)))
@@ -966,8 +992,18 @@ impl Render for Section {
                 .flex()
                 .flex_wrap()
                 .gap(px(t.space.s8))
-                .child(button("machines-open", "Open for joining", Way::Window))
-                .child(button("machines-code", "Get a join code", Way::Code))
+                .child(button(
+                    "machines-code",
+                    "Get a join code",
+                    ui::Button::Primary,
+                    Way::Code,
+                ))
+                .child(button(
+                    "machines-open",
+                    "Open for joining",
+                    ui::Button::Secondary,
+                    Way::Window,
+                ))
                 .when(can_open_replace, |row| {
                     row.child(
                         ui::button(
@@ -1016,7 +1052,7 @@ impl Render for Section {
                                 ),
                         )
                         .child(format!(
-                            "Usable once, until {}. On the new machine, choose Settings › Profiles › Join a profile › Join with a code.",
+                            "Usable once, until {}. On the new machine, choose Settings › Profiles › Join a profile and paste it.",
                             clock(until)
                         )),
                 )
@@ -1036,7 +1072,7 @@ impl Render for Section {
             }
             Some(until) => {
                 body = body.child(ui::info_card().child(format!(
-                    "Open for joining on this network until {}. On the new machine, choose Settings › Profiles › Join a profile, then approve its request in Waiting on You once the fingerprints match.",
+                    "Open until {} for a server you join over SSH. Approve its request in Waiting on You once the fingerprints match. Every other machine joins with a join code.",
                     clock(until)
                 )))
             }
@@ -1156,6 +1192,140 @@ mod tests {
                 "the share is let go"
             );
         });
+    }
+
+    /// The page of a profile on `laptop`, which has no folder yet and has
+    /// just given out a join code.
+    fn page_with_a_code<'a>(
+        server: &FakeCore,
+        dir: &std::path::Path,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<Section>, &'a mut gpui::VisualTestContext) {
+        use super::super::{
+            Management,
+            tests::{fake_show_cli, serving_profile_json},
+        };
+        crate::desktop::tests::allow_external_wakes(cx);
+        server.route("GET", "/api/secrets", FakeReply::ok(json!({"secrets": []})));
+        server.route(
+            "POST",
+            "/api/profile/join-codes",
+            FakeReply::ok(json!({"code": "e".repeat(40), "expires_at": "2099-01-01T00:00:00Z"})),
+        );
+        the_profile_is_on(server, 1, &[("machine-both", "laptop", None)]);
+        let client = fake_show_cli(dir, &serving_profile_json(server, "both"));
+        let (id, root) = (server.profile_id().to_owned(), dir.to_path_buf());
+        let (page, cx) =
+            cx.add_window_view(|_, cx| Management::new(Some(client), Some(root), Some(id), cx));
+        cx.simulate_resize(gpui::size(px(1000.), px(3000.)));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let section = page.read_with(cx, |page, _| page.machines.clone().unwrap());
+        section.update(cx, |section, cx| section.send(Way::Code, cx));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        section.read_with(cx, |section, _| {
+            assert!(section.rootless_note().unwrap().contains("laptop"));
+        });
+        (section, cx)
+    }
+
+    /// `server`'s machines from now on: the ID, name and folder of each.
+    fn the_profile_is_on(
+        server: &FakeCore,
+        revision: u64,
+        machines: &[(&str, &str, Option<&str>)],
+    ) {
+        let entries: Vec<_> = machines
+            .iter()
+            .map(|(id, name, _)| {
+                json!({"id": id, "name": name, "home": *id == "machine-both", "state": "online"})
+            })
+            .collect();
+        server.route(
+            "GET",
+            "/api/profile/machines",
+            FakeReply::ok(json!({"machines": entries})),
+        );
+        let roots = roots_reply(revision, machines);
+        server.route("GET", "/api/profile/workspace-roots", roots);
+    }
+
+    fn roots_reply(revision: u64, machines: &[(&str, &str, Option<&str>)]) -> FakeReply {
+        let roots: Vec<_> = machines
+            .iter()
+            .map(|(id, _, root)| json!({"machine_id": id, "root": root, "root_required": true}))
+            .collect();
+        FakeReply::ok(json!({"revision": revision, "workspace_mode": "dedicated", "roots": roots}))
+    }
+
+    #[gpui::test]
+    fn a_machine_a_refresh_finds_has_its_folder_below(cx: &mut gpui::TestAppContext) {
+        let server = FakeCore::start("both");
+        let dir = tempfile::tempdir().unwrap();
+        let (section, cx) = page_with_a_code(&server, &dir.path().canonicalize().unwrap(), cx);
+        assert!(cx.debug_bounds("terminal-root-change-0").is_some());
+        assert!(cx.debug_bounds("terminal-root-change-1").is_none());
+        // Another computer joins with the code while the page is open.
+        the_profile_is_on(
+            &server,
+            2,
+            &[
+                ("machine-both", "laptop", None),
+                ("far", "server", Some("/ws/team")),
+            ],
+        );
+        section.update(cx, |section, cx| section.reload(cx));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            section.read_with(cx, |section, _| section.machine_entries().len()),
+            2
+        );
+        assert!(cx.debug_bounds("terminal-root-change-1").is_some());
+    }
+
+    #[gpui::test]
+    fn a_folder_set_below_ends_the_warning_that_it_is_missing(cx: &mut gpui::TestAppContext) {
+        let server = FakeCore::start("both");
+        let dir = tempfile::tempdir().unwrap();
+        let (section, cx) = page_with_a_code(&server, &dir.path().canonicalize().unwrap(), cx);
+        server.route(
+            "POST",
+            "/api/profile/workspace-roots/preflight",
+            FakeReply::ok(json!({
+                "ok": true, "revision": 1, "directory": {"exists": true, "creatable": true},
+                "conflicts": [], "overlaps": [],
+            })),
+        );
+        server.route(
+            "POST",
+            "/api/profile/workspace-roots",
+            roots_reply(2, &[("machine-both", "laptop", Some("/ws/team"))]),
+        );
+        let click = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.refresh().unwrap();
+            let bounds = cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("{id} is drawn"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        click("terminal-root-change-0", cx);
+        cx.simulate_input("/ws/team");
+        click("terminal-root-check", cx);
+        click("terminal-root-set", cx);
+        let sent = server.requests();
+        assert!(
+            sent.iter()
+                .any(|r| r.method == "POST" && r.path == "/api/profile/workspace-roots")
+        );
+        assert_eq!(
+            section.read_with(cx, |section, _| section.rootless_note()),
+            None
+        );
     }
 
     #[test]

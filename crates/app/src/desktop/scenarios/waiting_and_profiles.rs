@@ -41,8 +41,6 @@ const JOIN_REQUESTS_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/setup/fixtures/join-requests.json");
 const JOIN_REQUEST_CLOSED_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/setup/fixtures/join-request-closed.json");
-const SETUP_EVENT_DISCOVERED_FIXTURE: &str =
-    include_str!("../../../../roster/src/profiles/setup/fixtures/setup-event-discovered.json");
 const SETUP_EVENT_JOINED_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/setup/fixtures/setup-event-joined.json");
 const DECISIONS_FIXTURE: &str =
@@ -485,8 +483,7 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
 
 /// Scenario 15:
 /// Open Settings in a standalone test window (`Settings -> Profiles`), click `Join a profile`,
-/// wait for initial discovery to settle, open the join-code field, type a valid
-/// join code via `simulate_input` against a fake `agent-interface` CLI script serving the
+/// type a valid join code via `simulate_input` against a fake `agent-interface` CLI script serving the
 /// `setup-event-joined.json` fixture, verify join completes as `Joined`, and
 /// returning to `Profiles` lists the joined profile.
 #[gpui::test]
@@ -495,11 +492,6 @@ fn settings_profiles_join_with_code_completes_and_refreshes_profiles(cx: &mut Te
     let dir = tempfile::tempdir().expect("fake core cli dir");
     let state_file = dir.path().join("joined.flag");
     let capture_file = dir.path().join("captured-setup-requests.jsonl");
-
-    let mut discovered_payload: Value = serde_json::from_str(SETUP_EVENT_DISCOVERED_FIXTURE)
-        .expect("parse setup-event-discovered fixture");
-    discovered_payload["request_id"] = json!("__REQ_ID__");
-    discovered_payload["data"]["profiles"] = json!([]);
 
     let mut joined_payload: Value =
         serde_json::from_str(SETUP_EVENT_JOINED_FIXTURE).expect("parse setup-event-joined fixture");
@@ -512,11 +504,6 @@ fn settings_profiles_join_with_code_completes_and_refreshes_profiles(cx: &mut Te
     listed_profile["state"] = json!("serving");
     let joined_profile_list = json!({ "profiles": [listed_profile] });
 
-    std::fs::write(
-        dir.path().join("discovered.json"),
-        discovered_payload.to_string(),
-    )
-    .unwrap();
     std::fs::write(dir.path().join("joined.json"), joined_payload.to_string()).unwrap();
     std::fs::write(
         dir.path().join("list-after.json"),
@@ -540,11 +527,6 @@ if [ "$1" = "setup" ] && [ "$2" = "--file" ] && [ "$4" = "--jsonl" ]; then
     printf '%s\n' "$req" >> "{capture}"
     req_id=$(printf '%s' "$req" | /usr/bin/sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
     case "$req" in
-        *'"action":"discover_profiles"'*)
-            /usr/bin/sed "s/__REQ_ID__/$req_id/g" "$base/discovered.json"
-            printf '\n'
-            exit 0
-            ;;
         *'"action":"join_profile"'*)
             : > "{flag}"
             /usr/bin/sed "s/__REQ_ID__/$req_id/g" "$base/joined.json"
@@ -587,26 +569,19 @@ exit 2
 
     let join_pane = profiles.read_with(&vcx, |page, _| page.join_pane().expect("join pane open"));
 
-    // Wait for initial network discovery to finish before opening the code field.
-    wait_until(&mut vcx, window, |_, cx| !join_pane.read(cx).is_looking());
-
-    // Open the join-code field, type the code via simulate_input, and press Enter.
-    join_pane.update_in(&mut vcx, |pane, window, cx| {
-        pane.ask_for_code_for_test(window, cx);
-    });
-    vcx.refresh().expect("draw join code input");
+    // The code field has the keys: type the code via simulate_input and press Enter.
     vcx.simulate_input("JOIN-TEAM-2026");
     vcx.refresh().expect("draw typed join code");
     vcx.simulate_keystrokes("enter");
 
     // Verify join completes as Joined.
     wait_until(&mut vcx, window, |_, cx| {
-        join_pane.read(cx).joined_title().is_some()
+        join_pane.read(cx).joined().is_some()
     });
     assert_eq!(
-        join_pane.read_with(&vcx, |pane, _| pane.joined_title().map(str::to_owned)),
-        Some("Joined".to_owned()),
-        "join completion screen must report Joined"
+        join_pane.read_with(&vcx, |pane, _| pane.joined().map(str::to_owned)),
+        Some("Team".to_owned()),
+        "join completion screen must name the profile joined"
     );
 
     // Verify the exact JSON request passed to `agent-interface setup --file ...` carried
