@@ -34,7 +34,6 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["
 # shares GLib 0.18 with GTK.
 gstreamer = "=0.21.3"
 gstreamer-app = "=0.21.2"
-gstreamer-video = "=0.21.2"
 
 [dev-dependencies]
 futures.workspace = true

@@ -8,9 +8,10 @@ use std::{
     path::Path,
     process::Command,
     rc::Rc,
-    sync::{OnceLock, mpsc},
-    time::Instant,
+    sync::mpsc,
 };
+
+use crate::linux::clock;
 
 use super::{
     Picture, Stage, Turned, Usage,
@@ -22,12 +23,6 @@ use super::{
 const SETTLE: f64 = 2.0;
 /// How long it is measured.
 const LENGTH: f64 = 8.0;
-
-/// The seconds since the first call.
-pub fn clock() -> f64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_secs_f64()
-}
 
 /// Measure each case in a process of its own; pictures go into `out`.
 pub fn every(out: &Path) -> Result<(), String> {

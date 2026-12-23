@@ -264,7 +264,10 @@ mod system {
 mod system {
     use std::{path::Path, sync::Arc};
 
-    use agent_interface_video::trial::linux::{clock, every, one};
+    use agent_interface_video::{
+        linux::clock,
+        trial::linux::{every, one},
+    };
     use gpui::{IntoElement, RenderImage, Styled, img};
 
     pub fn main(words: Vec<String>) {
