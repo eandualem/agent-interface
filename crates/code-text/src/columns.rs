@@ -27,71 +27,85 @@ const PIECE: usize = 128;
 pub struct Columns {
     /// Where each piece starts. Empty while every byte is one column.
     starts: Vec<Start>,
-    length: usize,
-    width: usize,
+    end: Start,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// A place in a line, and what is before it.
+#[derive(Clone, Copy, Debug, Default)]
 struct Start {
     byte: usize,
     column: usize,
+    /// The characters of two columns.
+    wide: usize,
 }
 
 impl Columns {
     /// Cut a line, without its line ending.
     pub fn of(line: &str) -> Self {
         let mut starts = Vec::new();
-        let width = if plain(line) {
-            line.len()
+        let end = if plain(line) {
+            Start {
+                byte: line.len(),
+                column: line.len(),
+                wide: 0,
+            }
         } else {
-            starts.push(Start { byte: 0, column: 0 });
+            starts.push(Start::default());
             let mut last = 0;
-            walk(line, |byte, column| {
-                if byte - last >= PIECE {
-                    starts.push(Start { byte, column });
-                    last = byte;
+            walk(line, |start| {
+                if start.byte - last >= PIECE {
+                    starts.push(start);
+                    last = start.byte;
                 }
             })
         };
-        Self {
-            starts,
-            length: line.len(),
-            width,
-        }
+        Self { starts, end }
+    }
+
+    /// Whether every byte is one column, so that no place is an estimate.
+    pub fn is_plain(&self) -> bool {
+        self.starts.is_empty()
     }
 
     /// The columns of the whole line.
     pub fn width(&self) -> usize {
-        self.width
+        self.end.column
     }
 
     /// How many pieces there are: at least one.
     pub fn pieces(&self) -> usize {
         match self.starts.len() {
-            0 => self.length.div_ceil(PIECE).max(1),
+            0 => self.end.byte.div_ceil(PIECE).max(1),
             pieces => pieces,
         }
     }
 
     /// The bytes of a piece.
     pub fn bytes(&self, piece: usize) -> Range<usize> {
-        let start = |piece: usize| match self.starts.is_empty() {
-            true => (piece * PIECE).min(self.length),
-            false => self.starts.get(piece).map_or(self.length, |s| s.byte),
+        let start = |piece: usize| match self.is_plain() {
+            true => (piece * PIECE).min(self.end.byte),
+            false => self.starts.get(piece).unwrap_or(&self.end).byte,
         };
         start(piece)..start(piece + 1)
     }
 
-    /// The column a piece starts at.
+    /// The column a piece starts at. Past the last one, that of the end.
     pub fn column(&self, piece: usize) -> usize {
-        self.starts
-            .get(piece)
-            .map_or_else(|| (piece * PIECE).min(self.width), |start| start.column)
+        match self.is_plain() {
+            true => (piece * PIECE).min(self.end.column),
+            false => self.starts.get(piece).unwrap_or(&self.end).column,
+        }
+    }
+
+    /// The characters of two columns before a piece. How wide they are drawn
+    /// depends on the font they come from.
+    pub fn wide(&self, piece: usize) -> usize {
+        self.starts.get(piece).unwrap_or(&self.end).wide
     }
 
     /// The piece that covers a column, the last one past the end.
     pub fn at_column(&self, column: usize) -> usize {
-        match self.starts.is_empty() {
+        match self.is_plain() {
             true => (column / PIECE).min(self.pieces() - 1),
             false => self.starts.partition_point(|s| s.column <= column) - 1,
         }
@@ -99,7 +113,7 @@ impl Columns {
 
     /// The piece that holds a byte, the last one for the end of the line.
     pub fn at_byte(&self, byte: usize) -> usize {
-        match self.starts.is_empty() {
+        match self.is_plain() {
             true => (byte / PIECE).min(self.pieces() - 1),
             false => self.starts.partition_point(|s| s.byte <= byte) - 1,
         }
@@ -111,7 +125,7 @@ pub fn width(line: &str) -> usize {
     if plain(line) {
         line.len()
     } else {
-        walk(line, |_, _| {})
+        walk(line, |_| {}).column
     }
 }
 
@@ -127,29 +141,29 @@ fn plain(line: &str) -> bool {
     line.is_ascii() && memchr::memchr(b'\t', line.as_bytes()).is_none()
 }
 
-/// Tell `each` where every character starts, and return the columns of all.
-fn walk(line: &str, mut each: impl FnMut(usize, usize)) -> usize {
+/// Tell `each` where every character starts, and return the end.
+fn walk(line: &str, mut each: impl FnMut(Start)) -> Start {
     let bytes = line.as_bytes();
-    let (mut byte, mut column) = (0, 0);
-    while byte < bytes.len() {
-        each(byte, column);
+    let mut at = Start::default();
+    while at.byte < bytes.len() {
+        each(at);
         // Nothing can join two ASCII characters.
-        if bytes[byte].is_ascii() && bytes.get(byte + 1).is_none_or(u8::is_ascii) {
-            column = match bytes[byte] {
-                b'\t' => (column / TAB + 1) * TAB,
-                _ => column + 1,
+        let (length, columns) =
+            if bytes[at.byte].is_ascii() && bytes.get(at.byte + 1).is_none_or(u8::is_ascii) {
+                (1, 1)
+            } else {
+                let cluster = line[at.byte..].graphemes(true).next().unwrap_or_default();
+                (cluster.len(), cluster.width())
             };
-            byte += 1;
+        if bytes[at.byte] == b'\t' {
+            at.column = (at.column / TAB + 1) * TAB;
         } else {
-            let cluster = line[byte..].graphemes(true).next().unwrap_or_default();
-            column = match cluster {
-                "\t" => (column / TAB + 1) * TAB,
-                _ => column + cluster.width(),
-            };
-            byte += cluster.len();
+            at.column += columns;
+            at.wide += usize::from(columns == 2);
         }
+        at.byte += length;
     }
-    column
+    at
 }
 
 #[cfg(test)]
@@ -171,6 +185,17 @@ mod tests {
             assert_eq!(width(line), columns, "{line:?}");
             assert_eq!(Columns::of(line).width(), columns, "{line:?}");
         }
+    }
+
+    #[test]
+    fn wide_characters_are_counted_apart() {
+        let line = "漢a\t".repeat(100);
+        let columns = Columns::of(&line);
+        for piece in 0..=columns.pieces() {
+            let before = &line[..columns.bytes(piece).start];
+            assert_eq!(columns.wide(piece), before.matches('漢').count());
+        }
+        assert_eq!(Columns::of(&"a".repeat(1000)).wide(3), 0);
     }
 
     #[test]
