@@ -33,14 +33,14 @@ impl Read {
 }
 
 impl Surface {
-    pub(super) fn mode(&self) -> Mode {
+    pub(in super::super) fn mode(&self) -> Mode {
         self.open.mode()
     }
 
     /// Show only what changed, or the whole file. What the reader reads stays
     /// at its height, as far as the ends of the file let it. Before the first
     /// comparison every line is shown, and this says what comes after it.
-    pub(super) fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+    pub(in super::super) fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if mode == self.mode() {
             return;
         }

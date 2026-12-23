@@ -21,6 +21,11 @@ use crate::desktop::{
     name::{NameEvent, NameField},
 };
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "comes to stand where the stand-in does")
+)]
+mod file;
 mod files;
 mod list;
 mod open;

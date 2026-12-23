@@ -373,7 +373,7 @@ impl Surface {
     }
 
     /// Whether the key does something here.
-    pub(super) fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+    pub(in super::super) fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         let mods = key.modifiers;
         let command = if cfg!(target_os = "macos") {
             mods.platform && !mods.control

@@ -69,7 +69,7 @@ impl Surface {
     /// Go to the first or the last change. In a file that was just opened this
     /// waits for the first comparison, unless the reader scrolls or clicks
     /// before it. A file without changes stays where it is.
-    pub(super) fn go_to_change(&mut self, change: GoTo, cx: &mut Context<Self>) {
+    pub(in super::super) fn go_to_change(&mut self, change: GoTo, cx: &mut Context<Self>) {
         self.go_to(Wanted::Change(change), cx);
     }
 
@@ -77,14 +77,14 @@ impl Surface {
     /// if there are fewer. If it is folded away, its fold comes there and
     /// stays closed. In a file that was just opened this waits as
     /// [`Surface::go_to_change`] does, and the last call of both counts.
-    pub(super) fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+    pub(in super::super) fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
         self.go_to(Wanted::Line(line), cx);
     }
 
     /// The first line of the current text in the view, or the one that is
     /// still to be gone to. Of a fold it is the first one hidden, and where
     /// lines taken out come first, the one after them.
-    pub(super) fn first_line(&self) -> usize {
+    pub(in super::super) fn first_line(&self) -> usize {
         if let Some(Wanted::Line(line)) = self.wanted {
             return line;
         }

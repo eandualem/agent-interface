@@ -149,6 +149,13 @@ impl Surface {
         surface
     }
 
+    /// Take the focus of the view this one is to replace. The keyboard then
+    /// stays in the code when another file or text comes.
+    pub(super) fn focused_as(mut self, focus: &FocusHandle) -> Self {
+        self.focus = focus.clone();
+        self
+    }
+
     /// Edit the file, take what the background made for it or go somewhere in
     /// it. All but the wheel goes through here, so that no line is drawn as it
     /// was before.
