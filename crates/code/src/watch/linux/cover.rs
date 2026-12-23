@@ -173,7 +173,7 @@ impl Cover {
                 if ignored.contains(&folder) {
                     self.hub.let_go(self.id, &Folder::of_files(&folder));
                 } else if self.is_other_repository(&folder) {
-                    self.shut(&folder)?;
+                    self.shut(&folder, learned)?;
                 } else {
                     enter.push(folder);
                 }
@@ -209,10 +209,11 @@ impl Cover {
         outermost
     }
 
-    /// Watch `folder` and say which folders stand in it.
-    fn enter(&self, folder: &Path, learned: &mut Touched) -> Result<Vec<PathBuf>, Failed> {
+    /// Watch `folder`, and tell it if it was not watched there before. Says
+    /// whether it is there.
+    fn watch(&self, folder: &Path, shut: bool, learned: &mut Touched) -> Result<bool, Failed> {
         let at = self.shared.place.top.join(folder);
-        match self.hold(Folder::of_files(folder), &at, false)? {
+        match self.hold(Folder::of_files(folder), &at, shut)? {
             Hold::New(before) => {
                 if let Some(before) = before {
                     learned.add(before.path.to_path_buf());
@@ -222,10 +223,20 @@ impl Cover {
                 }
             }
             Hold::Standing => {}
-            Hold::Missing if folder.as_os_str().is_empty() => return Err(Failed::Ended),
-            Hold::Missing => return Ok(Vec::new()),
+            Hold::Missing => return Ok(false),
         }
-        let Ok(entries) = fs::read_dir(&at) else {
+        Ok(true)
+    }
+
+    /// Watch `folder` and say which folders stand in it.
+    fn enter(&self, folder: &Path, learned: &mut Touched) -> Result<Vec<PathBuf>, Failed> {
+        if !self.watch(folder, false, learned)? {
+            if folder.as_os_str().is_empty() {
+                return Err(Failed::Ended);
+            }
+            return Ok(Vec::new());
+        }
+        let Ok(entries) = fs::read_dir(self.shared.place.top.join(folder)) else {
             return Ok(Vec::new());
         };
         Ok(entries
@@ -247,13 +258,12 @@ impl Cover {
     }
 
     /// Watch another repository only for whether it stays one.
-    fn shut(&self, folder: &Path) -> Result<(), Failed> {
-        let at = self.shared.place.top.join(folder);
-        let folder = Folder::of_files(folder);
-        if !self.hub.is_shut(self.id, &folder) {
-            self.hub.let_go(self.id, &folder);
+    fn shut(&self, folder: &Path, learned: &mut Touched) -> Result<(), Failed> {
+        let held = Folder::of_files(folder);
+        if !self.hub.is_shut(self.id, &held) {
+            self.hub.let_go(self.id, &held);
         }
-        self.hold(folder, &at, true)?;
+        self.watch(folder, true, learned)?;
         Ok(())
     }
 

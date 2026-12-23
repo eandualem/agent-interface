@@ -433,6 +433,25 @@ fn tells_a_commit_in_a_submodule() {
 }
 
 #[test]
+fn tells_a_submodule_that_is_moved_away_and_back() {
+    let (repo, other) = (Repo::new(), Repo::new());
+    let from = other.top.to_str().unwrap();
+    let allowed = "protocol.file.allow=always";
+    let add = ["submodule", "add", "-q", from, "libs/sub"];
+    git(&repo.top, &[&["-c", allowed][..], &add[..]].concat());
+    git(&repo.top, &["commit", "-qm", "second"]);
+    let told = Told::of(&repo.place());
+
+    let (sub, away) = (repo.top.join("libs/sub"), repo.outside("away"));
+    fs::rename(&sub, &away).unwrap();
+    told.until_named(&["libs/sub"]);
+    told.quiet();
+    // It leaves no trace among Git's records.
+    fs::rename(&away, &sub).unwrap();
+    told.until_named(&["libs/sub"]);
+}
+
+#[test]
 fn reading_the_worktree_is_not_a_change() {
     let repo = Repo::new();
     let place = repo.place();
