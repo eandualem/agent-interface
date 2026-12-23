@@ -946,7 +946,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         )
 
         # Scroll below the first heading and let the counter advance past tick 1.
-        ui.scroll(W // 3, H // 2, up=False, times=10)
+        page_x = (280 + W) // 2
+        ui.scroll(page_x, H // 2, up=False, times=10)
         time.sleep(2.2)
         ui.shot("30-menus-before")
 
@@ -981,7 +982,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
 
         # 5. Menu closed by a real press on the visible page (which also gives the page focus).
         ui.click_at(more_x, bar_y)
-        ui.click_at(max(60, W // 4), H // 2)
+        ui.click_at(max(310, W // 4), H // 2)
         ui.shot("36-menu-closed-by-page-click")
 
         # 6. Menu closed by Escape after the page held focus from the click above.
@@ -1005,6 +1006,41 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         ui.key("Escape")
         ui.key("Escape")
 
+    # --- Run G: narrow document chat (covering at 700x600, capped side-by-side at
+    # 820x600, and two panes at 1440x900), open and closed again. ---
+
+    narrow_two_panes = dict(
+        id="000000000013",
+        direction="right",
+        ratio=0.5,
+        first=leaf("000000000003", "documents"),
+        second=leaf("000000000005", "documents"),
+    )
+
+    def narrow_run(ui):
+        ui.feed("/api/documents?", "Documents")
+        pane_min_x = (270 + W) // 2 if W >= 1000 else 270
+        doc_since = len(requests)
+        if not ui.open_record("sandboxed", "/api/documents/3", min_x=pane_min_x, exact=True):
+            return
+        chat_btn = ui.poll(lambda: ui.find("Chat", min_x=pane_min_x, max_y=110), 10)
+        if not chat_btn:
+            print("missing Chat button in narrow reader bar")
+            return
+        ui.shot("40-narrow-chat-before")
+        if not ui.open_chat(
+            "Reply",
+            min_x=pane_min_x,
+            conv_prefix=f"/api/conversations/document/{DOC1}",
+            since=doc_since,
+        ):
+            return
+        ui.shot("41-narrow-chat-open")
+        ui.click_on(chat_btn)
+        ui.poll(lambda: not ui.find("Reply", min_x=pane_min_x, max_y=H - 48), 10)
+        time.sleep(1.5)
+        ui.shot("42-narrow-chat-closed")
+
     try:
         with window_manager(env, OUT):
             session("documents", layout(leaf("000000000003", "documents"), "000000000003"), documents_run)
@@ -1015,6 +1051,13 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 session("empty", layout(leaf("000000000005", "documents"), "000000000005"), empty_run)
             if MENUS_MODE:
                 session("menus", layout(leaf("000000000003", "documents"), "000000000003"), menus_run)
+            if len(sys.argv) > 3 and sys.argv[3] == "narrow":
+                narrow_model = (
+                    layout(narrow_two_panes, "000000000005")
+                    if W >= 1000
+                    else layout(leaf("000000000003", "documents"), "000000000003")
+                )
+                session("narrow", narrow_model, narrow_run)
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
         server.shutdown()
