@@ -215,8 +215,8 @@ impl Surface {
 
     /// How far sideways the last frame was drawn.
     #[cfg(test)]
-    pub(super) fn drawn_across(&self) -> f64 {
-        self.lines.as_ref().unwrap().across
+    pub(super) fn drawn_across(&self) -> Option<f64> {
+        self.lines.as_ref().map(|lines| lines.across)
     }
 
     /// Scroll by some pixels, down if positive. Not before the first frame: a

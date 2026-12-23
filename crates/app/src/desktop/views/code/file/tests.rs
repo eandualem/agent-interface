@@ -9,6 +9,9 @@ struct Pane {
     file: Entity<File>,
     /// What each frame had: the text, the words or nothing.
     frames: Vec<String>,
+    /// How far sideways which view stood in each frame that another one
+    /// followed.
+    places: Vec<(gpui::EntityId, f64)>,
     steps: Vec<Step>,
 }
 
@@ -17,6 +20,10 @@ impl Render for Pane {
         let file = self.file.read(cx);
         let (surface, words) = (file.surface().cloned(), file.message().map(str::to_owned));
         let text = file.text();
+        let place = surface
+            .as_ref()
+            .and_then(|view| Some((view.entity_id(), view.read(cx).drawn_across()?)));
+        self.places.extend(place);
         let waits = surface
             .as_ref()
             .is_some_and(|surface| surface.update(cx, |surface, _| surface.holds_first_frame()));
@@ -43,6 +50,7 @@ fn pane(cx: &mut TestAppContext) -> (Entity<Pane>, Entity<File>, &mut VisualTest
         Pane {
             file,
             frames: Vec::new(),
+            places: Vec::new(),
             steps: Vec::new(),
         }
     });
@@ -343,7 +351,7 @@ fn the_reader_stays_where_they_are_when_text_or_base_change(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_new_base_leaves_the_reader_far_along_a_long_line(cx: &mut TestAppContext) {
-    let (_, file, cx) = pane(cx);
+    let (pane, file, cx) = pane(cx);
     let text = Text::new(&("x".repeat(500) + "\n" + &whole(&lines("a", many))));
     let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
     tell(&reader, both(&text, &lines("a", |_| false)), cx);
@@ -352,7 +360,8 @@ fn a_new_base_leaves_the_reader_far_along_a_long_line(cx: &mut TestAppContext) {
         key("right", &file, cx);
     }
     let across = first.read_with(cx, |surface, _| surface.drawn_across());
-    assert!(across > 0.0);
+    assert!(across > Some(0.0));
+    pane.update(cx, |pane, _| pane.places.clear());
 
     let reader = refresh(&file, commit("two"), cx);
     let base = lines("a", |line| line.is_multiple_of(10));
@@ -361,6 +370,17 @@ fn a_new_base_leaves_the_reader_far_along_a_long_line(cx: &mut TestAppContext) {
     assert_ne!(second, first);
     let now = second.read_with(cx, |surface, _| surface.drawn_across());
     assert_eq!(now, across);
+    // Nor did it stand at the start of the lines for a frame before that. Each
+    // frame tells of the one before, so there is one more.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let places = pane.read_with(cx, |pane, _| pane.places.clone());
+    let of_second = places
+        .iter()
+        .filter(|(view, _)| *view == second.entity_id());
+    let drawn: Vec<Option<f64>> = of_second.map(|(_, place)| Some(*place)).collect();
+    assert!(!drawn.is_empty(), "no frame of it was seen: {places:?}");
+    assert!(drawn.iter().all(|place| *place == across), "{drawn:?}");
 }
 
 #[gpui::test]
