@@ -210,6 +210,57 @@ fn a_theme_whose_type_does_not_fit_its_colours_still_reads() {
 }
 
 #[test]
+fn a_terminal_with_one_half_chosen_stays_readable() {
+    // Each theme's terminal, as ground and text.
+    for (text, ground, words) in [
+        // The other half stays where the theme's own would not read with it,
+        (
+            r##"{ "color": { "surface": "#ffffff", "text": "#000000" },
+                "terminal": { "background": "#000000" } }"##,
+            "#000000",
+            "#ffffff",
+        ),
+        (
+            r##"{ "color": { "surface": "#ffffff", "text": "#000000" },
+                "terminal": { "text": "#ffffff" } }"##,
+            "#18191d",
+            "#ffffff",
+        ),
+        // also where a parent's file chose it, as Solarized Dark's its text,
+        (
+            r##"{ "extends": "solarized-dark",
+                "color": { "surface": "#ffffff", "text": "#000000" } }"##,
+            "#002b36",
+            "#839496",
+        ),
+        // and follows where it does.
+        (
+            r##"{ "color": { "surface": "#101830", "text": "#d0d8f0" },
+                "terminal": { "background": "#000000" } }"##,
+            "#000000",
+            "#d0d8f0",
+        ),
+    ] {
+        let terminal = resolve_text("mine", text).unwrap().terminal;
+        assert_eq!(design::to_hex(terminal.background), ground, "{text}");
+        assert_eq!(design::to_hex(terminal.text), words, "{text}");
+    }
+}
+
+#[test]
+fn words_read_where_the_themes_own_colours_give_little_contrast() {
+    // Neither a middle grey nor white reads on Dark's accent or attention.
+    let grey = r##"{ "color": { "surface": "#555555", "text": "#ffffff" } }"##;
+    let c = resolve_text("mine", grey).unwrap().colors;
+    assert!(made::contrast(c.on_accent, c.accent) >= 4.5);
+    assert!(made::contrast(c.on_attention, c.attention) >= 4.5);
+    // Text that only just reads leaves nothing to dim.
+    let dim = r##"{ "color": { "text": "#888888" } }"##;
+    let c = resolve_text("mine", dim).unwrap().colors;
+    assert!(made::contrast(c.text_2, c.surface) >= 4.5);
+}
+
+#[test]
 fn a_child_theme_remakes_what_its_parent_did_not_choose() {
     // Nord's file writes its tints as the rules make them, its window not.
     let nord = resolve("nord").unwrap().colors;

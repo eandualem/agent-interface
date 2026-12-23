@@ -18,6 +18,8 @@ use crate::desktop::{
 
 const SURFACE: &str = "color.surface";
 const TEXT: &str = "color.text";
+const TERMINAL_GROUND: &str = "terminal.background";
+const TERMINAL_TEXT: &str = "terminal.text";
 /// The contrast words need on what they stand on.
 const READS: f32 = 4.5;
 /// What the code view's words stand on: the pane and its changed lines.
@@ -44,7 +46,8 @@ enum How {
     Like(&'static str, &'static str),
     /// Halfway between these.
     Between(&'static str, &'static str),
-    /// The surface or the text, whichever reads better on this fill.
+    /// The surface or the text, whichever reads better on this fill, or black
+    /// or white where neither reads.
     On(&'static str),
     /// The window behind the panes: a light theme's ground, when that stands
     /// apart from its surface, otherwise a step from the surface.
@@ -100,7 +103,7 @@ const RULES: &[Rule] = &[
     step("color.menu_line", 0.22, 0.17),
     step("color.line", 0.05, 0.11),
     step("color.line_strong", 0.11, 0.18),
-    step("color.text_2", 0.84, 0.84),
+    words(&[SURFACE], step("color.text_2", 0.84, 0.84)),
     words(&[SURFACE], step("color.muted", 0.66, 0.7)),
     step("color.faint", 0.44, 0.5),
     words(&[SURFACE], like("color.accent_text", "color.accent")),
@@ -124,8 +127,8 @@ const RULES: &[Rule] = &[
         ),
     ),
     rule("color.well", How::Like("color.ground", TEXT)),
-    like("terminal.background", SURFACE),
-    like("terminal.text", TEXT),
+    like(TERMINAL_GROUND, SURFACE),
+    like(TERMINAL_TEXT, TEXT),
     like("terminal.cursor", "color.accent"),
 ];
 
@@ -158,10 +161,18 @@ impl Rule {
             How::Between(one, other) => mix(colour(table, one)?, colour(table, other)?, 0.5),
             How::On(fill) => {
                 let fill = colour(table, fill)?;
-                if contrast(surface, fill) >= contrast(text, fill) {
-                    surface
+                let better = |one: Rgba, other: Rgba| {
+                    if contrast(one, fill) >= contrast(other, fill) {
+                        one
+                    } else {
+                        other
+                    }
+                };
+                let own = better(surface, text);
+                if contrast(own, fill) >= READS {
+                    own
                 } else {
-                    text
+                    better(gpui::rgb(0x000000), gpui::rgb(0xffffff))
                 }
             }
             How::Window => {
@@ -214,7 +225,8 @@ pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> 
 }
 
 /// Make the `open` colours a theme did not set (`own` holds those it did)
-/// wherever one they are made from changed.
+/// wherever one they are made from changed. A terminal's ground and text are a
+/// pair: where a file chose one, the other changes only if it reads with it.
 pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
     let light = is_light(table, SURFACE, TEXT);
     let mut changed: HashSet<&str> = own.iter().map(String::as_str).collect();
@@ -223,7 +235,15 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
         if own.contains(rule.name) || !sources.iter().any(|from| changed.contains(from)) {
             continue;
         }
+        let chosen = match rule.name {
+            TERMINAL_GROUND => Some(TERMINAL_TEXT),
+            TERMINAL_TEXT => Some(TERMINAL_GROUND),
+            _ => None,
+        }
+        .filter(|half| own.contains(*half) || !open.iter().any(|rule| rule.name == *half))
+        .and_then(|half| colour(table, half));
         if let Some(made) = rule.make(table)
+            && chosen.is_none_or(|half| contrast(made, half) >= READS)
             && let Some((group, name)) = rule.name.split_once('.')
             && let Some(Value::Table(group)) = table.get_mut(group)
         {
@@ -236,7 +256,7 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
 /// Give a theme whose files set no terminal palette the one of Dark or Light
 /// that fits its terminal, whose ground may follow a surface of the other kind.
 pub(super) fn palette(table: &mut Table) {
-    let light = is_light(table, "terminal.background", "terminal.text");
+    let light = is_light(table, TERMINAL_GROUND, TERMINAL_TEXT);
     if let Some(fitting) = design::base(light)["terminal"].get("palette")
         && let Some(Value::Table(terminal)) = table.get_mut("terminal")
     {

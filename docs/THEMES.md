@@ -166,16 +166,16 @@ parent's own colours is made again. A theme counts as light here when its
 | `raised_hover`, `menu_line` | `surface`, `text` | 8% and 22% toward `text` (3% and 17%) |
 | `hover`, `selected` | `surface`, `text` | 2.5% and 5.5% toward `text` (6.5% and 10%) |
 | `line`, `line_strong` | `surface`, `text` | 5% and 11% toward `text` (11% and 18%) |
-| `text_2`, `muted`, `faint` | `surface`, `text` | 84%, 66% and 44% of the way to `text` (84%, 70% and 50%); `muted` goes on until it reads |
+| `text_2`, `muted`, `faint` | `surface`, `text` | 84%, 66% and 44% of the way to `text` (84%, 70% and 50%); `text_2` and `muted` go on until they read |
 | `accent_text`, `attention_text` | `accent`, `attention` | The same colour, made to read |
-| `on_accent`, `on_attention` | `accent`, `attention`, `surface`, `text` | `surface` or `text`, whichever reads better on the fill |
+| `on_accent`, `on_attention` | `accent`, `attention`, `surface`, `text` | `surface` or `text`, whichever reads better on the fill; black or white where neither reaches 4.5:1 |
 | `accent_soft`, `focus`, `focus_halo`, `attention_soft` | `accent`, `attention` | The same colour at the built-in theme's opacity |
 | `added_wash`, `added_strong` | `ok` | The same colour at the built-in theme's opacity |
 | `removed_wash`, `removed_strong` | `attention` | The same colour at the built-in theme's opacity |
 | `code_string` | `green` | The same colour, made to read |
 | `code_number` | `code`, `attention` | Halfway between them, made to read |
 | `well` | `ground` (`text`) | The same colour at the built-in theme's opacity |
-| `terminal.background`, `terminal.text`, `terminal.cursor` | `surface`, `text`, `accent` | The same colour |
+| `terminal.background`, `terminal.text`, `terminal.cursor` | `surface`, `text`, `accent` | The same colour. Where a theme chose only one of ground and text, the other is made only if the two then read at 4.5:1 |
 | `terminal.palette` | `terminal.background`, `terminal.text` | Dark's 16 colours when the ground is darker than the text, otherwise Light's |
 
 "Made to read" keeps the hue and makes the colour only as much lighter (darker
