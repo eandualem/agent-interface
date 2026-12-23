@@ -37,6 +37,17 @@ pub(super) struct Words {
     links: Vec<Link>,
 }
 
+impl Words {
+    /// `text` without links, as [`row_text`] shows it: for a list too long
+    /// to draw every row to learn its [`words`].
+    pub(super) fn plain(text: &str) -> Rc<Self> {
+        Rc::new(Self {
+            text: text.to_owned(),
+            links: Vec::new(),
+        })
+    }
+}
+
 struct Part {
     words: Rc<Words>,
     layout: TextLayout,

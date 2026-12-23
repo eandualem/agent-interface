@@ -96,6 +96,7 @@ mod team;
 #[cfg(test)]
 mod test_core;
 mod usage;
+pub(super) mod videos;
 
 /// How many of the newest responses on `page`, read through `identity`'s
 /// profile, the Responses inbox shows as unread.

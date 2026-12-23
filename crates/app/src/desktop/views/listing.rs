@@ -493,7 +493,7 @@ impl Width {
     /// How many cards a row of the list's page holds: `wide`, or, on their
     /// side in a slim list, two where two fit their title, writer and date,
     /// else one.
-    fn columns(&self, wide: usize) -> usize {
+    pub(super) fn columns(&self, wide: usize) -> usize {
         if !self.slim() {
             wide
         } else if self.get() >= tokens().size.list_slim_pair {
@@ -993,6 +993,265 @@ pub(super) fn grid(width: &Width, wide: usize, cards: Vec<AnyElement>) -> Div {
     grid
 }
 
+// ------------------------------------------------------------- a long page
+
+/// Where the headings and cards of a page of cards stand at one width. Every
+/// height is known without building anything, so a page of any length knows
+/// its own height and what is in sight. In `f64`, so the last of a very long
+/// page stands as exactly as the first.
+#[derive(Clone, Debug)]
+struct Stand {
+    /// How many cards each group holds.
+    groups: Rc<[usize]>,
+    columns: usize,
+    /// A card's width and height.
+    card: (f64, f64),
+    /// Between two cards, either way.
+    gap: f64,
+    /// A heading's height.
+    head: f64,
+    /// The room under a group's last cards.
+    foot: f64,
+}
+
+/// A part of a [`Long`] page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Piece {
+    /// The heading of the group at this place.
+    Head(usize),
+    /// The card at this place among all of them.
+    Card(usize),
+}
+
+impl Stand {
+    fn new(groups: Rc<[usize]>, columns: usize, height: fn(f32) -> f32, width: f32) -> Self {
+        let t = tokens();
+        let columns = columns.max(1);
+        let gaps = t.space.s14 * (columns - 1) as f32;
+        let card = ((width - gaps) / columns as f32).max(0.0);
+        Self {
+            groups,
+            columns,
+            card: (card.into(), height(card).into()),
+            gap: t.space.s14.into(),
+            head: t.size.list_group.into(),
+            foot: t.space.s8.into(),
+        }
+    }
+
+    /// The height of a group of `cards` with its heading.
+    fn group(&self, cards: usize) -> f64 {
+        let lines = cards.div_ceil(self.columns) as f64;
+        self.head + lines * (self.card.1 + self.gap) - self.gap + self.foot
+    }
+
+    fn height(&self) -> f64 {
+        self.groups.iter().map(|&cards| self.group(cards)).sum()
+    }
+
+    /// What lies between `top` and `bottom`, each with the left and top edge
+    /// it stands at; and the card `also`, wherever it is.
+    fn between(&self, top: f64, bottom: f64, also: Option<usize>) -> Vec<(Piece, f64, f64)> {
+        let mut found = Vec::new();
+        let (mut y, mut first) = (0.0, 0);
+        let line = self.card.1 + self.gap;
+        for (place, &cards) in self.groups.iter().enumerate() {
+            let end = y + self.group(cards);
+            let held = also.filter(|also| (first..first + cards).contains(also));
+            if end > top && y < bottom {
+                if y + self.head > top {
+                    found.push((Piece::Head(place), 0.0, y));
+                }
+            } else if held.is_none() {
+                (y, first) = (end, first + cards);
+                continue;
+            }
+            let under = y + self.head;
+            let lines = cards.div_ceil(self.columns);
+            let from = (((top - under + self.gap) / line).floor().max(0.0) as usize).min(lines);
+            let to = (((bottom - under) / line).ceil().max(0.0) as usize).min(lines);
+            let shown = (from * self.columns)..(to * self.columns).min(cards);
+            let apart = held
+                .map(|held| held - first)
+                .filter(|held| !shown.contains(held));
+            for card in shown.chain(apart) {
+                let (across, down) = (card % self.columns, card / self.columns);
+                found.push((
+                    Piece::Card(first + card),
+                    across as f64 * (self.card.0 + self.gap),
+                    under + down as f64 * line,
+                ));
+            }
+            (y, first) = (end, first + cards);
+        }
+        found
+    }
+}
+
+/// The card a line below `at`, or above it when `up`, in groups standing
+/// `columns` wide: under or over it, or the nearest to that a shorter line
+/// has. At either end it stays.
+pub(super) fn step_line(groups: &[usize], columns: usize, at: usize, up: bool) -> usize {
+    let columns = columns.max(1);
+    let mut first = 0;
+    for (place, &cards) in groups.iter().enumerate() {
+        if at < first + cards {
+            let (across, down) = ((at - first) % columns, (at - first) / columns);
+            let last = (cards - 1) / columns;
+            return if up && down > 0 {
+                at - columns
+            } else if !up && down < last {
+                (at + columns).min(first + cards - 1)
+            } else if up {
+                let Some(&over) = place.checked_sub(1).and_then(|place| groups.get(place)) else {
+                    return at;
+                };
+                let line = (over - 1) / columns * columns;
+                first - over + (line + across).min(over - 1)
+            } else {
+                let Some(&under) = groups.get(place + 1) else {
+                    return at;
+                };
+                first + cards + across.min(under - 1)
+            };
+        }
+        first += cards;
+    }
+    at
+}
+
+/// Builds a [`Piece`] so many points wide.
+type Build = dyn Fn((Piece, f32), &mut gpui::Window, &mut gpui::App) -> AnyElement;
+
+/// A page of cards of any number, each group under its heading: it takes the
+/// room of them all and builds only what is in or near sight. It lies in a
+/// [`page`], which scrolls it as it does any list.
+pub(super) struct Long {
+    groups: Rc<[usize]>,
+    columns: usize,
+    height: fn(f32) -> f32,
+    reach: f32,
+    also: Option<usize>,
+    build: Box<Build>,
+}
+
+/// A [`Long`] page of `groups`, each of so many cards and none empty,
+/// `columns` wide; `height` is a card's at its width. It builds what is in
+/// sight and `reach` times that above and below, and the card at `also`,
+/// which the keyboard is on, so that [`Reveal::mark`] in it can bring it into
+/// sight.
+pub(super) fn long(
+    groups: Rc<[usize]>,
+    columns: usize,
+    height: fn(f32) -> f32,
+    reach: f32,
+    also: Option<usize>,
+    build: impl Fn((Piece, f32), &mut gpui::Window, &mut gpui::App) -> AnyElement + 'static,
+) -> Long {
+    Long {
+        groups,
+        columns,
+        height,
+        reach,
+        also,
+        build: Box::new(build),
+    }
+}
+
+impl IntoElement for Long {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for Long {
+    type RequestLayoutState = ();
+    type PrepaintState = Vec<AnyElement>;
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut gpui::Window,
+        _: &mut gpui::App,
+    ) -> (gpui::LayoutId, ()) {
+        let (groups, columns, height) = (self.groups.clone(), self.columns, self.height);
+        let style = gpui::Style {
+            size: gpui::size(relative(1.).into(), gpui::Length::Auto),
+            flex_shrink: 0.,
+            ..Default::default()
+        };
+        let layout = window.request_measured_layout(style, move |known, room, _, _| {
+            let width = known.width.unwrap_or(match room.width {
+                gpui::AvailableSpace::Definite(width) => width,
+                _ => px(0.),
+            });
+            let stand = Stand::new(groups.clone(), columns, height, width.into());
+            gpui::size(width, px(stand.height() as f32))
+        });
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Vec<AnyElement> {
+        let width = f32::from(bounds.size.width);
+        let stand = Stand::new(self.groups.clone(), self.columns, self.height, width);
+        let sight = window.content_mask().bounds;
+        let start = f64::from(f32::from(bounds.top()));
+        let near = f64::from(f32::from(sight.size.height) * self.reach);
+        let top = f64::from(f32::from(sight.top())) - start - near;
+        let bottom = f64::from(f32::from(sight.bottom())) - start + near;
+        stand
+            .between(top, bottom, self.also)
+            .into_iter()
+            .map(|(piece, left, down)| {
+                let (wide, tall) = match piece {
+                    Piece::Head(_) => (width, stand.head as f32),
+                    Piece::Card(_) => (stand.card.0 as f32, stand.card.1 as f32),
+                };
+                let mut built = (self.build)((piece, wide), window, cx);
+                let room = gpui::size(px(wide), px(tall)).map(gpui::AvailableSpace::Definite);
+                built.layout_as_root(room, window, cx);
+                let origin =
+                    gpui::point(bounds.left() + px(left as f32), px((start + down) as f32));
+                built.prepaint_at(origin, window, cx);
+                built
+            })
+            .collect()
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        built: &mut Vec<AnyElement>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        for piece in built {
+            piece.paint(window, cx);
+        }
+    }
+}
+
 /// The card holding a group's rows.
 pub(super) fn rows(rows: Vec<AnyElement>) -> Div {
     let (t, c) = (tokens(), colors());
@@ -1475,6 +1734,80 @@ pub(super) fn question(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each way: 100 wide cards 50 tall, two to a line, ten apart, under
+    /// headings of 20, with 5 under a group.
+    fn stand(groups: &[usize]) -> Stand {
+        Stand {
+            groups: groups.into(),
+            columns: 2,
+            card: (100.0, 50.0),
+            gap: 10.0,
+            head: 20.0,
+            foot: 5.0,
+        }
+    }
+
+    #[test]
+    fn a_long_page_finds_what_is_in_sight_by_its_known_heights() {
+        // Two lines, then one: 135 and 75.
+        let page = stand(&[3, 2]);
+        assert_eq!(page.height(), 210.0);
+        // Everything, each where it stands.
+        assert_eq!(
+            page.between(0.0, 210.0, None),
+            [
+                (Piece::Head(0), 0.0, 0.0),
+                (Piece::Card(0), 0.0, 20.0),
+                (Piece::Card(1), 110.0, 20.0),
+                (Piece::Card(2), 0.0, 80.0),
+                (Piece::Head(1), 0.0, 135.0),
+                (Piece::Card(3), 0.0, 155.0),
+                (Piece::Card(4), 110.0, 155.0),
+            ]
+        );
+        let built = |top, bottom, also| -> Vec<Piece> {
+            page.between(top, bottom, also)
+                .into_iter()
+                .map(|(piece, _, _)| piece)
+                .collect()
+        };
+        // The first line and its heading are above, the last group below.
+        assert_eq!(built(71.0, 134.0, None), [Piece::Card(2)]);
+        // The keyboard's card is built from out of sight, once.
+        assert_eq!(
+            built(71.0, 134.0, Some(4)),
+            [Piece::Card(2), Piece::Card(4)]
+        );
+        assert_eq!(
+            built(71.0, 134.0, Some(0)),
+            [Piece::Card(2), Piece::Card(0)]
+        );
+        assert_eq!(built(71.0, 134.0, Some(2)), [Piece::Card(2)]);
+        assert_eq!(built(500.0, 600.0, None), []);
+    }
+
+    #[test]
+    fn a_long_page_builds_as_few_at_its_end_as_at_its_start() {
+        let page = stand(&[100_000]);
+        let end = page.height();
+        let last = page.between(end - 200.0, end, None);
+        assert!(last.len() <= 10, "{}", last.len());
+        assert_eq!(last.last().unwrap().0, Piece::Card(99_999));
+    }
+
+    #[test]
+    fn a_line_up_or_down_keeps_its_column_across_groups() {
+        // Lines: 0 1 2 | 3 4 || 5 || 6 7 8
+        let groups = [5, 1, 3];
+        let down = |at| step_line(&groups, 3, at, false);
+        let up = |at| step_line(&groups, 3, at, true);
+        assert_eq!(
+            [down(0), down(2), down(4), down(5), down(7)],
+            [3, 4, 5, 6, 7]
+        );
+        assert_eq!([up(8), up(6), up(5), up(4), up(1)], [5, 5, 3, 1, 1]);
+    }
 
     #[test]
     fn a_slim_list_stands_its_cards_one_to_a_row_when_two_would_not_fit() {

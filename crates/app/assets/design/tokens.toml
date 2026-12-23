@@ -453,6 +453,7 @@ list_slim_search = 190.0    # the most their search takes then
 list_menu = 420.0           # the most the folded column's menu grows before it scrolls
 list_card_height = 236.0    # a pinned document's card
 list_cover = 146.0          # the picture of the page atop it
+list_video_words = 62.0     # under a video's still: its title, then who made it and when
 list_slim_card = 78.0       # a pinned card on its side, in a slim list
 list_slim_pair = 720.0      # under this width a slim list's pinned cards stand one to a row
 list_slim_bare = 360.0      # under this width a slim list's cards leave out the picture of the page

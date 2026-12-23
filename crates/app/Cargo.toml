@@ -99,3 +99,7 @@ gpui_platform = { workspace = true, features = ["test-support"] }
 [[example]]
 name = "bench-window"
 path = "examples/bench-window.rs"
+
+[[example]]
+name = "videos-list"
+path = "examples/videos-list.rs"
