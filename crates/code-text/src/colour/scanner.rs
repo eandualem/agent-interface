@@ -131,7 +131,7 @@ impl Lexer<'_> {
             (self.rules.line_starts)(self);
         }
         if self.place.state.mode() != Mode::Code {
-            self.inside(0);
+            self.inside(self.at);
         } else if self.place.last == 0
             && self.rules.line_comment.is_some()
             && self.text.starts_with(b"#!/")

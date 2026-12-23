@@ -161,11 +161,12 @@ impl Language {
         length: usize,
         out: &mut impl Sink,
     ) -> usize {
-        let from = if place.started {
-            0
-        } else {
+        let from = if place.read == 0 {
             guests::line_starts(self, place, text, out)
+        } else {
+            0
         };
+        place.read += from;
         if from >= length && from < text.len() {
             // All of this piece belongs to the languages around.
             return from;
@@ -197,6 +198,7 @@ impl Language {
         lexer.read();
         let read = lexer.at;
         *place = lexer.place;
+        place.read += read;
         if let Some(last) = rest[..read].last() {
             place.last = *last;
         }
@@ -214,8 +216,8 @@ pub const AHEAD: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
     state: State,
-    /// The languages around were asked whether they go on in this line.
-    started: bool,
+    /// How much of the line is before this place.
+    read: usize,
     /// The line is no longer than [`AHEAD`]. What needs all of a line to tell
     /// is only looked for in such a one: of a longer one the view sees a part,
     /// and would find something else than the background.
@@ -229,8 +231,8 @@ pub struct Place {
     before: Before,
     /// The word before says that a name follows, and of what.
     defining: Option<Kind>,
-    /// The here-documents that start on the next line, each 0 for none.
-    documents: [u32; 2],
+    /// What the language itself has to remember up to the end of the line.
+    notes: [u32; 4],
 }
 
 impl Place {
@@ -238,14 +240,14 @@ impl Place {
     pub fn start(state: State) -> Self {
         Self {
             state,
-            started: false,
+            read: 0,
             short: false,
             last: 0,
             indent: 0,
             fresh: true,
             before: Before::Nothing,
             defining: None,
-            documents: [0; 2],
+            notes: [0; 4],
         }
     }
 

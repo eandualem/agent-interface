@@ -44,6 +44,16 @@ export class Crossing extends Row<Ferry> {
 }
 "#;
 
+const MARKDOWN: &str = "## The `north` quay
+
+A *slow* crossing counts **double**, see [the board](https://quay.example/board).
+- [x] Ask the harbour master
+```rust
+let left = quay.distance / 2; // Metres.
+```
+| Ferry | snake_case_name |
+";
+
 #[derive(Default)]
 struct Kept {
     spans: usize,
@@ -162,9 +172,11 @@ fn whole_text(name: &str, language: Language, unit: &str) {
 fn main() {
     whole_text("Rust", Language::Rust, RUST);
     whole_text("TypeScript", Language::TypeScript, SCRIPT);
+    whole_text("Markdown", Language::Markdown, MARKDOWN);
     for (name, language, unit) in [
         ("Rust", Language::Rust, RUST),
         ("TypeScript", Language::TypeScript, SCRIPT),
+        ("Markdown", Language::Markdown, MARKDOWN),
     ] {
         for megabytes in [1, 10] {
             let text = repeated(unit, megabytes << 20);
@@ -207,10 +219,15 @@ fn main() {
         took / 1e3
     );
 
-    for (name, unit) in [
-        ("code", "let a=b(\"c\")/2;"),
-        ("expressions that never close", "a=/[ "),
-        ("one string", "'x"),
+    // As many never stand in what is looked through for the end of one.
+    let backticks: String = (1..60).map(|n| "`".repeat(n) + "a ").collect();
+    for (name, language, unit) in [
+        ("code", Language::Script, "let a=b(\"c\")/2;"),
+        ("expressions that never close", Language::Script, "a=/[ "),
+        ("one string", Language::Script, "'x"),
+        ("stars that never close", Language::Markdown, "a *b "),
+        ("brackets that never close", Language::Markdown, "a [b "),
+        ("backticks that never close", Language::Markdown, &backticks),
     ] {
         let mut line = repeated(unit, 1 << 20);
         if name == "one string" {
@@ -218,14 +235,14 @@ fn main() {
         }
         let whole = time(9, || {
             let mut out = Kept::default();
-            black_box(Language::Script.line(State::default(), line.as_bytes(), b"", &mut out));
+            black_box(language.line(State::default(), line.as_bytes(), b"", &mut out));
         });
         let mut pieces = Vec::new();
         let (mut at, mut place) = (0, Place::start(State::default()));
         while at < line.len() {
             let window = &line.as_bytes()[at..line.len().min(at + 256 + AHEAD)];
             let start = Instant::now();
-            at += Language::Script.piece(&mut place, window, b"", 256, &mut Kept::default());
+            at += language.piece(&mut place, window, b"", 256, &mut Kept::default());
             pieces.push(start.elapsed().as_secs_f64() * 1e6);
         }
         pieces.sort_by(f64::total_cmp);

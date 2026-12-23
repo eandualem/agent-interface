@@ -577,7 +577,7 @@ fn only_its_own_sign_as_often_and_alone_closes_a_fence() {
             (5, "let", 'k'),
             (6, "~~~~~", '.'),
             (7, "let", ' '),
-            (8, "```js let```", ' '),
+            (8, "```js let```", 'l'),
             (9, "let", ' '),
         ],
     );
@@ -662,6 +662,115 @@ fn a_heading_has_a_level_and_a_name_without_its_marks() {
     );
 }
 
+#[test]
+fn what_stands_out_in_a_line_ends_in_it() {
+    assert_drawn(
+        Language::Markdown,
+        r#"
+A **bold *both*** and _it_ `code *x*`|
+  ..bbbbb.eeee...     .ii. llllllllll|
+"#,
+    );
+    assert_seen(
+        Language::Markdown,
+        "Dereference *ptr\nand see *other* here.\na ` alone\nsee *ptr and *next* here\n\
+         *yes* \\*not\\* snake_case_name 2 * 3 * 4\n~~gone~~ `` a ` b ``\n***a** b* **c\nd**\n",
+        &[
+            (1, "*ptr", ' '),
+            (2, "other", 'i'),
+            (3, "` alone", ' '),
+            (4, "*ptr and", ' '),
+            (4, "next", 'i'),
+            (5, "yes", 'i'),
+            (5, "not", ' '),
+            (5, "snake_case_name 2 * 3 * 4", ' '),
+            (6, "gone", 'c'),
+            (6, "`` a ` b ``", 'l'),
+            (7, "a", 'e'),
+            (7, "b", 'i'),
+            (7, "**c", ' '),
+            (8, "d**", ' '),
+        ],
+    );
+}
+
+#[test]
+fn a_link_shows_its_text_and_where_it_goes() {
+    assert_seen(
+        Language::Markdown,
+        "See [the *docs*](https://a.b/c_(d) \"Title\").\n[![Build](b.svg)](https://a.b) x\n\
+         [text][ref] and [x] or [y](no address here\n\
+         <https://a.b> <me@a.b> <br> https://a.b/c_d_e. End\n[ref]: <a b> 'c'\n[^1]: A *note*.\n",
+        &[
+            (1, "See", ' '),
+            (1, "the", 'a'),
+            (1, "docs", 'a'),
+            (1, "](", '.'),
+            (1, "https://a.b/c_(d) \"Title\"", 's'),
+            (2, "Build", 'a'),
+            (2, "b.svg", 's'),
+            (2, "https://a.b", 's'),
+            (2, "x", ' '),
+            (3, "text", 'a'),
+            (3, "ref", 's'),
+            (3, "and [x] or [y](no address here", ' '),
+            (4, "<https://a.b> <me@a.b>", 's'),
+            (4, "<br>", ' '),
+            (4, "https://a.b/c_d_e", 's'),
+            (4, ". End", ' '),
+            (5, "ref", 'a'),
+            (5, "<a b> 'c'", 's'),
+            (6, "[^1]:", '.'),
+            (6, "note", 'i'),
+        ],
+    );
+}
+
+#[test]
+fn a_line_is_told_by_the_marks_it_starts_with() {
+    let text = "- [x] done\n- - -\n* [a](b)\n\n| a | `b` |\n|---|:-:|\na | b\nTitle\n===\n\
+                below\n***\n";
+    assert_seen(
+        Language::Markdown,
+        text,
+        &[
+            (1, "- [x]", 'n'),
+            (1, "done", ' '),
+            (2, "- - -", '.'),
+            (3, "*", 'n'),
+            (3, "a", 'a'),
+            (5, "|", '.'),
+            (5, "a", ' '),
+            (5, "`b`", 'l'),
+            (6, "|---|:-:|", '.'),
+            (7, "a | b", ' '),
+            (8, "Title", 'h'),
+            (9, "===", '.'),
+            (10, "below", ' '),
+            (11, "***", '.'),
+        ],
+    );
+    assert_names(Language::Markdown, text, &[("Title", Kind::Heading)]);
+}
+
+#[test]
+fn only_a_comment_that_starts_a_line_goes_on_below() {
+    assert_seen(
+        Language::Markdown,
+        "<!-- a\n# b -->  *c*\n# D <!-- e --> f\ng <!-- h\ni\n",
+        &[
+            (1, "<!-- a", 'c'),
+            (2, "# b -->", 'c'),
+            (2, "c", 'i'),
+            (3, "D", 'h'),
+            (3, "<!-- e -->", 'c'),
+            (3, "f", 'h'),
+            (4, "g <!-- h", ' '),
+            (5, "i", ' '),
+        ],
+    );
+}
+
 /// The view colours a long line in pieces, as they come into sight.
 #[test]
 fn a_line_in_pieces_is_coloured_as_the_whole() {
@@ -694,6 +803,10 @@ fn a_line_in_pieces_is_coloured_as_the_whole() {
         (Language::Markdown, quoted, "> 2. ~~~sh"),
         (Language::Markdown, quoted, "2. ~~~sh"),
         (Language::Markdown, "", "> ## A  b ##"),
+        (Language::Markdown, "", r#"# a **b *c* `d`** [e *f*](g "h")~~i~~"#),
+        (Language::Markdown, "", r"| \| ***a** b* ![c](d) [![e](f)](g) |"),
+        (Language::Markdown, "", "- [ ] http://a.b/_c_. <d@e> _f_g_ <!--h-->"),
+        (Language::Markdown, "<!--\n", "a --> *b* `c` <!-- d"),
         (
             Language::Python,
             "",

@@ -1,7 +1,11 @@
-//! Markdown: quotes, lists, headings and fences. A fence names the language in
-//! it.
+//! Markdown. What a line is follows from the marks it starts with, which are
+//! read here; its text is read in `inline`. A fence names the language in it.
+
+mod inline;
 
 use std::ops::Range;
+
+use inline::{closing_bracket, destination};
 
 use super::{PLAIN, Rules, named};
 use crate::colour::{
@@ -12,12 +16,16 @@ use crate::colour::{
 
 pub(super) static RULES: Rules = Rules {
     endings: &["md", "markdown", "mdown", "mkd", "mdx"],
+    block_comment: Some(COMMENT),
     guest_goes_on,
     line_starts,
     line_ends,
-    mode: text,
+    token,
+    mode: inline::text,
     ..PLAIN
 };
+
+const COMMENT: (&[u8], &[u8]) = (b"<!--", b"-->");
 
 /// How far into a line its quote and list marks are looked for. Even with one
 /// Markdown in another, all of them are among what the view sees of a line.
@@ -29,6 +37,8 @@ const QUOTES: usize = 15;
 /// The text of a line is a heading. Like all that is said of such text, this
 /// is gone at the end of its line.
 const HEADING: u32 = 1;
+/// The text of a line is a row of a table.
+const TABLE: u32 = 2;
 
 /// What is kept from line to line.
 #[derive(Clone, Copy)]
@@ -75,11 +85,14 @@ impl Block {
     }
 }
 
-/// Read the marks a line starts with: of quotes, then of lists, then of a
-/// heading or a fence.
+/// Read the marks a line starts with: of quotes, then of lists, then what tells
+/// the kind of the line.
 fn line_starts(lexer: &mut Lexer<'_>) {
+    if lexer.place.state.mode() != Mode::Code {
+        // A comment goes on.
+        return;
+    }
     let mut block = Block::of(lexer);
-    let mut argument = 0;
     let marks = &lexer.text[..lexer.text.len().min(MARKS)];
     let (count, end) = quotes(marks, QUOTES);
     read_quotes(lexer, end);
@@ -87,6 +100,7 @@ fn line_starts(lexer: &mut Lexer<'_>) {
         block.quotes = count;
         block.margin = 0;
     }
+    let mut argument = 0;
     // Where the last list mark ends, 0 before the first.
     let mut column = 0;
     loop {
@@ -101,24 +115,40 @@ fn line_starts(lexer: &mut Lexer<'_>) {
         } else if !empty {
             block.margin = block.margin.min(if start < 2 { 0 } else { start });
         }
+        block.keep(lexer);
         if empty || start > block.margin + 3 {
             break;
         }
-        if fence_opens(lexer, at, start - block.margin, block) {
+        if fence_opens(lexer, at, start - block.margin, block) || comment_opens(lexer, at) {
             return;
+        }
+        if column > 0 && is_task(&marks[at..]) {
+            lexer.at = at + 3;
+            lexer.emit(at, Class::Number);
+            break;
+        }
+        if line_of_marks(lexer, at) || definition(lexer, at) {
+            break;
         }
         if heading_starts(lexer, at) {
             argument = HEADING;
             break;
         }
+        if marks[at] == b'|' {
+            argument = TABLE;
+            break;
+        }
         let Some(length) = list_mark(&marks[at..]) else {
+            let text = column == 0 && block.quotes == 0 && block.margin == 0;
+            if text && is_underlined(lexer, at) {
+                argument = HEADING;
+            }
             break;
         };
         lexer.at = at + length;
         lexer.emit(at, Class::Number);
         column = start + length;
     }
-    block.keep(lexer);
     lexer.place.state = lexer.place.state.with(Mode::Text, 0, argument);
 }
 
@@ -128,13 +158,10 @@ fn line_ends(lexer: &mut Lexer<'_>) {
     }
 }
 
-/// Go on in the text of a line.
-fn text(lexer: &mut Lexer<'_>, _: usize) {
-    let from = lexer.at;
-    lexer.stop();
-    if lexer.place.state.argument() & HEADING != 0 {
-        lexer.emit(from, Class::Heading);
-    }
+/// Go on with text after a comment.
+fn token(lexer: &mut Lexer<'_>, _: u8) -> bool {
+    lexer.place.state = lexer.place.state.with(Mode::Text, 0, 0);
+    true
 }
 
 /// Read the marks of a heading at `at` and say what it is called. False if
@@ -161,6 +188,93 @@ fn heading_starts(lexer: &mut Lexer<'_>, at: usize) -> bool {
         lexer.out.name(name, Kind::Heading, level);
     }
     true
+}
+
+/// Whether the text at `at` is a heading by the line below it. If so, say what
+/// it is called.
+fn is_underlined(lexer: &mut Lexer<'_>, at: usize) -> bool {
+    let below = &lexer.below[..lexer.below.len().min(AHEAD)];
+    let line = below.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let (blanks, start) = indentation(line, 0, usize::MAX);
+    let line = line[blanks..].trim_ascii_end();
+    if !lexer.place.short || start > 3 || line.len() < 3 {
+        return false;
+    }
+    let level = match line[0] {
+        b'=' => 1,
+        b'-' => 2,
+        _ => return false,
+    };
+    if line.iter().any(|byte| *byte != line[0]) {
+        return false;
+    }
+    let name = at..lexer.text.trim_ascii_end().len();
+    lexer.out.name(name, Kind::Heading, level);
+    true
+}
+
+/// Read the line from `at` on if it is one mark: a rule, or the line below a
+/// heading or below the head of a table.
+fn line_of_marks(lexer: &mut Lexer<'_>, at: usize) -> bool {
+    if !lexer.place.short {
+        return false;
+    }
+    let line = &lexer.text[at..];
+    let sign = line[0];
+    let all = |signs: &[u8]| line.iter().all(|byte| blank(*byte) || signs.contains(byte));
+    let often = line.iter().filter(|byte| **byte == sign).count() >= 3;
+    let rule = matches!(sign, b'-' | b'*' | b'_' | b'=') && often && all(&[sign]);
+    let table = line.contains(&b'|') && line.contains(&b'-') && all(b"|-:");
+    if !(rule || table) {
+        return false;
+    }
+    lexer.at = lexer.text.len();
+    lexer.emit(at, Class::Punctuation);
+    true
+}
+
+/// Read what says at `at` where the links of a name go, as `[name]: address`,
+/// or the mark of a footnote.
+fn definition(lexer: &mut Lexer<'_>, at: usize) -> bool {
+    let text = lexer.text;
+    if !lexer.place.short || text[at] != b'[' {
+        return false;
+    }
+    let Some(close) = closing_bracket(text, at + 1) else {
+        return false;
+    };
+    if text.get(close + 1) != Some(&b':') {
+        return false;
+    }
+    if text[at + 1] == b'^' {
+        lexer.at = close + 2;
+        lexer.emit(at, Class::Punctuation);
+        return true;
+    }
+    if destination(text, close + 2) < text.len() {
+        return false;
+    }
+    lexer.at = at + 1;
+    lexer.emit(at, Class::Punctuation);
+    lexer.at = close;
+    lexer.emit(at + 1, Class::Link);
+    lexer.at = close + 2;
+    lexer.emit(close, Class::Punctuation);
+    let address = lexer.run(lexer.at, blank);
+    lexer.at = text.len();
+    lexer.emit(address, Class::String);
+    true
+}
+
+/// Read the start of a comment at `at`, which can go on over many lines. One
+/// that starts later in a line has to end in it.
+fn comment_opens(lexer: &mut Lexer<'_>, at: usize) -> bool {
+    let opens = lexer.text[at..].starts_with(COMMENT.0);
+    if opens {
+        lexer.at = at;
+        lexer.open(Mode::Comment, 0, 1, COMMENT.0.len());
+    }
+    opens
 }
 
 /// Whether the fence goes on in this line. If so, its marks of quotes and the
@@ -291,6 +405,12 @@ fn indentation(text: &[u8], mut column: usize, most: usize) -> (usize, usize) {
         blanks += 1;
     }
     (blanks, column)
+}
+
+/// Whether an item of a list starts with a box to tick.
+fn is_task(text: &[u8]) -> bool {
+    let is_box = matches!(text, [b'[', b' ' | b'x' | b'X', b']', ..]);
+    is_box && text.get(3).is_none_or(|next| blank(*next))
 }
 
 /// How long the mark of a list item here is.
