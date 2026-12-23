@@ -91,7 +91,7 @@ fn rust_words_strings_and_comments() {
         Language::Rust,
         r####"
 pub fn open<'a>(path: &'a Path) -> Option<u8> {|
-kkk kk ffff.tt.. ..   .tt tttt. .. tttttt.tt. .|
+kkk kk ffff.tt..    . .tt tttt. .. tttttt.tt. .|
     let c = '\''; let d = 'é'; b'x' /* a /* b */ c */ LIMIT|
     kkk   . ssss. kkk   . ssss. ssss ccccccccccccccccc nnnnn|
 #[derive(Clone, Copy)]|
@@ -101,11 +101,11 @@ kkk kk ffff.tt.. ..   .tt tttt. .. tttttt.tt. .|
     let s = r#"one "quote" here|
     kkk   . sssssssssssssssssss|
  // not a comment "# ; // one|
-sssssssssssssssssss . cccccc|
+ssssssssssssssssssss . cccccc|
     "two \" lines|
     sssssssssssss|
  /* text */" /* open|
-sssssssssss ccccccc|
+ssssssssssss ccccccc|
  still */ self.x|
 ccccccccc kkkk. |
 "####,
@@ -218,11 +218,11 @@ kk . stts     n .. kkkk      tttttt  .      . kk|
 run() { cat <<-'END' | sort|
 fff.. .     ...sssss .     |
 	fi "not code|
-ssssssssssssss|
+sssssssssssss|
 	END|
 ssss|
 }; x=$((1 << y))|
-..  ....n .. ...|
+..  ....n ..  ..|
 "#,
     );
 }
