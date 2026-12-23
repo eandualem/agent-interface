@@ -4925,7 +4925,7 @@ mod view_tests {
 
         // At 175 px (155 px card) with quote and attached picture,
         // `conversation-above` keeps at least `1 * icon_button` so attachments
-        // stay visible while Send stays whole inside the card.
+        // stay reachable by scrolling while Send stays whole inside the card.
         window
             .update(&mut visual, |pane, _, cx| {
                 pane.height = px(175.);
