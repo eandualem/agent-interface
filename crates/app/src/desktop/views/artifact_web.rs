@@ -391,6 +391,7 @@ pub(super) fn content_policy(scripts: bool) -> &'static str {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn canvas<V: 'static>(
     surface: std::rc::Rc<std::cell::RefCell<Surface>>,
+    menu: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     page: Page,
     policy: &'static str,
     figure_script: Option<std::sync::Arc<str>>,
@@ -408,6 +409,7 @@ pub(super) fn canvas<V: 'static>(
         move |bounds, (), window, cx| {
             let focus_entity = focus_entity.clone();
             let async_cx = async_cx.clone();
+            surface.borrow_mut().set_menu(menu.take());
             let painted = surface.borrow_mut().paint(
                 bounds,
                 window,
@@ -460,6 +462,8 @@ pub(super) struct Surface {
     occluded: bool,
     /// What lies over part of the page, in the window, cut out of it.
     over: Option<Bounds<Pixels>>,
+    /// The open bar menu's outer rectangle for this frame, united with `over`.
+    menu: Option<Bounds<Pixels>>,
     /// The page's size and the part of it cut out, from its top-left, as
     /// last applied.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -603,6 +607,21 @@ impl Surface {
         self.policy
     }
 
+    #[cfg(test)]
+    pub(super) fn menu(&self) -> Option<Bounds<Pixels>> {
+        self.menu
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_focused_for_test(&self, focused: bool) {
+        self.focused.set(focused);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_focused_for_test(&self) -> bool {
+        self.focused.get()
+    }
+
     pub fn clear(&mut self) {
         self.page_generation = self.page_generation.wrapping_add(1);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -618,6 +637,7 @@ impl Surface {
         self.bounds = None;
         self.theme = None;
         self.policy = None;
+        self.menu = None;
         self.uncut = false;
         self.stale = false;
         self.parked.set(false);
@@ -689,6 +709,24 @@ impl Surface {
         self.apply_hole();
     }
 
+    /// Record the open bar menu's rectangle for this frame, releasing page
+    /// focus when a menu opens so Escape and reader keys stay with it.
+    pub fn set_menu(&mut self, menu: Option<Bounds<Pixels>>) {
+        if self.menu.is_none() && menu.is_some() {
+            self.release_focus();
+        }
+        self.menu = menu;
+    }
+
+    /// The single window rectangle cut out of the page: `over`, `menu`, or
+    /// the rectangle spanning both.
+    pub(super) fn cut_bounds(&self) -> Option<Bounds<Pixels>> {
+        match (self.over, self.menu) {
+            (Some(over), Some(menu)) => Some(over.union(&menu)),
+            (over, menu) => over.or(menu),
+        }
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn apply_hole(&mut self) {
         // A hidden page is cut when shown again: moving a panel over hidden
@@ -706,7 +744,7 @@ impl Surface {
             gpui::point(page.origin.x.round(), page.origin.y.round()),
             gpui::size(page.size.width.round(), page.size.height.round()),
         );
-        let hole = self.over.and_then(|over| {
+        let hole = self.cut_bounds().and_then(|over| {
             let over = Bounds::new(
                 gpui::point(over.origin.x * scale, over.origin.y * scale),
                 gpui::size(over.size.width * scale, over.size.height * scale),
@@ -1697,5 +1735,23 @@ mod tests {
             }],
         );
         assert!(bad_oob.render_bytes().is_err());
+    }
+
+    #[test]
+    fn cut_bounds_unites_over_and_menu_into_one_rectangle() {
+        use gpui::{point, px, size};
+
+        let mut surface = Surface::default();
+        assert_eq!(surface.cut_bounds(), None);
+        let over = Bounds::new(point(px(10.), px(20.)), size(px(100.), px(80.)));
+        let menu = Bounds::new(point(px(200.), px(40.)), size(px(120.), px(160.)));
+        surface.over = Some(over);
+        assert_eq!(surface.cut_bounds(), Some(over));
+        surface.set_menu(Some(menu));
+        assert_eq!(surface.cut_bounds(), Some(over.union(&menu)));
+        surface.set_menu(None);
+        assert_eq!(surface.cut_bounds(), Some(over));
+        surface.over = None;
+        assert_eq!(surface.cut_bounds(), None);
     }
 }

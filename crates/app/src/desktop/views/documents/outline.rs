@@ -296,16 +296,14 @@ fn toggle(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         return;
     }
     pane.documents.outline = true;
-    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     cx.notify();
 }
 
-/// Close the menu, showing the page under it again. Whether it was open.
+/// Close the menu. Whether it was open.
 pub(super) fn close(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
     if !std::mem::take(&mut pane.documents.outline) {
         return false;
     }
-    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     cx.notify();
     true
 }
