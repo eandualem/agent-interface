@@ -8,8 +8,7 @@ use crate::rows::{Row, Rows};
 
 /// A line of one of the two texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Line {
-    /// Of the current text.
+enum Line {
     Current(usize),
     /// Of the base text, for one that was taken out.
     Base(usize),
@@ -24,31 +23,26 @@ pub struct Heights {
     pub view: f64,
 }
 
-/// The row at the top of a view, and how far of it is above the edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The top of a view. What it says is only read through [`Place::at`] and
+/// [`Place::scrolled`], which hold it to the rows and the view there are now:
+/// a text can get shorter and a view higher while nobody scrolls.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Place {
-    /// The line on that row; the first one hidden there, for a fold.
-    pub line: Line,
-    /// The pixels of the row above the edge.
-    pub above: f64,
+    /// The line on the row at the top, the first one hidden there for a fold.
+    /// `None` until the first scroll: the first row, whatever stands on it.
+    line: Option<Line>,
+    /// The pixels of that row above the edge.
+    above: f64,
 }
 
-impl Default for Place {
-    fn default() -> Self {
-        Self {
-            line: Line::Current(0),
-            above: 0.0,
-        }
-    }
-}
+/// Less of a row than anyone can see, in pixels. The steps of a wheel add up
+/// with a rounding error, and a row flush to the eye is not to be brought in.
+const FLUSH: f64 = 0.01;
 
 impl Place {
-    /// The row at the top.
-    pub fn row(&self, rows: &Rows) -> usize {
-        match self.line {
-            Line::Current(line) => rows.row_of(line),
-            Line::Base(line) => rows.row_of_base(line),
-        }
+    /// The row at the top, and the pixels of it above the edge.
+    pub fn at(&self, rows: &Rows, heights: Heights) -> (usize, f64) {
+        split(self.top(rows, heights), heights)
     }
 
     /// Scroll by `pixels`, down if positive, but not past an end. Every step
@@ -61,7 +55,8 @@ impl Place {
     /// Bring a row into sight, a third down the view, unless all of it is.
     pub fn show(&mut self, rows: &Rows, heights: Heights, row: usize) {
         let (row, top) = (row as f64 * heights.row, self.top(rows, heights));
-        if row < top || row + heights.row > top + heights.view {
+        let hidden = (top - row).max(row + heights.row - top - heights.view);
+        if hidden > FLUSH {
             self.set(rows, heights, row - heights.view / 3.0);
         }
     }
@@ -73,21 +68,31 @@ impl Place {
 
     /// An `f64` holds every row of any file to far less than a pixel.
     fn top(&self, rows: &Rows, heights: Heights) -> f64 {
-        self.row(rows) as f64 * heights.row + self.above
+        let row = match self.line {
+            None => 0,
+            Some(Line::Current(line)) => rows.row_of(line),
+            Some(Line::Base(line)) => rows.row_of_base(line),
+        };
+        (row as f64 * heights.row + self.above).min(most(rows, heights))
     }
 
     /// Start the view `top` pixels down, or as near to it as there is text.
     pub fn set(&mut self, rows: &Rows, heights: Heights, top: f64) {
         let top = top.clamp(0.0, most(rows, heights));
-        let row = (top / heights.row) as usize;
-        self.above = top - row as f64 * heights.row;
-        self.line = match rows.row(row) {
-            Some(Row::Same { current, .. } | Row::Added { current, .. }) => Line::Current(current),
-            Some(Row::Fold(lines)) => Line::Current(lines.start),
-            Some(Row::Removed { base, .. }) => Line::Base(base),
-            None => Line::Current(0),
-        };
+        let (row, above) = split(top, heights);
+        self.above = above;
+        self.line = rows.row(row).map(|row| match row {
+            Row::Same { current, .. } | Row::Added { current, .. } => Line::Current(current),
+            Row::Fold(lines) => Line::Current(lines.start),
+            Row::Removed { base, .. } => Line::Base(base),
+        });
     }
+}
+
+/// The row a distance from the top falls on, and how far into it.
+fn split(top: f64, heights: Heights) -> (usize, f64) {
+    let row = (top / heights.row) as usize;
+    (row, top - row as f64 * heights.row)
 }
 
 fn most(rows: &Rows, heights: Heights) -> f64 {
@@ -116,8 +121,8 @@ mod tests {
         for _ in 0..1000 {
             place.scroll(&rows, HEIGHTS, 0.1);
         }
-        assert_eq!(place.row(&rows), 9_950_005);
-        assert!(place.above < 0.001 || place.above > 19.999, "{place:?}");
+        let (top, _) = place.scrolled(&rows, HEIGHTS);
+        assert!((top - 199_000_100.0).abs() < 0.001, "{top}");
 
         place.scroll(&rows, HEIGHTS, 1e12);
         let (top, most) = place.scrolled(&rows, HEIGHTS);
@@ -132,8 +137,38 @@ mod tests {
             let rows = whole(lines);
             let mut place = Place::default();
             place.scroll(&rows, HEIGHTS, 50.0);
-            assert_eq!(place, Place::default());
+            assert_eq!(place.at(&rows, HEIGHTS), (0, 0.0));
         }
+    }
+
+    #[test]
+    fn a_file_opens_at_its_first_row_also_where_that_was_taken_out() {
+        for (current, lines) in [(0..0, 50), (0..0, 0)] {
+            let base = 0..2;
+            let rows = Rows::new(Mode::Changed, vec![Hunk { base, current }], lines);
+            let (row, above) = Place::default().at(&rows, HEIGHTS);
+            assert_eq!(above, 0.0);
+            assert_eq!(rows.row(row), Some(Row::Removed { change: 0, base: 0 }));
+        }
+    }
+
+    #[test]
+    fn a_shorter_text_or_a_higher_view_leaves_no_empty_space() {
+        let mut place = Place::default();
+        place.scroll(&whole(100), HEIGHTS, 1e9);
+        assert_eq!(place.scrolled(&whole(100), HEIGHTS), (1800.0, 1800.0));
+
+        let shorter = whole(96);
+        assert_eq!(place.scrolled(&shorter, HEIGHTS), (1720.0, 1720.0));
+        assert_eq!(place.at(&shorter, HEIGHTS), (86, 0.0));
+        let higher = Heights {
+            view: 400.0,
+            ..HEIGHTS
+        };
+        assert_eq!(place.at(&whole(100), higher), (80, 0.0));
+        // The first step moves by itself alone.
+        place.scroll(&shorter, HEIGHTS, -20.0);
+        assert_eq!(place.at(&shorter, HEIGHTS), (85, 0.0));
     }
 
     #[test]
@@ -143,12 +178,28 @@ mod tests {
         place.show(&rows, HEIGHTS, 9);
         assert_eq!(place, Place::default());
         place.show(&rows, HEIGHTS, 50);
-        assert!((44..=47).contains(&place.row(&rows)), "{place:?}");
+        assert_eq!(place.at(&rows, HEIGHTS).0, 46);
         let before = place;
         place.show(&rows, HEIGHTS, 50);
         assert_eq!(place, before);
         place.show(&rows, HEIGHTS, 99);
-        assert_eq!(place.row(&rows), 90);
+        assert_eq!(place.at(&rows, HEIGHTS), (90, 0.0));
+    }
+
+    #[test]
+    fn a_row_flush_with_the_edge_counts_as_in_sight() {
+        let rows = whole(200_000);
+        let mut place = Place::default();
+        place.set(&rows, HEIGHTS, 3_990_000.0);
+        for _ in 0..200 {
+            place.scroll(&rows, HEIGHTS, 0.1);
+        }
+        let before = place;
+        place.show(&rows, HEIGHTS, 199_501);
+        place.show(&rows, HEIGHTS, 199_510);
+        assert_eq!(place, before);
+        place.show(&rows, HEIGHTS, 199_500);
+        assert_ne!(place, before);
     }
 
     #[test]
@@ -166,15 +217,16 @@ mod tests {
             ..HEIGHTS
         };
         place.set(&rows, heights, removed as f64 * 20.0 + 10.0);
-        assert_eq!((place.line, place.above), (Line::Base(51), 10.0));
+        assert_eq!(place.at(&rows, heights), (removed, 10.0));
 
         let put_in = Hunk {
             base: 10..10,
             current: 10..15,
         };
         rows.replace(0..0, vec![put_in], 5);
-        let now = place.row(&rows);
+        let (now, above) = place.at(&rows, heights);
         assert_ne!(now, removed);
+        assert_eq!(above, 10.0);
         assert_eq!(
             rows.row(now),
             Some(Row::Removed {
@@ -185,6 +237,6 @@ mod tests {
 
         // Without the lines taken out, it stands where they were.
         rows.set_mode(Mode::Whole);
-        assert_eq!(place.row(&rows), 55);
+        assert_eq!(place.at(&rows, heights).0, 55);
     }
 }
