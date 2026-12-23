@@ -1134,7 +1134,7 @@ impl Conversation {
         div()
             .relative()
             .w_full()
-            .flex_grow()
+            .flex_grow(1.)
             // A message box grown past the room keeps some of the thread,
             // giving way only once the box is down to one line.
             .flex_basis(px(t.size.thread_least))
@@ -1433,7 +1433,7 @@ impl Conversation {
         // down to zero only after the composer has shrunk to one line.
         let said = div()
             .w_full()
-            .flex_grow()
+            .flex_grow(1.)
             .flex()
             .flex_col()
             .child(ui::conversation_header(

@@ -4863,13 +4863,11 @@ mod view_tests {
             composer.bottom() <= card.bottom() + tol && send.bottom() <= card.bottom() + tol,
             "composer {composer:?} or send {send:?} clipped past card {card:?}"
         );
-        let (field_shown, field_total, line) = conv
-            .read_with(&visual, |c, cx| {
-                let field = c.field.read(cx);
-                let (_, shown, total) = field.scrolled().expect("field did not paint");
-                (shown, total, f32::from(field.line_height()))
-            })
-            .unwrap();
+        let (field_shown, field_total, line) = conv.read_with(&visual, |c, cx| {
+            let field = c.field.read(cx);
+            let (_, shown, total) = field.scrolled().expect("field did not paint");
+            (shown, total, f32::from(field.line_height()))
+        });
         assert!(
             field_shown >= line - 1.0 && field_shown < field_total,
             "field height {field_shown} should stay between one line ({line}) and its text ({field_total})"
@@ -4915,13 +4913,11 @@ mod view_tests {
             thread.bottom() <= composer.top() + tol,
             "thread {thread:?} overlapped composer {composer:?} in ultra-short pane"
         );
-        let (field_shown, line) = conv
-            .read_with(&visual, |c, cx| {
-                let field = c.field.read(cx);
-                let (_, shown, _) = field.scrolled().expect("field did not paint");
-                (shown, f32::from(field.line_height()))
-            })
-            .unwrap();
+        let (field_shown, line) = conv.read_with(&visual, |c, cx| {
+            let field = c.field.read(cx);
+            let (_, shown, _) = field.scrolled().expect("field did not paint");
+            (shown, f32::from(field.line_height()))
+        });
         assert!(
             field_shown >= line - 1.0,
             "field height {field_shown} shrunk below one line ({line}) in ultra-short pane"
