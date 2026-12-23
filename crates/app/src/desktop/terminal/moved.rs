@@ -156,6 +156,7 @@ impl LiveTerminal {
         self.remote_retry = false;
         // Its session ended as an agent's process exits on another machine.
         self.remote_restarting = self.target.remote().is_some();
+        self.session_over = true;
         if let Some(view) = &self.view {
             view.update(cx, |view, _| view.suspend_input());
         }

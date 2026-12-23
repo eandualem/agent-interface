@@ -105,9 +105,12 @@ pane again starts that time anew, except while typed input waits for the
 repaint, so that it never arrives long after it was typed.
 A stream that opens again sends its whole screen before anything else, which on
 a slow link takes seconds. The new view shows the last one's screen until then,
-at its size, when both show the same pane ID. That screen is not the session's
-own: nothing selected in it is kept, and the first screen is reported only once
-the session has sent one.
+at its size, and the terminal holds what is typed. That screen is not the
+session's own: nothing selected in it is kept, and the first screen is reported
+only once the session has sent one. Once the last session is known to be over
+(its process exited, an open found none, or the agent stopped, restarted, moved
+or gave its name to another), the next one is another program: its view stays
+blank and refuses keys until its own screen is there.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.

@@ -354,6 +354,10 @@ pub(super) struct LiveTerminal {
     /// Its remote agent was started here, or the roster lists it running:
     /// keep opening it until its session is there.
     awaited: bool,
+    /// Whether the session it last showed is known to be over, not only out of
+    /// reach. The next one is then another program, which must not get what is
+    /// typed over the last one's screen.
+    session_over: bool,
     /// Whether the roster lists its agent running where this pane reaches it,
     /// in a read since `gone`.
     running: bool,
@@ -598,6 +602,9 @@ impl LiveTerminal {
         self.follow_agent(&agents, &name, &seen, cx);
         self.sync_reconnect_task(cx);
         let renamed = self.another_agent().is_some();
+        if !self.attached(cx) {
+            self.session_over |= renamed || self.restarts.under_way() || !seen.running_since(None);
+        }
         if self.restarts != before || self.renamed != renamed {
             self.renamed = renamed;
             self.redraw(cx);
@@ -882,6 +889,7 @@ impl LiveTerminal {
             remote_retry: false,
             remote_restarting: false,
             awaited: false,
+            session_over: false,
             running: false,
             gone: None,
             registration: None,
@@ -1272,7 +1280,9 @@ impl LiveTerminal {
                             view.update(cx, |view, _| view.pause_for_window_hide());
                         }
                         // Its own comes once the whole of it has been sent.
-                        if let Some(lost) = &terminal.view {
+                        if !std::mem::take(&mut terminal.session_over)
+                            && let Some(lost) = &terminal.view
+                        {
                             view.update(cx, |view, cx| view.keep_last_screen(lost.read(cx)));
                         }
                         // Keep the backoff across a stream that opens and drops
@@ -1293,6 +1303,8 @@ impl LiveTerminal {
                                 terminal.remote_retry = retries_after_end(&error, at_home);
                                 terminal.remote_restarting =
                                     error == crate::view::remote::PROCESS_EXITED;
+                                terminal.session_over =
+                                    !terminal.remote_retry || terminal.restarts.under_way();
                                 if opened.elapsed() >= STABLE {
                                     terminal.retry = Retry::default();
                                 }
@@ -1316,6 +1328,7 @@ impl LiveTerminal {
                         let missing = agent_interface_roster::profiles::terminal::refusal_code(&error)
                             == Some("not_found");
                         terminal.remote_restarting = missing && !terminal.target.is_run_view();
+                        terminal.session_over |= missing;
                         terminal.awaited &= terminal.remote_retry;
                         if !terminal.awaited {
                             terminal.lose_session();
@@ -1560,6 +1573,7 @@ impl LiveTerminal {
             remote_retry: false,
             remote_restarting: false,
             awaited: false,
+            session_over: false,
             running: false,
             gone: None,
             registration: None,
