@@ -5,10 +5,12 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
+    io::Read,
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
 
+use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,6 +21,10 @@ use crate::{
 
 /// Default per-command timeout for repository metadata reads.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bound on reads of a symbolic reference such as `HEAD` (Git's are far
+/// shorter).
+const SYMREF_LIMIT: u64 = 4096;
 
 /// One local branch (`refs/heads/*`) in a repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,8 +159,15 @@ pub(crate) fn stamped_paths(common: &Path) -> Vec<PathBuf> {
 }
 
 fn symref_target(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    if bytes.len() > 4096 {
+    // A pipe without a writer would otherwise hold the open for good.
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = fs::File::from(rustix::fs::open(path, flags, Mode::empty()).ok()?);
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(SYMREF_LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > SYMREF_LIMIT {
         return None;
     }
     let text = std::str::from_utf8(&bytes).ok()?;

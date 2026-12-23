@@ -3,14 +3,20 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsStr,
     fmt,
     fs::{self, File, Metadata},
     io::{self, Read},
+    os::fd::{AsFd, BorrowedFd},
     path::{Component, Path, PathBuf},
     sync::Mutex,
     time::{Duration, UNIX_EPOCH},
 };
 
+use rustix::{
+    fs::{AtFlags, CWD, FileType, Mode, OFlags, openat, statat},
+    io::Errno,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -178,10 +184,9 @@ pub enum SafePathError {
     Io(io::Error),
 }
 
-/// Validate `rel` as a safe worktree-relative path and check every component
-/// from `top` with `symlink_metadata`, refusing symlinks in ANY path component
-/// and refusing `.git`.
-fn resolve_no_symlinks(top: &Path, rel: &str) -> Result<(PathBuf, Metadata), SafePathError> {
+/// The names in `rel`, a worktree-relative path that leads neither out of the
+/// worktree nor into `.git`.
+fn safe_names(rel: &str) -> Result<Vec<&OsStr>, SafePathError> {
     if rel.is_empty() || rel.contains('\0') {
         return Err(SafePathError::InvalidPath);
     }
@@ -200,7 +205,13 @@ fn resolve_no_symlinks(top: &Path, rel: &str) -> Result<(PathBuf, Metadata), Saf
     if parts.is_empty() {
         return Err(SafePathError::InvalidPath);
     }
+    Ok(parts)
+}
 
+/// Inspect `rel` inside canonical `top` with `symlink_metadata`, refusing any
+/// symlink in any intermediate or final component.
+pub fn lstat_inside_worktree(top: &Path, rel: &str) -> Result<Metadata, SafePathError> {
+    let parts = safe_names(rel)?;
     let mut cur = top.to_path_buf();
     for (idx, seg) in parts.iter().enumerate() {
         cur.push(seg);
@@ -220,48 +231,56 @@ fn resolve_no_symlinks(top: &Path, rel: &str) -> Result<(PathBuf, Metadata), Saf
                 return Err(SafePathError::NotRegular);
             }
         } else {
-            return Ok((cur, meta));
+            return Ok(meta);
         }
     }
     Err(SafePathError::InvalidPath)
 }
 
-/// Inspect `rel` inside canonical `top` with `symlink_metadata`, refusing any
-/// symlink in any intermediate or final component.
-pub fn lstat_inside_worktree(top: &Path, rel: &str) -> Result<Metadata, SafePathError> {
-    let (_, meta) = resolve_no_symlinks(top, rel)?;
-    Ok(meta)
-}
-
 /// Open a regular file at `rel` inside canonical `top`, refusing symlinks in
-/// any component, non-regular files, `.git`, and any path escaping `top`.
+/// any component, non-regular files, `.git`, and any path escaping `top`. Each
+/// folder is opened in the one above it, so one that another program replaces
+/// meanwhile leads nowhere else.
 pub fn open_inside_worktree(top: &Path, rel: &str) -> Result<(File, Metadata), SafePathError> {
-    let (path, meta) = resolve_no_symlinks(top, rel)?;
+    let mut names = safe_names(rel)?;
+    let name = names.pop().ok_or(SafePathError::InvalidPath)?;
+    let folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut parent = openat(CWD, top, folder, Mode::empty())
+        .map_err(|error| refused(CWD, top.as_os_str(), error))?;
+    for name in names {
+        parent = openat(&parent, name, folder, Mode::empty())
+            .map_err(|error| refused(parent.as_fd(), name, error))?;
+    }
+    // A pipe without a writer would otherwise hold the open for good.
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = openat(&parent, name, flags, Mode::empty())
+        .map_err(|error| refused(parent.as_fd(), name, error))?;
+    let file = File::from(file);
+    let meta = file.metadata().map_err(SafePathError::Io)?;
     if !meta.is_file() {
         return Err(SafePathError::NotRegular);
     }
-    let canonical = fs::canonicalize(&path).map_err(|err| {
-        if err.kind() == io::ErrorKind::NotFound {
-            SafePathError::NotFound
-        } else {
-            SafePathError::Io(err)
-        }
-    })?;
-    if !canonical.starts_with(top) {
-        return Err(SafePathError::Symlink);
+    Ok((file, meta))
+}
+
+/// Say what stood in the way at `name`. Systems differ in the error they give
+/// for a link, so look at what is there.
+fn refused(parent: BorrowedFd<'_>, name: &OsStr, error: Errno) -> SafePathError {
+    if error == Errno::NOENT {
+        return SafePathError::NotFound;
     }
-    let file = File::open(&canonical).map_err(|err| {
-        if err.kind() == io::ErrorKind::NotFound {
-            SafePathError::NotFound
-        } else {
-            SafePathError::Io(err)
-        }
-    })?;
-    let fmeta = file.metadata().map_err(SafePathError::Io)?;
-    if !fmeta.is_file() {
-        return Err(SafePathError::NotRegular);
+    match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+            FileType::Symlink => SafePathError::Symlink,
+            // Where a folder of the path should be.
+            FileType::RegularFile if error == Errno::NOTDIR => SafePathError::NotRegular,
+            FileType::RegularFile | FileType::Directory => SafePathError::Io(error.into()),
+            _ => SafePathError::NotRegular,
+        },
+        Err(Errno::NOENT) => SafePathError::NotFound,
+        Err(_) => SafePathError::Io(error.into()),
     }
-    Ok((file, fmeta))
 }
 
 /// Read all changes in `worktree` of `repo` using [`TIMEOUT`] per Git command.

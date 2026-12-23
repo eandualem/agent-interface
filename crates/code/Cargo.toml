@@ -12,6 +12,7 @@ fixtures = []
 
 [dependencies]
 regex.workspace = true
+rustix.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

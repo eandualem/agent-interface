@@ -2600,7 +2600,8 @@ build-time advisory exception are described below.
   OR Apache-2.0 WITH LLVM-exception. The app also uses this pinned workspace
   dependency for safe nonblocking pipes and owned discovery-process cleanup.
   Its `event` feature gives `poll(2)` to the screencast client's reads and to
-  `agent-interface-tmux`'s bounded command captures. On Linux `crates/code`
+  `agent-interface-tmux`'s bounded command captures. `crates/code` opens the
+  files of a worktree with it, each folder in the one above it, and on Linux
   takes from it the kernel's reports of changed files (`inotify(7)`) and the
   wait for them, without `unsafe` code of its own. Test fixtures use it to
   check process liveness and probe private Unix sockets.
@@ -3246,12 +3247,14 @@ never more than 32,768, are watched. Each `Watch` has a thread of its own that
 asks Git (`watch/linux/cover.rs`), so a slow answer holds up no other: folders
 that hold a file Git lists are watched, `check-ignore` is asked about the
 others and about each changed file not seen before, and its answers are kept
-until the rules or the index change. What is tracked counts whatever the rules
+until the rules or the index change, or another folder takes the place of one
+above the file. What is tracked counts whatever the rules
 say, so the names of all tracked files are kept as long; they take as many
 bytes as their paths have together. So an ignored folder has no watch and an
 ignored file wakes nobody. A folder is watched before it is listed, and the
 call that ends a pass names each new folder, because a file may have been
-written there before. Of a repository inside the worktree only its folder is
+written there before. One that may not be read is passed over, and watched when
+its permissions change. Of a repository inside the worktree only its folder is
 watched, for whether it stays one. Of Git's own folders those are watched that
 hold what `repository::stamp` looks at, the index, `info/exclude`, and the
 `HEAD`, its log and the index of each submodule (`watch/records.rs`). Not
@@ -3283,7 +3286,8 @@ Git process and looks in no ignored file; what is marked deleted is not among
 them, as it can still be on disk and ignored. At most four threads, there only
 while it runs, read the files side by side; a file's lines are handed out in
 the order the files were named, so what is on screen only grows at its end. A
-file is opened by `changes::open_inside_worktree`, never through a link, and is
+file is opened by `changes::open_inside_worktree`, folder by folder and never
+through a link, also when another program puts one there meanwhile, and is
 text by the same measure as in the open file (`code-text`'s `reading`); larger
 than `git::BIG` it is left out. A search gives at most 10,000 lines and says
 when there are more, shortens a long line to the part around its first mark,
