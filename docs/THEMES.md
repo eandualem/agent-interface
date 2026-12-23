@@ -145,7 +145,7 @@ built-in settings that a theme file cannot override.
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
 | `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
-| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel and the closed Chat toggle; for its selection, keycaps, the status row's hover, a menu item's hover and the Chat toggle open or hovered |
+| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel and the closed Chat toggle; for its selection, keycaps, the status row's hover, a menu's row under the pointer or chosen, and the Chat toggle open or hovered |
 | `well` | The shaded block the pinned tabs sit in |
 | `layout_agent`, `layout_pane` | Opacity of the text colour for an agent's pane, and for any other pane, in a tab's picture of its layout |
 

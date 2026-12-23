@@ -526,7 +526,7 @@ impl LiveTerminal {
                 .px(px(t.space.s10))
                 .rounded(px(t.radius.menu_item))
                 .cursor_pointer()
-                .hover(|el| el.bg(colors().selected))
+                .hover(|el| el.bg(ui::wash(true)))
                 .child(
                     div()
                         .w(px(t.size.icon))

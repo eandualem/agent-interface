@@ -725,8 +725,8 @@ impl Pane {
                     .px(px(t.space.s10))
                     .rounded(px(t.radius.menu_item))
                     .cursor_pointer()
-                    .when(selected, |el| el.bg(c.selected))
-                    .hover(|el| el.bg(colors().selected))
+                    .when(selected, |el| el.bg(ui::wash(true)))
+                    .hover(|el| el.bg(ui::wash(true)))
                     .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.popup = None;
                         cx.notify();
@@ -2599,7 +2599,7 @@ fn menu_choice(id: String, checked: bool, label: String) -> Stateful<Div> {
         .py(px(t.space.s4))
         .rounded(px(t.radius.menu_item))
         .cursor_pointer()
-        .hover(|el| el.bg(colors().selected))
+        .hover(|el| el.bg(ui::wash(true)))
         .child(
             div()
                 .w(px(t.size.icon))

@@ -506,7 +506,7 @@ impl Browser {
                     .rounded(px(t.radius.row))
                     .cursor_pointer()
                     .when(chosen, |el| el.bg(c.accent_soft))
-                    .when(!chosen, |el| el.hover(|el| el.bg(colors().selected)))
+                    .when(!chosen, |el| el.hover(|el| el.bg(ui::wash(true))))
                     .child(ui::icon(
                         name,
                         t.size.icon_large,

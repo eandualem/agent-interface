@@ -392,7 +392,7 @@ impl Browser {
                     hit.label.clone(),
                     None,
                 )
-                .when(chosen, |el| el.bg(colors().selected))
+                .when(chosen, |el| el.bg(ui::wash(true)))
                 .when_some(hit.agent, |el, state| el.child(ui::agent_symbol(state)))
                 .when(!hit.meta.is_empty(), |el| {
                     el.child(
