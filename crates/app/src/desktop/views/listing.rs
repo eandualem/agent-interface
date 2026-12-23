@@ -1582,7 +1582,7 @@ pub(super) fn line<V: Selectable>(
 
 /// When an item changed, with the exact time, its detail and what it is
 /// about in a tip: a card shows no line of what it is about.
-fn time(entry: &Entry, today: NaiveDate) -> Stateful<Div> {
+pub(super) fn time(entry: &Entry, today: NaiveDate) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let when = [exact(entry.at), entry.detail.clone()]
         .into_iter()
