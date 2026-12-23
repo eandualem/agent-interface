@@ -103,8 +103,7 @@ impl Edited {
     /// only puts whole lines in between two others.
     fn touched(&self, change: &Change) -> Range<usize> {
         let Range { start, end } = change.before;
-        let is_whole =
-            begins_line(&self.before, end) && begins_line(&self.after, change.after.end);
+        let is_whole = begins_line(&self.before, end) && begins_line(&self.after, change.after.end);
         self.before.line_of(start)..self.before.line_of(end) + usize::from(!is_whole)
     }
 
@@ -140,8 +139,8 @@ impl Touched {
     /// something in at one place, that is only known when the other one adds
     /// to a line that is there.
     fn is_above(&self, other: &Self, text: &Text) -> bool {
-        let is_known = self.bytes != other.bytes
-            || !other.lines.is_empty() && other.bytes.start < text.end();
+        let is_known =
+            self.bytes != other.bytes || !other.lines.is_empty() && other.bytes.start < text.end();
         self.lines.end <= other.lines.start && is_known
     }
 }

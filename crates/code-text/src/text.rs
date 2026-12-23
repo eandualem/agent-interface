@@ -8,6 +8,8 @@
 //! Places are counted in bytes everywhere. The rope below counts characters
 //! and input methods count UTF-16 units; both are turned into bytes only here.
 
+mod across;
+
 use std::{
     borrow::Cow,
     ops::Range,

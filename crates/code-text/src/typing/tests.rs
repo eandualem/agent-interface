@@ -4,6 +4,7 @@ use crate::{
     open::Open,
     place::Heights,
     rows::Mode,
+    undo::Unmade,
 };
 
 const RUST: Option<Language> = Some(Language::Rust);
@@ -123,8 +124,8 @@ fn letters_and_single_characters_are_taken_back_together_and_words_are_not() {
         "a {\n}.ferry|\n",
         "a {\n    |\n",
     ] {
-        assert!(open.undo(heights));
+        open.undo(heights).unwrap();
         assert_eq!(write(open.text(), open.selection()), expected);
     }
-    assert!(!open.undo(heights));
+    assert_eq!(open.undo(heights), Err(Unmade::NoStep));
 }

@@ -39,7 +39,7 @@ impl Indent {
         let (mut tabs, mut spaced, mut steps) = (0, 0, [0; 9]);
         // The spaces of the last line with words, and those of the line being
         // read, until something else comes.
-        let (mut above, mut spaces) = (0, Some(0));
+        let (mut above, mut spaces) = (0, Some(0_usize));
         for byte in text.chunks().flat_map(str::bytes).take(PART) {
             spaces = match (byte, spaces) {
                 (b'\n', _) => Some(0),

@@ -21,7 +21,13 @@ fn undone(before: &str, bytes: Range<usize>, with: &str, disk: &str) -> Option<S
 fn what_is_in_other_lines_goes_past() {
     for (before, bytes, with, disk, expected) in [
         // Lines right above and right below the one typed in.
-        ("a\nb\nc\n", 3..3, "x", "a\n1\nbx\n2\nc\n", "a\n1\nb\n2\nc\n"),
+        (
+            "a\nb\nc\n",
+            3..3,
+            "x",
+            "a\n1\nbx\n2\nc\n",
+            "a\n1\nb\n2\nc\n",
+        ),
         // Its first letters taken out, or its indentation.
         ("  a\n", 0..2, "", "new\na\n", "new\n  a\n"),
         // Lines put in, taken out and split.
@@ -43,8 +49,10 @@ fn changes_that_come_to_touch_are_one() {
     let step = text.edit(&[(0..0, "x\n"), (1..1, "y\n")]);
     let disk = diff::between(&text, &Text::new("x\ny\nb\n"));
     let (back, rest) = step.inverse().across(&disk).unwrap();
-    assert_eq!((replayed(&back), back.changes.len()), ("b\n".into(), 1));
-    assert_eq!((replayed(&rest), rest.changes.len()), ("b\n".into(), 1));
+    for edited in [back, rest] {
+        assert_eq!(replayed(&edited), "b\n");
+        assert_eq!(edited.changes.len(), 1);
+    }
 }
 
 #[test]
