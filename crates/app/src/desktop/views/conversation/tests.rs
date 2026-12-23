@@ -1588,10 +1588,13 @@ mod view_tests {
                 c.set_draft_for_test("Message B", cx);
             })
             .unwrap();
-        assert!(
-            drafts::get(&profile_id, &key)
-                .is_some_and(|r| r.draft.is_some() && r.outgoing.is_some())
-        );
+        assert!(drafts::get(&profile_id, &key).is_some_and(|r| {
+            matches!(
+                r.draft,
+                Some(DraftData::Discussion { ref text, .. }) if text == "Message B"
+            )
+        }));
+        assert_eq!(drafts::unsent_count(&profile_id), Some(2));
         harness
             .window
             .update(&mut harness.visual, |c, window, cx| {
@@ -4035,9 +4038,7 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn waiting_send_before_first_get_is_not_posted_after_other_pane_sends(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn waiting_send_empties_the_other_pane_and_posts_once(cx: &mut gpui::TestAppContext) {
         let conv_base = format!("/api/conversations/document/{DOC_ID}");
         let conv_path = format!("{conv_base}?limit=50");
         let msg_path = format!("{conv_base}/messages");
@@ -4461,9 +4462,7 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn waiting_send_other_pane_sent_and_retyped_still_refuses_on_retry(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn waiting_send_posts_once_and_keeps_text_typed_after_it(cx: &mut gpui::TestAppContext) {
         let conv_base = format!("/api/conversations/document/{DOC_ID}");
         let conv_path = format!("{conv_base}?limit=50");
         let msg_path = format!("{conv_base}/messages");
@@ -5791,11 +5790,12 @@ mod view_tests {
             })
             .unwrap();
         win_c
-            .read_with(&vis_c, |c, _| {
+            .read_with(&vis_c, |c, cx| {
                 assert!(
                     c.messages.is_empty(),
                     "pane C must not show a waiting row already owned by pane B"
                 );
+                assert!(c.draft(cx).is_empty());
             })
             .unwrap();
         assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
@@ -5824,16 +5824,17 @@ mod view_tests {
         );
         cx.update(drafts::notify_changed);
         win_c
-            .read_with(&vis_c, |c, _| {
+            .read_with(&vis_c, |c, cx| {
                 assert!(
                     c.messages.is_empty(),
                     "pane C must show nothing while B's retry worker holds the waiting entry"
                 );
+                assert!(c.draft(cx).is_empty());
             })
             .unwrap();
 
-        // Let the worker run and accept the POST: exactly one POST, C still has no row,
-        // and no entry remains in the store.
+        // Let the worker run and accept the POST: exactly one POST, C still has no row
+        // and an empty field, pressing Send in C posts nothing, and no entry remains.
         let post = drive_until_request(&core, &mut vis_c, 0, "POST", &msg_path, TEST_TIMEOUT);
         wait_until(&mut vis_c, win_c, TEST_TIMEOUT, |_, _| {
             drafts::unsent_count(&profile_id) == Some(0)
@@ -5842,13 +5843,17 @@ mod view_tests {
         draw_window(&mut vis_c);
 
         win_c
-            .read_with(&vis_c, |c, _| {
+            .update(&mut vis_c, |c, _, cx| {
                 assert!(
                     c.messages.is_empty(),
                     "pane C must still have no row after B's retry POST succeeds"
                 );
+                assert!(c.draft(cx).is_empty());
+                c.send(cx);
+                assert!(c.messages.is_empty());
             })
             .unwrap();
+        vis_c.run_until_parked();
         let posts: Vec<(Option<String>, Value)> = core
             .requests()
             .into_iter()
@@ -5881,6 +5886,167 @@ mod view_tests {
         );
         assert!(remaining_waiting.is_empty());
         assert_eq!(remaining_unsent, Some(0));
+    }
+
+    #[gpui::test]
+    fn reopened_two_panes_retry_in_first_leaves_second_empty_with_one_post(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-two-panes-retry-stays-open");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        let identity = core.connection().identity().clone();
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(522, true, "Retry once across panes", Some("delivered"))
+            })),
+        );
+
+        let req_id = uuid::Uuid::now_v7().simple().to_string();
+        let origin = Origin::from_identity(&identity);
+        cx.update(|cx| {
+            let edit_gen = drafts::save_draft(
+                &profile_id,
+                &draft_key,
+                Some(DraftData::Discussion {
+                    text: "Retry once across panes".into(),
+                    revision_id: Some("42".into()),
+                    revision_label: Some("rev #42".into()),
+                    recipient: None,
+                    dropped_images: Vec::new(),
+                }),
+                cx,
+            );
+            drafts::keep_waiting(
+                &profile_id,
+                &draft_key,
+                edit_gen,
+                true,
+                Outgoing {
+                    request_id: req_id.clone(),
+                    origin,
+                    was_uncertain: false,
+                    replay_conflicted: false,
+                    refused_reason: Some(drafts::WAITING_NOT_SENT_REASON.into()),
+                    payload: OutgoingPayload::StoredConversation {
+                        artifact_kind: Kind::Document,
+                        artifact_id: DOC_ID.into(),
+                        text: "Retry once across panes".into(),
+                        recipient: None,
+                        anchor: None,
+                        anchor_label: Some("rev #42".into()),
+                        attachments: Vec::new(),
+                        uploaded_image_labels: Vec::new(),
+                        dropped_images: Vec::new(),
+                    },
+                },
+                cx,
+            )
+            .expect("keep_waiting");
+        });
+        drafts::flush_all().expect("flush waiting entry");
+        drafts::reload_profile_for_test(&profile_id);
+
+        // Open B and C after restart: B has the waiting row; C has no row and an empty field.
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win_c, mut vis_c) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win_c.update(&mut vis_c, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_c);
+
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].request_id, req_id);
+                assert!(c.messages[0].waiting_entry);
+            })
+            .unwrap();
+        win_c
+            .read_with(&vis_c, |c, cx| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must have no row before Retry in B"
+                );
+                assert!(c.draft(cx).is_empty());
+            })
+            .unwrap();
+
+        // Retry in B while B stays open until stored: C still has nothing to Edit and Send posts nothing.
+        win_b.update(&mut vis_b, |c, _, cx| c.retry(0, cx)).unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+        vis_c.run_until_parked();
+        draw_window(&mut vis_c);
+
+        win_c
+            .update(&mut vis_c, |c, _, cx| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must have no row after B's Retry is stored"
+                );
+                assert!(c.draft(cx).is_empty());
+                c.send(cx);
+                assert!(c.messages.is_empty());
+            })
+            .unwrap();
+        vis_c.run_until_parked();
+
+        // Close B: C still has no row and an empty field, and pressing Send in C posts nothing.
+        close_doc_conv(win_b, &mut vis_b);
+        drop(vis_b);
+        vis_c.run_until_parked();
+        draw_window(&mut vis_c);
+
+        win_c
+            .update(&mut vis_c, |c, _, cx| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must have no row after B closes"
+                );
+                assert!(c.draft(cx).is_empty());
+                c.send(cx);
+                assert!(c.messages.is_empty());
+            })
+            .unwrap();
+        vis_c.run_until_parked();
+
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win_c, &mut vis_c);
+        drafts::flush_all().expect("flush settled store");
+        drafts::reload_profile_for_test(&profile_id);
+        let remaining_record = drafts::get(&profile_id, &draft_key);
+        let remaining_waiting = drafts::unowned_waiting(&profile_id, &draft_key);
+        drop(core);
+
+        assert_eq!(posts.len(), 1, "expected exactly one POST: {posts:?}");
+        assert_eq!(posts[0].0.as_deref(), Some(req_id.as_str()));
+        assert_eq!(posts[0].1["text"], json!("Retry once across panes"));
+        assert!(remaining_record.is_none());
+        assert!(remaining_waiting.is_empty());
     }
 
     #[gpui::test]
