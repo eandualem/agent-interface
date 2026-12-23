@@ -12,6 +12,7 @@ pub mod place;
 pub mod repository;
 pub mod search;
 pub mod tree;
+pub mod turn;
 pub mod until;
 #[cfg(target_os = "linux")]
 pub mod watch;

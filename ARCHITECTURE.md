@@ -3202,6 +3202,12 @@ network folder, a changed `core.excludesFile`, and a commit in a submodule whose
 --release -p agent-interface-code --example watch_bench` measures it on 50,000
 files.
 
+`turn::Turn` says when something is to be read again, for one kind of read. It
+starts nothing and asks no clock. A read has seen every change up to the time
+it began, wherever it ran, so changes that come while one runs ask for exactly
+one more. After a read through Git there is a pause of twice its length, and of
+200 ms at least; the first change after a quiet time is read at once.
+
 `matcher::Matcher` says which lines of a text hold what a person looks for:
 plain text or a regular expression, with or without regard to capital letters,
 and only as a whole word if asked. It is made for the search in the open file
