@@ -48,8 +48,16 @@ impl Place {
     /// Scroll by `pixels`, down if positive, but not past an end. Every step
     /// of a wheel is to be given as it comes: at an end, what goes too far is
     /// gone, so a turn back moves at once.
+    ///
+    /// A step that moves nothing leaves the place as it is. A program that
+    /// writes a file in two steps makes it short for a moment, and a trackpad
+    /// that still glides then must not cost the reader their line.
     pub fn scroll(&mut self, rows: &Rows, heights: Heights, pixels: f64) {
-        self.set(rows, heights, self.top(rows, heights) + pixels);
+        let top = self.top(rows, heights);
+        let to = (top + pixels).clamp(0.0, most(rows, heights));
+        if to != top {
+            self.set(rows, heights, to);
+        }
     }
 
     /// Bring a row into sight, a third down the view, unless all of it is.
@@ -169,6 +177,21 @@ mod tests {
         // The first step moves by itself alone.
         place.scroll(&shorter, HEIGHTS, -20.0);
         assert_eq!(place.at(&shorter, HEIGHTS), (85, 0.0));
+    }
+
+    #[test]
+    fn a_step_that_moves_nothing_in_a_short_text_keeps_the_place() {
+        let long = whole(200_000);
+        let mut place = Place::default();
+        place.set(&long, HEIGHTS, 3_990_007.75);
+        for (lines, step) in [(3, 0.0), (3, 1.0), (3, -1.0), (96, 1.0), (96, 0.0)] {
+            place.scroll(&whole(lines), HEIGHTS, step);
+            let (top, _) = place.scrolled(&long, HEIGHTS);
+            assert_eq!(top, 3_990_007.75, "{step} in {lines} lines");
+        }
+        // One that moves counts from what is in sight.
+        place.scroll(&whole(96), HEIGHTS, -1.0);
+        assert_eq!(place.scrolled(&long, HEIGHTS).0, 1719.0);
     }
 
     #[test]
