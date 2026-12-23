@@ -1240,8 +1240,8 @@ fn answer_from_checkouts(pointer: &Pointer, checkouts: &[Checkout], until: &Unti
 
 #[cfg(test)]
 mod tests {
-    use agent_interface_code::git::fixtures::{git, repository};
     use super::*;
+    use agent_interface_code::git::fixtures::{git, repository};
     use std::time::Duration;
 
     /// Far enough off that a loaded machine running every test at once
