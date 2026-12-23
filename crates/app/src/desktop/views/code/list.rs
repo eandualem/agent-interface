@@ -34,12 +34,18 @@ impl Code {
                     cx,
                 ));
         }
-        controls.child(listing::sort_button(
+        let (sort, reversed) = self.list.sort;
+        let orders = [listing::Sort::Newest, listing::Sort::Title]
+            .into_iter()
+            .map(|each| (each, each == sort && reversed))
+            .collect();
+        controls.child(listing::order_button(
             "code-sort",
             &self.list,
-            false,
+            orders,
             list,
             cx,
+            |code, (sort, _), _| code.list.order_by(sort),
         ))
     }
 
@@ -866,6 +872,84 @@ mod tests {
                 "release prep",
             ]
         );
+        close_window(&mut visual, window);
+    }
+
+    // `debug_bounds` is recorded only with debug assertions.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn code_order_menu_offers_newest_and_title_without_writer(cx: &mut gpui::TestAppContext) {
+        struct WithHeader {
+            code: Entity<Code>,
+            _sub: Subscription,
+        }
+        impl Render for WithHeader {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let controls = self
+                    .code
+                    .update(cx, |code, cx| code.header_controls(window, cx));
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().w_full().flex().justify_end().child(controls))
+                    .child(div().flex_1().min_h_0().child(self.code.clone()))
+            }
+        }
+
+        cx.executor().allow_parking();
+        let (repos, _) = test_support::new_test_repos("p-order-menu", BTreeMap::new(), cx);
+        test_support::wait_for(cx, &repos, |r| r.known_loaded);
+
+        let (window, mut visual) = open_window(cx, |window, cx| {
+            let code = cx.new(|cx| {
+                let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+                code.set_shown(true, cx);
+                code
+            });
+            let _sub = cx.observe(&code, |_, _, cx| cx.notify());
+            WithHeader { code, _sub }
+        });
+        visual.simulate_resize(gpui::size(px(1100.0), px(600.0)));
+        draw_window(&mut visual);
+
+        let click = |selector: &'static str, visual: &mut gpui::VisualTestContext| {
+            let at = visual.debug_bounds(selector).expect(selector).center();
+            visual.simulate_click(at, gpui::Modifiers::none());
+            draw_window(visual);
+        };
+        let state = |visual: &gpui::VisualTestContext| {
+            window
+                .read_with(visual, |root, app| {
+                    let code = root.code.read(app);
+                    (code.list.menu, code.list.sort)
+                })
+                .unwrap()
+        };
+
+        click("code-sort", &mut visual);
+        assert_eq!(
+            state(&visual),
+            (Some(listing::Menu::Sort), (listing::Sort::Newest, false))
+        );
+        assert!(visual.debug_bounds("Newest first").is_some());
+        assert!(visual.debug_bounds("Title A\u{2013}Z").is_some());
+        assert!(visual.debug_bounds("Writer A\u{2013}Z").is_none());
+        assert!(visual.debug_bounds("Writer Z\u{2013}A").is_none());
+
+        // Picking the order in use turns it around and closes the menu.
+        click("Newest first", &mut visual);
+        assert_eq!(state(&visual), (None, (listing::Sort::Newest, true)));
+
+        click("code-sort", &mut visual);
+        assert!(visual.debug_bounds("Oldest first").is_some());
+        assert!(visual.debug_bounds("Title A\u{2013}Z").is_some());
+        assert!(visual.debug_bounds("Writer A\u{2013}Z").is_none());
+        assert!(visual.debug_bounds("Writer Z\u{2013}A").is_none());
+
+        click("Title A\u{2013}Z", &mut visual);
+        assert_eq!(state(&visual), (None, (listing::Sort::Title, false)));
+
         close_window(&mut visual, window);
     }
 }
