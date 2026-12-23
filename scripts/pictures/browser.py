@@ -7,8 +7,8 @@ Usage: xvfb-run -a -s "-screen 0 3840x2400x24" dbus-run-session \
 VIEW: 2x or 1x, the scale the browser draws at. ZOOM=200 draws the app at 200%,
 as on a 2x screen; WIDTH and HEIGHT stay the window's pixels. The browser is a
 stand-in that answers the app's DevTools messages with one still page, fitted
-to the size asked as Chrome fits it. Each size asked is printed, and the last
-frame sent is kept as frame.jpg. HOME, XDG and tmux are private to this run.
+to the size asked as Chrome fits it, as PNG or JPEG as asked. Each size asked is
+printed, and the last JPEG sent is kept as frame.jpg. HOME, XDG and tmux are private to this run.
 """
 import base64, hashlib, http.server, json, os, socketserver, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -55,15 +55,16 @@ def draw_page(path):
     subprocess.run([*args, str(path)], check=True, timeout=120)
 
 
-def fitted(master, limit):
-    """The page as a JPEG no larger than `limit`, never enlarged."""
+def fitted(master, limit, png):
+    """The page as a PNG or JPEG no larger than `limit`, never enlarged."""
     w, h = PAGE[0] * SCALE, PAGE[1] * SCALE
     by = min(1, limit[0] / w, limit[1] / h) if limit else 1
     size = f"{round(w * by)}x{round(h * by)}"
-    print("asked for", "x".join(map(str, limit)) if limit else "the whole page", "sent", size, flush=True)
-    frame = OUT / "frame.jpg"
+    print("asked for", "x".join(map(str, limit)) if limit else "the whole page", "sent", size, "PNG" if png else "JPEG", flush=True)
+    frame = master.with_name("frame.png") if png else OUT / "frame.jpg"
+    how = [] if png else ["-sampling-factor", "4:2:0", "-quality", "90"]
     resize = [] if by == 1 else ["-resize", f"{size}!"]
-    subprocess.run(["convert", str(master), *resize, "-sampling-factor", "4:2:0", "-quality", "80", str(frame)], check=True, timeout=120)
+    subprocess.run(["convert", str(master), *resize, *how, str(frame)], check=True, timeout=120)
     return base64.b64encode(frame.read_bytes()).decode()
 
 
@@ -104,7 +105,7 @@ class DevTools(socketserver.StreamRequestHandler):
             self.tell(id=asked["id"], result=results.get(method, {}), **session)
             if method == "Page.startScreencast":
                 sizes = asked["params"].get("maxWidth"), asked["params"].get("maxHeight")
-                data = fitted(self.server.master, sizes if all(sizes) else None)
+                data = fitted(self.server.master, sizes if all(sizes) else None, asked["params"]["format"] == "png")
                 self.tell(method="Page.screencastFrame", **session,
                           params=dict(data=data, sessionId=asked["id"], metadata=dict(deviceWidth=PAGE[0], deviceHeight=PAGE[1])))
 
