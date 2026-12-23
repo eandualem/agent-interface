@@ -12,6 +12,7 @@ use super::{
 };
 use crate::desktop::{
     Browser,
+    agent_status::AgentState,
     tests::{FakeCore, FakeReply},
 };
 
@@ -29,6 +30,32 @@ fn place_worker(core: &FakeCore, machine: &str, state: &str) {
         }
     }
     core.route("GET", "/api/agents", FakeReply::ok(agents));
+}
+
+/// Move the stopped worker from `from` to `to` as Core's handover does, each
+/// step read by the window: offline where it was, then offline where it is
+/// placed, with no session to open there yet.
+fn hand_over(
+    core: &FakeCore,
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    from: &str,
+    to: &str,
+) {
+    core.route(
+        "POST",
+        "/api/terminals/open",
+        FakeReply::refused(404, "not_found", "The agent has no running session."),
+    );
+    for machine in [from, to] {
+        place_worker(core, machine, "offline");
+        wait_until(vcx, window, |browser, _| {
+            browser.active_agents().is_some_and(|agents| {
+                agents.get("worker").state == AgentState::Offline
+                    && agents.machine("worker").is_some_and(|at| at.id == machine)
+            })
+        });
+    }
 }
 
 /// Go to the worker as a click on its row does, and give its pane's ID.
@@ -80,8 +107,13 @@ fn an_open_pane_follows_its_agent_to_another_machine_and_back(cx: &mut TestAppCo
     let pane = open_worker(window, &mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "AT_HOME");
 
-    // Core stops it here, then starts it there.
     tmux.run(&["kill-session", "-t", "=worker"]).unwrap();
+    hand_over(&core, window, &mut vcx, &here, "other-machine");
+    // The pane asked for it there before it ran, and was refused.
+    wait_until(&mut vcx, window, |_, _| {
+        let asked = core.requests();
+        asked.iter().any(|r| r.path == "/api/terminals/open")
+    });
     core.enable_remote_terminal("worker", "type", 80, 20, b"MOVED_AWAY".to_vec());
     place_worker(&core, "other-machine", "busy");
     wait_for_terminal_text(window, &mut vcx, &pane, "MOVED_AWAY");
@@ -90,9 +122,17 @@ fn an_open_pane_follows_its_agent_to_another_machine_and_back(cx: &mut TestAppCo
     assert_eq!((away.session.as_str(), away.source_socket), ("worker", None));
 
     // And back.
-    core.end_remote_terminal("process_exited");
+    core.stop_remote_terminal("worker");
+    hand_over(&core, window, &mut vcx, "other-machine", &here);
     start_tmux_session(&tmux, "worker", "HOME_AGAIN");
     place_worker(&core, &here, "busy");
+    wait_until(&mut vcx, window, |browser, _| {
+        let agents = browser.active_agents();
+        agents.is_some_and(|agents| agents.get("worker").state == AgentState::Working)
+    });
+    // A local pane asks tmux again at its next try, which only the clock brings.
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(4));
     wait_for_terminal_text(window, &mut vcx, &pane, "HOME_AGAIN");
     let home = saved(dir.path(), &pane);
     assert_eq!(home.remote_profile, None);
@@ -110,11 +150,12 @@ fn an_open_pane_follows_its_agent_from_one_remote_machine_to_a_second(cx: &mut T
     let pane = open_worker(window, &mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "ON_THE_FIRST");
 
-    core.enable_remote_terminal("worker", "type", 80, 20, b"ON_THE_SECOND".to_vec());
-    core.end_remote_terminal("process_exited");
+    core.stop_remote_terminal("worker");
     wait_until(&mut vcx, window, |browser, cx| {
         browser.terminals[&pane].read(cx).end_handled()
     });
+    hand_over(&core, window, &mut vcx, "first-machine", "second-machine");
+    core.enable_remote_terminal("worker", "type", 80, 20, b"ON_THE_SECOND".to_vec());
     place_worker(&core, "second-machine", "busy");
     wait_for_terminal_text(window, &mut vcx, &pane, "ON_THE_SECOND");
     close_browser(window, &mut vcx);
