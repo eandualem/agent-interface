@@ -82,7 +82,7 @@ impl File {
         }
     }
 
-    fn to_show(&mut self) -> (OnDisk, Reading) {
+    fn new_text(&mut self) -> (OnDisk, Reading) {
         match self.disk.weigh(self.open.text()) {
             Stand::Show(on_disk, reading) => (on_disk, reading),
             other => panic!("there is nothing to show: {other:?}"),
@@ -90,7 +90,7 @@ impl File {
     }
 
     fn prepare(&mut self) -> Prepared {
-        let (on_disk, reading) = self.to_show();
+        let (on_disk, reading) = self.new_text();
         Prepared::new(self.open.base(), self.open.left(), on_disk, reading)
     }
 
@@ -176,7 +176,7 @@ fn a_new_text_never_goes_over_what_was_typed_while_it_was_prepared() {
 fn a_new_text_never_goes_over_what_was_typed_before_it_was_prepared() {
     let mut file = File::new("a\n");
     file.holds("x\n");
-    let (on_disk, reading) = file.to_show();
+    let (on_disk, reading) = file.new_text();
     file.type_in("b");
     let prepared = Prepared::new(file.open.base(), file.open.left(), on_disk, reading);
     assert!(!file.take(prepared));
