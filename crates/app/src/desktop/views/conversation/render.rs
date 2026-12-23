@@ -370,6 +370,7 @@ impl Conversation {
     pub(super) fn own_body(
         &self,
         key: BodyKey,
+        row_key: Key,
         group: &SharedString,
         text: &str,
         cx: &mut Context<Self>,
@@ -380,6 +381,7 @@ impl Conversation {
         };
         let open = self.expanded.contains(group);
         let expand_key = group.clone();
+        let selector = format!("{group}-expand");
         let blocks = if open {
             self.blocks(key, text)
         } else {
@@ -393,7 +395,8 @@ impl Conversation {
             .child(self.render_blocks(&blocks, true, cx))
             .child(ui::text(
                 div()
-                    .id(SharedString::from(format!("{group}-expand")))
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector.clone())
                     .flex_shrink_0()
                     .self_start()
                     .mt(px(t.space.s2))
@@ -405,7 +408,14 @@ impl Conversation {
                     .focus_visible(|el| el.underline().text_color(colors().text))
                     .child(if open { "Show less" } else { "Show more" })
                     .on_click(cx.listener(move |conversation, _, _, cx| {
-                        if !conversation.expanded.remove(&expand_key) {
+                        let folding = conversation.expanded.contains(&expand_key);
+                        if let Some(down) = conversation.thread.top_of(&row_key) {
+                            let down = if folding { down.max(px(0.0)) } else { down };
+                            conversation.thread.put(row_key.clone(), Down::By(down));
+                        }
+                        if folding {
+                            conversation.expanded.remove(&expand_key);
+                        } else {
                             conversation.expanded.insert(expand_key.clone());
                         }
                         cx.notify();
@@ -763,7 +773,13 @@ impl Conversation {
                         false,
                         cx,
                     );
-                    let body = self.own_body(BodyKey::Stored(id), &group, text, cx);
+                    let body = self.own_body(
+                        BodyKey::Stored(id),
+                        Key::Stored(id, occurrence),
+                        &group,
+                        text,
+                        cx,
+                    );
                     let body = div()
                         .flex()
                         .flex_col()
@@ -1021,7 +1037,13 @@ impl Conversation {
             false,
             cx,
         );
-        let body = self.own_body(BodyKey::Local(index), &group, &message.text, cx);
+        let body = self.own_body(
+            BodyKey::Local(index),
+            Key::Local(index),
+            &group,
+            &message.text,
+            cx,
+        );
         let body = div()
             .flex()
             .flex_col()

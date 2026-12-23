@@ -2126,6 +2126,122 @@ mod view_tests {
         harness.finish();
     }
 
+    // `debug_bounds` is recorded only with debug assertions.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn show_more_keeps_the_pressed_messages_top_in_place(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_long("conv-expand-keeps-top", 50, 1_050, cx);
+        let long: String = (1..=40).map(|line| format!("Line {line}\n\n")).collect();
+        let mut entries = turns(1_002, 38);
+        entries.push(entry_json(1_040, true, &long, Some("delivered")));
+        entries.extend(turns(1_041, 10));
+        entries.push(entry_json(1_051, true, &long, Some("delivered")));
+        entries.extend(turns(1_052, 1));
+        harness.receive(entries, 1_052);
+
+        let viewport = harness.read(|c| c.thread.list.viewport_bounds());
+        let visible_expand = |visual: &mut VisualTestContext, selector: &'static str| {
+            visual.debug_bounds(selector).filter(|bounds| {
+                bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom()
+            })
+        };
+
+        // At the foot: clicking Show more keeps the message's top where it was.
+        assert!(harness.read(|c| c.thread.at_foot()));
+        let foot_key = thread::Key::Stored(1_051, 0);
+        let foot_group = SharedString::from("conversation-entry-1051");
+        let foot_before = harness.down(&foot_key).expect("foot message not in sight");
+        assert!(
+            foot_before > 0.0,
+            "expected foot message top below thread top: {foot_before}"
+        );
+        let foot_expand = visible_expand(&mut harness.visual, "conversation-entry-1051-expand")
+            .expect("missing Show more button at foot");
+        harness
+            .visual
+            .simulate_click(foot_expand.center(), gpui::Modifiers::none());
+        harness.visual.run_until_parked();
+        draw_window(&mut harness.visual);
+        assert!(
+            harness.read(|c| c.expanded.contains(&foot_group)),
+            "Show more click at foot did not expand message"
+        );
+        let foot_after = harness
+            .down(&foot_key)
+            .expect("foot message top left view after Show more");
+        assert!(
+            (foot_after - foot_before).abs() <= 1.0,
+            "foot message top moved from {foot_before} to {foot_after}"
+        );
+
+        // In the middle (scrolled up): clicking Show more keeps its top in place.
+        let mid_key = thread::Key::Stored(1_040, 0);
+        let mid_group = SharedString::from("conversation-entry-1040");
+        for _ in 0..25 {
+            if harness.down(&mid_key).is_some_and(|down| down >= 40.0)
+                && visible_expand(&mut harness.visual, "conversation-entry-1040-expand").is_some()
+            {
+                break;
+            }
+            harness.wheel(150.);
+        }
+        assert!(
+            !harness.read(|c| c.thread.at_foot()),
+            "expected middle check to be scrolled above the foot"
+        );
+        let mid_before = harness.down(&mid_key).expect("middle message not in sight");
+        let mid_expand = visible_expand(&mut harness.visual, "conversation-entry-1040-expand")
+            .expect("missing Show more button in middle");
+        harness
+            .visual
+            .simulate_click(mid_expand.center(), gpui::Modifiers::none());
+        harness.visual.run_until_parked();
+        draw_window(&mut harness.visual);
+        assert!(
+            harness.read(|c| c.expanded.contains(&mid_group)),
+            "Show more click in middle did not expand message"
+        );
+        let mid_after = harness
+            .down(&mid_key)
+            .expect("middle message top left view after Show more");
+        assert!(
+            (mid_after - mid_before).abs() <= 1.0,
+            "middle message top moved from {mid_before} to {mid_after}"
+        );
+
+        // Folding back ("Show less") after scrolling past the start clamps the
+        // message's top back into sight at the top of the thread.
+        for _ in 0..25 {
+            if visible_expand(&mut harness.visual, "conversation-entry-1040-expand").is_some() {
+                break;
+            }
+            harness.wheel(-150.);
+        }
+        assert!(
+            harness.read(|c| c.thread.top_of(&mid_key).is_some_and(|top| top < px(0.0))),
+            "expected expanded message top above viewport before Show less"
+        );
+        let mid_fold = visible_expand(&mut harness.visual, "conversation-entry-1040-expand")
+            .expect("missing Show less button");
+        harness
+            .visual
+            .simulate_click(mid_fold.center(), gpui::Modifiers::none());
+        harness.visual.run_until_parked();
+        draw_window(&mut harness.visual);
+        assert!(
+            !harness.read(|c| c.expanded.contains(&mid_group)),
+            "Show less click did not fold message"
+        );
+        let folded_top = harness
+            .read(|c| c.thread.top_of(&mid_key))
+            .expect("folded message not laid out");
+        assert!(
+            f32::from(folded_top).abs() <= 1.0,
+            "folded message top did not clamp to 0: {folded_top:?}"
+        );
+        harness.finish();
+    }
+
     /// One redraw of an open chat holding 50, 500 and 2,000 messages.
     #[gpui::test]
     #[ignore = "headless --release perf benchmark"]

@@ -127,6 +127,14 @@ impl Thread {
         self.place = Some((key, down));
     }
 
+    /// How far down from the thread's top the row `key` was last laid out, or
+    /// `None` when it is not laid out.
+    pub fn top_of(&self, key: &Key) -> Option<Pixels> {
+        let index = self.rows.iter().position(|row| row.key == *key)?;
+        let bounds = self.list.bounds_for_item(index)?;
+        Some(bounds.top() - self.list.viewport_bounds().top())
+    }
+
     /// Take the rows to draw. The thread stays at its foot, or keeps in place
     /// the first message in sight.
     pub fn set(&mut self, rows: Vec<Row>) {
