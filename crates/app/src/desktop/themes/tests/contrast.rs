@@ -34,6 +34,8 @@ const WORDS: &str = "
     accent_text, attention_text, ok | raised | 4.5 | pane
     attention_text | panel, field | 4.5 | pane, lifted, quick
     attention_text | hover | 3.5 | pane, quick
+    ok | panel, field | 4.5 | pane, quick
+    ok | hover, selected | 3.5 | pane, quick
     accent_text, attention_text | chrome, foot, raised_hover | 3.5 | pane
     muted, attention_text | status row, tint in status row | 3.5 | pane
     muted, attention_text | status row hover | 3.0 | pane
@@ -97,10 +99,10 @@ const APART_LEAST: f32 = 5.0;
 
 /// Under their floor on purpose: Dark and Light are the measure for the other
 /// themes and do not move. Dark's dangerous menu items and its comments put in;
-/// both themes' errors on their tint in a quick view; in Light's status row, the
-/// word whose view is open and the counts beside words that are lit. Nord's red
-/// stays the one of its palette: a disc, a bar or a dot in it shows by its hue,
-/// and words stand beside it.
+/// both themes' errors on their tint in a quick view, and Light's `ok` on a card
+/// there; in Light's status row, the word whose view is open and the counts
+/// beside words that are lit. Nord's red stays the one of its palette: a disc, a
+/// bar or a dot in it shows by its hue, and words stand beside it.
 const KEPT: &str = "
     dark attention_text: menu 4.39, quick attention tint 4.22
     dark muted: added word 2.97
@@ -108,19 +110,20 @@ const KEPT: &str = "
     light attention_text: tint in status row 3.11, status row hover 2.99
     light attention_text: quick attention tint on panel 4.37
     light muted: tint in status row 3.46
+    light ok: quick panel 4.34
     nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.11
 ";
 
 /// Faults the bundled themes still have. A fix takes its pairs out.
 const NOT_YET: &str = "
     catppuccin-latte accent_text: tint on outgoing_surface 4.08
-    catppuccin-latte code: added line 4.31, removed line 4.26
-    catppuccin-latte info: surface 4.34, added line 3.78, removed line 3.74, added word 2.84
+    catppuccin-latte code: added line 4.29, removed line 4.26
+    catppuccin-latte info: surface 4.34, added line 3.77, removed line 3.74, added word 2.80
     catppuccin-latte info: removed word 2.68
-    catppuccin-latte muted: selected 3.49, status row 3.38, tint in status row 2.92, added line 4.15
+    catppuccin-latte muted: selected 3.49, status row 3.38, tint in status row 2.92, added line 4.13
     catppuccin-latte muted: removed line 4.10, removed word 2.94
     catppuccin-latte text: status row hover 4.46
-    catppuccin-latte text_2: selected 4.45, status row 4.32, tab well hover 4.41, added word 3.97
+    catppuccin-latte text_2: selected 4.45, status row 4.32, tab well hover 4.41, added word 3.92
     catppuccin-latte text_2: removed word 3.75
     catppuccin-mocha accent_text: lifted accent tint 4.38
     catppuccin-mocha attention_text: quick attention tint 4.47
@@ -202,8 +205,6 @@ const NOT_YET: &str = "
     one-light info: surface 3.88, added line 3.48, removed line 3.49, added word 2.79
     one-light info: removed word 2.75
     one-light muted: status row 3.29, tint in status row 2.93, status row hover 2.87
-    one-light ok: surface 3.07, raised 3.18, chrome 2.43, foot 2.25, status row 2.02
-    one-light ok: added line 2.76
     solarized-dark accent_text: lifted accent tint 4.11, quick accent tint 4.23
     solarized-dark accent_text: tint on outgoing_surface 4.16
     solarized-dark attention_text: lifted surface 4.33, quick surface 4.47, menu 4.12
@@ -214,7 +215,7 @@ const NOT_YET: &str = "
     solarized-dark info: removed line 3.92, added word 2.38
     solarized-dark muted: lifted surface 4.05, quick surface 4.18, lifted selected 3.44, menu 3.76
     solarized-dark muted: added line 4.01, added word 2.77
-    solarized-dark ok: lifted surface 3.90, quick surface 4.03, raised 4.33
+    solarized-dark ok: lifted surface 4.33, quick surface 4.47
     solarized-dark selected: hover 1.02
     solarized-dark text: lifted selected 4.18, quick selected 4.31, menu row 4.04
     solarized-dark text: window chosen 4.45, button hover 4.42

@@ -314,8 +314,8 @@ Every shipped theme is held to these contrasts by one test
 | What | Where | At least |
 | --- | --- | --- |
 | Words and names (`text`, `text_2`) | Everything they stand on, a row under the pointer or chosen too | 4.5:1 |
-| Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors in a page's wells too | 4.5:1 |
-| The same | The window and its wells; a card or a list's row under the pointer; labels also in a page's wells and on cards and rows | 3.5:1 |
+| Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors and `ok` in a page's wells too | 4.5:1 |
+| The same | The window and its wells; a card or a list's row under the pointer, for `ok` a chosen row too; labels also in a page's wells and on cards and rows | 3.5:1 |
 | The same | A menu's row while it is washed; a count in the status row while its word is under the pointer; a `Danger` button under the pointer in Settings | 3:1 |
 | Code, every colour of it | The pane and both washes of changed lines | 4.5:1 |
 | Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
@@ -332,7 +332,7 @@ and `attention_text` are words they keep 4.5:1. The test also tells the states
 of a row from each other, and the colours of the code and of an agent's state.
 
 A pair under its floor stands in the test by name with the contrast it has.
-Three are Dark's and five are Light's, on purpose, and so is Nord's `attention`
+Three are Dark's and six are Light's, on purpose, and so is Nord's `attention`
 as a shape: it stays the red of Nord's palette and shows by its hue, with words
 beside it. The others are faults of the bundled themes that are not mended yet.
 A new pair of colour and ground gets a row in the test.
