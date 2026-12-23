@@ -287,6 +287,23 @@ theme in use through `design::colors()`, every other token through
 any theme can change them. The bundled themes are JSON in
 `crates/app/assets/themes/`.
 
+The code view colours what a word is, with these tokens and no others:
+
+| In the code | Token |
+| --- | --- |
+| Keywords | `violet` |
+| Types | `info` |
+| Functions | `code` |
+| Strings; numbers and constants | `code_string`; `code_number` |
+| Comments and punctuation | `muted` |
+| Other text | `text_2` |
+| `+` and `−` beside a changed line | `ok`, `attention_text` |
+| Behind a line put in, and the words put in there | `added_wash`, `added_strong` |
+| Behind a line taken out, and the words taken out there | `removed_wash`, `removed_strong` |
+
+In the built-in themes each colour of the text keeps 4.5:1 on the pane and on
+both washes, which a test checks.
+
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal
 text size is chosen in Settings.

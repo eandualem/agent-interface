@@ -393,7 +393,7 @@ fn worktree_tag(
 }
 
 /// Format a non-negative line count with thousands commas.
-fn format_count(n: u64) -> String {
+pub(super) fn format_count(n: u64) -> String {
     let digits = n.to_string();
     let len = digits.len();
     let mut out = String::with_capacity(len + len.saturating_sub(1) / 3);
