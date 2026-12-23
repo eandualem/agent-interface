@@ -1546,7 +1546,7 @@ impl Pane {
                     message_id: message.message_id.clone(),
                     note: note.clone(),
                 };
-                if let Err(why) = drafts::mark_outgoing(&profile_id, &draft_key, outgoing, None) {
+                if let Err(why) = drafts::mark_outgoing(&profile_id, &draft_key, outgoing) {
                     if was_uncertain {
                         if let Some(pending) = &mut self.live.retry {
                             pending.error = Some(why.into());
@@ -3511,7 +3511,6 @@ mod tests {
                         note_edit_gen: None,
                     },
                 },
-                None,
             )
             .unwrap();
             crate::desktop::drafts::reload_profile_for_test(&profile_id);
