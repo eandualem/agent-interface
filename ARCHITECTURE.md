@@ -3505,14 +3505,16 @@ person's was made, and whether it did is found out from the file that gave way:
    could read that one. List and mode are only given to it once the old file
    still has its owner, group and mode, and the same list before and after that
    look, so that all stood side by side: of two moments they could let in
-   somebody whom the file let in at neither. That the system took a value says
-   nothing, so all is read back, and what differs is refused by name, but for
-   the marks that the system sets as it likes (`com.apple.provenance`,
-   `com.apple.macl`, `security.*`). Then it is synced.
+   somebody whom the file let in at neither. Then it is synced. That the system
+   took a value says nothing, so all is read back, and what differs is refused by
+   name, but for the marks that the system sets as it likes
+   (`com.apple.provenance`, `com.apple.macl`, `security.*`).
 4. The folder is opened again. If it was moved meanwhile, nothing is exchanged.
 5. The two files exchange their names in one step, and what came out is read. If
-   it holds the text that was shown and is otherwise as it was in 2, its name is
-   removed and the folder synced.
+   it holds the text that was shown, its owner, group, mode and number of names
+   are as they were in 2, and its access list is the one that the new file got,
+   its name is removed and the folder synced. The list is compared by itself, as
+   the mode need not show that it keeps somebody out.
 6. If not, the two change back, once, and the person's text is not saved. If that
    fails, or something else than our file comes out, nothing is removed and the
    answer names the file that lies beside the other. So it does if the system
@@ -3535,7 +3537,9 @@ look at it loses that. The name of our new file, `.saving-` and two numbers, is
 taken to be ours; after a crash such a file can lie beside the live one, and Git
 lists it. A folder moved after the last look at it is not noticed. A saved file
 has a new creation date and none of the file system's own flags, such as hidden,
-and attributes that others change between 3 and 5 are lost.
+and attributes that others change between 3 and 5 are lost. If others change the
+mode or the access list then, the two change back, but until they have, our file
+stands at the path with the old ones, and whom these let in can read the new text.
 
 `code-text`'s `unsaved` says what becomes of the person's text when another
 program writes the file. No view calls it yet, and but for a save nothing in it
