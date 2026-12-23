@@ -2982,7 +2982,10 @@ repository and worktree reads (`repository`), bounded worktree change reads
 (`changes`), tree walking (`tree`), and the last-known snapshot schema
 (`known`), with no GPUI dependency. Git runs with `--no-ext-diff`,
 `--no-textconv`, `core.fsmonitor=false`, `GIT_OPTIONAL_LOCKS=0`, no global or
-system configuration, no network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`,
+system configuration (with one exception: `global_excludes_file` reads the
+person's `core.excludesFile` once from outside any repository and passes only
+that path on to untracked-file reads when a repository defines none of its
+own), no network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`,
 `protocol.allow=never`), and `GIT_WORK_TREE` set to the worktree (without
 `GIT_DIR`, preserving Git's ownership checks). Before each working-tree diff,
 `worktree_config` reads the repository's `filter.*` driver names and blanks

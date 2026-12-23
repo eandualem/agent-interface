@@ -52,6 +52,13 @@ impl Code {
     ) -> gpui::AnyElement {
         let today = listing::today();
         let slim = self.width.slim();
+        let width = self.width.get();
+        let max_tags = if width > 0.0 && width < tokens().size.list_two_tags {
+            1
+        } else {
+            2
+        };
+        let mono_digit = mono_digit_advance(window);
         let (shown, scroll) = {
             let repos = self.repos.read(cx);
             let loading = repos.loading_state();
@@ -72,7 +79,8 @@ impl Code {
                             n == 0,
                             focused,
                             writer,
-                            slim,
+                            max_tags,
+                            mono_digit,
                             today,
                             cx,
                         )
@@ -227,10 +235,11 @@ impl Code {
         }
     }
 
-    /// One repository row: title, up to two being-changed worktree tags (one
-    /// in a slim list), then the rest of `listing`'s line. Calling `row_text`
-    /// in left-to-right order ensures selection copies title, tags, subject,
-    /// and agents in reading order. Drawn plain until S4 adds opening.
+    /// One repository row: title, up to `max_tags` being-changed worktree
+    /// tags (two from `list_two_tags` wide, one below it), then the rest of
+    /// `listing`'s line. Calling `row_text` in left-to-right order ensures
+    /// selection copies title, tags, subject, and agents in reading order.
+    /// Drawn plain until S4 adds opening.
     #[allow(clippy::too_many_arguments)]
     fn list_row(
         &self,
@@ -239,18 +248,19 @@ impl Code {
         first: bool,
         focused: bool,
         writer: bool,
-        slim: bool,
+        max_tags: usize,
+        mono_digit: f32,
         today: chrono::NaiveDate,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let group = SharedString::from(format!("code-row-{}", entry.key));
-        let visible_tags = &tags[..tags.len().min(if slim { 1 } else { 2 })];
+        let visible_tags = &tags[..tags.len().min(max_tags)];
         let mut line = Vec::with_capacity(visible_tags.len() + 5);
         line.push(listing::line_title(self, entry, cx));
         line.extend(
             visible_tags
                 .iter()
-                .map(|tag| worktree_tag(self, tag, cx).into_any_element()),
+                .map(|tag| worktree_tag(self, tag, mono_digit, cx).into_any_element()),
         );
         line.extend(listing::line_tail(self, entry, today, writer, cx));
         listing::row(group, focused, first)
@@ -276,21 +286,55 @@ fn nothing_line(shown: &listing::Shown, filter: &listing::Filter) -> &'static st
     shown.nothing(filter, "No repositories yet")
 }
 
+/// Width of one monospace digit at `text.label` size from GPUI's text system,
+/// so tag minimums match the active platform font (Menlo, DejaVu Sans Mono).
+fn mono_digit_advance(window: &Window) -> f32 {
+    let t = tokens();
+    let run = gpui::TextRun {
+        len: 1,
+        font: gpui::Font {
+            family: t.font.mono.clone().into(),
+            weight: t.text.label.weight(),
+            ..window.text_style().font()
+        },
+        ..Default::default()
+    };
+    f32::from(
+        window
+            .text_system()
+            .shape_line("0".into(), t.text.label.size(), &[run], None)
+            .width,
+    )
+}
+
 /// A small neutral tag for a worktree currently being changed: 20 px high,
 /// `radius.key`, `wash_strong` ground, `text_2`, `label` size, and `+n`/`−n`
-/// counts when non-zero. Its name shrinks with an ellipsis before the
-/// repository title gives way, while its counts stay whole. Plain (not
+/// counts when non-zero. Its explicit minimum holds padding, gaps, whole
+/// counts, and `s24` of name so Taffy shrinks the name with an ellipsis before
+/// the repository title gives way without clipping the counts. Plain (not
 /// interactive) until S4.
-fn worktree_tag(view: &Code, tag: &WorktreeTag, cx: &Context<Code>) -> gpui::Div {
+fn worktree_tag(view: &Code, tag: &WorktreeTag, mono_digit: f32, cx: &Context<Code>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let has_added = tag.total_added > 0;
     let has_removed = tag.total_removed > 0;
     let added = has_added.then(|| format!("+{}", format_count(tag.total_added)));
     let removed = has_removed.then(|| format!("\u{2212}{}", format_count(tag.total_removed)));
+    let counts_width = if has_added || has_removed {
+        let chars = added.as_deref().map_or(0, |s| s.chars().count())
+            + removed.as_deref().map_or(0, |s| s.chars().count());
+        let between = if has_added && has_removed {
+            t.space.s4
+        } else {
+            0.0
+        };
+        t.space.s6 + (chars as f32 * mono_digit).ceil() + between
+    } else {
+        0.0
+    };
+    let min_width = 2.0 * t.space.s6 + t.space.s24 + counts_width;
     ui::text(
         div()
-            // Tags give way before the repository title; keeping automatic min
-            // width lets the name shrink to an ellipsis while counts stay whole.
+            .min_w(px(min_width))
             .flex_shrink(100.0)
             .flex()
             .items_center()
@@ -546,12 +590,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn two_long_tags_give_way_in_900px_pane_and_slim_list_shows_one_tag(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn tags_shrink_at_900_and_1100_and_second_tag_starts_at_1100(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let now = now_unix_secs();
-        let wt1_top = PathBuf::from("/cached/atlas-platform-service");
+        let wt1_top = PathBuf::from("/cached/atlas-platform-service-gateway");
         let wt2_top = PathBuf::from("/cached/atlas-platform-service-cache");
         let clean_top = PathBuf::from("/cached/beacon-clean");
         let mut initial = BTreeMap::new();
@@ -559,8 +601,8 @@ mod tests {
             "p-narrow-tags".to_owned(),
             vec![
                 KnownRepository {
-                    common: PathBuf::from("/cached/atlas-platform-service/.git"),
-                    name: "atlas-platform-service".into(),
+                    common: PathBuf::from("/cached/atlas-platform-service-gateway/.git"),
+                    name: "atlas-platform-service-gateway".into(),
                     default_branch: Some("main".into()),
                     last_work: now,
                     subject: "refactor scanner queue".into(),
@@ -664,19 +706,20 @@ mod tests {
             code.set_shown(true, cx);
             code
         });
-        // 900 px is the narrowest non-slim width (list_slim = 900).
-        visual.simulate_resize(gpui::size(px(900.0), px(600.0)));
+
+        // At 1100 px (list_two_tags): two tags show, names cut, counts whole,
+        // title >= 100 px, and agents column aligns on every row.
+        visual.simulate_resize(gpui::size(px(1100.0), px(600.0)));
         draw_window(&mut visual);
         draw_window(&mut visual);
 
         window
             .read_with(&visual, |code, _| {
                 let sel = code.text_selection.borrow();
-                let texts = sel.texts();
                 assert_eq!(
-                    texts,
+                    sel.texts(),
                     vec![
-                        "atlas-platform-service",
+                        "atlas-platform-service-gateway",
                         "feat/very-long-branch-name-for-streaming-diff-engine",
                         "+1,554",
                         "\u{2212}420",
@@ -691,39 +734,94 @@ mod tests {
                     ]
                 );
                 let title0 = sel.painted_at(0).expect("title0");
+                let tag1_name = sel.painted_at(1).expect("tag1 name");
                 let tag1_add = sel.painted_at(2).expect("tag1 +");
                 let tag1_rem = sel.painted_at(3).expect("tag1 -");
+                let tag2_name = sel.painted_at(4).expect("tag2 name");
                 let tag2_add = sel.painted_at(5).expect("tag2 +");
                 let tag2_rem = sel.painted_at(6).expect("tag2 -");
                 let who0 = sel.painted_at(8).expect("who0");
                 let who1 = sel.painted_at(11).expect("who1");
 
                 assert!(
-                    title0.size.width > px(40.0),
-                    "title should stay readable at 900px: {title0:?}"
+                    title0.size.width >= px(100.0),
+                    "title should be at least 100px wide at 1100px: {title0:?}"
+                );
+                assert!(
+                    tag1_name.size.width > px(0.0)
+                        && tag1_name.size.width < px(tokens().size.list_who),
+                    "first tag name should shrink at 1100px: {tag1_name:?}"
+                );
+                assert!(
+                    tag2_name.size.width > px(0.0)
+                        && tag2_name.size.width < px(tokens().size.list_who),
+                    "second tag name should shrink at 1100px: {tag2_name:?}"
                 );
                 assert!(tag1_add.size.width > px(0.0) && tag1_rem.size.width > px(0.0));
                 assert!(tag2_add.size.width > px(0.0) && tag2_rem.size.width > px(0.0));
-                assert!(
-                    tag1_rem.right() <= tag2_add.left(),
-                    "first tag counts must stay whole before second tag: {tag1_rem:?} vs {tag2_add:?}"
-                );
-                assert!(
-                    tag2_rem.right() <= who0.left(),
-                    "second tag counts must not push into agents column: {tag2_rem:?} vs {who0:?}"
-                );
+                assert!(tag1_add.right() <= tag1_rem.left());
+                assert!(tag1_rem.right() <= tag2_name.left());
+                assert!(tag2_add.right() <= tag2_rem.left());
+                assert!(tag2_rem.right() <= who0.left());
                 assert!(
                     (who0.left() - who1.left()).abs() <= px(1.0),
-                    "agents column must not shift on 2-tag row: {who0:?} vs {who1:?}"
+                    "agents column must align on every row at 1100px: {who0:?} vs {who1:?}"
                 );
-                assert!(
-                    who0.right() < px(900.0),
-                    "agents column must stay inside 900px pane: {who0:?}"
-                );
+                assert!(who0.right() < px(1100.0));
             })
             .unwrap();
 
-        // Slim pane (< 900 px) shows only the newest worktree tag.
+        // At 900 px (list_slim, below list_two_tags): only the newest tag shows,
+        // its name cut, counts whole, title >= 100 px, agents column aligned.
+        visual.simulate_resize(gpui::size(px(900.0), px(600.0)));
+        draw_window(&mut visual);
+        draw_window(&mut visual);
+
+        window
+            .read_with(&visual, |code, _| {
+                let sel = code.text_selection.borrow();
+                assert_eq!(
+                    sel.texts(),
+                    vec![
+                        "atlas-platform-service-gateway",
+                        "feat/very-long-branch-name-for-streaming-diff-engine",
+                        "+1,554",
+                        "\u{2212}420",
+                        "refactor scanner queue",
+                        "alpha, beta",
+                        "beacon-clean",
+                        "release prep",
+                        "gamma",
+                    ]
+                );
+                let title0 = sel.painted_at(0).expect("title0");
+                let tag1_name = sel.painted_at(1).expect("tag1 name");
+                let tag1_add = sel.painted_at(2).expect("tag1 +");
+                let tag1_rem = sel.painted_at(3).expect("tag1 -");
+                let who0 = sel.painted_at(5).expect("who0");
+                let who1 = sel.painted_at(8).expect("who1");
+
+                assert!(
+                    title0.size.width >= px(100.0),
+                    "title should be at least 100px wide at 900px: {title0:?}"
+                );
+                assert!(
+                    tag1_name.size.width > px(0.0)
+                        && tag1_name.size.width < px(tokens().size.list_who),
+                    "tag name should shrink at 900px: {tag1_name:?}"
+                );
+                assert!(tag1_add.size.width > px(0.0) && tag1_rem.size.width > px(0.0));
+                assert!(tag1_add.right() <= tag1_rem.left());
+                assert!(tag1_rem.right() <= who0.left());
+                assert!(
+                    (who0.left() - who1.left()).abs() <= px(1.0),
+                    "agents column must align on every row at 900px: {who0:?} vs {who1:?}"
+                );
+                assert!(who0.right() < px(900.0));
+            })
+            .unwrap();
+
+        // Below 900 px (slim): one tag (newest) and no agents column.
         visual.simulate_resize(gpui::size(px(700.0), px(600.0)));
         draw_window(&mut visual);
         draw_window(&mut visual);
@@ -734,7 +832,7 @@ mod tests {
         assert_eq!(
             slim_texts,
             vec![
-                "atlas-platform-service",
+                "atlas-platform-service-gateway",
                 "feat/very-long-branch-name-for-streaming-diff-engine",
                 "+1,554",
                 "\u{2212}420",
