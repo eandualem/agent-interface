@@ -3086,6 +3086,13 @@ goes on in the line after them. A click opens it. It is a click until the
 pointer has moved 4 pixels, and from then on a drag that selects, also if it
 comes back.
 
+F7 and Shift-F7 put the next change, or the one before, three tenths down the
+view, and past the last or first one ask for another file (`NextFile`,
+`PreviousFile`). Going back from within a long change leads to its start first.
+The reader is at the change last gone to until they scroll, and then at the last
+one that starts in the upper four tenths of the view or above it. `Moved` says
+which, after a frame in which that or the number of changes is another.
+
 ### Agent Plans
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the

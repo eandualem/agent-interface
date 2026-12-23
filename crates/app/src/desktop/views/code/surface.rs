@@ -8,8 +8,9 @@ use std::{ops::Range, time::Instant};
 
 use agent_interface_code_text::{open::Open, place::Heights, rows::Mode};
 use gpui::{
-    Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, IntoElement, MouseButton,
-    Pixels, Render, ScrollWheelEvent, Window, canvas, div, prelude::*, px,
+    Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HitboxBehavior,
+    IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, Window, canvas, div, prelude::*,
+    px,
 };
 
 use crate::desktop::{Copy, SelectAll, design::tokens};
@@ -20,8 +21,25 @@ mod element;
 mod fold;
 mod lines;
 mod select;
+mod steps;
 #[cfg(test)]
 mod tests;
+
+/// What the view of a file tells the one that holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SurfaceEvent {
+    /// The reader is at another change, or there are more or fewer of them.
+    Moved {
+        /// Its number, from 0. Also 0 in a file without changes.
+        change: usize,
+        /// How many there are.
+        of: usize,
+    },
+    /// A step went past the last change.
+    NextFile,
+    /// A step went back past the first change.
+    PreviousFile,
+}
 
 /// One open file as it is shown.
 pub(super) struct Surface {
@@ -44,6 +62,11 @@ pub(super) struct Surface {
     past_edge: Option<Instant>,
     /// Drawn since the last step past an edge.
     drawn: bool,
+    /// The number of the change to go to once that is possible.
+    wanted: Option<usize>,
+    stepped: Option<steps::Stepped>,
+    /// The change the reader was last said to be at, and of how many.
+    told: Option<(usize, usize)>,
     focus: FocusHandle,
 }
 
@@ -72,6 +95,9 @@ impl Surface {
             drag: None,
             past_edge: None,
             drawn: false,
+            wanted: None,
+            stepped: None,
+            told: None,
             focus: cx.focus_handle(),
         }
     }
@@ -118,6 +144,7 @@ impl Surface {
         self.open.scroll(self.heights(), down);
         // A trackpad glides on past an end, and a frame draws all around us.
         if before != *self.open.place() {
+            self.wanted = None;
             cx.notify();
         }
     }
@@ -139,6 +166,8 @@ impl Surface {
         }
     }
 }
+
+impl EventEmitter<SurfaceEvent> for Surface {}
 
 impl Focusable for Surface {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
@@ -166,6 +195,7 @@ impl Render for Surface {
                         let pointer = hitbox.is_hovered(window).then(|| window.mouse_position());
                         let pointed = surface.update(cx, |surface, cx| {
                             surface.draw(bounds, pointer, window, cx);
+                            surface.tell_change(cx);
                             surface.last.pointed
                         });
                         if pointed.is_some() {

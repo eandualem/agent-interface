@@ -149,6 +149,12 @@ impl Open {
         self.selection
     }
 
+    /// Whether the changes are known. Until the first comparison there seem to
+    /// be none.
+    pub fn is_compared(&self) -> bool {
+        self.compared
+    }
+
     /// Whether the text is to be compared with its base in the background,
     /// for [`Open::compared`]. Never more than once at a time: the next time
     /// starts after an answer, also after one that came too late.

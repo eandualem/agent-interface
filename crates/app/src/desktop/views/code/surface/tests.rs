@@ -1,4 +1,8 @@
-use std::{cell::Cell, rc::Rc, sync::atomic::AtomicBool};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::atomic::AtomicBool,
+};
 
 use agent_interface_code_text::{
     colour::Language,
@@ -683,4 +687,120 @@ fn nothing_scrolls_on_out_of_sight_or_behind_another_window(cx: &mut TestAppCont
         assert_eq!(next_frame(&surface, cx), (left, false), "{replaced}");
         assert!(surface.read_with(cx, |surface, _| surface.drag.is_none()));
     }
+}
+
+/// What the view tells from now on.
+fn told(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<SurfaceEvent>>> {
+    let all = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let all = all.clone();
+        cx.subscribe(surface, move |_, event: &SurfaceEvent, _| {
+            all.borrow_mut().push(*event);
+        })
+        .detach();
+    });
+    all
+}
+
+fn key(name: &str, surface: &Entity<Surface>, cx: &mut VisualTestContext) {
+    let used = surface.update(cx, |surface, cx| {
+        surface.key(&Keystroke::parse(name).unwrap(), cx)
+    });
+    assert!(used, "{name}");
+    cx.run_until_parked();
+}
+
+/// How far down the view a change starts, as a part of its height.
+fn start_of(change: usize, surface: &Entity<Surface>, cx: &mut VisualTestContext) -> f64 {
+    surface.read_with(cx, |surface, _| {
+        let (rows, heights) = (surface.open.rows(), surface.heights());
+        let start = top_of(rows, heights, rows.row_of_change(change).unwrap());
+        (start - surface.open.place().scrolled(rows, heights).0) / heights.view
+    })
+}
+
+#[gpui::test]
+fn steps_reach_every_change_and_then_the_files_beside(cx: &mut TestAppContext) {
+    // In the whole file the first change is still below the view.
+    for (mode, first) in [(Mode::Changed, 1), (Mode::Whole, 0)] {
+        let (surface, cx) = shown(file(300, mode), cx);
+        let events = told(&surface, cx);
+        let moved = |change| SurfaceEvent::Moved { change, of: 9 };
+        for change in first..9 {
+            key("f7", &surface, cx);
+            if (first..6).contains(&change) {
+                let start = start_of(change, &surface, cx);
+                assert!((start - 0.3).abs() < 1e-6, "{change} at {start}");
+            }
+        }
+        key("f7", &surface, cx);
+        let mut expected: Vec<_> = (1..9).map(moved).collect();
+        expected.push(SurfaceEvent::NextFile);
+        assert_eq!(events.take(), expected, "{mode:?}");
+
+        for _ in 0..9 {
+            key("shift-f7", &surface, cx);
+        }
+        let mut expected: Vec<_> = (0..8).rev().map(moved).collect();
+        expected.push(SurfaceEvent::PreviousFile);
+        assert_eq!(events.take(), expected, "{mode:?}");
+    }
+}
+
+#[gpui::test]
+fn a_step_back_from_within_a_change_goes_to_its_start(cx: &mut TestAppContext) {
+    let line = |n: usize| format!("let value_{n} = {n};\n");
+    let base: String = (0..200).map(line).collect();
+    let text = base.replace(&line(20), &"call();\n".repeat(100));
+    let text = text.replace(&line(150), "other();\n");
+    let open = compared(Text::new(&base), Text::new(&text), Mode::Whole);
+    let (surface, cx) = shown(open, cx);
+    let events = told(&surface, cx);
+    wheel(0.0, 1000.0, cx);
+    key("shift-f7", &surface, cx);
+    assert!((start_of(0, &surface, cx) - 0.3).abs() < 1e-6);
+    assert!(events.take().is_empty(), "it was at this change all along");
+    key("shift-f7", &surface, cx);
+    assert_eq!(events.take(), [SurfaceEvent::PreviousFile]);
+
+    // Scrolling moves the reader on as well.
+    wheel(0.0, 5000.0, cx);
+    assert_eq!(events.take(), [SurfaceEvent::Moved { change: 1, of: 2 }]);
+}
+
+#[gpui::test]
+fn a_change_to_go_to_waits_for_the_comparison(cx: &mut TestAppContext) {
+    for scrolls in [false, true] {
+        let made = file(300, Mode::Changed);
+        let open = Open::new(None, made.base().clone(), made.text().clone(), made.mode());
+        let (surface, cx) = shown(open, cx);
+        let events = told(&surface, cx);
+        surface.update(cx, |surface, cx| surface.go_to_change(usize::MAX, cx));
+        key("f7", &surface, cx);
+        if scrolls {
+            wheel(0.0, 10.0, cx);
+        }
+        assert!(events.take().is_empty(), "nobody knows the changes yet");
+        surface.update(cx, |surface, cx| {
+            surface.change(cx, |open, heights| {
+                let changes = diff::compare(open.base(), open.text());
+                assert!(open.compared(heights, open.text().version(), changes));
+            });
+        });
+        cx.run_until_parked();
+        let change = if scrolls { 0 } else { 8 };
+        assert_eq!(events.take(), [SurfaceEvent::Moved { change, of: 9 }]);
+    }
+}
+
+#[gpui::test]
+fn a_file_without_changes_leads_on_at_once(cx: &mut TestAppContext) {
+    let text = Text::new("use one;\n");
+    let open = compared(text.clone(), text, Mode::Changed);
+    let (surface, cx) = shown(open, cx);
+    let events = told(&surface, cx);
+    key("f7", &surface, cx);
+    key("shift-f7", &surface, cx);
+    let expected = [SurfaceEvent::NextFile, SurfaceEvent::PreviousFile];
+    assert_eq!(events.take(), expected);
 }

@@ -97,6 +97,7 @@ impl Surface {
             across: furthest(lines.longest),
             pointed: None,
         };
+        self.go_to_wanted();
         self.last.pointed = self.pointed(pointer);
         let (heights, across) = (self.heights(), self.across.min(self.last.across));
 

@@ -186,7 +186,7 @@ impl Surface {
             2 => By::Word,
             _ => By::Line,
         };
-        self.drag = None;
+        (self.drag, self.wanted) = (None, None);
         let fold = self.fold_at(event.position);
         if let Some(from) = self.part_at(event.position, by, window) {
             let mut pressed = from.clone();
@@ -383,7 +383,18 @@ impl Surface {
             }
             return true;
         }
-        if mods.control || mods.alt || mods.platform || (mods.shift && key.key != "space") {
+        if mods.control || mods.alt || mods.platform {
+            return false;
+        }
+        if key.key == "f7" {
+            if mods.shift {
+                self.previous_change(cx);
+            } else {
+                self.next_change(cx);
+            }
+            return true;
+        }
+        if mods.shift && key.key != "space" {
             return false;
         }
         let (row, view) = (self.heights().row, self.heights().view);
