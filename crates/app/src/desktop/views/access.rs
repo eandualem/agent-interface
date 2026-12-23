@@ -2025,15 +2025,9 @@ impl Pane {
                             }
                         }
                         Err(failure) => {
-                            let message = match failure {
-                                Failure::Refused(refused)
-                                    if pending.as_ref().is_some_and(|pending| {
-                                        pending.adding.slot().for_swarms()
-                                    }) =>
-                                {
-                                    crate::desktop::command_requests::core_text(&refused.message)
-                                }
-                                failure => refusal(failure),
+                            let message = match &pending {
+                                Some(pending) => add_refusal(pending.adding.slot(), failure),
+                                None => refusal(failure),
                             };
                             if let Some(AddPending {
                                 agent,
@@ -2327,7 +2321,7 @@ impl Pane {
                     // Core distinguishes enabling (owner only) from turning it off.
                     // Only Core's words name the grant it refuses a whole setting for.
                     (Some(Err(Failure::Refused(reason))), _)
-                        if key.starts_with(swarms::KEY)
+                        if (key.starts_with(swarms::KEY) && reason.code != OUTSIDE_ROOT)
                             || key == development::SWITCH
                                 && matches!(
                                     reason.code.as_str(),
@@ -3069,6 +3063,29 @@ pub(in crate::desktop) fn refusal(failure: Failure) -> String {
     }
 }
 
+/// Core's code for a path outside the profile's Dedicated Workspace Root. Its
+/// message names a field of the request, so the pane says it in words of its own.
+const OUTSIDE_ROOT: &str = "outside_workspace_root";
+
+/// Why the add form `slot` was refused. For swarms in Core's words, as only
+/// they name the grant it refuses the whole setting for.
+fn add_refusal(slot: Slot, failure: Failure) -> String {
+    match failure {
+        Failure::Refused(refused) if refused.code == OUTSIDE_ROOT => {
+            let mut words = refused_words(refused);
+            // Only these forms offer the way to grant it.
+            if matches!(slot, Slot::Folder | Slot::SwarmFolder) {
+                words.push_str(" It can only be granted for reading, with External, read-only.");
+            }
+            words
+        }
+        Failure::Refused(refused) if slot.for_swarms() => {
+            crate::desktop::command_requests::core_text(&refused.message)
+        }
+        failure => refusal(failure),
+    }
+}
+
 /// What the person reads of a revocation Core did not say is done:
 /// pending, with why, or not confirmed yet. None once it is done.
 fn unconfirmed(revocation: &Revocation) -> Option<String> {
@@ -3116,6 +3133,9 @@ fn refused_words(refused: Refusal) -> String {
         }
         ("outside_authority", Some(AuthorityReason::RootOwnerOnly)) => {
             "Only the profile's owner can change this.".into()
+        }
+        (OUTSIDE_ROOT, _) => {
+            "That file or folder is not inside the profile's Dedicated Workspace Root.".into()
         }
         ("invalid_request", _) => format!(
             "Agent Interface Core can't take this change: {}.",

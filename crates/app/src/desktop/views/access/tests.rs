@@ -84,6 +84,21 @@ fn browser_detail_for(id: &str, name: &str, state: &str, opens_at: &str) -> Valu
     detail
 }
 
+/// Core's refusal of `path`, a folder outside the Dedicated Workspace Root.
+fn outside_root(path: &str) -> FakeReply {
+    FakeReply::refused(403, "outside_workspace_root", &outside_root_message(path))
+}
+
+fn outside_root_message(path: &str) -> String {
+    format!(
+        "path '{path}' is outside the profile's Dedicated Workspace Root '/home/user/work'; set \
+         external_read_only=true for an owner read-only grant"
+    )
+}
+
+const OUTSIDE: &str = "That file or folder is not inside the profile's Dedicated Workspace Root.";
+const WITH_EXTERNAL: &str = "It can only be granted for reading, with External, read-only.";
+
 struct AccessHarness {
     agents_json: Value,
     worker_access: Value,
@@ -1731,6 +1746,56 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
         })
         .unwrap();
 
+    h.finish();
+}
+
+#[gpui::test]
+fn only_a_form_that_offers_external_names_it_for_a_folder_outside_the_root(
+    cx: &mut gpui::TestAppContext,
+) {
+    const PATH: &str = "/srv/handbook";
+    let mut h = AccessHarness::open(cx, "outside-root", r#"{"items":[]}"#);
+    h.core
+        .enqueue("POST", "/api/agents/worker/grant", outside_root(PATH));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Folder(Access::Read), window, cx);
+            pane.set_add_field(PATH, cx);
+            assert!(pane.submit_add(cx));
+        })
+        .unwrap();
+    h.settle();
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.add_error, Some(format!("{OUTSIDE} {WITH_EXTERNAL}")));
+        })
+        .unwrap();
+
+    // A bulk edit offers Read and Write alone.
+    let error = json!({"code": "outside_workspace_root", "message": outside_root_message(PATH)});
+    h.core.enqueue(
+        "POST",
+        "/api/access/bulk",
+        FakeReply::ok(json!({"results": [{"agent": "worker", "ok": false, "error": error}]})),
+    );
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_bulk(window, cx);
+            pane.select_agent("worker".into(), window, cx);
+            let bulk = pane.bulk.as_mut().unwrap();
+            bulk.kind = bulk::Kind::Folder;
+            bulk.target
+                .update(cx, |field, cx| field.set_value(PATH, cx));
+            pane.apply_bulk(cx);
+        })
+        .unwrap();
+    h.settle();
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let refused = pane.bulk.as_ref().unwrap().results[0].error.clone();
+            assert_eq!(refused_words(refused.unwrap()), OUTSIDE);
+        })
+        .unwrap();
     h.finish();
 }
 

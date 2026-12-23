@@ -150,22 +150,25 @@ fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
 }
 
 #[gpui::test]
-fn a_refused_folder_says_why_in_cores_words_and_stays_typed(cx: &mut gpui::TestAppContext) {
-    const WHY: &str = "What Core says of /srv/handbook.";
-    let now = record();
-    let mut h = open(cx, "swarms-refused", &now);
+fn a_folder_outside_the_root_stays_typed_and_the_form_says_how_to_grant_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = open(cx, "swarms-refused", &record());
     type_folder(&mut h, "/srv/handbook");
-    let refusal = json!({"detail": {"code": "outside_workspace_root", "message": WHY}});
     let submit = "access-add-swarm-folder-submit";
-    change(&mut h, submit, FakeReply::json(403, refusal));
+    change(&mut h, submit, outside_root("/srv/handbook"));
     assert!(h.drawn(submit));
     h.window
         .read_with(&h.visual, |pane, cx| {
-            assert_eq!(pane.add_error.as_deref(), Some(WHY));
+            assert_eq!(pane.add_error, Some(format!("{OUTSIDE} {WITH_EXTERNAL}")));
             assert_eq!(pane.add_field.read(cx).value(), "/srv/handbook");
         })
         .unwrap();
     assert_eq!(h.lines("/srv/handbook"), 0);
+
+    // The switch offers no such choice.
+    change(&mut h, SWITCH, outside_root("/home/user/work/handbook"));
+    assert_eq!(h.lines(OUTSIDE), 1);
     h.finish();
 }
 

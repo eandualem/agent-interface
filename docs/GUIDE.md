@@ -1735,9 +1735,9 @@ open **New swarms**. A swarm and its members have no setting of their own here.
 A change reaches only the swarms the agent starts after it. The agent itself
 gets nothing by it, and swarms already running keep what they have. Only the
 profile owner can change it. When Agent Interface Core refuses a change, the row
-says why in Core's words, shows what is still saved and keeps what you typed. If
-the agent's access changed elsewhere first, nothing is overwritten: the row
-shows the setting as it is now, and you can make your change again.
+says why, shows what is still saved and keeps what you typed. If the agent's
+access changed elsewhere first, nothing is overwritten: the row shows the
+setting as it is now, and you can make your change again.
 
 Core checks every grant again on each change. One it no longer accepts, such as
 a folder on a machine that left the profile, holds up all other changes, even

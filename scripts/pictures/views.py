@@ -113,7 +113,7 @@ SWARM_ACCESS = {CORE: dict(development_access=True, grants=[
     dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/home/me/ws/handbook", access="read", external_read_only=False),
     dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/srv/reference", access="read", external_read_only=True),
     dict(kind="repository", repo="example/handbook", access="read_issues"), dict(kind="calendar", calendar="team")])}
-OUTSIDE = "/srv/notes is outside this profile's Dedicated Workspace Root."
+OUTSIDE = "path '/srv/notes' is outside the profile's Dedicated Workspace Root '/home/me/ws'; set external_read_only=true for an owner read-only grant"
 
 
 def access(name, role, superior, repo, detail=False):
