@@ -682,7 +682,7 @@ impl LiveTerminal {
         self.launch_result_agent = None;
         self.restarts.launched();
         // Whichever agent has the name now is the one a person starts here.
-        let started = self.listed_registration();
+        self.registration = self.listed_registration();
         let name = agent.clone();
         let (resume, runtime) = match &launch {
             Launch::Resume => (true, None),
@@ -719,7 +719,6 @@ impl LiveTerminal {
                     terminal.launch_result_agent = Some(agent);
                     terminal.forget_ended_launch();
                     if closed && !refused {
-                        terminal.registration = started;
                         terminal.start(cx);
                     }
                     terminal.sync_reconnect_task(cx);
