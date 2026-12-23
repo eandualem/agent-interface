@@ -715,11 +715,10 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             ui.resize(W, H)
             ui.still()
 
-            # 09a: The row opens the newest worktree, the swarm's, which is under
-            #      Worktrees beside the others.
             # 09: Changed open (realistic Rust file with a wide line for sideways
             #     scrolling, duplicate basenames with muted folders,
-            #     deleted/renamed/binary files, Worktrees at foot).
+            #     deleted/renamed/binary files, Worktrees at foot). The swarm's
+            #     worktree is newer, but the row does not open it by itself.
             if require_click(
                 "harbor-router",
                 "09-code-open-changed",
@@ -728,18 +727,6 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 min_y=80,
             ):
                 time.sleep(2.5)
-                ui.still()
-                ui.shot("09a-code-open-swarm-worktree")
-                # The start of its branch: the row cuts the name.
-                require_click(
-                    "feature/s",
-                    "09-code-open-changed",
-                    tries=10,
-                    min_x=PANEL,
-                    max_x=PANEL + 280,
-                    min_y=H - 220,
-                    max_y=H - 28,
-                )
                 ui.still()
                 if require_click(
                     "window.rs",
