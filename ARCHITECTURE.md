@@ -132,7 +132,7 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
-| `code-text` | The text of one working file: reading it below its worktree without following links, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git |
+| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git |
 | `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -3379,6 +3379,38 @@ file was opened: the last of them waits for the changes and the first frame.
 `Surface::set_mode` changes between the changes alone and the whole file. The
 change last gone to, or else the line four tenths down the view, stays at its
 height, and changing back at once leads to where the reader was.
+
+`code-text`'s `write` saves the person's text. No view calls it yet. An agent can
+write the same file at any moment and its tools would honour no lock, so the
+file is replaced only if it still holds the text that was shown, from which the
+person's was made, and whether it did is found out from the file that gave way:
+
+1. The folder is opened below the worktree and the file in it, as for reading.
+   Other bytes than those shown: nothing is written, and the new text comes back.
+2. A file with more than one name, or one that is read-only for us, is refused.
+3. The text goes into a new file in the same folder, made for nobody but us. It
+   gets the owner and the group of the old one, and the mode last, so that at no
+   moment more people can read it than could read that one. Then it is synced.
+4. The folder is opened again. If it was moved meanwhile, nothing is exchanged.
+5. The two files exchange their names in one step, and what came out is read. If
+   it holds the text that was shown and is otherwise as it was in 2, its name is
+   removed and the folder synced.
+6. If not, the two change back, once, and the person's text is not saved. If that
+   fails, or something else than our file comes out, nothing is removed and the
+   answer names the file that lies beside the other.
+
+So nothing is removed that holds neither the text shown nor the one written. A
+program that opened the old file before can still write into it when its name is
+gone: `Late` keeps it open and finds that, at the moments the caller looks. Where
+the file system cannot exchange two names, saving is refused. `Written` also says
+when the folder could not be synced, so that the old text can be back after a
+power failure, and which name could not be removed.
+
+What stays open: a program that writes into the old file during or after the last
+look at it loses that. The name of our new file, `.saving-` and two numbers, is
+taken to be ours; after a crash such a file can lie beside the live one, and Git
+lists it. A folder moved after the last look at it is not noticed. A saved file
+has a new creation date and none of the file system's own flags, such as hidden.
 
 ### Agent Plans
 

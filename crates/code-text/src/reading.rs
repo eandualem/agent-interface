@@ -53,6 +53,10 @@ impl Stamp {
             changed: (data.ctime(), data.ctime_nsec()),
         })
     }
+
+    pub(crate) fn is_same_file(&self, other: &Self) -> bool {
+        (self.device, self.inode) == (other.device, other.inode)
+    }
 }
 
 /// Why a file is not shown.

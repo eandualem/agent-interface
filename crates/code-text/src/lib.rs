@@ -22,6 +22,7 @@ pub mod syntax;
 pub mod text;
 pub mod typing;
 pub mod undo;
+pub mod write;
 
 #[cfg(test)]
 mod marked;
