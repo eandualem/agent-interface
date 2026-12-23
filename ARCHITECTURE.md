@@ -100,7 +100,8 @@ Older layout readers retain the agent name with a directory as its socket field,
 so replacing or detaching it clears the stream target. A service that restarted
 since still has the binding: its panes stay, and a remote one opens again.
 Another profile or machine behind the socket makes each workspace that shared
-the binding resolve it again, which closes their panes.
+the binding resolve it again, which closes their panes. So does **Open again**
+after the service refused the check, but not while it is only down.
 Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
 A repaint that does not end within 15 seconds of the pane being shown, or a
 write the host does not take in time, counts as a lost connection. Showing the

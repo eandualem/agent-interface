@@ -344,6 +344,8 @@ fn connect_selected(
 
 pub(super) struct LiveTerminal {
     pub target: Target,
+    /// Whether a person's Open again resolves the profile anew, which closes
+    /// every pane bound to it.
     refresh_on_reopen: bool,
     /// Whether a remote pane's error is transient, so the automatic retry
     /// may open it again.
@@ -1100,8 +1102,8 @@ impl LiveTerminal {
         cx.notify();
     }
 
-    /// Open the pane again, or refresh its profile first when a remote open
-    /// found the profile unavailable.
+    /// Open the pane again, or refresh its profile first when the profile's
+    /// service refused a remote open's check of it.
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
         use agent_interface_roster::lifecycle::Outcome;
         cx.emit(Starting);
@@ -1321,10 +1323,9 @@ impl LiveTerminal {
                         terminal.attach_view(view, cx);
                     }
                     Err(error) => {
-                        terminal.refresh_on_reopen = matches!(
-                            error.kind(),
-                            std::io::ErrorKind::NotConnected | std::io::ErrorKind::PermissionDenied
-                        );
+                        // One that is only down is asked again as it is.
+                        terminal.refresh_on_reopen =
+                            error.kind() == std::io::ErrorKind::PermissionDenied;
                         terminal.remote_retry = retries_after_open(&error, terminal.awaited);
                         let missing = agent_interface_roster::profiles::terminal::refusal_code(&error)
                             == Some("not_found");
