@@ -3383,7 +3383,9 @@ those it was read for (the base commit, or the path, old path or status of one o
 them), when Git's own records changed or track was lost, and when a call names a
 path that is not among the changes but in the tree, or any such path while a tree
 is read: a file can come and go between two reads of the changes, and its row would
-stay. If only the counts differ, `sync_from_repos` puts them on the tree that is
+stay. A new file can also have been away for the tree alone. So it is read once more
+if it lacks one that the changes name and a call named, during that read or after
+it. If only the counts differ, `sync_from_repos` puts them on the tree that is
 there. A tree waits for a read of the changes that runs, but not for them to be up
 to date. Only the first one does not wait if the store has fresh changes from
 elsewhere. One that fails while something is asked for is treated as a failed read

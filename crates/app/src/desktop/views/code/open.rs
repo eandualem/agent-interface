@@ -16,6 +16,7 @@ use agent_interface_code::{
     changes::{ChangeStatus, ChangedFile, WorktreeChanges},
     tree::FileTree,
     turn::Turn,
+    watch::Touched,
 };
 use agent_interface_code_text::rows::Mode;
 use gpui::{App, Context, ScrollHandle, point, px};
@@ -101,6 +102,8 @@ struct TreeJob {
     of: Arc<WorktreeRead>,
     dirs_rev: u64,
     snapshot_dirs: BTreeSet<String>,
+    /// What was told since it began and has nothing else read the tree again.
+    touched: Touched,
     _cancel: CancelOnDrop,
 }
 
@@ -197,6 +200,28 @@ impl Opened {
         let standing = self.tree.as_ref();
         self.tree_job.is_some()
             || standing.is_some_and(|standing| standing.tree.find_path(path).is_some())
+    }
+
+    /// Whether the tree there lacks a new file that was `touched` and that the
+    /// changes name. The file was away while Git listed what is there. Not asked
+    /// while a tree is read, as that one can have it.
+    pub(super) fn lacks_new_file(&self, touched: &Touched) -> bool {
+        let (Some(read), Some(standing), None) = (&self.read, &self.tree, &self.tree_job) else {
+            return false;
+        };
+        read.changes.files.iter().any(|file| {
+            file.status == ChangeStatus::Untracked
+                && touched.has(Path::new(&file.path))
+                && standing.tree.find_file(&file.path).is_none()
+        })
+    }
+
+    /// Have the tree that is being read, if one is, looked at for the new files
+    /// that were `touched` meanwhile, once it is there.
+    pub(super) fn look_in_tree_for(&mut self, touched: &Touched) {
+        if let Some(job) = &mut self.tree_job {
+            job.touched.merge(touched.clone());
+        }
     }
 
     /// Whether the tree that is being read, or else the one there, has the files
@@ -967,6 +992,7 @@ impl Code {
                 of,
                 dirs_rev: open.dirs_rev,
                 snapshot_dirs: open.open_dirs.clone(),
+                touched: Touched::default(),
                 _cancel: CancelOnDrop(cancel_flag),
             });
         }
@@ -1061,6 +1087,9 @@ impl Code {
                         open.keep_row_of_tree(&tree);
                     }
                     let old_tree = open.tree.replace(TreeStanding { of: job.of, tree });
+                    if open.lacks_new_file(&job.touched) {
+                        open.watched.tree_turn.changed(Instant::now());
+                    }
                     open.failed_tree_of = None;
                     open.error = None;
                     let has_moved =
