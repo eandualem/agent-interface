@@ -45,16 +45,25 @@ impl LiveTerminal {
     }
 
     /// The name of this pane's agent while the roster lists another agent under
-    /// it. The pane then opens nothing by itself: an open goes by the name.
+    /// it, or did when it was last read. The pane then opens nothing by itself:
+    /// an open goes by the name.
     pub(super) fn another_agent(&self) -> Option<&str> {
         let name = self.target.leaf.attachment.as_ref()?.session.as_str();
-        let agents = self.roster.as_ref()?;
-        (!self.is_own(agents, name)).then_some(name)
+        let own = self.registration.as_ref()?;
+        let listed = self.roster.as_ref()?.registration_id(name);
+        let another = listed.map_or(self.renamed, |listed| listed != *own);
+        another.then_some(name)
     }
 
-    /// The registration a person opens or starts under the pane's name: the one
-    /// listed now, else the one the pane knows.
-    pub(super) fn listed_registration(&self) -> Option<String> {
+    /// A person opens or starts whichever agent has the pane's name now.
+    pub(super) fn choose_listed(&mut self) {
+        self.registration = self.listed_registration();
+        self.renamed = false;
+    }
+
+    /// The registration listed under the pane's name now, else the one the pane
+    /// knows.
+    fn listed_registration(&self) -> Option<String> {
         let name = &self.target.leaf.attachment.as_ref()?.session;
         let listed = self.roster.as_ref()?.registration_id(name);
         listed.or_else(|| self.registration.clone())

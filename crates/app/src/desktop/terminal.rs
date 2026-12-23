@@ -364,7 +364,7 @@ pub(super) struct LiveTerminal {
     /// has given one.
     registration: Option<String>,
     /// Whether the roster last listed another agent under its agent's name,
-    /// which changes what the pane says.
+    /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
     access: Option<agent_interface_roster::profiles::terminal::Access>,
     view: Option<Entity<TerminalView>>,
@@ -681,8 +681,7 @@ impl LiveTerminal {
         self.launch_result = None;
         self.launch_result_agent = None;
         self.restarts.launched();
-        // Whichever agent has the name now is the one a person starts here.
-        self.registration = self.listed_registration();
+        self.choose_listed();
         let name = agent.clone();
         let (resume, runtime) = match &launch {
             Launch::Resume => (true, None),
@@ -1092,7 +1091,7 @@ impl LiveTerminal {
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
         use agent_interface_roster::lifecycle::Outcome;
         cx.emit(Starting);
-        self.registration = self.listed_registration();
+        self.choose_listed();
         // An earlier refusal is not this open's answer.
         if matches!(
             self.launch_result,
