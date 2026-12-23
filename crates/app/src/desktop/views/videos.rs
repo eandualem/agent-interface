@@ -320,7 +320,9 @@ impl Videos {
     }
 
     fn at_top(&self) -> bool {
-        self.reveal.handle().offset().y >= px(0.)
+        // As `f32`: the wheel turned down over a list that fits leaves -0.0,
+        // which `Pixels` orders below 0.
+        f32::from(self.reveal.handle().offset().y) >= 0.0
     }
 
     /// Read what the list needs next, one page at a time: at its top the

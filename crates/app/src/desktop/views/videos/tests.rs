@@ -28,7 +28,8 @@ fn record(id: u64, video: &str, created_at: &str) -> Record {
 
 #[test]
 fn pages_join_under_one_day_and_a_video_held_stays_where_it_is() {
-    let today = NaiveDate::from_ymd_opt(2026, 1, 20).unwrap();
+    // Yesterday, then last week.
+    let today = NaiveDate::from_ymd_opt(2026, 1, 11).unwrap();
     let mut held = Held {
         by_day: true,
         ..Held::default()
@@ -226,13 +227,13 @@ fn an_answer_to_an_old_search_never_lands_under_a_new_one(cx: &mut gpui::TestApp
     until(cx, &view, "an empty list", |view| {
         view.held.records.is_empty()
     });
-    search("title 7", cx);
+    search("title 30", cx);
     until(cx, &view, "the search", |view| view.next == Next::End);
     std::thread::sleep(Duration::from_millis(50));
     cx.run_until_parked();
     view.read_with(cx, |view, _| {
         let ids: Vec<u64> = view.held.records.iter().map(|record| record.id).collect();
-        assert_eq!(ids, [7]);
+        assert_eq!(ids, [30]);
     });
 }
 
@@ -260,6 +261,7 @@ fn a_change_moves_nothing_until_the_list_is_at_its_top(cx: &mut gpui::TestAppCon
         std::thread::sleep(Duration::from_millis(5));
     }
     view.read_with(cx, |view, _| assert_eq!(view.held.records[0].id, 100));
+    // To -0.0, as GPUI leaves a list that fits after the wheel turned down.
     scroll(0.0, cx);
     until(cx, &view, "the change", |view| {
         view.held.records[0].id == 101
