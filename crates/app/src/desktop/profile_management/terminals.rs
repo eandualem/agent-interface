@@ -124,7 +124,7 @@ pub(super) struct Section {
     taken: u64,
 }
 
-/// The profile's folders, once one was changed from here.
+/// The profile's folders, once they were read again or changed from here.
 pub(super) struct Folders(pub Roots);
 
 impl EventEmitter<Folders> for Section {}
@@ -140,7 +140,7 @@ impl Section {
                 let machines = connection.machines_with_membership().unwrap_or_default();
                 Ok((roots, machines))
             },
-            |section, read, _| match read {
+            |section, read, cx| match read {
                 Ok((connection, roots)) => {
                     let roots = roots.map(|(roots, machines)| {
                         // Machines read again meanwhile know better.
@@ -150,7 +150,7 @@ impl Section {
                         }
                         roots
                     });
-                    section.take(0, roots);
+                    section.take(0, roots, cx);
                 }
                 Err(_) if section.connection.is_some() => {}
                 Err(error) => {
@@ -189,26 +189,30 @@ impl Section {
         cx.spawn(async move |this, cx| {
             let roots = work.await;
             let _ = this.update(cx, |section, cx| {
-                section.take(read, roots);
+                section.take(read, roots, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Take the answer of the read numbered `read`. One asked for before what
-    /// is shown was known counts only if it saw a later change.
-    fn take(&mut self, read: u64, roots: Result<Roots, Error>) {
-        let later = matches!(
-            (&roots, &self.read),
-            (Ok(roots), Read::Shown(held)) if roots.revision > held.revision
-        );
-        if read < self.taken && !later {
+    /// Take the answer of the read numbered `read`, unless what is shown is
+    /// newer: of two answers by the revision, and a failure only of the last
+    /// read asked for.
+    fn take(&mut self, read: u64, roots: Result<Roots, Error>, cx: &mut Context<Self>) {
+        let older = match (&roots, &self.read) {
+            (Ok(roots), Read::Shown(held)) => roots.revision < held.revision,
+            _ => read < self.taken,
+        };
+        if older {
             return;
         }
         self.taken = self.taken.max(read);
         match roots {
-            Ok(roots) => self.hold(roots),
+            Ok(roots) => {
+                self.hold(roots.clone());
+                cx.emit(Folders(roots));
+            }
             Err(error) => self.read = Read::Unavailable(unread(error)),
         }
     }
@@ -1039,9 +1043,9 @@ mod tests {
             });
             Ok(serde_json::from_value(roots).unwrap())
         };
-        section.update(cx, |section, _| {
+        section.update(cx, |section, cx| {
             let mut shown = |read, roots| {
-                section.take(read, roots);
+                section.take(read, roots, cx);
                 match &section.read {
                     Read::Shown(roots) => Some(roots.revision),
                     _ => None,
@@ -1052,6 +1056,8 @@ mod tests {
             assert_eq!(shown(1, roots(4)), Some(5));
             // It saw a change the other one did not.
             assert_eq!(shown(1, roots(6)), Some(6));
+            // Asked later, but answered from before that change.
+            assert_eq!(shown(3, roots(5)), Some(6));
             assert_eq!(shown(3, Err(Error::Unavailable)), None);
         });
     }

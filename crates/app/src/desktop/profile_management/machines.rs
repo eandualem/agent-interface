@@ -454,9 +454,12 @@ impl Section {
 
     /// What a machine without a workspace root means for a share made here.
     fn rootless_note(&self) -> Option<String> {
-        let (Some(_), List::Shown(entries)) = (&self.window, &self.list) else {
+        let List::Shown(entries) = &self.list else {
             return None;
         };
+        if self.window.as_ref().is_none_or(|until| lapsed(until)) {
+            return None;
+        }
         let names: Vec<String> = super::machine_names(entries)
             .into_iter()
             .filter(|(id, _)| self.rootless.contains(id))
