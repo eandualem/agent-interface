@@ -139,7 +139,7 @@ def agents():
 
 
 def swarm(who, name, a, z):
-    crew = [dict(name=f"{name}-{r}", role=r if r == "coordinator" else r.split("-")[0], runtime=rt, model=mo) for r, rt, mo in {**CREW, **DONE}.get(name, [])]
+    crew = [dict(name=f"{name}-{r}", role=r if r == "coordinator" else r.split("-")[0], runtime=rt, model=mo) for r, rt, mo in CREW.get(name, [])]
     return dict(name=name, initiator=who, coordinator=crew[0]["name"] if crew else None, status="done" if z else "active", created_at=ago(a),
                 completed_at=ago(z) if z else None, repo=f"agent-interface/{who}", issue_number=1716, members=crew)
 
