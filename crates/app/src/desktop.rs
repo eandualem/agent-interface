@@ -86,9 +86,9 @@ mod scenarios;
 pub(crate) mod tests;
 
 pub use launch::run;
+use launch::{browser_window, configure_menu, edit_key, open_browser_with_status, window_options};
 #[doc(hidden)]
 pub use views::videos::trial::{Look, Setup, Step, run as videos_trial};
-use launch::{browser_window, configure_menu, edit_key, open_browser_with_status, window_options};
 
 const APP_ID: &str = "io.github.eandualem.agent-interface";
 
