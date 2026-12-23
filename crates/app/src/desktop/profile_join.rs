@@ -1742,9 +1742,9 @@ exit $(/bin/cat "$exit_file")
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        // A code longer than Core accepts is rejected locally before running setup,
+        // What can't be a code is rejected locally before running setup,
         // keeping even a >1024-char pasted draft intact and editable.
-        let long = "X".repeat(1200);
+        let long = format!("not a code {}", "X".repeat(1200));
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(long.clone()));
         cx.simulate_keystrokes("secondary-v");
         cx.simulate_keystrokes("enter");

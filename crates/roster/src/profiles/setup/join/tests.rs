@@ -272,7 +272,7 @@ fn request_constructors_reject_invalid_ids_homes_and_codes() {
         Request::join(
             JOIN,
             &Start::Code {
-                code: "x".repeat(257),
+                code: "x".repeat(REQUEST_LIMIT),
             },
         )
         .is_err()
@@ -286,6 +286,26 @@ fn request_constructors_reject_invalid_ids_homes_and_codes() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_code_of_a_home_with_several_addresses_is_sent_whole() {
+    // As Core writes one: the profile, its home's key, two addresses, a
+    // relay and the secret, over 350 characters in all.
+    let code = "eyJ2IjoxLCJwcm9maWxlX2lkIjoiMWEyYjNjNGQ1ZTZmIiwicHJvZmlsZV9uYW1lIjoiTWFpbiIs\
+        ImhvbWUiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJh\
+        YmFiYWJhYmFiYWJhYmFiIiwiYWRkcmVzc2VzIjpbIjE5Mi4wLjIuMTA6NzQ4MCIsIjE5OC41MS4x\
+        MDAuNzo3NDgwIiwiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbS8iXSwic2VjcmV0IjoiQUFFQ0F3\
+        UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCJ9";
+    // The longest: sixteen addresses and a name of 64 bytes.
+    let longest = "A".repeat(1_480);
+    for code in [code, &longest] {
+        let request = Request::join(JOIN, &Start::Code { code: code.into() }).unwrap();
+        for action in [Action::Join, Action::Cancel] {
+            let sent: Value = serde_json::from_slice(request.bytes(action).unwrap()).unwrap();
+            assert_eq!(sent["join"], json!({"by": "code", "code": code}));
+        }
+    }
 }
 
 #[test]
