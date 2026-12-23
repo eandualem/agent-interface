@@ -14,7 +14,7 @@ use gpui::{
 
 use super::super::design::{colors, tokens};
 use super::super::icons;
-use super::{Button, Tone, button, button_frame, icon, tag, text};
+use super::{Button, Tone, button, button_frame, button_if, icon, tag, text};
 
 // ---------------------------------------------------------------- records
 //
@@ -844,10 +844,9 @@ pub fn setup_button(
     } else if enabled {
         button(id, label, Button::Primary)
     } else {
-        button(id, label, Button::Secondary)
+        button_if(false, id, label, Button::Secondary)
             .bg(c.field)
             .text_color(c.muted)
-            .cursor_default()
     };
     frame
         .w_full()
@@ -905,8 +904,7 @@ pub fn text_action(id: impl Into<SharedString>, label: impl Into<SharedString>) 
 pub fn busy_button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
     let id = id.into();
     let spin = spinner(format!("{id}-arc"), colors().on_accent);
-    button_frame(id, Button::Primary)
-        .cursor_default()
+    button_frame(false, id, Button::Primary)
         .pl(px(tokens().space.s10))
         .child(spin)
         .child(label.into())

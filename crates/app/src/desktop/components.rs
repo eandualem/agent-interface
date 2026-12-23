@@ -19,6 +19,8 @@ mod conversation;
 mod interactions;
 mod reveal;
 mod scrolls;
+#[cfg(test)]
+mod tests;
 mod views;
 pub use cards::*;
 use cards::{card_selected, review_pulse_mark, script_cursor_mark, turning_arc};
@@ -188,12 +190,35 @@ pub fn button(
     label: impl Into<SharedString>,
     kind: Button,
 ) -> Stateful<Div> {
-    button_frame(id, kind).child(label.into())
+    button_if(true, id, label, kind)
+}
+
+/// A [`button`] that can be pressed only while it is `ready`. While it is
+/// not, it does not answer the pointer; the caller dims it and leaves out
+/// what a press does.
+pub fn button_if(
+    ready: bool,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    kind: Button,
+) -> Stateful<Div> {
+    button_frame(ready, id, kind).child(label.into())
 }
 
 /// A text button led by an icon: muted on a Secondary button, in the
 /// button's own colour otherwise.
 pub fn icon_label_button(
+    id: impl Into<SharedString>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    kind: Button,
+) -> Stateful<Div> {
+    icon_label_button_if(true, id, name, label, kind)
+}
+
+/// An [`icon_label_button`] that is `ready` or not, as [`button_if`].
+pub fn icon_label_button_if(
+    ready: bool,
     id: impl Into<SharedString>,
     name: &'static str,
     label: impl Into<SharedString>,
@@ -205,12 +230,18 @@ pub fn icon_label_button(
         Button::Secondary | Button::Quiet => c.muted,
         Button::Danger => c.attention_text,
     };
-    button_frame(id, kind)
+    button_frame(ready, id, kind)
         .child(icon(name, t.size.icon, tint))
         .child(label.into())
 }
 
-pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Stateful<Div> {
+/// A button's frame, for what the caller puts in it; `ready` as in
+/// [`button_if`].
+pub(super) fn button_frame(
+    ready: bool,
+    id: impl Into<SharedString>,
+    kind: Button,
+) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let base = text(
         div()
@@ -222,9 +253,12 @@ pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Statefu
             .h(px(t.size.button))
             .px(px(t.space.s14))
             .rounded(px(t.radius.row))
-            .cursor_pointer(),
+            .when(ready, |el| el.cursor_pointer())
+            .when(!ready, |el| el.cursor_default()),
         &t.text.row,
     );
+    // As in `choice_pill`: a hover is registered when not ready too, so it
+    // stays tracked.
     match kind {
         Button::Primary => base
             .bg(c.accent)
@@ -236,7 +270,13 @@ pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Statefu
             .border_color(c.line_strong)
             .text_color(c.text)
             // A hover replaces the fill, so the wash is laid over it here.
-            .hover(|el| el.bg(over(wash(true), colors().field))),
+            .hover(|el| {
+                if ready {
+                    el.bg(over(wash(true), colors().field))
+                } else {
+                    el
+                }
+            }),
         Button::Quiet => text(
             base.h(px(t.size.button - t.space.s4))
                 .px(px(t.space.s10))
@@ -244,16 +284,24 @@ pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Statefu
                 .bg(Rgba { a: 0.08, ..c.text })
                 .text_color(c.text)
                 .hover(|el| {
-                    el.bg(Rgba {
-                        a: 0.12,
-                        ..colors().text
-                    })
+                    if ready {
+                        el.bg(Rgba {
+                            a: 0.12,
+                            ..colors().text
+                        })
+                    } else {
+                        el
+                    }
                 }),
             &t.text.body,
         ),
-        Button::Danger => base
-            .text_color(c.attention_text)
-            .hover(|el| el.bg(colors().attention_soft)),
+        Button::Danger => base.text_color(c.attention_text).hover(|el| {
+            if ready {
+                el.bg(colors().attention_soft)
+            } else {
+                el
+            }
+        }),
     }
 }
 
@@ -394,6 +442,19 @@ pub fn menu_item(
     label: impl Into<SharedString>,
     right: Option<String>,
 ) -> Stateful<Div> {
+    menu_item_if(true, id, mark, label, right)
+}
+
+/// A [`menu_item`] that can be chosen only while it is `ready`. While it is
+/// not, it does not answer the pointer; the caller dims it and leaves out
+/// what a press does.
+pub fn menu_item_if(
+    ready: bool,
+    id: impl Into<SharedString>,
+    mark: Option<Svg>,
+    label: impl Into<SharedString>,
+    right: Option<String>,
+) -> Stateful<Div> {
     let t = tokens();
     div()
         .id(id.into())
@@ -403,8 +464,10 @@ pub fn menu_item(
         .h(px(t.size.menu_row))
         .px(px(t.space.s8))
         .rounded(px(t.radius.menu_item))
-        .cursor_pointer()
-        .hover(|el| el.bg(wash(true)))
+        .when(ready, |el| el.cursor_pointer())
+        .when(!ready, |el| el.cursor_default())
+        // As in `choice_pill`: always registered, so the hover stays tracked.
+        .hover(|el| if ready { el.bg(wash(true)) } else { el })
         .child(
             div()
                 .w(px(t.size.icon_large))

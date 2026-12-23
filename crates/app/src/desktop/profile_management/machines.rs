@@ -955,7 +955,7 @@ impl Render for Section {
             .children(replace_card)
             .children(self.settings_card(window, cx));
         let button = |id: &'static str, label: &'static str, way: Way| {
-            ui::button(id, label, ui::Button::Secondary)
+            ui::button_if(!self.busy, id, label, ui::Button::Secondary)
                 .when(self.busy, |el| el.opacity(0.5))
                 .when(!self.busy, |el| {
                     el.on_click(cx.listener(move |section, _, _, cx| section.share(way, cx)))

@@ -847,7 +847,8 @@ impl Section {
                     .children(blocked_note.map(meta))
                     .children(self.replace.note.as_ref().map(|n| meta(n.clone())))
                     .child(
-                        ui::button(
+                        ui::button_if(
+                            can_retry,
                             "replace-retry-same",
                             "Retry with same request",
                             ui::Button::Secondary,
@@ -1033,11 +1034,16 @@ impl Section {
 
         // Check button
         card = card.child(
-            ui::button("replace-check", "Check replacement", ui::Button::Secondary)
-                .when(self.replace.saving(), |el| el.opacity(0.5))
-                .when(!self.replace.saving(), |el| {
-                    el.on_click(cx.listener(|section, _, _, cx| section.run_replace_check(cx)))
-                }),
+            ui::button_if(
+                !self.replace.saving(),
+                "replace-check",
+                "Check replacement",
+                ui::Button::Secondary,
+            )
+            .when(self.replace.saving(), |el| el.opacity(0.5))
+            .when(!self.replace.saving(), |el| {
+                el.on_click(cx.listener(|section, _, _, cx| section.run_replace_check(cx)))
+            }),
         );
 
         // Warning preserved across automatic recheck after 409 affected_agents_changed
@@ -1133,7 +1139,8 @@ impl Section {
                 && (!preview.requires_overlap_acknowledgement()
                     || self.replace.overlap_acknowledged);
             card = card.child(
-                ui::button(
+                ui::button_if(
+                    can_execute,
                     "replace-execute",
                     format!("Replace {} on {to_name}", preview.agent),
                     ui::Button::Secondary,

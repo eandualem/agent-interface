@@ -118,7 +118,8 @@ impl Browser {
             }
         }
         // A pinned tab is not closed; unpin it first.
-        let close = ui::menu_item(
+        let close = ui::menu_item_if(
+            !pinned,
             "tab-action-close",
             Some(ui::icon(
                 "x",
@@ -129,7 +130,7 @@ impl Browser {
             key(Command::CloseTab),
         );
         menu = menu.child(ui::menu_rule()).child(if pinned {
-            close.text_color(colors().faint).cursor_default()
+            close.text_color(colors().faint)
         } else {
             close.on_click(cx.listener(move |browser, _, window, cx| {
                 browser.tab_action(&ticket, TabAction::Close, window, cx)
@@ -193,10 +194,10 @@ impl Browser {
             } else {
                 c.muted
             };
-            let item = ui::menu_item(id, mark(icon_name, color), label, None)
+            let item = ui::menu_item_if(!agent.in_flight, id, mark(icon_name, color), label, None)
                 .debug_selector(move || id.into());
             if agent.in_flight {
-                menu.child(item.text_color(c.faint).cursor_default())
+                menu.child(item.text_color(c.faint))
             } else {
                 let ticket = ticket.clone();
                 menu.child(
@@ -281,11 +282,17 @@ impl Browser {
                 } else {
                     c.attention_text
                 };
-                let stop = ui::menu_item("agent-action-stop", mark("square", color), "Stop", None)
-                    .debug_selector(|| "agent-action-stop".into())
-                    .text_color(color);
+                let stop = ui::menu_item_if(
+                    !agent.in_flight,
+                    "agent-action-stop",
+                    mark("square", color),
+                    "Stop",
+                    None,
+                )
+                .debug_selector(|| "agent-action-stop".into())
+                .text_color(color);
                 menu = menu.child(if agent.in_flight {
-                    stop.cursor_default()
+                    stop
                 } else {
                     stop.on_click(ask(true))
                 });
@@ -378,7 +385,8 @@ impl Browser {
             })
             .flatten();
         let mark = |name: &str, color| Some(ui::icon(name, t.size.icon, color));
-        let delete = ui::menu_item(
+        let delete = ui::menu_item_if(
+            blocked.is_none(),
             "delete-workspace",
             mark(
                 "x",
@@ -394,7 +402,6 @@ impl Browser {
         let delete = match blocked {
             Some(reason) => delete
                 .text_color(c.faint)
-                .cursor_default()
                 .child(ui::text(div().text_color(c.muted), &t.text.meta).child(reason)),
             None => delete.text_color(c.attention_text).on_click(cx.listener(
                 move |browser, _, window, cx| {
