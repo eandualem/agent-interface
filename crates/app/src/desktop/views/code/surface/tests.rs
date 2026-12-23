@@ -660,8 +660,43 @@ fn the_keys_scroll_and_leave_the_others_alone(cx: &mut TestAppContext) {
     assert_eq!(key("up").1, 0.0);
     assert_eq!(key("end").2, 0.0);
     assert_eq!(key("home").1, 0.0);
-    for other in ["left", "x", "escape", "alt-down", "shift-down"] {
+    for other in [
+        "x",
+        "escape",
+        "alt-down",
+        "shift-down",
+        "alt-left",
+        "shift-left",
+    ] {
         assert_eq!(key(other), (false, 0.0, key("home").2), "{other}");
+    }
+}
+
+#[gpui::test]
+fn the_keys_go_sideways_to_both_ends_of_a_long_line(cx: &mut TestAppContext) {
+    let text = Text::new(&("x".repeat(500) + "\nuse one;\n"));
+    let (surface, cx) = shown(compared(text.clone(), text, Mode::Whole), cx);
+    let most = surface.read_with(cx, |surface, _| surface.last.across);
+    assert!(most > 0.0);
+    for (name, end) in [("right", most), ("left", 0.0)] {
+        for _ in 0..100 {
+            key(name, &surface, cx);
+        }
+        let across = drawn_at(&surface, cx);
+        assert!((across - end).abs() < 1.0, "{name}: {across} of {most}");
+    }
+}
+
+#[gpui::test]
+fn the_text_starts_on_a_whole_pixel_beside_numbers_of_any_length(cx: &mut TestAppContext) {
+    for lines in [10, 1000, 10_000] {
+        let (surface, cx) = shown(file(lines, Mode::Whole), cx);
+        let scale = cx.update(|window, _| window.scale_factor());
+        surface.read_with(cx, |surface, _| {
+            for x in [surface.last.numbers, surface.last.text.left()] {
+                assert_eq!((f32::from(x) * scale).fract(), 0.0, "{lines} lines");
+            }
+        });
     }
 }
 

@@ -6,7 +6,7 @@ use gpui::{App, Bounds, Context, Pixels, Point, TransformationMatrix, Window, po
 
 use super::{
     Surface, SurfaceEvent,
-    element::{Placed, in_sight, paint},
+    element::{Placed, baseline, in_sight, paint},
     lines::{Lines, width},
 };
 use crate::desktop::{
@@ -110,8 +110,10 @@ pub(super) fn draw(
         cx,
     );
     x += icon + px(t.space.s8);
-    for words in lines.fold(hidden, name, colour, window) {
-        paint(&words, x, row.top(), height, window, cx);
+    let words = lines.fold(hidden, name, colour, window);
+    let letters = baseline(&words[0], row.top(), height, window);
+    for words in words {
+        paint(&words, x, letters, window, cx);
         x += words.width + px(t.space.s8);
     }
 }

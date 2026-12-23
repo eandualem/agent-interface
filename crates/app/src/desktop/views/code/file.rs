@@ -453,20 +453,34 @@ impl File {
 
     /// Put the view that comes on screen, as soon as it can be drawn.
     fn swap(&mut self, cx: &mut Context<Self>) {
-        let ready = self.coming.take_if(|view| {
-            let surface = &view.surface;
-            !surface.update(cx, |surface, _| surface.holds_first_frame())
-        });
-        let Some(mut view) = ready else {
+        if self.coming.is_none() {
             return;
-        };
-        // Only now, as the reader may have scrolled meanwhile.
+        }
+        // Asked every time, as the reader may scroll while it waits.
         let has_marks = self.shown.as_ref().is_some_and(|view| view.base.is_some());
         let begin = match (self.begin, self.line(cx)) {
             // The text was there before anybody knew its changes.
             (Begin::Change(_), Some(_)) if !has_marks => self.begin,
             (_, Some(line)) => Begin::Line(line),
             (begin, None) => begin,
+        };
+        let stays = matches!(begin, Begin::Line(_));
+        let before = self
+            .shown
+            .as_ref()
+            .filter(|view| stays && self.is_open(view));
+        let before = before.map(|view| view.surface.clone());
+        let ready = self.coming.take_if(|view| {
+            view.surface.update(cx, |surface, cx| {
+                // First, as it says what the first frame waits for.
+                if let Some(before) = &before {
+                    surface.stand_beside(before.read(cx));
+                }
+                !surface.holds_first_frame()
+            })
+        });
+        let Some(mut view) = ready else {
+            return;
         };
         view.surface.update(cx, |surface, cx| match begin {
             Begin::Line(line) => surface.go_to_line(line, cx),

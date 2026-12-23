@@ -7,6 +7,7 @@
 use std::{ops::Range, time::Instant};
 
 use agent_interface_code_text::{
+    columns::TAB,
     open::Open,
     rows::{Hunk, Row},
     text::Selection,
@@ -22,6 +23,9 @@ use super::{
     fold::{Button, is_drag},
     lines::{Side, text, width},
 };
+
+/// How many columns a key scrolls sideways.
+const ASIDE: usize = 2 * TAB;
 
 /// Some bytes of one of the texts. Empty, it is a place.
 type Part = (Side, Range<usize>);
@@ -401,6 +405,12 @@ impl Surface {
         }
         if mods.shift && key.key != "space" {
             return false;
+        }
+        if let "left" | "right" = key.key.as_str() {
+            let advance = self.lines.as_ref().map(|lines| width(lines.advance));
+            let by = ASIDE as f64 * advance.unwrap_or(0.0);
+            self.scroll_across(if key.key == "left" { -by } else { by }, cx);
+            return true;
         }
         let (row, view) = (self.heights().row, self.heights().view);
         // One row of the page before stays in sight.

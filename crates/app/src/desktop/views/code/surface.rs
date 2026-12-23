@@ -183,16 +183,33 @@ impl Surface {
         let (across, down) = (f64::from(f32::from(step.x)), f64::from(f32::from(step.y)));
         // A finger never goes quite straight, so a step is only of one way.
         if across.abs() > down.abs() {
-            let (before, most) = (self.across, self.last.across);
-            self.across = (before.min(most) - across).clamp(0.0, most);
-            if before != self.across {
-                cx.notify();
-            }
+            self.scroll_across(-across, cx);
         } else {
             self.scroll(-down, cx);
         }
         // Other text is under the pointer now.
         self.reach(window, cx);
+    }
+
+    /// Scroll sideways by some pixels, to the right if positive.
+    fn scroll_across(&mut self, right: f64, cx: &mut Context<Self>) {
+        let (before, most) = (self.across, self.last.across);
+        self.across = (before.min(most) + right).clamp(0.0, most);
+        if before != self.across {
+            cx.notify();
+        }
+    }
+
+    /// Stand as far sideways as the view of the same file that this one is to
+    /// replace. The first frame then waits for the longest line as well.
+    pub(super) fn stand_beside(&mut self, before: &Self) {
+        self.across = before.across.min(before.last.across);
+    }
+
+    /// How far sideways the last frame was drawn.
+    #[cfg(test)]
+    pub(super) fn drawn_across(&self) -> Option<f64> {
+        self.lines.as_ref().map(|lines| lines.across)
     }
 
     /// Scroll by some pixels, down if positive. Not before the first frame: a

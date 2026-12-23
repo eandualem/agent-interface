@@ -5,7 +5,11 @@ use std::ops::Range;
 use agent_interface_code_text::{place::top_of, rows::Mode};
 use gpui::{App, Bounds, Context, Pixels, SharedString, Window, fill, px};
 
-use super::{Surface, element::paint, lines::Lines};
+use super::{
+    Surface,
+    element::{baseline, paint},
+    lines::Lines,
+};
 use crate::desktop::{components::wash, design::tokens, views::code::list::format_count};
 
 /// The space between the last row of the code and this one.
@@ -74,12 +78,14 @@ pub(super) fn draw(
         window.paint_quad(fill(row, wash(false)));
     }
     let mut x = row.left() + px(t.space.s14);
-    for words in lines.next(next, window) {
-        paint(&words, x, row.top(), row.size.height, window, cx);
+    let words = lines.next(next, window);
+    let letters = baseline(&words[0], row.top(), row.size.height, window);
+    for words in words {
+        paint(&words, x, letters, window, cx);
         x += words.width + px(t.space.s8);
     }
     for count in lines.counts(next, window) {
-        paint(&count, x, row.top(), row.size.height, window, cx);
+        paint(&count, x, letters, window, cx);
         x += count.width + px(t.space.s4);
     }
 }

@@ -3200,11 +3200,11 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `files`, `file`, `next_file`, `reading`, and `surface`) is state
-of the pane, with a memory per repository (the worktree last open) and per
-worktree (mode, file, line, open folders). The pane shows what `Repositories`
-holds: only the store decides which answer is newer, by one number shared by all
-reads and by the repository the changes were read against
+`list`, `open`, `workers`, `files`, `file`, `next_file`, `reading`, and
+`surface`) is state of the pane, with a memory per repository (the worktree last
+open) and per worktree (mode, file, line, open folders). The pane shows what
+`Repositories` holds: only the store decides which answer is newer, by one number
+shared by all reads and by the repository the changes were read against
 (`accept_worktree_answer`).
 Scan and pane both deliver an `Arc<WorktreeRead>`, the changes with the rows of
 Changed already built on the worker. The pane has two worktree jobs, both
@@ -3239,11 +3239,12 @@ there is no text either. A read belongs to one `Job`. Opening another file
 drops it, which stops the thread, and no answer of it is taken after that. The
 old view can still be seen then, but its steps count for nothing. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
-makes a new view at the same line, and all views of a pane share one focus
-handle, so the keyboard stays in the code. Words stand in place of what cannot
-be shown, and the line is kept until there is a text again. They also stand in
-place of a view without one row (`Surface::is_blank`), as of an emptied file
-under All files: that view stays, and Changed shows the lines taken out again.
+makes a new view at the same line and as far sideways, and all views of a pane
+share one focus handle, so the keyboard stays in the code. Words stand in place
+of what cannot be shown, and the line is kept until there is a text again. They
+also stand in place of a view without one row (`Surface::is_blank`), as of an
+emptied file under All files: that view stays, and Changed shows the lines taken
+out again.
 
 A step past the last change of a file, or back past its first one, goes to the
 file beside it in the rows of Changed, also under All files and where words stand
@@ -3279,8 +3280,9 @@ reads the colours, of the text before those of the base.
 Each of the two does one job at a time. An answer carries the version of its
 text and is dropped when that has changed: a comparison cannot be stopped, so
 the next one waits for it, while colours stop at once. The first frame waits up
-to 30 ms for the changes and the colours of both texts, so most files come up once
-and as they stay, and a long one shows its text first.
+to 30 ms for the changes and the colours of both texts, and for the longest line
+in a view that begins sideways, so most files come up once and as they stay, and
+a long one shows its text first.
 
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and
