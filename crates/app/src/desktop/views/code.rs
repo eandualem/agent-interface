@@ -27,7 +27,7 @@ use agent_interface_code::{
     repository::{self, RepoStamp, Repository, Worktree},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Context, Entity, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 
 use super::listing;
 use crate::desktop::agent_status::LocalAgent;
@@ -119,7 +119,10 @@ fn save_profile_known(origin: String, repos: Vec<KnownRepository>) {
 enum KnownBackend {
     Settings,
     #[cfg(test)]
-    Memory(Arc<Mutex<KnownMap>>),
+    Memory {
+        map: Arc<Mutex<KnownMap>>,
+        gate: Option<Arc<(Mutex<bool>, Condvar)>>,
+    },
 }
 
 impl KnownBackend {
@@ -127,12 +130,20 @@ impl KnownBackend {
         match self {
             Self::Settings => load_profile_known(origin),
             #[cfg(test)]
-            Self::Memory(map) => map
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(origin)
-                .cloned()
-                .unwrap_or_default(),
+            Self::Memory { map, gate } => {
+                if let Some(gate) = gate {
+                    let (lock, cvar) = &**gate;
+                    let mut ready = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    while !*ready {
+                        ready = cvar.wait(ready).unwrap_or_else(|p| p.into_inner());
+                    }
+                }
+                map.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(origin)
+                    .cloned()
+                    .unwrap_or_default()
+            }
         }
     }
 
@@ -140,7 +151,7 @@ impl KnownBackend {
         match self {
             Self::Settings => save_profile_known(origin, repos),
             #[cfg(test)]
-            Self::Memory(map) => {
+            Self::Memory { map, .. } => {
                 map.lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .insert(origin, repos);
@@ -189,7 +200,7 @@ pub(super) enum LoadingState {
 #[derive(Clone, Debug)]
 struct RepoState {
     known: KnownRepository,
-    repo: Option<Repository>,
+    repo: Option<Arc<Repository>>,
     stamp: Option<RepoStamp>,
     changes: HashMap<PathBuf, WorktreeChanges>,
     worktree_read_at: HashMap<PathBuf, Instant>,
@@ -217,8 +228,10 @@ impl RepoState {
     }
 
     /// Update `known` from a freshly read `Repository`, keeping last-known
-    /// counts for worktrees whose fresh change read has not yet landed.
-    fn apply_repository(&mut self, repo: Repository, stamp: RepoStamp) {
+    /// counts for worktrees whose fresh change read has not yet landed while
+    /// clearing read timestamps so a cancelled scan never leaves stale counts
+    /// treated as fresh under the new stamp.
+    fn apply_repository(&mut self, repo: Arc<Repository>, stamp: RepoStamp) {
         let prev_by_top: HashMap<PathBuf, KnownWorktree> = self
             .known
             .worktrees
@@ -232,8 +245,7 @@ impl RepoState {
             .map(|wt| &wt.top)
             .collect();
         self.changes.retain(|top, _| active_tops.contains(top));
-        self.worktree_read_at
-            .retain(|top, _| active_tops.contains(top));
+        self.worktree_read_at.clear();
         self.worktree_errors
             .retain(|top, _| active_tops.contains(top));
 
@@ -328,7 +340,7 @@ impl RepoState {
 /// `changes::read`.
 struct CachedRepo {
     stamp: RepoStamp,
-    repo: Repository,
+    repo: Arc<Repository>,
     worktree_read_at: HashMap<PathBuf, Instant>,
 }
 
@@ -341,7 +353,7 @@ enum Answer {
     },
     RepositoryRead {
         scan_id: u64,
-        repo: Repository,
+        repo: Arc<Repository>,
         stamp: RepoStamp,
     },
     RepositoryError {
@@ -394,8 +406,8 @@ struct ScanQueue {
     phase: Phase,
     repo_jobs: VecDeque<Place>,
     active_repo_workers: usize,
-    ready_repos: Vec<(Repository, bool)>,
-    worktree_jobs: VecDeque<(Repository, Worktree)>,
+    ready_repos: Vec<(Arc<Repository>, bool)>,
+    worktree_jobs: VecDeque<(Arc<Repository>, Worktree)>,
 }
 
 struct ScanShared {
@@ -425,7 +437,7 @@ impl ScanShared {
             let stamp = repository::stamp(&place);
             let unchanged = self.cached.get(&place.common).and_then(|cached| {
                 (cached.stamp == stamp && cached.repo.worktree_dirs_match())
-                    .then(|| cached.repo.clone())
+                    .then(|| Arc::clone(&cached.repo))
             });
             if let Some(repo) = unchanged {
                 let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
@@ -437,16 +449,19 @@ impl ScanShared {
                 );
                 match repository::read(&place, &until) {
                     Ok(repo) => {
+                        let repo = Arc::new(repo);
                         self.sink.send(Answer::RepositoryRead {
                             scan_id: self.scan_id,
-                            repo: repo.clone(),
+                            repo: Arc::clone(&repo),
                             stamp,
                         });
                         let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
                         q.ready_repos.push((repo, true));
                     }
-                    Err(ReadError::Cancelled) => break,
                     Err(err) => {
+                        if self.cancel.load(Ordering::Acquire) {
+                            break;
+                        }
                         let name = repo_name_fallback(&place);
                         self.sink.send(Answer::RepositoryError {
                             scan_id: self.scan_id,
@@ -467,7 +482,7 @@ impl ScanShared {
             if q.active_repo_workers == 0 {
                 if !self.cancel.load(Ordering::Acquire) {
                     let now = Instant::now();
-                    let mut wt_jobs: Vec<(Repository, Worktree)> = Vec::new();
+                    let mut wt_jobs: Vec<(Arc<Repository>, Worktree)> = Vec::new();
                     for (repo, stamp_changed) in std::mem::take(&mut q.ready_repos) {
                         let cached_times =
                             self.cached.get(&repo.common).map(|c| &c.worktree_read_at);
@@ -480,7 +495,7 @@ impl ScanShared {
                                     now.saturating_duration_since(*at) < WORKTREE_FRESH
                                 });
                             if !fresh {
-                                wt_jobs.push((repo.clone(), wt.clone()));
+                                wt_jobs.push((Arc::clone(&repo), wt.clone()));
                             }
                         }
                     }
@@ -530,6 +545,9 @@ impl ScanShared {
                 }
                 Err(ChangesError::Cancelled) => break,
                 Err(err) => {
+                    if self.cancel.load(Ordering::Acquire) {
+                        break;
+                    }
                     self.sink.send(Answer::WorktreeError {
                         scan_id: self.scan_id,
                         common: repo.common.clone(),
@@ -590,7 +608,7 @@ fn spawn_scan(
                 sink.send(Answer::ScanFinished { scan_id });
                 return;
             }
-            let worker_count = places.len().min(WORKERS).max(1);
+            let worker_count = WORKERS;
             let shared = Arc::new(ScanShared {
                 scan_id,
                 cancel: Arc::clone(&cancel),
@@ -608,10 +626,10 @@ fn spawn_scan(
             });
             let mut siblings = Vec::with_capacity(worker_count.saturating_sub(1));
             for i in 1..worker_count {
-                let shared = Arc::clone(&shared);
+                let worker_shared = Arc::clone(&shared);
                 match std::thread::Builder::new()
                     .name(format!("code-scan-{scan_id}-{i}"))
-                    .spawn(move || shared.worker_loop())
+                    .spawn(move || worker_shared.worker_loop())
                 {
                     Ok(handle) => siblings.push(handle),
                     Err(_) => {
@@ -642,11 +660,12 @@ fn repo_name_fallback(place: &Place) -> String {
 
 fn repo_error_message(err: ReadError) -> String {
     match err {
-        ReadError::Missing => "Git was not found".into(),
+        ReadError::Unchanged => "Could not read repository".into(),
         ReadError::TimedOut => "Reading repository timed out".into(),
         ReadError::OutputLimit => "Repository output exceeded limit".into(),
-        ReadError::Cancelled => "Cancelled".into(),
-        ReadError::Unchanged => "Could not read repository".into(),
+        ReadError::ChangeLimit => "Repository has too many changes".into(),
+        ReadError::BigBlob => "Repository contains a file too large to read".into(),
+        ReadError::RowLimit => "Repository diff exceeded row limit".into(),
     }
 }
 
@@ -666,6 +685,10 @@ pub(super) struct Repositories {
     pane_folders: HashMap<u64, Vec<PathBuf>>,
     /// Local agents from the profile's live roster.
     local_agents: Vec<LocalAgent>,
+    /// Whether the profile's local agents have been observed at least once
+    /// (always true when the pane has no Core connection). Until true, scans do
+    /// not prune absent repositories or overwrite `code.json`.
+    agents_known: bool,
     /// Canonicalized paths resolved on worker threads (never on UI thread).
     canonical_folders: HashMap<PathBuf, Option<PathBuf>>,
     /// Repositories keyed by canonical common Git directory.
@@ -679,6 +702,9 @@ pub(super) struct Repositories {
     scanning: bool,
     scanned_once: bool,
     known_loaded: bool,
+    /// A pane requested a scan before `code.json` finished loading; start ONE
+    /// scan with the newest folder union once `KnownLoaded` is applied.
+    pending_scan: bool,
     /// Common directories discovered in the active scan; absent repositories
     /// are pruned only once `ScanFinished` arrives for `active_gen`.
     discovered_commons: HashSet<PathBuf>,
@@ -738,10 +764,18 @@ impl Repositories {
                 let updated = this.update(cx, |repos, cx| {
                     let mut changed = false;
                     let mut save = false;
+                    let mut start_pending = false;
                     for answer in batch {
-                        let (did_change, did_finish) = repos.apply_answer(answer);
+                        let (did_change, did_save, did_load_known) = repos.apply_answer(answer);
                         changed |= did_change;
-                        save |= did_finish;
+                        save |= did_save;
+                        start_pending |= did_load_known;
+                    }
+                    if start_pending && repos.pending_scan {
+                        repos.pending_scan = false;
+                        let union = repos.folder_union();
+                        repos.start_scan(union);
+                        changed = true;
                     }
                     if changed {
                         repos.rebuild_entries();
@@ -765,6 +799,7 @@ impl Repositories {
             known_backend,
             pane_folders: HashMap::new(),
             local_agents: Vec::new(),
+            agents_known: false,
             canonical_folders: HashMap::new(),
             repos: BTreeMap::new(),
             entries: Vec::new(),
@@ -774,6 +809,7 @@ impl Repositories {
             scanning: false,
             scanned_once: false,
             known_loaded: false,
+            pending_scan: false,
             discovered_commons: HashSet::new(),
             merge_base_cache: Arc::new(MergeBaseCache::new()),
             sink,
@@ -792,7 +828,7 @@ impl Repositories {
             LoadingState::Ready
         } else if !self.known_loaded {
             LoadingState::Empty
-        } else if self.scanning {
+        } else if self.scanning || self.pending_scan {
             LoadingState::Reading
         } else {
             LoadingState::Nothing
@@ -800,18 +836,33 @@ impl Repositories {
     }
 
     /// Called when a Code pane is shown or woken: records that pane's workspace
-    /// folders and current local agents, and starts a scan only if the folder
-    /// union changed or no scan for this union is already running.
+    /// folders and current local agents (`None` when the roster is not yet
+    /// known), and starts a scan once `code.json` has been applied if the
+    /// folder union changed or no scan for this union is already running.
     pub(super) fn pane_shown(
         &mut self,
         pane_id: u64,
         folders: Vec<PathBuf>,
-        agents: Vec<LocalAgent>,
+        agents: Option<Vec<LocalAgent>>,
         cx: &mut Context<Self>,
     ) {
         self.pane_folders.insert(pane_id, folders);
-        let agents_changed = self.local_agents != agents;
-        self.local_agents = agents;
+        let mut agents_changed = false;
+        if let Some(agents) = agents {
+            self.agents_known = true;
+            if self.local_agents != agents {
+                self.local_agents = agents;
+                agents_changed = true;
+            }
+        }
+        if !self.known_loaded {
+            self.pending_scan = true;
+            if agents_changed {
+                self.rebuild_entries();
+                cx.notify();
+            }
+            return;
+        }
         let union = self.folder_union();
         let union_changed = union != self.scanned_union;
         if union_changed || !self.scanning {
@@ -826,20 +877,78 @@ impl Repositories {
         }
     }
 
-    /// Called when the live roster updates: rescans only if the folder union
-    /// changed; otherwise only rebuilds entries so working/name changes never
-    /// cancel a scan or start Git.
-    pub(super) fn update_agents(&mut self, agents: Vec<LocalAgent>, cx: &mut Context<Self>) {
-        if self.local_agents == agents {
+    /// Called when the live roster updates: keeps existing agents when `None`,
+    /// rescans only when the agents' own folder set changed (so a working-state
+    /// change after closing another pane never starts a scan), and prunes/saves
+    /// once agents become known for the first time after an earlier scan.
+    pub(super) fn update_agents(
+        &mut self,
+        agents: Option<Vec<LocalAgent>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(agents) = agents else {
+            return;
+        };
+        let was_known = self.agents_known;
+        let old_folders = Self::agent_folders(&self.local_agents);
+        let agents_changed = self.local_agents != agents;
+        self.agents_known = true;
+        self.local_agents = agents;
+        let new_folders = Self::agent_folders(&self.local_agents);
+        let agent_folders_changed = old_folders != new_folders;
+
+        if !agents_changed && was_known {
             return;
         }
-        self.local_agents = agents;
-        let union = self.folder_union();
-        if union != self.scanned_union {
-            self.start_scan(union);
+
+        if !self.known_loaded {
+            if agents_changed {
+                self.rebuild_entries();
+                cx.notify();
+            }
+            return;
         }
-        self.rebuild_entries();
-        cx.notify();
+
+        if agent_folders_changed {
+            if self.scanned_once || self.scanning || !self.pane_folders.is_empty() {
+                let union = self.folder_union();
+                self.start_scan(union);
+            }
+            self.rebuild_entries();
+            cx.notify();
+            return;
+        }
+
+        if !was_known && self.scanned_once && !self.scanning {
+            if self.folder_union() == self.scanned_union {
+                self.repos
+                    .retain(|common, _| self.discovered_commons.contains(common));
+                self.rebuild_entries();
+                self.save_known();
+                cx.notify();
+            } else {
+                let union = self.folder_union();
+                self.start_scan(union);
+                if agents_changed {
+                    self.rebuild_entries();
+                }
+                cx.notify();
+            }
+            return;
+        }
+
+        if agents_changed {
+            self.rebuild_entries();
+            cx.notify();
+        }
+    }
+
+    fn agent_folders(agents: &[LocalAgent]) -> BTreeSet<PathBuf> {
+        agents
+            .iter()
+            .filter(|agent| !agent.folder.as_os_str().is_empty())
+            .map(|agent| agent.folder.clone())
+            .collect()
     }
 
     /// Remove a closed pane's registered folders without starting a scan.
@@ -887,7 +996,7 @@ impl Repositories {
                     common.clone(),
                     CachedRepo {
                         stamp: stamp.clone(),
-                        repo: repo.clone(),
+                        repo: Arc::clone(repo),
                         worktree_read_at: state.worktree_read_at.clone(),
                     },
                 ))
@@ -904,20 +1013,17 @@ impl Repositories {
         );
     }
 
-    /// Apply one worker answer. Returns `(changed, scan_finished)`.
-    fn apply_answer(&mut self, answer: Answer) -> (bool, bool) {
+    /// Apply one worker answer. Returns `(changed, save_known, known_loaded)`.
+    fn apply_answer(&mut self, answer: Answer) -> (bool, bool, bool) {
         match answer {
             Answer::KnownLoaded(items) => {
                 self.known_loaded = true;
-                if self.scanned_once {
-                    return (true, false);
-                }
                 for known in items {
                     self.repos
                         .entry(known.common.clone())
                         .or_insert_with(|| RepoState::from_known(known));
                 }
-                (true, false)
+                (true, false, true)
             }
             Answer::Discovered {
                 scan_id,
@@ -925,7 +1031,7 @@ impl Repositories {
                 commons,
             } => {
                 if scan_id != self.active_gen {
-                    return (false, false);
+                    return (false, false, false);
                 }
                 let mut changed = false;
                 for (raw, canonical) in canonical_folders {
@@ -935,7 +1041,7 @@ impl Repositories {
                     }
                 }
                 self.discovered_commons = commons.into_iter().collect();
-                (changed, false)
+                (changed, false, false)
             }
             Answer::RepositoryRead {
                 scan_id,
@@ -943,7 +1049,7 @@ impl Repositories {
                 stamp,
             } => {
                 if scan_id != self.active_gen {
-                    return (false, false);
+                    return (false, false, false);
                 }
                 let common = repo.common.clone();
                 let state = self.repos.entry(common.clone()).or_insert_with(|| {
@@ -957,7 +1063,7 @@ impl Repositories {
                     })
                 });
                 state.apply_repository(repo, stamp);
-                (true, false)
+                (true, false, false)
             }
             Answer::RepositoryError {
                 scan_id,
@@ -966,7 +1072,7 @@ impl Repositories {
                 error,
             } => {
                 if scan_id != self.active_gen {
-                    return (false, false);
+                    return (false, false, false);
                 }
                 let state = self.repos.entry(common.clone()).or_insert_with(|| {
                     RepoState::from_known(KnownRepository {
@@ -979,7 +1085,7 @@ impl Repositories {
                     })
                 });
                 state.repo_error = Some(error);
-                (true, false)
+                (true, false, false)
             }
             Answer::WorktreeChanges {
                 scan_id,
@@ -989,13 +1095,13 @@ impl Repositories {
                 read_at,
             } => {
                 if scan_id != self.active_gen {
-                    return (false, false);
+                    return (false, false, false);
                 }
                 if let Some(state) = self.repos.get_mut(&common) {
                     state.apply_worktree_changes(top, changes, read_at);
-                    return (true, false);
+                    return (true, false, false);
                 }
-                (false, false)
+                (false, false, false)
             }
             Answer::WorktreeError {
                 scan_id,
@@ -1004,23 +1110,27 @@ impl Repositories {
                 error,
             } => {
                 if scan_id != self.active_gen {
-                    return (false, false);
+                    return (false, false, false);
                 }
                 if let Some(state) = self.repos.get_mut(&common) {
                     state.worktree_errors.insert(top, error);
-                    return (true, false);
+                    return (true, false, false);
                 }
-                (false, false)
+                (false, false, false)
             }
             Answer::ScanFinished { scan_id } => {
                 if scan_id != self.active_gen {
-                    return (false, false);
+                    return (false, false, false);
                 }
                 self.scanning = false;
                 self.scanned_once = true;
-                self.repos
-                    .retain(|common, _| self.discovered_commons.contains(common));
-                (true, true)
+                if self.agents_known {
+                    self.repos
+                        .retain(|common, _| self.discovered_commons.contains(common));
+                    (true, true, false)
+                } else {
+                    (true, false, false)
+                }
             }
         }
     }
@@ -1174,8 +1284,20 @@ mod tests {
         initial_known: KnownMap,
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<Repositories>, Arc<Mutex<KnownMap>>) {
+        new_test_repos_gated(origin, initial_known, None, cx)
+    }
+
+    fn new_test_repos_gated(
+        origin: &str,
+        initial_known: KnownMap,
+        gate: Option<Arc<(Mutex<bool>, Condvar)>>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Repositories>, Arc<Mutex<KnownMap>>) {
         let store = Arc::new(Mutex::new(initial_known));
-        let backend = KnownBackend::Memory(Arc::clone(&store));
+        let backend = KnownBackend::Memory {
+            map: Arc::clone(&store),
+            gate,
+        };
         let entity = cx.new(|cx| Repositories::new(origin.into(), backend, cx));
         (entity, store)
     }
@@ -1204,7 +1326,9 @@ mod tests {
                 working: false,
             },
         ];
-        repos.update(cx, |r, cx| r.pane_shown(1, Vec::new(), agents.clone(), cx));
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, Vec::new(), Some(agents.clone()), cx)
+        });
         wait_for(cx, &repos, |r| r.scanned_once && !r.scanning);
 
         repos.read_with(cx, |r, _| {
@@ -1236,7 +1360,7 @@ mod tests {
         let before_gen = repos.read_with(cx, |r, _| r.active_gen);
         let mut toggled = agents;
         toggled[0].working = false;
-        repos.update(cx, |r, cx| r.update_agents(toggled, cx));
+        repos.update(cx, |r, cx| r.update_agents(Some(toggled), cx));
         cx.run_until_parked();
         assert_eq!(git::spawned_count(), before_git);
         assert_eq!(repos.read_with(cx, |r, _| r.active_gen), before_gen);
@@ -1277,7 +1401,7 @@ mod tests {
             },
         ];
         repos.update(cx, |r, cx| {
-            r.pane_shown(1, vec![main_dir, linked_dir], agents, cx)
+            r.pane_shown(1, vec![main_dir, linked_dir], Some(agents), cx)
         });
         wait_for(cx, &repos, |r| r.scanned_once && !r.scanning);
 
@@ -1309,14 +1433,16 @@ mod tests {
 
         let (repos, _) = new_test_repos("p-second-pane", BTreeMap::new(), cx);
         repos.update(cx, |r, cx| {
-            r.pane_shown(1, vec![repo_dir.clone()], Vec::new(), cx)
+            r.pane_shown(1, vec![repo_dir.clone()], Some(Vec::new()), cx)
         });
         wait_for(cx, &repos, |r| r.scanned_once && !r.scanning);
         let after_first = git::spawned_count();
         assert!(after_first > 0, "first scan must read Git");
 
         // Second pane opening on the same folder set starts zero Git processes.
-        repos.update(cx, |r, cx| r.pane_shown(2, vec![repo_dir], Vec::new(), cx));
+        repos.update(cx, |r, cx| {
+            r.pane_shown(2, vec![repo_dir], Some(Vec::new()), cx)
+        });
         wait_for(cx, &repos, |r| !r.scanning);
         assert_eq!(
             git::spawned_count(),
@@ -1340,13 +1466,13 @@ mod tests {
         let (repos, _) = new_test_repos("p-union", BTreeMap::new(), cx);
         // Pane 1 and Pane 2 bring disjoint folder sets (different windows).
         repos.update(cx, |r, cx| {
-            r.pane_shown(1, vec![repo_a.clone()], Vec::new(), cx);
+            r.pane_shown(1, vec![repo_a.clone()], Some(Vec::new()), cx);
         });
         wait_for(cx, &repos, |r| r.scanned_once && !r.scanning);
         assert_eq!(repos.read_with(cx, |r, _| r.entries().len()), 1);
 
         repos.update(cx, |r, cx| {
-            r.pane_shown(2, vec![repo_b.clone()], Vec::new(), cx);
+            r.pane_shown(2, vec![repo_b.clone()], Some(Vec::new()), cx);
         });
         wait_for(cx, &repos, |r| !r.scanning);
         let titles: BTreeSet<String> = repos.read_with(cx, |r, _| {
@@ -1360,7 +1486,7 @@ mod tests {
         // Pane 1 waking with its own folders keeps Pane 2's repository and runs zero Git.
         let before_wake = git::spawned_count();
         repos.update(cx, |r, cx| {
-            r.pane_shown(1, vec![repo_a], Vec::new(), cx);
+            r.pane_shown(1, vec![repo_a], Some(Vec::new()), cx);
         });
         wait_for(cx, &repos, |r| !r.scanning);
         assert_eq!(git::spawned_count(), before_wake);
@@ -1378,7 +1504,7 @@ mod tests {
         let (repos, _) = new_test_repos("p-cancel", BTreeMap::new(), cx);
         repos.update(cx, |r, _| {
             r.active_gen = 2;
-            let stale_repo = Repository {
+            let stale_repo = Arc::new(Repository {
                 common: PathBuf::from("/fake/stale/.git"),
                 name: "stale-repo".into(),
                 default_branch: Some("main".into()),
@@ -1386,8 +1512,8 @@ mod tests {
                 default_remote_oid: None,
                 branches: Vec::new(),
                 worktrees: Vec::new(),
-            };
-            let (changed, finished) = r.apply_answer(Answer::RepositoryRead {
+            });
+            let (changed, finished, _) = r.apply_answer(Answer::RepositoryRead {
                 scan_id: 1,
                 repo: stale_repo,
                 stamp: RepoStamp::default(),
@@ -1396,7 +1522,8 @@ mod tests {
             assert!(!finished);
             assert!(r.repos.is_empty());
 
-            let (changed_fin, finished_fin) = r.apply_answer(Answer::ScanFinished { scan_id: 1 });
+            let (changed_fin, finished_fin, _) =
+                r.apply_answer(Answer::ScanFinished { scan_id: 1 });
             assert!(!changed_fin);
             assert!(!finished_fin);
         });
@@ -1484,7 +1611,7 @@ mod tests {
 
         repos.update(cx, |r, _| {
             r.active_gen = 1;
-            let (changed, _) = r.apply_answer(Answer::RepositoryError {
+            let (changed, _, _) = r.apply_answer(Answer::RepositoryError {
                 scan_id: 1,
                 common: common.clone(),
                 name: "broken-demo".into(),
@@ -1504,5 +1631,265 @@ mod tests {
             );
             assert!(r.entries()[0].active);
         });
+    }
+
+    #[gpui::test]
+    fn apply_repository_clears_freshness_timestamps_while_keeping_display_counts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let repo_dir = root.path().join("sample-commit");
+        init_repo(&repo_dir, "initial commit");
+        fs::write(repo_dir.join("README.md"), "# Changed\nline two\n").unwrap();
+
+        let (repos, store) = new_test_repos("p-stale-counts", BTreeMap::new(), cx);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![repo_dir.clone()], Some(Vec::new()), cx)
+        });
+        wait_for(cx, &repos, |r| r.scanned_once && !r.scanning);
+
+        let place = place::find(&repo_dir).expect("repo place");
+        repos.read_with(cx, |r, _| {
+            let state = &r.repos[&place.common];
+            assert_eq!(state.known.worktrees[0].changed_files, 1);
+            assert!(!state.worktree_read_at.is_empty());
+        });
+
+        // Commit the file so the working tree is now clean and the stamp changes.
+        fixtures::git(&repo_dir, &["add", "-A"]);
+        fixtures::git(&repo_dir, &["commit", "-qm", "commit change"]);
+        let new_stamp = repository::stamp(&place);
+        let new_repo = repository::read(&place, &Until::new(Instant::now() + repository::TIMEOUT))
+            .expect("fresh repository read");
+
+        // Simulate a scan that applied RepositoryRead and then cancelled before
+        // WorktreeChanges arrived: display counts stay, read timestamps clear.
+        repos.update(cx, |r, _| {
+            let gen_id = r.active_gen;
+            let (changed, _, _) = r.apply_answer(Answer::RepositoryRead {
+                scan_id: gen_id,
+                repo: Arc::new(new_repo),
+                stamp: new_stamp,
+            });
+            assert!(changed);
+            let state = &r.repos[&place.common];
+            assert!(state.known.worktrees[0].counts_known);
+            assert_eq!(state.known.worktrees[0].changed_files, 1);
+            assert!(state.worktree_read_at.is_empty());
+        });
+
+        // Next scan sees an equal stamp; because read timestamps were cleared,
+        // it still reads the worktree and replaces the stale count with 0.
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![repo_dir], Some(Vec::new()), cx)
+        });
+        wait_for(cx, &repos, |r| !r.scanning);
+
+        repos.read_with(cx, |r, _| {
+            let wt = &r.repos[&place.common].known.worktrees[0];
+            assert!(wt.counts_known);
+            assert_eq!(wt.changed_files, 0);
+        });
+        let saved = store.lock().unwrap();
+        let saved_list = &saved["p-stale-counts"];
+        assert_eq!(saved_list.len(), 1);
+        assert_eq!(saved_list[0].worktrees[0].changed_files, 0);
+    }
+
+    #[gpui::test]
+    fn unknown_agents_do_not_prune_or_save_until_roster_is_known(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "p-unknown-agents".to_owned(),
+            vec![KnownRepository {
+                common: PathBuf::from("/cached/agent-repo/.git"),
+                name: "cached-agent-repo".into(),
+                default_branch: Some("main".into()),
+                last_work: now_unix_secs(),
+                subject: "agent commit".into(),
+                worktrees: vec![KnownWorktree {
+                    top: PathBuf::from("/cached/agent-repo"),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    head: Some("1".repeat(40)),
+                    committer_time: now_unix_secs(),
+                    subject: "agent commit".into(),
+                    is_main: true,
+                    is_default: true,
+                    last_work: now_unix_secs(),
+                    changed_files: 2,
+                    total_added: 8,
+                    total_removed: 1,
+                    counts_known: true,
+                }],
+            }],
+        );
+        let (repos, store) = new_test_repos("p-unknown-agents", initial, cx);
+
+        // Scan ends while agents are not yet known: cached agent repo stays listed and saved.
+        repos.update(cx, |r, cx| r.pane_shown(1, Vec::new(), None, cx));
+        wait_for(cx, &repos, |r| {
+            r.known_loaded && r.scanned_once && !r.scanning
+        });
+
+        repos.read_with(cx, |r, _| {
+            assert_eq!(r.entries().len(), 1);
+            assert_eq!(r.entries()[0].title, "cached-agent-repo");
+        });
+        assert_eq!(store.lock().unwrap()["p-unknown-agents"].len(), 1);
+
+        // Once agents are known and empty, the absent repo is pruned and saved.
+        repos.update(cx, |r, cx| r.update_agents(Some(Vec::new()), cx));
+        cx.run_until_parked();
+        repos.read_with(cx, |r, _| {
+            assert!(r.entries().is_empty());
+        });
+        assert!(store.lock().unwrap()["p-unknown-agents"].is_empty());
+    }
+
+    #[gpui::test]
+    fn first_scan_waits_for_known_list_preserving_counts_on_failure_and_coalescing_folders(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let repo_broken = root.path().join("repo-broken");
+        let repo_good = root.path().join("repo-good");
+        let repo_unused = root.path().join("repo-unused");
+        init_repo(&repo_broken, "broken initial");
+        init_repo(&repo_good, "good initial");
+        init_repo(&repo_unused, "unused initial");
+
+        let place_broken = place::find(&repo_broken).expect("broken place");
+        let place_good = place::find(&repo_good).expect("good place");
+        let place_unused = place::find(&repo_unused).expect("unused place");
+        // Corrupt Git config so `place::find` still discovers the repository
+        // while `repository::read` fails with a Git error.
+        fs::write(place_broken.common.join("config"), "[broken\n").unwrap();
+        assert_eq!(place::find(&repo_broken), Some(place_broken.clone()));
+
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "p-held-known".to_owned(),
+            vec![KnownRepository {
+                common: place_broken.common.clone(),
+                name: "repo-broken".into(),
+                default_branch: Some("main".into()),
+                last_work: now_unix_secs(),
+                subject: "cached before failure".into(),
+                worktrees: vec![KnownWorktree {
+                    top: place_broken.top.clone(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    head: Some("1".repeat(40)),
+                    committer_time: now_unix_secs(),
+                    subject: "cached before failure".into(),
+                    is_main: true,
+                    is_default: true,
+                    last_work: now_unix_secs(),
+                    changed_files: 3,
+                    total_added: 15,
+                    total_removed: 4,
+                    counts_known: true,
+                }],
+            }],
+        );
+
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (repos, store) =
+            new_test_repos_gated("p-held-known", initial, Some(Arc::clone(&gate)), cx);
+
+        // Folders change twice while `code.json` load is held back; no scan may start yet.
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![repo_unused], Some(Vec::new()), cx);
+        });
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![repo_broken, repo_good], Some(Vec::new()), cx);
+        });
+        cx.run_until_parked();
+        repos.read_with(cx, |r, _| {
+            assert!(!r.known_loaded);
+            assert_eq!(r.active_gen, 0);
+            assert!(!r.scanning);
+        });
+
+        // Release `code.json`: exactly ONE scan starts, using the newest folder set.
+        {
+            let (lock, cvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        wait_for(cx, &repos, |r| {
+            r.known_loaded && r.scanned_once && !r.scanning
+        });
+
+        repos.read_with(cx, |r, _| {
+            assert_eq!(r.active_gen, 1, "expected exactly one coalesced scan");
+            assert!(r.repos.contains_key(&place_broken.common));
+            assert!(r.repos.contains_key(&place_good.common));
+            assert!(!r.repos.contains_key(&place_unused.common));
+            let broken_state = &r.repos[&place_broken.common];
+            assert!(broken_state.repo_error.is_some());
+            assert!(broken_state.known.worktrees[0].counts_known);
+            assert_eq!(broken_state.known.worktrees[0].changed_files, 3);
+            let broken_entry = r
+                .entries()
+                .iter()
+                .find(|entry| entry.title == "repo-broken")
+                .expect("broken repo entry");
+            assert!(broken_entry.active);
+        });
+        let saved = store.lock().unwrap();
+        let saved_broken = saved["p-held-known"]
+            .iter()
+            .find(|repo| repo.common == place_broken.common)
+            .expect("broken repo saved");
+        assert_eq!(saved_broken.worktrees[0].changed_files, 3);
+    }
+
+    #[gpui::test]
+    fn working_state_change_after_closing_pane_starts_no_scan(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let repo_a = root.path().join("repo-close-a");
+        let repo_b = root.path().join("repo-close-b");
+        init_repo(&repo_a, "close-a commit");
+        init_repo(&repo_b, "close-b commit");
+
+        let (repos, _) = new_test_repos("p-close-working", BTreeMap::new(), cx);
+        let agent_idle = vec![LocalAgent {
+            name: "alpha".into(),
+            folder: repo_a.clone(),
+            working: false,
+        }];
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![repo_a.clone()], Some(agent_idle), cx);
+        });
+        wait_for(cx, &repos, |r| r.scanned_once && !r.scanning);
+
+        repos.update(cx, |r, cx| {
+            r.pane_shown(2, vec![repo_b], None, cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning);
+
+        // Close Pane 2, leaving scanned_union with repo_b while pane_folders no longer has it.
+        repos.update(cx, |r, _| r.unregister_pane(2));
+        let gen_before = repos.read_with(cx, |r, _| r.active_gen);
+        let git_before = git::spawned_count();
+
+        // Agent begins working with the same folder set: must NOT start a scan.
+        let agent_working = vec![LocalAgent {
+            name: "alpha".into(),
+            folder: repo_a,
+            working: true,
+        }];
+        repos.update(cx, |r, cx| r.update_agents(Some(agent_working), cx));
+        cx.run_until_parked();
+
+        assert_eq!(repos.read_with(cx, |r, _| r.active_gen), gen_before);
+        assert!(!repos.read_with(cx, |r, _| r.scanning));
+        assert_eq!(git::spawned_count(), git_before);
     }
 }

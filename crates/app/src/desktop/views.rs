@@ -1320,7 +1320,7 @@ impl ViewPane {
                 let now = pane.agents.revision();
                 if std::mem::replace(&mut drawn, now) != now {
                     if let Some(repos) = pane.code_repos.clone() {
-                        let agents = pane.agents.local_agents();
+                        let agents = pane.code_agents();
                         repos.update(cx, |repos, cx| repos.update_agents(agents, cx));
                     }
                     if pane.visible.get() {
@@ -1840,17 +1840,42 @@ impl ViewPane {
         }
     }
 
+    /// Local agents for the Code store: known and empty when the pane has no
+    /// Core connection, otherwise the bound roster's last known local agents
+    /// (`None` before any roster read has succeeded).
+    fn code_agents(&self) -> Option<Vec<agent_status::LocalAgent>> {
+        if self.connection.is_none() {
+            Some(Vec::new())
+        } else {
+            self.agents.local_agents()
+        }
+    }
+
     /// Notify the shared Code repository store when this pane shows or wakes
     /// its Code section; hiding leaves registered folders intact until close.
+    /// Deferred past the current update so reading workspace folders through
+    /// `self.folders` never re-enters `Browser` while it is being updated.
     fn code_shown(&self, shown: bool, cx: &mut Context<Self>) {
-        if shown && let Some(repos) = self.code_repos.clone() {
-            let pane_id = self.code_pane_id;
-            let folders = (self.folders)(cx);
-            let agents = self.agents.local_agents();
-            repos.update(cx, |repos, cx| {
-                repos.pane_shown(pane_id, folders, agents, cx);
-            });
+        if !shown || self.code_repos.is_none() {
+            return;
         }
+        let pane = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = pane.update(cx, |pane, cx| {
+                if pane.shown != Shown::Code || !pane.visible.get() {
+                    return;
+                }
+                let Some(repos) = pane.code_repos.clone() else {
+                    return;
+                };
+                let pane_id = pane.code_pane_id;
+                let folders = (pane.folders)(cx);
+                let agents = pane.code_agents();
+                repos.update(cx, |repos, cx| {
+                    repos.pane_shown(pane_id, folders, agents, cx);
+                });
+            });
+        });
     }
 
     fn show_plans(&mut self, cx: &mut Context<Self>) {
