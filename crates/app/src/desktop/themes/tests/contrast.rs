@@ -145,8 +145,7 @@ const NOT_YET: &str = "
     github-dark attention_text: lifted surface 4.47, menu 3.97, quick attention tint 4.10
     github-dark attention_text: quick attention tint on panel 4.33
     github-dark hover: surface 1.01
-    github-dark muted: selected 3.46, lifted selected 3.47, menu 3.57, menu row 2.76
-    github-dark muted: added line 4.42, added word 2.52, removed word 2.57
+    github-dark muted: menu 3.67, menu row 2.84, added word 2.59, removed word 2.65
     github-light accent_text: tint on outgoing_surface 4.35, tint in status row 3.43
     github-light attention_text: tint in status row 3.48
     github-light muted: tint in status row 3.20
@@ -158,9 +157,8 @@ const NOT_YET: &str = "
     gruvbox-dark attention_text: quick attention tint on hover 3.21
     gruvbox-dark code_number: added word 2.70
     gruvbox-dark info: lifted surface 4.17, quick surface 4.39, added word 2.70
-    gruvbox-dark muted: lifted surface 4.11, quick surface 4.32, lifted selected 3.21
-    gruvbox-dark muted: quick selected 3.36, tint in status row 3.14, menu 3.67, menu row 2.95
-    gruvbox-dark muted: added line 4.11, added word 2.45
+    gruvbox-dark muted: lifted surface 4.47, lifted selected 3.49, tint in status row 3.46
+    gruvbox-dark muted: menu 4.04, added word 2.70
     gruvbox-dark text_2: added word 3.97
     gruvbox-dark violet: added word 2.73
     nord accent_text: lifted accent tint 3.77, quick accent tint 3.92, quick tint on panel 4.44
@@ -171,8 +169,7 @@ const NOT_YET: &str = "
     nord code_number: added word 2.82
     nord code_string: added word 2.95
     nord info: lifted surface 4.10, quick surface 4.30, added word 2.80
-    nord muted: lifted surface 4.05, quick surface 4.25, lifted selected 3.22, quick selected 3.36
-    nord muted: tint in status row 3.36, menu 3.74, added line 4.20, added word 2.61
+    nord muted: lifted surface 4.34, lifted selected 3.45, menu 4.05, added word 2.82
     nord ok: lifted surface 4.32
     nord text_2: lifted selected 4.04, quick selected 4.21, menu row 4.05, added word 3.47
     nord violet: added word 2.80
