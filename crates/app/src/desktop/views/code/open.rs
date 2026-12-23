@@ -214,7 +214,7 @@ impl Opened {
 
     /// The worktree is gone. If it comes back, its tree is read anew.
     fn forget_tree(&mut self) {
-        (self.tree, self.tree_job) = (None, None);
+        (self.tree, self.tree_job, self.failed_tree_of) = (None, None, None);
         self.watched.tree_turn = Turn::with_git();
     }
 
