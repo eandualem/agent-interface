@@ -156,8 +156,9 @@ restore and retry, the roster client rereads `GET /api/runs/{id}` and
 checks that the view still belongs to that run. Core resolves the host and
 checks placement. Desktop accepts only a matching `watch` grant and keeps
 the host's grid size. Connection loss and, at the home, an ended grant use the
-terminal retry timer. An open that Core refuses needs an explicit reopen, and an
-expired view stays ended.
+terminal retry timer. An open that Core refuses needs an explicit reopen, except
+for a `machine_removed` told to the home, which is tried again as for an agent's
+terminal. An expired view stays ended.
 
 ## Crate boundaries
 
