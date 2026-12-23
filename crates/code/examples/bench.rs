@@ -141,6 +141,7 @@ fn bench_100_repos(root: &Path) {
                 let mut ls = list_stands.lock().unwrap();
                 *ls = (t1.elapsed().as_secs_f64() * 1000.0, git::spawned_count() - g1);
             }
+            phase_barrier.wait();
             loop {
                 let next = wt_queue.lock().unwrap().pop_front();
                 let Some((repo_idx, wt_idx)) = next else {
