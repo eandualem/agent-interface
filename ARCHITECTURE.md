@@ -3056,6 +3056,23 @@ the error shown in the muted line, and absent repositories are pruned and saved
 only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
+`views/code/surface.rs` draws the text of one working file, whose text, rows and
+reader's place `code-text` keeps. Nothing opens it yet. A frame is one element:
+it asks for the first row in sight and paints from there to the lower edge, so
+its cost follows the height of the view and not the length of the file. Row
+edges are rounded to whole device pixels, and only the text scrolls sideways,
+beside numbers and marks that stay. A step of the wheel moves the place at once
+and asks for a frame only when something moved.
+
+Shaped text is kept between frames, by line and piece of a line (at most a few
+frames' worth), and under it by what it shows: its text and colours. So an edit
+has the lines in sight read again but shapes only those that look different.
+Long lines are cut into pieces. In plain ASCII the column says where a piece
+stands, so only those in sight are shaped. In other text the shaped pieces
+before it say so, for the first 32 of a line, and an estimate past those.
+Another theme throws all of it away. `surface/bench.rs` measures frames with the
+system's own fonts.
+
 ### Agent Plans
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the
