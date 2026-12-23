@@ -318,13 +318,8 @@ fn card(agent: &str, status: &Status, read: Option<&Result<AgentPeek, content::E
                         .gap(px(t.space.s10))
                         .child(
                             ui::text(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(c.text),
+                                // Whole: the row it opens from may shorten it.
+                                div().flex_1().min_w_0().text_color(c.text),
                                 &t.text.group_title,
                             )
                             .child(agent.to_owned()),

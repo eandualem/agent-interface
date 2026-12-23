@@ -166,6 +166,9 @@ and a clock counts queued runs. A ring with pause bars means the agent waits on
 its own runs between turns, and its row says how many. Under an agent, a running
 script shows a prompt with a blinking cursor and a running review a pulsing dot. If the panel is too narrow for a count, hover
 over the state symbol to read both counts. Offline rows and agents with no runs show neither count.
+An agent on another machine has that machine's name beside its own. In a narrow panel
+the agent's name shortens before the machine's: hover over the row for the whole
+name, and over the machine for its whole name and when it was last seen.
 What an agent started sits under it: its reviews, running or queued, its
 other runs that Agent Interface Core keeps a view of, such as research, its
 browser by its page's site, and its swarms with their members, each member
