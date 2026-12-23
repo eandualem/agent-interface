@@ -217,8 +217,12 @@ impl Section {
         }
     }
 
-    /// Show the folders as Core holds them after a change made here.
+    /// Show the folders as Core holds them after a change made here, unless a
+    /// refresh meanwhile found a later one.
     fn show(&mut self, roots: Roots, cx: &mut Context<Self>) {
+        if matches!(&self.read, Read::Shown(held) if held.revision > roots.revision) {
+            return;
+        }
         self.asked += 1;
         self.taken = self.asked;
         self.hold(roots.clone());
@@ -1059,6 +1063,10 @@ mod tests {
             // Asked later, but answered from before that change.
             assert_eq!(shown(3, roots(5)), Some(6));
             assert_eq!(shown(3, Err(Error::Unavailable)), None);
+            // The answer to a change made here, which a refresh overtook.
+            section.take(4, roots(8), cx);
+            section.show(roots(7).unwrap(), cx);
+            assert!(matches!(&section.read, Read::Shown(held) if held.revision == 8));
         });
     }
 
