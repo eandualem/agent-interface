@@ -3933,8 +3933,9 @@ The client keeps the input waiting in order. At most one mouse move and four
 wheel turns wait for Chrome's answer: beyond that a newer move replaces
 the next one waiting and wheel turns add up, also when moves and turns
 interleave, each turn keeping its own point, so moving while scrolling or a
-fast trackpad never builds a backlog in Chrome, and an answer not heard
-within a second counts as one. Chrome answers a wheel turn after about 33 ms,
+fast trackpad never builds a backlog in the client, and an answer not heard
+within a second counts as one. Chrome may answer a turn before the page has
+scrolled, so an answer does not say that a press would meet the new position. Chrome answers a wheel turn after about 33 ms,
 two pictures of a page that draws 60 a second, so a client that waits for each
 answer halves the rate. Measured over DevTools without the app, Chrome 159 on a
 Mac, 60 turns a second for two seconds on a long public page, JPEG 90, pictures
@@ -3947,6 +3948,15 @@ a second in which the page had moved, at 1x (one run) and at 2x (two runs):
 | 3 | 53 | 48, 53 |
 | 4 | 57 | 49, 52 |
 | no limit | 57 | 52, 53 |
+
+When turns are under way together Chrome can keep the scroll open after the last
+one: the page then does not settle on its snap point or say `scrollend`, and the
+next turn still moves the area the last one did. So 50 ms after the last answer,
+if no turn waits, the client sends one more turn without distance, which ends the
+scroll. Turns that were each answered before the next need none. On a page of our
+own, 30 swipes each: with one turn at a time neither fault came, with four and no
+closing turn the page stood off its snap point once and the next turn moved the
+old area 5 times, with the closing turn neither came.
 
 Presses, keys and text are never joined or reordered, so a move waiting is
 sent before a later press. The platform repeats a drag held still every 16

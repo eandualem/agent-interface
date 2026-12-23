@@ -126,6 +126,9 @@ const ANSWER: Duration = Duration::from_secs(1);
 /// about two pictures after it, so a client that waits for each answer scrolls
 /// at half the page's rate (ARCHITECTURE.md).
 const TURNS: usize = 4;
+/// How long after the last answer a swipe is over, so that one more turn,
+/// without distance, ends its scroll in Chrome ([`Inputs::ended`]).
+const SWIPE: Duration = Duration::from_millis(50);
 /// How often a hidden page's screenshot is taken.
 const SHOT: Duration = Duration::from_secs(1);
 /// How long a screenshot is awaited before the page is connected to anew.
@@ -1134,6 +1137,8 @@ fn watch(
     let mut hidden: Option<Instant> = None;
     let mut shots = Shots::default();
     let mut inputs = Inputs::default();
+    // The last wheel turn, without its distance.
+    let mut turned: Option<Input> = None;
     let mut listed: Option<Instant> = None;
     let mut refresh = Refresh::default();
     loop {
@@ -1219,7 +1224,18 @@ fn watch(
             };
             let kind = match input {
                 Input::Moved(_) => Some(Pending::Move),
-                Input::Wheel { .. } => Some(Pending::Wheel),
+                Input::Wheel {
+                    x, y, modifiers, ..
+                } => {
+                    turned = Some(Input::Wheel {
+                        x,
+                        y,
+                        dx: 0.,
+                        dy: 0.,
+                        modifiers,
+                    });
+                    Some(Pending::Wheel)
+                }
                 _ => None,
             };
             // The input that ends a rest goes right behind the switch to
@@ -1242,7 +1258,21 @@ fn watch(
             };
             inputs.sent(id, kind, now);
         }
-        socket.get_mut().wait = cast.wait(Instant::now());
+        let more = lock(shared)
+            .input
+            .iter()
+            .any(|input| matches!(input, Input::Wheel { .. }));
+        // It moves nothing, so it is no reason to put off the page's rest.
+        if inputs.ended(more, now)
+            && let Some(turn) = turned.take()
+        {
+            let Some(id) = send(socket, Outgoing::Input(turn)) else {
+                return Ended::Lost;
+            };
+            inputs.sent(id, Some(Pending::Wheel), now);
+        }
+        let now = Instant::now();
+        socket.get_mut().wait = cast.wait(now).min(inputs.wait(now));
         match socket.read() {
             Ok(Message::Text(text)) => match endpoint::route(&text, session, target, listing) {
                 endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shots) {
@@ -1378,6 +1408,12 @@ struct Inputs {
     /// has passed.
     moving: Option<(u64, Instant)>,
     wheeling: Vec<(u64, Instant)>,
+    /// Whether two turns were under way together since a scroll was ended.
+    /// Chrome may then keep the scroll open: the page does not snap or say
+    /// `scrollend`, and the next turn still moves what the last one did.
+    open: bool,
+    /// Since when no turn has been under way or waiting.
+    quiet: Option<Instant>,
     /// Whether a refused input has been logged.
     refused: bool,
 }
@@ -1387,7 +1423,10 @@ impl Inputs {
         self.unanswered.insert(id);
         match kind {
             Some(Pending::Move) => self.moving = Some((id, now)),
-            Some(Pending::Wheel) => self.wheeling.push((id, now)),
+            Some(Pending::Wheel) => {
+                self.wheeling.push((id, now));
+                self.open |= self.wheeling.len() > 1;
+            }
             None => {}
         }
     }
@@ -1399,6 +1438,27 @@ impl Inputs {
         self.moving = self.moving.filter(waits);
         self.wheeling.retain(waits);
         (self.moving.is_some(), self.wheeling.len() >= TURNS)
+    }
+
+    /// Whether a swipe has just ended that Chrome may keep open, and its scroll
+    /// is to be ended by a turn without distance. `more` turns waiting go first.
+    fn ended(&mut self, more: bool, now: Instant) -> bool {
+        if !self.open || more || !self.wheeling.is_empty() {
+            self.quiet = None;
+            return false;
+        }
+        if now.duration_since(*self.quiet.get_or_insert(now)) < SWIPE {
+            return false;
+        }
+        (self.open, self.quiet) = (false, None);
+        true
+    }
+
+    /// How long a read may wait at `now` before a swipe may have ended.
+    fn wait(&self, now: Instant) -> Duration {
+        self.quiet.map_or(IDLE, |since| {
+            (since + SWIPE).saturating_duration_since(now).min(IDLE)
+        })
     }
 
     /// Chrome answered request `id`: whether it was an input request.
@@ -2416,6 +2476,35 @@ mod tests {
             turn(&mut inputs, 11, 6., now + ANSWER),
             Some(wheel(5., 11.))
         );
+    }
+
+    #[test]
+    fn a_swipe_of_turns_under_way_together_is_ended_once() {
+        let (mut inputs, start) = (Inputs::default(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        let turn = |inputs: &mut Inputs, id| inputs.sent(id, Some(Pending::Wheel), start);
+        // Turns one after another leave no scroll open.
+        for id in 0..3 {
+            turn(&mut inputs, id);
+            assert!(inputs.answered(id));
+            assert!(!inputs.ended(false, at(0)) && !inputs.ended(false, at(500)));
+        }
+        turn(&mut inputs, 3);
+        turn(&mut inputs, 4);
+        assert!(inputs.answered(3));
+        assert!(!inputs.ended(false, at(500)), "one is still under way");
+        assert!(inputs.answered(4));
+        assert!(!inputs.ended(false, at(1000)));
+        assert_eq!(inputs.wait(at(1020)), Duration::from_millis(30));
+        // The swipe goes on: the time starts anew.
+        assert!(!inputs.ended(true, at(1040)));
+        assert!(!inputs.ended(false, at(1060)) && !inputs.ended(false, at(1109)));
+        assert!(inputs.ended(false, at(1110)));
+        // The turn that ends it needs no other.
+        turn(&mut inputs, 5);
+        assert!(inputs.answered(5));
+        assert!(!inputs.ended(false, at(2000)) && !inputs.ended(false, at(3000)));
+        assert_eq!(inputs.wait(at(3000)), IDLE);
     }
 
     #[test]
