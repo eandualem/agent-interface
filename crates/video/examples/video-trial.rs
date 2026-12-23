@@ -6,7 +6,8 @@
 //! and runs every measurement in a process of its own; VP9 is the folder with
 //! what `video-clips` made. It opens windows, which must stay in sight. It is
 //! silent unless `VIDEO_TRIAL_SOUND` is set. Only macOS has a player so far;
-//! elsewhere it checks its own window.
+//! Linux measures what drawing a new image for every picture costs, and takes
+//! OUT from `BENCH_OUT` too.
 
 use std::{rc::Rc, sync::Arc};
 
@@ -25,10 +26,19 @@ fn main() {
     system::main(words);
 }
 
+/// What differs between the systems a trial's window runs on.
+struct System<P> {
+    clock: fn() -> f64,
+    show: fn(&P) -> AnyElement,
+    /// Lets go of a picture that stood in the window, given the one that
+    /// stands there now.
+    let_go: fn(P, Option<&P>, &mut Window),
+}
+
 /// A trial's window.
 struct Trial<P: 'static> {
     stage: Rc<Stage<P>>,
-    show: fn(&P) -> AnyElement,
+    system: System<P>,
     /// Whether the next display turn is already asked for.
     asked: bool,
     see_through: bool,
@@ -53,7 +63,10 @@ impl<P: 'static> Trial<P> {
 }
 
 impl<P: 'static> Render for Trial<P> {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        for old in self.stage.old.take() {
+            (self.system.let_go)(old, self.stage.picture.borrow().as_ref(), window);
+        }
         let (x, y, width, height) = PANE;
         let place = |element: gpui::Div| {
             element
@@ -63,7 +76,7 @@ impl<P: 'static> Render for Trial<P> {
                 .w(px(width as f32))
                 .h(px(height as f32))
         };
-        let picture = self.stage.picture.borrow().as_ref().map(self.show);
+        let picture = self.stage.picture.borrow().as_ref().map(self.system.show);
         let mut pane = place(div()).children(picture);
         if !self.see_through {
             pane = pane.bg(rgb(0x101010));
@@ -111,12 +124,8 @@ impl<P: 'static> Render for Trial<P> {
 }
 
 /// Open a window, do what `script` says on its stage, and end the process.
-fn run<P, F>(
-    clock: fn() -> f64,
-    show: fn(&P) -> AnyElement,
-    see_through: bool,
-    script: impl FnOnce(Rc<Stage<P>>) -> F + 'static,
-) where
+fn run<P, F>(system: System<P>, see_through: bool, script: impl FnOnce(Rc<Stage<P>>) -> F + 'static)
+where
     P: 'static,
     F: Future<Output = Result<(), String>> + 'static,
 {
@@ -146,7 +155,7 @@ fn run<P, F>(
             let (wake, mut woken) = futures::channel::mpsc::unbounded();
             let timers = cx.background_executor().clone();
             let stage = Stage::new(
-                clock,
+                system.clock,
                 Arc::new(move || {
                     let _ = wake.unbounded_send(());
                 }),
@@ -163,6 +172,19 @@ fn run<P, F>(
                 PANE.3,
                 window.scale_factor()
             );
+            if let Some(card) = window.gpu_specs() {
+                println!(
+                    "  drawn by {}, {} {}{}",
+                    card.device_name,
+                    card.driver_name,
+                    card.driver_info,
+                    if card.is_software_emulated {
+                        ": the processor, no GPU"
+                    } else {
+                        ""
+                    }
+                );
+            }
             let done = script(stage.clone());
             cx.new(|cx: &mut Context<Trial<P>>| {
                 cx.spawn_in(window, async move |this, cx| {
@@ -185,7 +207,7 @@ fn run<P, F>(
                 .detach();
                 Trial {
                     stage,
-                    show,
+                    system,
                     asked: false,
                     see_through,
                 }
@@ -215,7 +237,12 @@ mod system {
                 let see_through = words.iter().any(|word| word == "layer");
                 let show =
                     |picture: &Buffer| surface(picture.clone()).size_full().into_any_element();
-                super::run(clock, show, see_through, |stage| one(stage, words));
+                let system = super::System {
+                    clock,
+                    show,
+                    let_go: |_, _, _| (),
+                };
+                super::run(system, see_through, |stage| one(stage, words));
             }
             [out, vp9 @ ..] if vp9.len() < 2 => {
                 let whole = |path: &String| -> PathBuf {
@@ -233,51 +260,47 @@ mod system {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod system {
-    use std::{rc::Rc, sync::OnceLock, time::Instant};
+    use std::{path::Path, sync::Arc};
 
-    use agent_interface_video::trial::{Stage, Turned};
-    use gpui::{IntoElement, ParentElement, Styled, div, rgb};
+    use agent_interface_video::trial::linux::{clock, every, one};
+    use gpui::{IntoElement, RenderImage, Styled, img};
 
-    fn clock() -> f64 {
-        static START: OnceLock<Instant> = OnceLock::new();
-        START.get_or_init(Instant::now).elapsed().as_secs_f64()
-    }
-
-    /// Counts instead of playing, to see that the window takes its turns,
-    /// stops when nothing is asked for and opens its menu.
-    pub fn main(_: Vec<String>) {
-        let show = |count: &u32| {
-            div()
-                .bg(rgb(0x204060))
-                .child(count.to_string())
-                .into_any_element()
+    pub fn main(words: Vec<String>) {
+        let result = match &words[..] {
+            [first, rest @ ..] if first == "one" => {
+                let words = rest.to_vec();
+                let show = |picture: &Arc<RenderImage>| {
+                    img(picture.clone()).size_full().into_any_element()
+                };
+                let system = super::System {
+                    clock,
+                    show,
+                    // GPUI keeps an image on the graphics card until told.
+                    let_go: |old, stands, window| {
+                        if stands.is_none_or(|stands| !Arc::ptr_eq(stands, &old)) {
+                            let _ = window.drop_image(old);
+                        }
+                    },
+                };
+                let image = |width: usize, height: usize, bytes| {
+                    let pixels = image::RgbaImage::from_raw(width as u32, height as u32, bytes);
+                    let pixels = pixels.expect("four bytes for each pixel");
+                    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+                };
+                return super::run(system, false, move |stage| one(stage, words, image));
+            }
+            [out] => every(Path::new(out)),
+            // The build runner passes no words.
+            _ => match std::env::var("BENCH_OUT") {
+                Ok(out) => every(Path::new(&out)),
+                Err(_) => Err("usage: video-trial OUT".into()),
+            },
         };
-        super::run(clock, show, false, |stage: Rc<Stage<u32>>| async move {
-            let mut count = 0;
-            stage.follow(move |_| {
-                count += 1;
-                Turned {
-                    picture: (count % 2 == 0).then_some(count),
-                    again: count < 240,
-                }
-            });
-            stage.sleep(6.0).await;
-            let counts = || (stage.turns.borrow().len(), stage.painted.borrow().len());
-            println!(
-                "  240 asked for: {} display turns of {:?} s, painted {} times",
-                counts().0,
-                stage.period(),
-                counts().1
-            );
-            let before = counts();
-            stage.sleep(2.0).await;
-            println!("  at rest: {:?} before, {:?} after 2 s", before, counts());
-            stage.set_menu(true);
-            stage.sleep(0.5).await;
-            println!("  with the menu: {:?}", counts());
-            Ok(())
-        });
+        if let Err(error) = result {
+            println!("\nFAILED: {error}");
+            std::process::exit(1);
+        }
     }
 }

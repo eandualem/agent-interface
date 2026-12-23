@@ -40,4 +40,5 @@ gstreamer-video = "=0.21.2"
 futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+image = { version = "=0.25.10", default-features = false }
 libc.workspace = true

@@ -5,10 +5,9 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     path::{Path, PathBuf},
-    process::Command,
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use objc2_core_foundation::CFRetained;
@@ -17,7 +16,10 @@ use objc2_core_video::CVPixelBuffer;
 use super::{Clip, Seen, Under, seen, shot, write};
 use crate::{
     mac::{Drawn, Player, State, allow_vp9, clock, playable},
-    trial::{PANE, Picture, RED, SlowFile, Speed, Stage, Turned, Usage},
+    trial::{
+        PANE, Picture, RED, SlowFile, Speed, Stage, Turned, Usage,
+        alone::{LIMIT, alone, ms, named},
+    },
 };
 
 /// A picture as the window draws it.
@@ -29,8 +31,6 @@ const RATE: u32 = 60;
 const SECONDS: u32 = 12;
 /// How long a clip plays before it is measured.
 const SETTLE: f64 = 2.0;
-/// Longer than any one measurement takes.
-const LIMIT: Duration = Duration::from_secs(90);
 
 /// Write the clips into `out`, then measure each case in a process of its
 /// own. `vp9` is the folder with the clips made on Linux.
@@ -160,38 +160,6 @@ pub fn every(out: &Path, vp9: Option<&Path>) -> Result<(), String> {
         0 => Ok(()),
         _ => Err(format!("{failed} of its parts, named above")),
     }
-}
-
-/// Run one measurement in a process of its own, and end it if it hangs.
-fn alone(words: &[String]) -> Result<(), String> {
-    let program = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut child = Command::new(program)
-        .arg("one")
-        .args(words)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let began = Instant::now();
-    loop {
-        match child.try_wait().map_err(|error| error.to_string())? {
-            Some(status) if status.success() => return Ok(()),
-            Some(status) => return Err(format!("it ended with {status}")),
-            None if began.elapsed() > LIMIT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("it did not end within {LIMIT:?}"));
-            }
-            None => std::thread::sleep(Duration::from_millis(100)),
-        }
-    }
-}
-
-/// The words without folders.
-fn named(words: &[String]) -> String {
-    let words: Vec<&str> = words
-        .iter()
-        .map(|word| word.rsplit('/').next().unwrap_or(word))
-        .collect();
-    words.join(" ")
 }
 
 fn megabytes(path: &Path) -> String {
@@ -745,8 +713,4 @@ async fn menu(show: &Show, picture: &Path) -> Result<(), String> {
     }
     show.player.hide();
     Ok(())
-}
-
-fn ms(seconds: f64) -> String {
-    format!("{:.1} ms", seconds * 1e3)
 }

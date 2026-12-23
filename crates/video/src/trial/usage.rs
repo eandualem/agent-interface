@@ -1,15 +1,19 @@
-//! Processor time by process, as `ps` tells it.
+//! Processor time by process.
 
-use std::{collections::HashMap, process::Command, time::Instant};
+use std::{collections::HashMap, time::Instant};
 
 /// The system's processes that may work for a player: the window server, the
 /// decoders and the sound.
+#[cfg(target_os = "macos")]
 const NAMED: [&str; 4] = [
     "WindowServer",
     "VTDecoderXPCService",
     "coreaudiod",
     "mediaplaybackd",
 ];
+/// The display's own process.
+#[cfg(target_os = "linux")]
+const NAMED: [&str; 1] = ["Xvfb"];
 
 /// The processor time every process has taken so far.
 pub struct Usage {
@@ -20,19 +24,7 @@ pub struct Usage {
 impl Usage {
     /// Ask now. It takes some milliseconds.
     pub fn now() -> Self {
-        let told = Command::new("ps")
-            .args(["-Ao", "pid=,time=,comm="])
-            .output();
-        let told = told.map(|told| told.stdout).unwrap_or_default();
-        let by = String::from_utf8_lossy(&told)
-            .lines()
-            .filter_map(|line| {
-                let (id, rest) = line.trim_start().split_once(' ')?;
-                let (time, name) = rest.trim_start().split_once(' ')?;
-                let name = name.trim().rsplit('/').next()?.to_owned();
-                Some((id.parse().ok()?, (name, seconds(time)?)))
-            })
-            .collect();
+        let by = every();
         Self {
             at: Instant::now(),
             by,
@@ -66,7 +58,56 @@ impl Usage {
     }
 }
 
+/// Every process's name and processor time, as `ps` tells it.
+#[cfg(target_os = "macos")]
+fn every() -> HashMap<u32, (String, f64)> {
+    let told = std::process::Command::new("ps")
+        .args(["-Ao", "pid=,time=,comm="])
+        .output();
+    let told = told.map(|told| told.stdout).unwrap_or_default();
+    String::from_utf8_lossy(&told)
+        .lines()
+        .filter_map(|line| {
+            let (id, rest) = line.trim_start().split_once(' ')?;
+            let (time, name) = rest.trim_start().split_once(' ')?;
+            let name = name.trim().rsplit('/').next()?.to_owned();
+            Some((id.parse().ok()?, (name, seconds(time)?)))
+        })
+        .collect()
+}
+
+/// Every process's name and processor time; `ps` tells whole seconds here.
+#[cfg(target_os = "linux")]
+fn every() -> HashMap<u32, (String, f64)> {
+    let folders = std::fs::read_dir("/proc").into_iter().flatten();
+    folders
+        .filter_map(|folder| {
+            let id: u32 = folder.ok()?.file_name().to_str()?.parse().ok()?;
+            Some((id, stat(&format!("/proc/{id}/stat"))?))
+        })
+        .collect()
+}
+
+/// A process's or a thread's name and processor time, from its `stat` file.
+#[cfg(target_os = "linux")]
+fn stat(file: &str) -> Option<(String, f64)> {
+    let told = std::fs::read_to_string(file).ok()?;
+    let (name, rest) = told.split_once('(')?.1.rsplit_once(')')?;
+    let mut numbers = rest.split_whitespace().skip(11);
+    let mut next = || numbers.next()?.parse::<f64>().ok();
+    // Linux tells them in hundredths of a second on every machine.
+    Some((name.to_owned(), (next()? + next()?) / 100.0))
+}
+
+/// The processor time this process's first thread, the window's, has taken.
+#[cfg(target_os = "linux")]
+pub fn window_thread() -> f64 {
+    let id = std::process::id();
+    stat(&format!("/proc/self/task/{id}/stat")).map_or(f64::NAN, |(_, time)| time)
+}
+
 /// `1:02.50` or `00:01:02` as seconds.
+#[cfg(target_os = "macos")]
 fn seconds(time: &str) -> Option<f64> {
     time.split(':').try_fold(0.0, |sum, part| {
         Some(sum * 60.0 + part.parse::<f64>().ok()?)

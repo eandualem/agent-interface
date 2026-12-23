@@ -34,6 +34,8 @@ pub struct Stage<P> {
     pub window: Cell<Option<RawWindowHandle>>,
     /// The picture that stands in the window.
     pub picture: RefCell<Option<P>>,
+    /// The pictures that stood there before, for the window to let go of.
+    pub old: RefCell<Vec<P>>,
     /// Every display turn at which it was asked for a picture.
     pub turns: RefCell<Vec<f64>>,
     /// Every time the window was painted.
@@ -53,6 +55,7 @@ impl<P> Stage<P> {
             wake,
             window: Cell::default(),
             picture: RefCell::default(),
+            old: RefCell::default(),
             turns: RefCell::default(),
             painted: RefCell::default(),
             sleep,
@@ -108,8 +111,9 @@ impl<P> Stage<P> {
         if let Some(source) = self.source.borrow_mut().as_mut() {
             let turned = source(target);
             again = turned.again;
-            if turned.picture.is_some() {
-                *self.picture.borrow_mut() = turned.picture;
+            if let Some(picture) = turned.picture {
+                let old = self.picture.borrow_mut().replace(picture);
+                self.old.borrow_mut().extend(old);
                 draw = true;
             }
         }
