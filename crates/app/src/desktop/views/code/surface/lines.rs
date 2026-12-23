@@ -156,11 +156,8 @@ impl Lines {
         self.pieces.end_frame();
         self.labels.end_frame();
         self.changed.end_frame();
-        // Each line and each piece holds one of these, so more of them are not
-        // in use.
-        if self.same.len() > self.lines.found.len() {
-            self.same.retain(|_, line| Rc::strong_count(line) > 1);
-        }
+        self.same.retain(|_, line| Rc::strong_count(line) > 1);
+        // Each piece holds one of these, so more of them are not in use.
         if self.shaped.len() > self.pieces.found.len() {
             self.shaped.retain(|_, line| Rc::strong_count(line) > 1);
         }
