@@ -13,7 +13,7 @@ const CLOSING: u32 = 1 << 5;
 /// An element that was never closed ends at the next statement.
 pub(super) fn line_starts(lexer: &mut Lexer<'_>) {
     if lexer.place.state.in_element() && statement(lexer.text) {
-        lexer.place.state = State::default();
+        lexer.place.state = State::start(lexer.place.state.guests);
     }
 }
 

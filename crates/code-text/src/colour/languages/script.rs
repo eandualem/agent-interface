@@ -13,6 +13,7 @@ use crate::colour::{
 pub(super) static SCRIPT: Rules = Rules {
     endings: &["js", "jsx", "mjs", "cjs", "tsx"],
     programs: &["node", "deno", "bun"],
+    names: &["javascript"],
     line_starts: elements::line_starts,
     token: |lexer, byte| elements::token(lexer, byte) || token(lexer, byte),
     mode: elements::mode,
@@ -22,6 +23,7 @@ pub(super) static SCRIPT: Rules = Rules {
 /// TypeScript without elements, where `<T>` is always a type.
 pub(super) static TYPESCRIPT: Rules = Rules {
     endings: &["ts", "mts", "cts"],
+    names: &["typescript"],
     ..SHARED
 };
 

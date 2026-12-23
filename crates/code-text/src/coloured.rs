@@ -253,6 +253,16 @@ impl Coloured {
         self.read.as_ref().map(|_| state_at(&self.states, line))
     }
 
+    /// The language a line is in: the file's, or in Markdown the one of the
+    /// fence around it. `None` if that is not known. After an edit it goes by
+    /// what was known, like [`Coloured::state`].
+    pub fn language(&self, line: usize) -> Option<Language> {
+        let Range { start, end } = self.text.line(line);
+        let text = self.text.slice(start..self.past(start, end));
+        let state = state_at(&self.states, line);
+        self.language.of_line(state, text.as_bytes())
+    }
+
     /// The end of what the lexer looks at past a byte, in whole characters.
     fn past(&self, byte: usize, end: usize) -> usize {
         if end - byte <= AHEAD + 4 {
@@ -329,7 +339,8 @@ fn moved_line(edits: &[(Range<usize>, Range<usize>)], line: usize) -> usize {
 }
 
 /// Find the last line of every name, and the name it is inside of. This goes
-/// by how far lines are indented, so it takes all of the text, but no lexer.
+/// by how far lines are indented, and by the level of headings, so it takes
+/// all of the text, but no lexer.
 fn nest(
     language: Language,
     text: &Text,
@@ -362,12 +373,16 @@ fn nest(
         let comment = language.line_comment();
         let comment = in_code && comment.is_some_and(|sign| code.starts_with(sign));
         if !comment && !code.trim_ascii_end().is_empty() {
-            let named = names.get(next).is_some_and(|name| name.lines.start == line);
-            if in_code {
+            let named = names.get(next).filter(|name| name.lines.start == line);
+            let heading = named.filter(|name| name.kind == Kind::Heading);
+            let (named, level) = (named.is_some(), heading.map(|name| name.indent));
+            // A line can start in a fence and end it.
+            if in_code || level.is_some() {
                 let closes = closes(language, code);
                 open.retain(|name| {
                     let name = &mut names[*name];
                     let ends = match name.kind {
+                        Kind::Heading => level.is_some_and(|level| level <= name.indent),
                         // A table goes on up to the next one.
                         Kind::Section => named,
                         _ => indent < name.indent || (indent == name.indent && !closes),
@@ -558,9 +573,25 @@ mod tests {
             "</p>\n",
             "é",
             "\r\n",
+            "~~~js\n",
+            "~~~\n",
+            "> ",
+            "- ",
+            "# é\n",
+            "---\n",
+            "*é* ",
+            "[b](c) ",
+            "<!--",
+            "a: |\n",
             &long,
         ];
-        for language in [Language::Rust, Language::Script, Language::Python] {
+        for language in [
+            Language::Rust,
+            Language::Script,
+            Language::Python,
+            Language::Markdown,
+            Language::Yaml,
+        ] {
             let mut dice = Dice(33);
             let mut text = Text::new("");
             let mut kept = Coloured::new(language, &text);
@@ -571,7 +602,7 @@ mod tests {
                 let length = [0, 0, 3, 40, end][dice.below(5) * usize::from(dice.below(3) > 0)];
                 let last = text.whole((start + length).min(end));
                 let count = dice.below(6);
-                let with: String = (0..count).map(|_| pieces[dice.below(21)]).collect();
+                let with: String = (0..count).map(|_| pieces[dice.below(31)]).collect();
                 kept.follow(&text.edit(&[(start..last, &with)]));
                 // The view asks before the background has read anything.
                 for line in 0..text.lines().min(9) {
@@ -634,6 +665,16 @@ mod tests {
     }
 
     #[test]
+    fn a_heading_goes_on_to_the_next_of_its_level() {
+        // The second ends a string in a fence that was never closed.
+        let text = "# A\na\n## B\n- ~~~js\n  `c\n## D ##\ne\n\n# E\n";
+        assert_eq!(
+            arounds(Language::Markdown, text),
+            ["", "A", "A", "B", "B", "A", "D", "", ""]
+        );
+    }
+
+    #[test]
     fn colours_and_names_move_until_the_text_is_read_again() {
         let mut text = Text::new("a();\n/* b\nc */\nfn d() {\n    e();\n}\n");
         let mut kept = Coloured::new(Language::Rust, &text);
@@ -666,6 +707,35 @@ mod tests {
         assert_eq!(in_code(&kept), [true, true, false, true]);
         kept.follow(&text.edit(&[(0..5, "")]));
         assert_eq!(in_code(&kept), [true, false, true, true]);
+    }
+
+    #[test]
+    fn a_line_says_which_language_it_is_in() {
+        let text = "a\n> ~~~~md\n> ~~~js\n> b\n> ~~~\n> ~~~~\n~~~what\nc\n~~~\n";
+        let kept = whole(Language::Markdown, &Text::new(text));
+        for line in 0..9 {
+            let language = match line {
+                3 => Some(Language::Script),
+                7 => None,
+                _ => Some(Language::Markdown),
+            };
+            assert_eq!(kept.language(line), language, "{line}");
+        }
+    }
+
+    /// Of a long line the view sees only the start, and must find in it what
+    /// the background found in all of it.
+    #[test]
+    fn a_line_too_long_to_be_seen_whole_opens_and_closes_no_fence() {
+        let long = " ".repeat(2 * AHEAD);
+        let text = Text::new(&format!("~~~js{long}\nlet\n~~~js\n~~~{long}\nlet\n"));
+        let kept = whole(Language::Markdown, &text);
+        assert_eq!(drawn(&kept, 0, 0..5), "     ");
+        assert_eq!(drawn(&kept, 1, 0..3), "   ");
+        assert_eq!(drawn(&kept, 2, 0..5), "PPPTT");
+        assert_eq!(drawn(&kept, 3, 0..3), "PPP");
+        assert_eq!(kept.language(3), Some(Language::Script));
+        assert_eq!(drawn(&kept, 4, 0..3), "KKK");
     }
 
     #[test]

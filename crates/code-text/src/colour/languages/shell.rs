@@ -22,6 +22,7 @@ pub(super) static RULES: Rules = Rules {
         ".zprofile",
     ],
     programs: &["sh", "bash", "zsh", "ksh", "dash"],
+    names: &["shell", "shellscript"],
     line_comment: Some(b"#"),
     holes: Some(Holes {
         quote: b'"',
@@ -84,7 +85,7 @@ fn hash(word: &[u8]) -> u32 {
 
 /// Into the first here-document this line asked for.
 fn line_ends(lexer: &mut Lexer<'_>) {
-    let [first, second] = lexer.place.documents;
+    let [first, second, ..] = lexer.place.notes;
     if first != 0 && lexer.place.state.mode() == Mode::Code {
         let state = lexer.place.state.with(Mode::Heredoc, 0, first);
         lexer.place.state = state.with_waiting(second);
@@ -163,8 +164,8 @@ fn variable(lexer: &Lexer<'_>) -> Option<usize> {
     }
 }
 
-/// Remember the word after `<<` that ends a here-document. A shift in
-/// arithmetic looks alike.
+/// Note the word after `<<` that ends a here-document, for the start of the next
+/// line. There is room for two. A shift in arithmetic looks alike.
 fn here_document(lexer: &mut Lexer<'_>, from: usize) {
     if lexer.text[..from].windows(2).any(|pair| pair == b"((") {
         return;
@@ -191,7 +192,7 @@ fn here_document(lexer: &mut Lexer<'_>, from: usize) {
     let document = hash(&lexer.text[word..end])
         | if tabbed { TABBED } else { 0 }
         | if quoted { AS_IT_IS } else { 0 };
-    let mut documents = lexer.place.documents.iter_mut();
+    let mut documents = lexer.place.notes[..2].iter_mut();
     if let Some(free) = documents.find(|known| **known == 0) {
         *free = document;
     }
