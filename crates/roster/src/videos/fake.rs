@@ -10,7 +10,7 @@ type Draw = dyn Fn(&Record) -> Option<Vec<u8>> + Send + Sync;
 
 /// Answers as Core does: ordered, filtered and paged by it.
 pub struct Fake {
-    /// Each with the second it was published, the newest first.
+    /// Each with the second it was published, the highest ID first.
     records: Vec<(f64, Record)>,
     draw: Box<Draw>,
 }
@@ -26,7 +26,7 @@ impl Fake {
             .into_iter()
             .map(|record| (seconds(&record.created_at), record))
             .collect();
-        records.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.id.cmp(&a.1.id)));
+        records.sort_by_key(|(_, record)| std::cmp::Reverse(record.id));
         Self {
             records,
             draw: Box::new(draw),
