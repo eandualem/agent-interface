@@ -298,10 +298,13 @@ impl Pane {
                     cx.notify();
                 }));
             let again = id.clone();
-            let retry = self.live_button(
-                "live-submit",
-                "Try again",
-                ui::Button::Primary,
+            let ready = if invite.is_some() {
+                self.can_send_again()
+            } else {
+                actions
+            };
+            let retry = self.live_control(
+                ui::button_if(ready, "live-submit", "Try again", ui::Button::Primary),
                 cx,
                 move |pane, _, cx| {
                     // A reply that was lost goes again under its own key; a
@@ -315,11 +318,6 @@ impl Pane {
                 },
             );
             let retry = retry.debug_selector(|| "connect-retry".into());
-            let ready = if invite.is_some() {
-                self.can_send_again()
-            } else {
-                actions
-            };
             let retry = if ready {
                 self.in_view(retry, None, &scroll, window, cx)
             } else {

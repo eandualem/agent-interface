@@ -366,7 +366,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `row` | Rounded row; `selected` fill when selected, `hover` fill on hover |
 | `nav_row`, `nav_icon_button` | A row standing on the window, `wash` on hover and `wash_strong` when selected; a square button washed on hover, `wash_strong` inside the workspace block, which is itself washed on hover |
 | `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
-| `icon`, `tick`, `icon_button` | Lucide icon in one colour; the check that marks the one chosen on a menu or a pane, in `accent_text` (`on_accent` on an accent fill); square button, `selected` fill on hover |
+| `icon`, `tick`, `icon_button`, `icon_button_if` | Lucide icon in one colour; the check that marks the one chosen on a menu or a pane, in `accent_text` (`on_accent` on an accent fill); square button, `selected` fill on hover; one that is not `ready` has no hover and no hand |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
 | `button`, `button_if` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text). One that is not `ready` has no hover and no hand |
 | `dot` | Small filled mark: needs you on tabs and slots, and the status row's presence dot |
@@ -379,7 +379,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `empty_tile`, `empty_state` | Icon tile, title, explanation and actions, centred |
 | `field_frame` | Text field frame, `accent` border when focused |
 | `view_heading`, `view_toolbar`, `view_footer`, `column_footer`, `column_strip`, `column_inner` | A view's uppercase section label with a note; its control row; its bottom row of keys, each in a keycap, and a note; that row inside the workspace views' centred column; any other row put on that column, its ground and rule still across the pane; the column's width less its margins. The bar, the content and the footer of a workspace view share the column, `list_width` wide with `s24` inside it at each side, so they start and end on the same two edges at every pane width |
-| `chip`, `segments`, `segment` | Filter pill, filled when on; a segmented control's frame and its choices |
+| `chip`, `segments`, `segment`, `segment_if` | Filter pill, filled when on; a segmented control's frame and its choices, one that is not `ready` with no hover and no hand |
 | `rule`, `rule_strong`, `surround` | Edges and rules inside a reading surface, made from the text colour at low strength so they stay quiet on any theme's ground; the same colour, barely there, behind an opened row and the lines under it |
 | `mark_quiet`, `mark_pointed` | A timeline mark for what is not an agent at work (a browser held, a command run): the text colour, quiet; and any mark lifted toward the text while it is pointed at |
 | `over_picture` | The ground of a note laid over a picture, such as **Picture of the version you last opened** on a pinned document's card: the ground colour, nearly solid, so the note reads on any page |
