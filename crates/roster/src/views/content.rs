@@ -403,7 +403,7 @@ mod tests {
             paths
         });
 
-        let peek = agent_peek(&conn, "builder", reg);
+        let peek = agent_peek(&conn, "builder", reg, true);
         let paths = server.join().unwrap();
         let peek = peek.unwrap_or_else(|err| {
             panic!("agent_peek should still return plan when inspect fails: err={err:?}, requests={paths:?}")
@@ -426,7 +426,7 @@ mod tests {
             Duration::ZERO,
         );
         assert_eq!(
-            agent_peek(&conn2, "builder", reg),
+            agent_peek(&conn2, "builder", reg, true),
             Err(Error::Connection(ProfileError::BindingMismatch))
         );
         server2.join().unwrap();
