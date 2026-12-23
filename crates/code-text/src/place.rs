@@ -93,19 +93,21 @@ impl Place {
         (self.top(rows, heights), most(rows, heights))
     }
 
-    fn top(&self, rows: &Rows, heights: Heights) -> f64 {
-        self.raw(rows, heights).min(most(rows, heights))
+    /// Whether any of a row is in the view.
+    pub fn sees(&self, rows: &Rows, heights: Heights, row: usize) -> bool {
+        let (start, end) = (top_of(rows, heights, row), top_of(rows, heights, row + 1));
+        let top = self.top(rows, heights);
+        end > top && start < top + heights.view
     }
 
-    /// Where the place is, also past the end of a text that got shorter. An
-    /// `f64` holds every row of any file to far less than a pixel.
-    fn raw(&self, rows: &Rows, heights: Heights) -> f64 {
+    /// An `f64` holds every row of any file to far less than a pixel.
+    fn top(&self, rows: &Rows, heights: Heights) -> f64 {
         let row = match self.line {
             None => return 0.0,
             Some(Line::Current { line, .. }) => rows.row_of(line),
             Some(Line::Base(line)) => rows.row_of_base(line),
         };
-        top_of(rows, heights, row) + self.above
+        (top_of(rows, heights, row) + self.above).min(most(rows, heights))
     }
 
     /// Start the view `top` pixels down, or as near to it as there is text.
@@ -124,13 +126,12 @@ impl Place {
         }
     }
 
-    /// Take what is in sight as the place. In a text that got shorter that is
-    /// not the place as it was, and someone who clicks or types there means
-    /// what they see.
+    /// Take what is in sight as the place. In a text that got shorter, or
+    /// where a line taken out is no longer shown, that is not the place as it
+    /// was, and someone who clicks or types there means what they see.
     pub fn settle(&mut self, rows: &Rows, heights: Heights) {
-        let top = self.top(rows, heights);
-        if top < self.raw(rows, heights) {
-            self.set(rows, heights, top);
+        if self.line.is_some() {
+            self.set(rows, heights, self.top(rows, heights));
         }
     }
 
@@ -354,7 +355,9 @@ mod tests {
         for opened in [None, Some(0), Some(30), Some(99)] {
             for mode in [Mode::Changed, Mode::Whole] {
                 let mut rows = Rows::new(mode, changes.clone(), 100);
-                opened.map(|line| rows.open(line));
+                if let Some(line) = opened {
+                    rows.open(line);
+                }
                 let mut tops = vec![4.0];
                 for row in 0..rows.count_rows() {
                     let fold = matches!(rows.row(row), Some(Row::Fold(_)));

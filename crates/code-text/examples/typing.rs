@@ -59,7 +59,7 @@ fn type_in(what: &str, base: &str, text: &str, within: Range<usize>) {
     let mut open = Open::new(Text::new(base), Text::new(text), Mode::Changed);
     let changes = diff::compare(open.base(), open.text());
     println!("{what}, {} changes, microseconds", changes.len());
-    open.compared(open.text().version(), changes);
+    open.compared(HEIGHTS, open.text().version(), changes);
     let (mut typed, mut deleted) = (Vec::new(), Vec::new());
     for n in 0..1000 {
         let line = within.start + n * 7919 % within.len();
@@ -94,7 +94,7 @@ fn main() {
         );
         // An agent's text that differs in one line, taken in.
         let mut open = Open::new(base.clone(), new.clone(), Mode::Changed);
-        open.compared(new.version(), diff::compare(&base, &new));
+        open.compared(HEIGHTS, new.version(), diff::compare(&base, &new));
         let whole: String = new.chunks().collect();
         let next = Text::new(&whole.replacen("ferry_12 ", "ferry_twelve ", 1));
         let mut arrived = None;

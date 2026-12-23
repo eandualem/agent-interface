@@ -124,12 +124,19 @@ impl Open {
 
     /// Take the changes of the whole text of a version. Returns `false` if
     /// the text is another one by now.
-    pub fn compared(&mut self, version: u64, changes: Vec<Hunk>) -> bool {
+    ///
+    /// The first ones can put many lines taken out above a cursor that is in
+    /// the view, which then goes along with it. No later ones scroll.
+    pub fn compared(&mut self, heights: Heights, version: u64, changes: Vec<Hunk>) -> bool {
         if version != self.text.version() {
             return false;
         }
+        let keep = !self.compared && self.placed && self.cursor_in_view(heights);
         let in_sight = self.cursor_in_sight();
         self.take_changes(changes, 0, in_sight);
+        if keep && !self.cursor_in_view(heights) {
+            self.place.show(&self.rows, heights, self.cursor_row());
+        }
         true
     }
 
@@ -254,9 +261,16 @@ impl Open {
         }
     }
 
+    fn cursor_row(&self) -> usize {
+        self.rows.row_of(self.text.line_of(self.selection.head))
+    }
+
+    fn cursor_in_view(&self, heights: Heights) -> bool {
+        self.place.sees(&self.rows, heights, self.cursor_row())
+    }
+
     fn cursor_in_sight(&self) -> bool {
-        let line = self.text.line_of(self.selection.head);
-        let row = self.rows.row(self.rows.row_of(line));
+        let row = self.rows.row(self.cursor_row());
         self.placed && self.mode == Mode::Changed && !matches!(row, Some(Row::Fold(_)))
     }
 
@@ -289,7 +303,7 @@ mod tests {
         let mut open = Open::new(Text::new(base), Text::new(text), mode);
         let changes = diff::compare(open.base(), open.text());
         assert!(open.wants_comparison());
-        assert!(open.compared(open.text().version(), changes));
+        assert!(open.compared(HEIGHTS, open.text().version(), changes));
         assert!(!open.wants_comparison());
         open
     }
@@ -384,6 +398,54 @@ mod tests {
         }
     }
 
+    /// A line taken out is not shown in the whole file: the line in its place
+    /// is what the person sees when they click.
+    #[test]
+    fn a_click_where_a_line_was_taken_out_keeps_the_line_in_sight() {
+        let text = numbered(1..100);
+        let mut open = open(&numbered(0..100), &text, Mode::Changed);
+        open.scroll_to(HEIGHTS, 0.0);
+        assert_eq!(top(&open).0, "line 0;");
+        open.set_mode(Mode::Whole);
+        let before = top(&open);
+        assert_eq!(before.0, "line 1;");
+        open.select(HEIGHTS, Selection::default());
+        arrive(&mut open, &("a\nb\n".to_owned() + &text));
+        assert_eq!(top(&open), before);
+    }
+
+    #[test]
+    fn a_cursor_in_the_view_stays_in_it_when_the_first_changes_come() {
+        let base = numbered(0..100);
+        let text = numbered(20..100) + &"ferry\n".repeat(100);
+        for (clicks, scrolls) in [(true, false), (true, true), (false, false)] {
+            let mut open = Open::new(Text::new(&base), Text::new(&text), Mode::Changed);
+            if clicks {
+                let at = open.text().start_of(2);
+                let cursor = Selection {
+                    anchor: at,
+                    head: at,
+                };
+                open.select(HEIGHTS, cursor);
+            }
+            if scrolls {
+                open.scroll_to(HEIGHTS, 120.0 * 20.0);
+            }
+            let changes = diff::compare(open.base(), open.text());
+            let version = open.text().version();
+            assert!(open.compared(HEIGHTS, version, changes));
+            // The twenty lines taken out stand above it now.
+            assert_eq!(open.rows().row_of(2), 22);
+            let sees = open.place().sees(open.rows(), HEIGHTS, 22);
+            assert_eq!(sees, clicks && !scrolls);
+            if scrolls {
+                assert_eq!(top(&open), ("ferry".to_owned(), 0.0));
+            } else if !clicks {
+                assert_eq!(open.place().at(open.rows(), HEIGHTS), (0, 0.0));
+            }
+        }
+    }
+
     #[test]
     fn every_line_is_shown_until_the_file_is_compared() {
         let base = numbered(0..100);
@@ -394,7 +456,7 @@ mod tests {
         };
         let compare = |open: &mut Open| {
             let changes = diff::compare(open.base(), open.text());
-            assert!(open.compared(open.text().version(), changes));
+            assert!(open.compared(HEIGHTS, open.text().version(), changes));
         };
         let opened = || Open::new(Text::new(&base), Text::new(&text), Mode::Changed);
 
@@ -450,7 +512,7 @@ mod tests {
         let end = open.text().end();
         open.edit(HEIGHTS, &[(end..end, "typed")], open.selection());
         assert!(!open.arrived(HEIGHTS, late));
-        assert!(!open.compared(version, Vec::new()));
+        assert!(!open.compared(HEIGHTS, version, Vec::new()));
         assert!(open.text().chunks().collect::<String>().ends_with("typed"));
         assert_eq!(open.rows().count_rows(), 201);
     }
