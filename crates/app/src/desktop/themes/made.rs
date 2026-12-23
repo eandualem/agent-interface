@@ -411,7 +411,7 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
             _ => None,
         }
         .filter(|half| chosen(half))
-        .and_then(|half| colour(table, half));
+        .and_then(|half| kept_half(table, half));
         if let Some(made) = made
             && half.is_none_or(|half| contrast(made, half) >= READS)
         {
@@ -446,7 +446,7 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
 /// interface's `own`, Dark's, Light's, black and white; one of them always
 /// does.
 fn pair(table: &mut Table, kept: &str, other: &str, own: &str, least: f32) {
-    let (Some(kept), Some(now)) = (colour(table, kept), colour(table, other)) else {
+    let (Some(kept), Some(now)) = (kept_half(table, kept), colour(table, other)) else {
         return;
     };
     if contrast(now, kept) >= least {
@@ -462,6 +462,20 @@ fn pair(table: &mut Table, kept: &str, other: &str, own: &str, least: f32) {
     let mut first = first.into_iter().flatten();
     if let Some(half) = first.find(|half| contrast(*half, kept) >= READS) {
         put(table, other, half);
+    }
+}
+
+/// The half of the terminal's pair at `name` as the other is weighed against
+/// it where this one is kept: the ground as it is seen, the text without its
+/// alpha. That says how dim the words are, not which ground they need, and on
+/// another ground they are seen as another colour.
+fn kept_half(table: &Table, name: &str) -> Option<Rgba> {
+    match name {
+        TERMINAL_TEXT => Some(Rgba {
+            a: 1.0,
+            ..written(table, name)?
+        }),
+        _ => colour(table, name),
     }
 }
 
@@ -523,7 +537,7 @@ fn put(table: &mut Table, name: &str, colour: Rgba) {
 /// The colour at a dotted name as it is seen, which is what is measured and
 /// what others are made from: a theme may write any of them see-through. It
 /// lies on the pane, the terminal's text on the terminal's ground; the pane
-/// and the window are always drawn opaque.
+/// and the window count as opaque.
 fn colour(table: &Table, name: &str) -> Option<Rgba> {
     let top = written(table, name)?;
     let under = match name {

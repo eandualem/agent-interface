@@ -201,6 +201,24 @@ fn a_terminal_with_one_half_chosen_stays_readable() {
             "#101010",
             "#ffffff",
         ),
+        // nor for a see-through text's alpha: it gets the ground its colour
+        // needs, and keeps it,
+        (
+            r##"{ "extends": "dark", "terminal": { "text": "#00000060" } }"##,
+            "#f8f7f4",
+            "#00000060",
+        ),
+        (
+            r##"{ "extends": "light", "terminal": { "text": "#00000060" } }"##,
+            "#f8f7f4",
+            "#00000060",
+        ),
+        // and a pair chosen whole stays as written,
+        (
+            r##"{ "terminal": { "background": "#00000080", "text": "#ffffff30" } }"##,
+            "#00000080",
+            "#ffffff30",
+        ),
         // and the other half follows where it reads.
         (
             r##"{ "color": { "surface": "#101830", "text": "#d0d8f0" },

@@ -181,7 +181,7 @@ parent's own colours is made again. A theme counts as light here when its
 | `code_string` | `green` | The same colour, made to read |
 | `code_number` | `code`, `attention` | Halfway between them, made to read |
 | `well` | `ground` (`text`) | The same colour at the built-in theme's opacity |
-| `terminal.background`, `terminal.text`, `terminal.cursor` | `surface`, `text`, `accent` | The same colour. Where a theme chose only one of ground and text, the other is made only if the two then read at 4.5:1. If the two are then under 3:1 (4.5:1 where it chose neither), the other becomes the first that reads of `surface` or `text`, Dark's, Light's, black and white |
+| `terminal.background`, `terminal.text`, `terminal.cursor` | `surface`, `text`, `accent` | The same colour. Where a theme chose only one of ground and text, the other is made only if the two then read at 4.5:1. If the two are then under 3:1 (4.5:1 where it chose neither), the other becomes the first that reads of `surface` or `text`, Dark's, Light's, black and white. A see-through text counts here as if it were opaque where a theme chose it |
 | `terminal.palette` | `terminal.background`, `terminal.text` | Dark's 16 colours when the ground is darker than the text, otherwise Light's |
 
 "Made to read" keeps the hue and makes the colour only as much lighter (darker
