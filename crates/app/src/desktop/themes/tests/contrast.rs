@@ -11,7 +11,7 @@ use gpui::Rgba;
 
 use crate::desktop::{
     components::{mix, over},
-    design::{self, Colors},
+    design::{self, Colors, Terminal},
     reads::{contrast, distance},
     themes::{BUNDLED, resolve},
 };
@@ -63,6 +63,8 @@ const WORDS: &str = "
     code, muted | added word, removed word | 3.0 | pane
     code | inline code | 4.5 | pane, lifted, quick
     code | panel | 4.5 | lifted
+    terminal text | terminal ground | 4.5 | pane
+    selected text | selection | 4.5 | pane
 ";
 
 const SHAPES: &str = "
@@ -138,10 +140,12 @@ const NOT_YET: &str = "
     nord text_2: added word 4.14
     one-dark muted: tint in status row 3.16, menu 4.15, added line 3.53, removed line 3.91
     one-dark muted: added word 2.63
+    one-dark selected text: selection 4.30
     one-dark text_2: menu row 4.46, added word 3.35, removed word 3.88
     one-light muted: status row 3.48, tint in status row 3.09
     solarized-dark muted: menu 4.38, added line 4.01
     solarized-dark selected: hover 1.02
+    solarized-dark selected text: selection 3.25
     solarized-dark text_2: added word 3.88
     solarized-light muted: surface 4.30, selected 3.40, status row 3.34, tint in status row 2.94
     solarized-light muted: added line 3.73, removed line 3.78
@@ -152,7 +156,7 @@ const NOT_YET: &str = "
 ";
 
 /// A token's colour, or a ground made of several, as it is seen.
-fn seen(c: &Colors, name: &str) -> Rgba {
+fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
     let foot = mix(c.chrome, c.accent, c.chrome_fade);
     // The pinned tabs' block at the window's top, the status row at its foot.
     let (tabs, status) = (over(c.well, c.chrome), over(c.well, foot));
@@ -185,6 +189,10 @@ fn seen(c: &Colors, name: &str) -> Rgba {
         "code" => c.code,
         "code_string" => c.code_string,
         "code_number" => c.code_number,
+        "terminal text" => terminal.text,
+        "terminal ground" => terminal.background,
+        "selected text" => terminal.selection_text,
+        "selection" => terminal.selection,
         "foot" => foot,
         "window hover" => wash(c.wash, c.chrome),
         "window chosen" => wash(c.wash_strong, c.chrome),
@@ -224,6 +232,7 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
         ("lifted", design::lift(&design)),
         ("quick", design::quick_colors(&design)),
     ];
+    let terminal = &design.terminal;
     let mut misses = Vec::new();
     let tables = [WORDS, SHAPES, STATES];
     for row in tables.iter().flat_map(|table| table.trim().lines()) {
@@ -235,7 +244,7 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
             for ground in grounds.split(", ") {
                 let mut drawn = Vec::new();
                 for (page, c) in pages.iter().filter(|(page, _)| on.contains(page)) {
-                    let pair = (seen(c, colour), seen(c, ground));
+                    let pair = (seen(c, terminal, colour), seen(c, terminal, ground));
                     // A light theme's views keep most of the pane's colours.
                     if drawn.contains(&pair) {
                         continue;
@@ -258,7 +267,7 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
         let colours: Vec<&str> = colours.split(", ").collect();
         for (at, one) in colours.iter().enumerate() {
             for other in &colours[at + 1..] {
-                let now = distance(seen(c, one), seen(c, other));
+                let now = distance(seen(c, terminal, one), seen(c, terminal, other));
                 if now < APART_LEAST {
                     misses.push((format!("{theme} {one}: apart from {other}"), now));
                 }

@@ -335,9 +335,12 @@ in or taken out are short marks in a line that itself keeps 4.5:1; their ground
 is made weaker where code would not read on it, but never so weak that it no
 longer stands out from the line. The sign beside a line needs less because the
 line's ground says the same; where `ok` and `attention_text` are words they keep
-4.5:1. The test also tells the states of a row from each other, the pinned tabs'
-block and the status row from the window, changed words from their line, and the
-colours of the code and of an agent's state.
+4.5:1. In the pane with the focus the terminal's text has 4.5:1 on its ground,
+and selected text on the selection; the other panes and a stopped agent's last
+output are dimmed on purpose and have no floor. The test also tells the states
+of a row from each other, the pinned tabs' block and the status row from the
+window, changed words from their line, and the colours of the code and of an
+agent's state.
 
 A pair under its floor stands in the test by name with the contrast it has.
 Three are Dark's and six are Light's, on purpose, and so is Nord's `attention`

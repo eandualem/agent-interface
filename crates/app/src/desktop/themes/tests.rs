@@ -197,12 +197,12 @@ fn a_terminal_with_one_half_chosen_stays_readable() {
             "#f8f8f8",
             "#2f3033",
         ),
-        // but nothing moves in a theme that leaves the pair alone, not even
-        // Solarized Light's own, which reads at 4.1:1,
+        // but nothing moves in a theme that leaves the pair alone, as here over
+        // Solarized Dark, whose terminal has a text of its own,
         (
-            r##"{ "extends": "solarized-light", "color": { "accent": "#000000" } }"##,
-            "#fdf6e3",
-            "#657b83",
+            r##"{ "extends": "solarized-dark", "color": { "accent": "#000000" } }"##,
+            "#002b36",
+            "#839496",
         ),
         // nor beside a dim text chosen on purpose, 4.1:1,
         (
