@@ -6,6 +6,7 @@
 //! with is told from outside, so nothing here knows a repository.
 
 use std::{
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -28,6 +29,34 @@ use super::{
 const PATIENCE: Duration = Duration::from_millis(150);
 
 const READING: &str = "Reading\u{2026}";
+
+/// The endings of files that hold prose, beside Markdown.
+const PROSE: [&str; 6] = ["txt", "text", "rst", "adoc", "asciidoc", "org"];
+
+/// The names of such files that have no ending.
+const PROSE_NAMES: [&str; 8] = [
+    "README",
+    "LICENSE",
+    "LICENCE",
+    "COPYING",
+    "NOTICE",
+    "AUTHORS",
+    "CHANGELOG",
+    "CONTRIBUTING",
+];
+
+/// Whether the lines of a file are paragraphs, which are broken to fit the
+/// view. Code is not: there a line means something.
+fn is_prose(path: &Path, language: Option<Language>) -> bool {
+    let is_in = |name: &OsStr, names: &[&str]| names.iter().any(|n| name.eq_ignore_ascii_case(n));
+    language == Some(Language::Markdown)
+        || match path.extension() {
+            Some(ending) => is_in(ending, &PROSE),
+            None => path
+                .file_name()
+                .is_some_and(|name| is_in(name, &PROSE_NAMES)),
+        }
+}
 
 /// Which file of which worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -417,11 +446,16 @@ impl File {
         // No more than the first piece: a line can be as long as the file.
         let start = text.chunks().next().unwrap_or_default();
         let line = start.lines().next().unwrap_or_default();
-        let language = Language::of(Path::new(&target.path), line.as_bytes());
+        let path = Path::new(&target.path);
+        let language = Language::of(path, line.as_bytes());
+        let is_prose = is_prose(path, language);
         let before = base.as_ref().map_or(&text, |(_, base)| base).clone();
         let open = Open::new(language, before, text.clone(), mode);
         let surface = cx.new(|cx| {
             let mut surface = Surface::new(open, cx).focused_as(&self.focus);
+            if is_prose {
+                surface = surface.wrapped(cx);
+            }
             surface.set_next(self.next.clone(), cx);
             surface
         });

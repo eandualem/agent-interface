@@ -3302,7 +3302,8 @@ there is no text either. A read belongs to one `Job`. Opening another file
 drops it, which stops the thread, and no answer of it is taken after that. The
 old view can still be seen then, but its steps count for nothing. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
-makes a new view at the same line and as far sideways, and all views of a pane
+makes a new view at the same line, or the same screen line of it, and as far
+sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place
 of what cannot be shown, and the line is kept until there is a text again. They
 also stand in place of a view without one row (`Surface::is_blank`), as of an
@@ -3351,12 +3352,13 @@ to 30 ms for the changes and the colours of both texts, and for the longest line
 in a view that begins sideways, so most files come up once and as they stay, and
 a long one shows its text first.
 
-Lines can be broken to fit the view (`surface/wrap.rs`), which no file is shown
-with yet. Each frame first says how many columns the pane has, and all that is
-looked for in it goes by the screen lines that gives. How wide the characters are
-that another font draws is measured in the background, in place of the longest
-line, and the first frame waits for that in the same way. After it the screen
-lines are counted, for the thumb alone. Such a view has no way sideways.
+In Markdown and plain text, which `File` tells by the language and the name,
+lines are broken to fit the view (`surface/wrap.rs`). Each frame first says how
+many columns the pane has, and all that is looked for in it goes by the screen
+lines that gives. How wide the characters are that another font draws is
+measured in the background, in place of the longest line, and the first frame
+waits for that in the same way. After it the screen lines are counted, for the
+thumb alone. Such a view has no way sideways.
 
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and

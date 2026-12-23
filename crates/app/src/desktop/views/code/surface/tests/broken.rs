@@ -6,6 +6,7 @@ use agent_interface_code_text::{
 };
 
 use super::*;
+use crate::desktop::design::set_theme;
 
 /// A line of a hundred words. A room of 20 columns has space for four, so it
 /// is higher than the view.
@@ -300,15 +301,17 @@ fn long_line() -> String {
 
 /// A file in a window of its own whose lines are broken to fit, drawn once.
 fn shown_wrapped(open: Open, cx: &mut TestAppContext) -> (Entity<Surface>, &mut VisualTestContext) {
-    shown_as(|cx| Surface::new(open, cx).wrapped(), cx)
+    shown_as(|cx| Surface::new(open, cx).wrapped(cx), cx)
 }
 
 fn shown_as(
     surface: impl FnOnce(&mut Context<Surface>) -> Surface,
     cx: &mut TestAppContext,
 ) -> (Entity<Surface>, &mut VisualTestContext) {
-    let (surface, cx) = cx.add_window_view(|_, cx| surface(cx));
-    cx.simulate_resize(size(px(600.0), px(400.0)));
+    // A pane has its size in its first frame, and that goes to the place once.
+    let window = cx.open_window(size(px(600.0), px(400.0)), |_, cx| surface(cx));
+    let surface = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(*window, cx).into_mut();
     cx.run_until_parked();
     (surface, cx)
 }
@@ -367,12 +370,9 @@ fn lines_fit_a_view_of_any_width_and_do_not_go_sideways(cx: &mut TestAppContext)
     }
 }
 
-/// The stand-in for a font draws each part of a joined character by itself, so
-/// these are wider than the two columns that Unicode gives them.
-#[gpui::test]
-fn lines_of_other_fonts_fit_as_they_are_drawn(cx: &mut TestAppContext) {
-    let text = Text::new(&"👩‍💻 ".repeat(300));
-    let (surface, cx) = shown_wrapped(compared(text.clone(), text, Mode::Whole), cx);
+/// The columns of the widest screen line in sight as it is drawn, and those
+/// there are. The space that a line ends with does not count.
+fn drawn_columns(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> (f64, f64) {
     cx.update(|window, cx| {
         surface.update(cx, |surface, _| {
             let (columns, shown) = (columns(surface), stretches(surface));
@@ -389,13 +389,36 @@ fn lines_of_other_fonts_fit_as_they_are_drawn(cx: &mut TestAppContext) {
                             .width
                     })
                     .sum();
-                // Without the space that it ends with.
                 widest = widest.max(drawn / advance - 1.0);
             }
-            let room = columns as f64;
-            assert!(widest <= room + 1e-3, "{widest} of {room}");
-            assert!(widest > room - 5.0, "{widest} of {room}");
-        });
+            (widest, columns as f64)
+        })
+    })
+}
+
+/// The stand-in for a font draws each part of a joined character by itself, so
+/// these are wider than the two columns that Unicode gives them.
+#[gpui::test]
+fn lines_of_other_fonts_fit_as_they_are_drawn(cx: &mut TestAppContext) {
+    let text = Text::new(&"👩‍💻 ".repeat(300));
+    let (surface, cx) = shown_wrapped(compared(text.clone(), text, Mode::Whole), cx);
+    let (widest, room) = drawn_columns(&surface, cx);
+    assert!(widest <= room + 1e-3, "{widest} of {room}");
+    assert!(widest > room - 5.0, "{widest} of {room}");
+
+    // The font gets larger while the file is open.
+    let mut design = tokens().clone();
+    design.text.code.size *= 1.5;
+    set_theme(design);
+    surface.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let (widest, larger) = drawn_columns(&surface, cx);
+    assert!(larger < room, "{larger} after {room}");
+    assert!(widest <= larger + 1e-3, "{widest} of {larger}");
+    assert!(widest > larger - 5.0, "{widest} of {larger}");
+    surface.read_with(cx, |surface, _| {
+        assert!(surface.wrap.as_ref().unwrap().is_measured());
+        assert!(surface.open.wants_counting().is_none());
     });
 }
 
@@ -420,6 +443,20 @@ fn the_first_frame_waits_for_the_widths_but_not_long(cx: &mut TestAppContext) {
     assert!(is_drawn(cx));
 }
 
+/// Of a text in no language that is compared, nothing else is waited for.
+#[gpui::test]
+fn a_view_that_is_ready_but_for_the_widths_waits_for_them(cx: &mut TestAppContext) {
+    let text = Text::new(&"👩‍💻 ".repeat(300));
+    let mut open = Open::new(None, text.clone(), text.clone(), Mode::Whole);
+    assert!(open.compared(HEIGHTS, text.version(), Vec::new()));
+    let surface = cx.new(|cx| Surface::new(open, cx).wrapped(cx));
+    let holds =
+        |cx: &mut TestAppContext| surface.update(cx, |surface, _| surface.holds_first_frame());
+    assert!(holds(cx));
+    cx.run_until_parked();
+    assert!(!holds(cx));
+}
+
 /// The view that is to replace another one of the same file, as when its base
 /// is another one.
 fn shown_beside<'a>(
@@ -428,7 +465,7 @@ fn shown_beside<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<Surface>, &'a mut VisualTestContext) {
     fn next(before: &Entity<Surface>, open: Open, cx: &mut Context<Surface>) -> Surface {
-        let mut surface = Surface::new(open, cx).wrapped();
+        let mut surface = Surface::new(open, cx).wrapped(cx);
         surface.stand_beside(before.read(cx));
         let line = before.read(cx).first_line();
         surface.go_to_line(line, cx);

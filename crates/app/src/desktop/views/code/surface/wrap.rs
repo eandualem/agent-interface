@@ -91,6 +91,12 @@ impl Wrap {
         }
     }
 
+    /// Whether the widths are those of the font in use.
+    #[cfg(test)]
+    pub(super) fn is_measured(&self) -> bool {
+        self.has_base && std::ptr::eq(self.design, tokens())
+    }
+
     /// Take widths that were measured. Returns `false` if the font is another
     /// one by now.
     pub(super) fn take(&mut self, measured: Measured) -> bool {
@@ -106,10 +112,11 @@ impl Wrap {
 }
 
 impl Surface {
-    /// Break the lines of this file to fit the view. For a new view only.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no file is shown so yet"))]
-    pub(super) fn wrapped(mut self) -> Self {
+    /// Break the lines of this file to fit the view. For a new view only: its
+    /// first frame then waits for the widths, also if all else is known.
+    pub(in super::super) fn wrapped(mut self, cx: &mut Context<Self>) -> Self {
         self.wrap = Some(Wrap::new());
+        self.hold_first_frame(cx);
         self
     }
 

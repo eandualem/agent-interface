@@ -228,6 +228,12 @@ impl Surface {
         self.lines.as_ref().map(|lines| lines.across)
     }
 
+    /// The first screen line that the last frame drew, by its bytes.
+    #[cfg(test)]
+    pub(super) fn drawn_first(&self) -> Option<Range<usize>> {
+        self.lines.as_ref()?.drawn.first().cloned()
+    }
+
     /// Scroll by some pixels, down if positive. Not before the first frame: a
     /// trackpad can still glide from the file that was shown before.
     fn scroll(&mut self, down: f64, cx: &mut Context<Self>) {
