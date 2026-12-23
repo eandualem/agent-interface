@@ -114,6 +114,7 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `tmux` | Server discovery and validation, control-mode protocol, pane capture, recovery and input commands |
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
+| `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
 | `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -762,7 +763,15 @@ HTTP POST if persistence fails. Send outcomes settle directly against the
 shared store on the worker independent of weak UI entity updates so closed
 panes still clear confirmed sends while preserving newer `edit_gen` drafts and
 uncertain sends. Live `RetainedConversations` caches remain revision-specific so
-recovery displays the original revision without silent retargeting. Replay of
+recovery displays the original revision without silent retargeting, while
+`desktop::drafts` remains the single owner of the shared draft: UI-thread
+mutations and post-settlement updates raise a `drafts::Changed` GPUI global so
+shown conversations (and retained ones on activation or reveal) reconcile their
+composer text, original revision, and notices against `(edit_gen, draft_present)`
+without moving focus, opening a closed chat, dropping local attachments, or
+interrupting IME composition (deferring reconciliation until composition ends).
+Text edits and new sends compare against `(edit_gen, draft_present)` so a stale
+pane cannot overwrite a newer edit or resend a cleared draft. Replay of
 uncertain sends requires matching installation and lifecycle origin,
 generation, request ID, target, and body within the UUIDv7 seven-day window,
 and expired or mismatched entries disable blind retry and direct the person to
@@ -1424,15 +1433,20 @@ the menu's key bindings included (Close closes only the view while it has
 the keys, as it does Settings). While it has them the panel tracks its own
 focus handle, so only a field in it keeps them, and what had the keys when
 it took them gets them back on close (`focus_before_overlay`, shared with
-Settings). A native document page under the panel, or under Settings, is
-not hidden: the panel's rectangle (both open, the one rectangle spanning
-them, which can hide page between them while Settings is up) is cut out of it (`Surface::cut`, through the patched
-Wry's `set_hole`: a layer mask and a `hitTest:` override on macOS, an X11
-bounding and input shape on Linux), so the rest of the page stays live and
-the panel shows and takes the pointer where it lies over the page. On an X
-server without XFixes 2 or input shapes (Shape 1.1), or one that refuses the shape, `set_hole`
-fails and the page is hidden while the panel lies over it, as before pages
-were cut (`Surface::uncut`). The
+Settings). A native document page under the panel, under Settings, or under an open
+document bar menu (**Versions**, **Headings**, **More**, or **Share**) is not
+hidden: the overlying rectangle (when more than one is open, the one rectangle
+spanning them, which can hide page between them) is cut out of it
+(`Surface::cut` united with the menu's prepainted rectangle in
+`Surface::apply_hole`, through the patched Wry's `set_hole`: a layer mask and
+a `hitTest:` override on macOS, an X11 bounding and input shape on Linux), so
+the rest of the page stays live and the panel or menu shows and takes the
+pointer where it lies over the page. Opening a bar menu releases the page's
+focus (`Surface::release_focus`) so Escape and reader keys stay with the menu,
+and a press on the visible page (`ViewEvent::Focus`) closes any open bar menu.
+On an X server without XFixes 2 or input shapes (Shape 1.1), or one that
+refuses the shape, `set_hole` fails and the page is hidden while the panel or
+menu lies over it, as before pages were cut (`Surface::uncut`). The
 panel's bounds are measured as it paints, so a move or a first open draws
 once more on the next frame to cut the page where the panel now is. A
 menu of the quick view (Access's role and superior choices, the filters of
@@ -2256,6 +2270,18 @@ Stored HTML is not rewritten; the script changes the page in memory:
   theme's field and text colours. Code, a code block or a table header takes
   the default fill only where all the text in it reads on it. It exposes the
   theme as `--ai-*` custom properties that a document may use.
+- **Coloured text** the document sets is measured against the fill it is drawn
+  on once the page is mapped. Where it reads below 4.5:1, the colour in its
+  declaration moves toward white or black, whichever is the smaller move,
+  until it reads on every fill the declaration meets. Neutral text, text over
+  an image, SVG, and `var()` colours defined below the root or body are left
+  as mapped.
+- **Widths and spacing.** The body holds the column and its margins, so a page
+  that sets `width: 100%` stays inside the view. Padding for code and table
+  cells, sideways scrolling of code blocks and the limit on pictures wider
+  than the column sit in the cascade layer `ai-defaults`: any unlayered rule
+  of the document wins. In a document with layers of its own, a style element
+  placed first declares this layer, so the document's layers win too.
 - **Links, inline code and quotes** take the theme's link, code and muted
   colours unless those would read below 3:1 against the fill behind them
   (translucent fills laid over what is behind them); then they keep the colour
@@ -3022,6 +3048,52 @@ Closing the list cancels every read and lets go of every still.
 `crates/app/examples/videos-list.rs` measures building and painting a frame
 with 1,000 to 50,000 videos and draws pictures of the list.
 
+### Code
+
+`crates/code` (`agent-interface-code`) owns safe read-only Git execution,
+per-job deadlines and cancellation (`Until`), checkout discovery (`place`),
+repository and worktree reads (`repository`), bounded worktree change reads
+(`changes`), tree walking (`tree`), and the last-known snapshot schema
+(`known`), with no GPUI dependency. Git runs with `--no-ext-diff`,
+`--no-textconv`, `core.fsmonitor=false`, `GIT_OPTIONAL_LOCKS=0`, no global or
+system configuration (with one exception: `global_excludes_file` reads the
+person's `core.excludesFile` once from outside any repository and passes only
+that path on to untracked-file reads when a repository defines none of its
+own), no network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`,
+`protocol.allow=never`), and `GIT_WORK_TREE` set to the worktree (without
+`GIT_DIR`, preserving Git's ownership checks). Before each working-tree diff,
+`worktree_config` reads the repository's `filter.*` driver names and blanks
+each driver's `clean`, `smudge`, `process`, and `required` settings for that
+read—and refuses to run the diff if those names cannot be read—so reading a
+checkout never executes repository code or holds lock files.
+
+`desktop::views::code` builds the Code section beside Documents and Sheets in
+the workspace pane bar using the shared `desktop::views::listing` chrome. One
+`Repositories` GPUI entity per profile (held strongly in a global map keyed by
+`seen::origin_key`) is shared by every Code pane on that profile: a second pane
+joins a scan that is already running when it brings no new folders (otherwise a
+new scan replaces it); once a scan finishes, unchanged repositories start no
+Git and a worktree is read again only when its last read is older than 30 s,
+while a repository whose stamp changed has its worktrees read again at once.
+Reopening the section draws immediately from cached state. Background worker threads (up to four concurrent workers per scan,
+repositories first and then worktrees newest commit first) discover checkouts
+across the union of local agents' folders (`runs_here`) and open workspace
+panes' folders, canonicalize paths, and run Git off the UI thread. The UI
+thread never runs Git, `stat`, file reads, JSON decoding, or path
+canonicalization. Scans run only when a Code pane is shown or woken, or when an
+agent's folder changes (a terminal that moves to another folder is seen the
+next time Code is shown)—never on a polling timer. Answers stream back over a
+single channel coalesced at most every 50 ms, and `listing::Entry` rows and
+worktree tags are rebuilt only when repository or agent data changes.
+
+The last-known repository list is persisted per profile in `code.json` beside
+`settings.toml` (`seen::load_beside_settings` / `seen::save_beside_settings`),
+read on a worker thread so the list draws immediately before any Git process
+runs. Repositories whose read fails keep their row and last-known counts with
+the error shown in the muted line, and absent repositories are pruned and saved
+only once the profile's local agent roster has been observed. Worktree change
+counts not yet read stay blank rather than showing zeros.
+
 ### Agent Plans
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the
@@ -3481,18 +3553,43 @@ and `Input.insertText` for what the person does in the view. No script,
 page or emulation method reaches the page, so the agent's screenshots and
 commands are unchanged by it, and agent-browser's own stream keeps working
 beside it. Chrome keeps a few frames in flight and sends
-more only after they are acknowledged. The client's thread decodes each JPEG
-frame into one slot that a newer frame replaces, and acknowledges frames only
-when the view takes one to paint, together with those it replaced; a frame
-that cannot be decoded is acknowledged at once. Frames
+more only after they are acknowledged. Each frame is decoded into one slot that
+a newer one replaces, on a thread of its own, so that input never waits for it:
+a PNG takes up to 33 ms at 2880x1800. No more are decoded at once than Chrome
+keeps in flight, but for a moment after a restart.
+One overtaken while it was decoded is dropped.
+Measured on 23 Dec 2026 on Linux against a stand-in browser that sent 2880x1800
+JPEG frames, at most 60 a second, one run each: with JPEG decoded on the client's
+thread a key left after a median of 9.9 ms (90% within 19.1) and 51 frames a
+second were taken; on a thread of its own, 2.8 ms (5.1) and 60.
+Frames put in the view's slot are acknowledged when the view takes one to
+paint, together with those it replaced. Dropped frames, and those that cannot
+be decoded, are acknowledged at once. Frames
 never queue, and a view that is not painting pauses Chrome after a few frames
-instead of decoding a full-rate stream. Chrome
+instead of decoding a full-rate stream. Chrome drops what the page draws
+meanwhile, so the client asks Chrome to keep the newest frame and send it at the
+next acknowledgement (`sendLastFrame`). Otherwise a page that changed while
+the view did not paint and then stood still would keep showing an old
+picture. Chrome before 154 ignores the field, so there the last change can
+be missing after such a pause until the page changes again. Chrome
 sends each frame at the page's own pixel size, 2x on a Retina display or
 with `--force-device-scale-factor=2`, together with the page's size in CSS
-pixels. The view draws the whole frame from its full-resolution image, at
-the largest size that fits the pane below its header, pinned to the pane's
-top left corner: a band left by a different shape falls to the right or
-below, and a 1x frame is scaled up to fill a larger pane. agent-browser's own stream is not
+pixels. The view draws the whole frame at the largest size that fits the
+pane below its header, at the pane's top and centred across it (`placed`, to
+the whole pixel): a band left by a different shape falls to both sides or
+below, in the pane's own surface.
+`browser_view::room` limits that size. A page whose browser draws above 1x is
+never enlarged beyond its own pixels, nor drawn above one point per CSS
+pixel, as a browser at 100%, so a wider pane leaves a band on both sides.
+With the interface size above 100% it stops at its own pixels too. A 1x
+page still fills a larger pane. The stream takes the browser's scale from its
+first live frame, the pixels it holds for each CSS pixel, and limits only the
+frames after it (below); a screenshot, which does not say the page's
+size, is sized by it too, so a page keeps its size on screen when it goes
+hidden. Until a live frame came, a screenshot counts as 1x. `fit` gives a
+frame that fills the room but for a pixel exactly its own pixels on the
+screen, from a corner on a whole pixel: the renderer filters any other size,
+which softens text even when it is one pixel out. agent-browser's own stream is not
 used: it caps frames at its recorded viewport and reports that, rather than
 the page's real size. Every two seconds the client reads the tab's address
 and title from Chrome's target list (`GET /json/list`). The header names the
@@ -3508,9 +3605,16 @@ stops and starts the screencast once, 1.5 seconds later, which sends the
 page as it is. No frame cancels it, since a frame may still be the old
 page's. A page that keeps its address is never restarted, and neither is a
 reload or a quick return to the same address within one two-second listing.
-If Chrome refuses the restart, as during a change of renderer, the client
-connects again at once and the view keeps its picture; only if that
-connection fails does the view say the page can't be reached.
+Chrome refuses a restart for a moment while the next page takes over from the
+last. The client then stays connected, and stops and starts the screencast
+again, as JPEG, every 50 ms; the view keeps its picture and the client keeps
+sending input, though a key sent just before the next page takes over can be
+lost. After a second of refusals the client connects again at once, and only
+if that connection fails does the view say the page can't be reached. This
+holds for every restart the client makes itself, also for another size or
+format (below). In 160 navigations with restarts, most timed to meet that
+moment (Chrome 159 on a Mac, 23 Dec 2026), 31 were refused, and all were
+accepted again within 51 ms.
 
 Chrome sends no screencast frames of a page in the background, behind the
 page its agent uses (it attaches and takes input, but is not visible), and
@@ -3518,27 +3622,76 @@ Core gives each page no window of its own. Chrome says so with
 `Page.screencastVisibilityChanged`, both when the screencast starts and
 within milliseconds of the agent switching pages (measured with Chrome 158
 headless). While it says the page is hidden, and the view has taken the
-picture before, the client sends `Page.captureScreenshot` (JPEG, same
-quality) once a second, one at a time, waiting up to five seconds for each.
+picture before, the client sends `Page.captureScreenshot` (JPEG 90)
+once a second, one at a time, waiting up to five seconds for each.
 Three consecutive unusable captures or one timeout mark the picture stale
 until the view takes a new screenshot or live frame. Screenshots are never
 acknowledged. From the moment the page is hidden the
 header marks the view **View only** and the client drops the person's input,
 but a release, since a picture up to a second old is no safe target for a
 click; this holds across reconnections, and only the view drawing a
-screencast frame of the page ends it.
+screencast frame that came once the page showed again ends it. A known limit: a screenshot does not
+tell the page's scale, so a page of a 2x browser that is hidden when the view
+opens fills a pane both wider and taller than the page (1440x900 points)
+until its first live frame, larger than its own size and, on a 2x screen,
+slightly soft.
 
-Core runs the browsers it watches through its endpoint at a desktop size (a 1440x900 page), so a
-pane drawing a page smaller than its pixel size asks for smaller frames: 300
-ms after the pane settles, the view asks for `maxWidth`/`maxHeight` of the
-size it draws in device pixels, and the stream restarts the screencast with
-them, so Chrome scales frames down before it encodes them. A pane at least
-the page's size asks for no limit. The screencast restarts only when the
-drawn scale moves by more than a tenth, so dragging a split does not restart
-it on every frame. The view still draws the whole page scaled into the pane,
-keeping the desktop layout rather than a narrow one.
+Core runs the browsers it watches through its endpoint at a desktop size (a
+1440x900 page), which the view never changes: it draws the whole page scaled
+into the pane, keeping the desktop layout rather than a narrow one. 300 ms
+after the pane settles, or the page has another size, the view asks for
+`maxWidth`/`maxHeight` of the size it draws in the screen's pixels, and the
+stream restarts the screencast with them when they differ from the last.
+Chrome fits the page in them before it encodes a frame, and never enlarges
+it, so the request is the same at any browser scale: a 2880x1800 page in a
+2026 pixel wide pane comes 2026 pixels wide. The side that decides the size
+is asked exactly, and the other rounded up from the page's proportions, so
+its rounding costs no pixel of the first, and a pane that changes only the
+room the page leaves free restarts nothing. While the screencast restarts, the view keeps the last frame
+and the page keeps taking input.
 
-Frame quality stays at JPEG 80. Measured on 14 Dec 2026 against headless
+A page at rest is shown as PNG, a moving one as JPEG. Chrome's JPEG frames
+halve the colour resolution (4:2:0) at every quality, so coloured text is
+duller in them than on the page; a PNG holds the page's own pixels, but takes
+longer to encode, send and decode. One screencast serves both: the client
+stops it and starts it in the other format, with the same limit, so the
+picture keeps its size and place, and the view keeps the last frame until the
+next comes. A page rests once it has had neither input nor a new frame for
+400 ms, the view has taken the last frame, and the page is not hidden. After
+a key or text it rests one second later at the soonest: with 400 ms alone,
+slow typing would switch the format, and with it the tone of coloured text on
+the whole page, twice with every key. That second counts from the key, not
+from the last frame, so the blinks of a caret do not put the rest off for
+good. The
+rest ends with any input but a mouse move with no button held, or with two
+frames less than 250 ms apart by Chrome's own times. The first frame after a
+start does not count for that: it is sent for the start. So a caret blinking
+every half second leaves the page in PNG, and a page that changes about three
+times a second keeps the format it has. The input that ends a rest is sent right
+behind the stop and the start as JPEG and waits for no answer; no rest begins
+while input waits to be sent. A frame that still comes in the format no longer
+asked for is acknowledged and dropped undecoded, so it never takes the place
+of a newer one. Every new connection starts as JPEG.
+
+The switch costs the first input nothing. Measured on 23 Dec 2026 with Chrome
+159 on a Mac, for a key and a wheel turn after a rest, on a text page and a
+photo, at 2026x1266 and 2880x1800, 20 times each, up to the arrival of the
+frame that shows the input, without the app's decoding and painting: the
+median was 5 to 14 ms shorter with the switch than with JPEG 90 throughout.
+With PNG throughout, a key on the photo at 2880x1800 took 152 ms, against 42
+with the switch. The PNG came 26 to 47 ms after the stop for text, and up to
+153 ms for the photo.
+
+Moving frames and all screenshots are JPEG 90. At one frame pixel per device pixel, 80
+leaves marks around letters and smooths fine grain in photos. On 2880x1800
+frames (23 Dec 2026, Chrome 159 on a Mac, one run each), 95 looks the same as
+90 on text and code but sends 27 to 28% more bytes there and 82% more for a
+photo (a generated landscape).
+A page redrawing a generated picture on a canvas every frame came at 60 frames
+per second with 90 and at 43 with 95; scrolling text, code and a photo came at
+41 to 51 with 80, 90 and 95 alike. PNG gave 9 to 10 on that canvas and the
+photo. No video was played.
+An earlier comparison, on 14 Dec 2026, ran against headless
 Chrome on an Apple silicon Mac at Core's size (`--window-size=1440,987`,
 page 1440x900 CSS px, scale 1), on a page of four columns of 13 px text
 with a text field. For each setting: one still frame's size; the time from
@@ -3558,13 +3711,11 @@ of 40) on an AMD EPYC 9355P Linux host.
 | 80 | 720x450 | 91 KB | 8 / 27 ms | 57, 98 KB | 32% | 1.3 ms |
 | 90 | 960x600 | 196 KB | 19 / 27 ms | 57, 209 KB | 53% | 2.5 ms |
 
-Text in a quality 80 frame looks the same as at 90 when shown at one frame
-pixel per device pixel, while 90 costs about a quarter more bytes and Chrome
-CPU, and key-to-frame times stay within one frame interval at every
-quality. Limiting the frame to what the pane draws is the larger saving: a
-pane drawing 960x600 device pixels gets about half the bytes, half the
-decode time and nearly half of Chrome's CPU, at no visible cost, since the
-view would scale the full frame down to that size anyway.
+90 costs about a quarter more bytes than 80 and up to a sixth more Chrome
+CPU, and at 1440x900 was no slower from key to frame. Limiting the
+frame to what the pane draws is the larger saving: a pane drawing 960x600
+device pixels gets about half the bytes, half the decode time and nearly
+half of Chrome's CPU.
 
 The agent's browser takes the pane's size, as a terminal does, so the agent
 works on the same page the person watches, at one CSS pixel per point. When
@@ -3686,7 +3837,8 @@ keypress and input; text the input method composed, from a dead key, a CJK
 input method or the emoji picker, goes as `Input.insertText`. The view keeps
 the composing text only to tell the platform that a composition is under
 way; the page shows nothing until it is committed, and the input method's
-own window shows it meanwhile. The page's pointer shape is reported only
+own window shows it meanwhile, by the page point last pressed, wherever the
+page is drawn by then. The page's pointer shape is reported only
 through methods outside the seven, so the frame shows a plain pointer. A held
 key repeats in the page, as in a browser, rather than opening macOS's accent
 menu, which needs text the view does not have; accents come from dead keys

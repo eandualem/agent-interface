@@ -704,14 +704,27 @@ impl Store {
         (edit_gen, needs_timer)
     }
 
-    /// Update an existing draft's metadata/text ONLY when `record.draft` is
-    /// still present at `expected_gen` and `draft` is persistable. Never clears
-    /// or overwrites a newer edit from another pane.
-    fn set_draft_if_gen(
+    /// Whether a store key's current `(edit_gen, has_draft)` matches a caller's
+    /// expected state: two absent drafts always match (even after an empty
+    /// record was removed from the map), while present drafts must match
+    /// `edit_gen` exactly.
+    fn state_matches(current: (u64, bool), expected_gen: u64, expected_present: bool) -> bool {
+        match (expected_present, current.1) {
+            (false, false) => true,
+            (true, true) => current.0 == expected_gen,
+            _ => false,
+        }
+    }
+
+    /// Save editable draft text ONLY when `key` currently matches
+    /// `(expected_gen, expected_present)`. Prevents a stale view from
+    /// overwriting a newer edit or resurrecting a cleared/sent draft.
+    fn set_draft_if_state(
         &mut self,
         profile_id: &str,
         key: &DraftKey,
         expected_gen: u64,
+        expected_present: bool,
         draft: DraftData,
     ) -> Option<(u64, bool)> {
         if profile_id.is_empty() || !draft.is_persistable() {
@@ -719,19 +732,23 @@ impl Store {
         }
         let state = self.ensure_loaded(profile_id);
         let storage_key = key.storage_key();
-        let matches = state
+        let current = state
             .entries
             .get(&storage_key)
-            .is_some_and(|r| r.draft.is_some() && r.edit_gen == expected_gen);
-        if !matches {
+            .map_or((0, false), |r| (r.edit_gen, r.draft.is_some()));
+        if !Self::state_matches(current, expected_gen, expected_present) {
             return None;
         }
-        if state.entries[&storage_key].draft.as_ref() == Some(&draft) {
-            return Some((expected_gen, false));
+        if state
+            .entries
+            .get(&storage_key)
+            .is_some_and(|r| r.draft.as_ref() == Some(&draft))
+        {
+            return Some((current.0, false));
         }
         state.next_gen = state.next_gen.saturating_add(1);
         let next_gen = state.next_gen;
-        let record = state.entries.get_mut(&storage_key)?;
+        let record = state.entries.entry(storage_key).or_default();
         record.edit_gen = next_gen;
         record.draft = Some(draft);
         state.touch();
@@ -821,15 +838,18 @@ impl Store {
         Ok((next_gen, needs_timer))
     }
 
-    /// Record an outgoing submission before network dispatch. Refuses to
-    /// overwrite an existing in-flight, uncertain, or unresolved refused
-    /// submission with a different request ID (including from another window).
-    /// An uncertain retry requires its own entry to still be there, so one
-    /// settled or released elsewhere is never sent again.
-    /// Allows an exact retry of the same `request_id`, or — when
-    /// `replace_refused_id` is `Some(id)` — atomically replacing ONLY an
-    /// existing refused outgoing slot whose `request_id == id` (rejecting
-    /// missing or already-replaced slots so two panes cannot double-retry).
+    /// Record an outgoing submission before network dispatch. When
+    /// `clear_draft_gen` is `Some(g)`, requires the store to currently hold a
+    /// draft at generation `g` under the same lock (refusing if another pane
+    /// changed or sent it) and clears that draft. Refuses to overwrite an
+    /// existing in-flight, uncertain, or unresolved refused submission with a
+    /// different request ID (including from another window). An uncertain retry
+    /// requires its own entry to still be there, so one settled or released
+    /// elsewhere is never sent again. Allows an exact retry of the same
+    /// `request_id`, or — when `replace_refused_id` is `Some(id)` — atomically
+    /// replacing ONLY an existing refused outgoing slot whose `request_id == id`
+    /// (rejecting missing or already-replaced slots so two panes cannot
+    /// double-retry).
     fn mark_outgoing(
         &mut self,
         profile_id: &str,
@@ -843,6 +863,15 @@ impl Store {
         }
         let state = self.ensure_loaded(profile_id);
         let storage_key = key.storage_key();
+        if let Some(expected_gen) = clear_draft_gen {
+            let matches = state
+                .entries
+                .get(&storage_key)
+                .is_some_and(|r| r.draft.is_some() && r.edit_gen == expected_gen);
+            if !matches {
+                return Err("This draft was changed or sent in another pane. Nothing was sent.");
+            }
+        }
         if let Some(expected_refused) = replace_refused_id {
             let matches = state
                 .entries
@@ -1571,6 +1600,47 @@ pub(in crate::desktop) fn unsent_count(profile_id: &str) -> Option<usize> {
     (!unreadable).then_some(count)
 }
 
+/// Bumped on the UI thread whenever local draft state changes, so views bound
+/// to the same key can check their key and sync cheaply.
+#[derive(Default)]
+pub(in crate::desktop) struct Changed;
+
+impl gpui::Global for Changed {}
+
+/// Announce on the UI thread that local draft state changed. Never call from a
+/// worker thread.
+pub(in crate::desktop) fn notify_changed(cx: &mut gpui::App) {
+    cx.default_global::<Changed>();
+}
+
+/// Lightweight `(edit_gen, has_draft)` summary for `(profile_id, key)`,
+/// without cloning the full [`Record`].
+pub(in crate::desktop) fn draft_state(profile_id: &str, key: &DraftKey) -> (u64, bool) {
+    if profile_id.is_empty() {
+        return (0, false);
+    }
+    let mut store = lock_store();
+    store
+        .ensure_loaded(profile_id)
+        .entries
+        .get(&key.storage_key())
+        .map_or((0, false), |record| {
+            (record.edit_gen, record.draft.is_some())
+        })
+}
+
+/// Whether the store's current `(edit_gen, has_draft)` matches a caller's
+/// expected state (two absent drafts always match; present drafts compare
+/// `edit_gen`).
+pub(in crate::desktop) fn draft_state_matches(
+    profile_id: &str,
+    key: &DraftKey,
+    expected_gen: u64,
+    expected_present: bool,
+) -> bool {
+    Store::state_matches(draft_state(profile_id, key), expected_gen, expected_present)
+}
+
 /// Read the current persisted record for `(profile_id, key)`.
 pub(in crate::desktop) fn get(profile_id: &str, key: &DraftKey) -> Option<Record> {
     lock_store().get(profile_id, key)
@@ -1591,23 +1661,27 @@ pub(in crate::desktop) fn save_draft(
     cx: &mut gpui::App,
 ) -> u64 {
     let (edit_gen, needs_timer) = lock_store().set_draft(profile_id, key, draft);
+    notify_changed(cx);
     if needs_timer {
         schedule_debounced_flush(profile_id.to_owned(), cx);
     }
     edit_gen
 }
 
-/// Update editable draft metadata/text ONLY if `key` currently holds a draft at
-/// `expected_gen`. Returns the new `edit_gen` if updated, `None` if stale/empty.
-pub(in crate::desktop) fn save_draft_if_gen(
+/// Save editable draft text ONLY when `key` currently matches
+/// `(expected_gen, expected_present)`. Returns the new `edit_gen` if written,
+/// or `None` when the caller is stale.
+pub(in crate::desktop) fn save_draft_if_state(
     profile_id: &str,
     key: &DraftKey,
     expected_gen: u64,
+    expected_present: bool,
     draft: DraftData,
     cx: &mut gpui::App,
 ) -> Option<u64> {
     let (edit_gen, needs_timer) =
-        lock_store().set_draft_if_gen(profile_id, key, expected_gen, draft)?;
+        lock_store().set_draft_if_state(profile_id, key, expected_gen, expected_present, draft)?;
+    notify_changed(cx);
     if needs_timer {
         schedule_debounced_flush(profile_id.to_owned(), cx);
     }
@@ -1622,6 +1696,7 @@ pub(in crate::desktop) fn clear_draft_if_gen(
     cx: &mut gpui::App,
 ) -> Option<u64> {
     let (edit_gen, needs_timer) = lock_store().clear_draft_if_gen(profile_id, key, expected_gen)?;
+    notify_changed(cx);
     if needs_timer {
         schedule_debounced_flush(profile_id.to_owned(), cx);
     }
@@ -1640,6 +1715,7 @@ pub(in crate::desktop) fn edit_uncertain(
 ) -> Result<u64, &'static str> {
     let (edit_gen, needs_timer) =
         lock_store().edit_uncertain(profile_id, key, expected_request_id, draft)?;
+    notify_changed(cx);
     if needs_timer {
         schedule_debounced_flush(profile_id.to_owned(), cx);
     }
@@ -1684,7 +1760,8 @@ pub(in crate::desktop) fn mark_outgoing(
 
 /// Mark a retry of a persisted refused submission (matching
 /// `replace_refused_id`) with a fresh request ID while preserving any newer
-/// editable draft at `key`.
+/// editable draft at `key`, or atomically require and clear `clear_draft_gen`
+/// when sending from an active draft.
 pub(in crate::desktop) fn mark_outgoing_replacing_refused(
     profile_id: &str,
     key: &DraftKey,
@@ -1807,6 +1884,7 @@ pub(in crate::desktop) fn clear_outgoing_keeping_warning(
     cx: &mut gpui::App,
 ) {
     lock_store().clear_outgoing(profile_id, key, request_id, mark_prior_keys);
+    notify_changed(cx);
     let profile_id = profile_id.to_owned();
     cx.background_executor()
         .spawn(async move {

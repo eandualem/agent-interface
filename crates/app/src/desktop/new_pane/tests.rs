@@ -683,10 +683,8 @@ mod gpui_tests {
         cx: &mut TestAppContext,
     ) {
         let (harness, mut vcx) = Harness::start("np-scope-doc", Snapshot::default(), cx);
-        // Move from Terminal (0) across Waiting(1), Responses(2), Plans(3) to Documents(4).
-        for _ in 0..4 {
-            vcx.simulate_keystrokes("down");
-        }
+        // Move from Terminal (0) to Documents (1).
+        vcx.simulate_keystrokes("down");
         vcx.simulate_keystrokes("tab");
         vcx.run_until_parked();
         vcx.refresh().unwrap();

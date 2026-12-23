@@ -328,6 +328,10 @@ fn workspace_view_keeps_a_documents_or_sheets_feed() {
         feed("\"view\": \"reports\", \"view_feed\": \"sheets\""),
         Some(Feed::Sheets)
     );
+    assert_eq!(
+        feed("\"view\": \"reports\", \"view_feed\": \"code\""),
+        Some(Feed::Code)
+    );
     // From a later version: the chooser, not a failure.
     let later = pane(&RECORD.replacen(
         "\"empty\": true",

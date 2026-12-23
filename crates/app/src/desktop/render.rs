@@ -761,6 +761,14 @@ impl Render for Browser {
                                     if !drawn {
                                         return;
                                     }
+                                    // A press on a shown page closes any open
+                                    // reader bar menu, whose outside-press
+                                    // listener never sees native webview clicks.
+                                    for (view, _) in browser.views.values() {
+                                        view.update(cx, |pane, cx| {
+                                            pane.close_bar_menu(cx);
+                                        });
+                                    }
                                     // A press on a page beside Settings is a
                                     // press beside it: it closes Settings, or,
                                     // kept open, Settings keeps the keyboard.
@@ -924,7 +932,7 @@ impl Render for Browser {
         for (view, _) in self.views.values() {
             let pane = view.read(cx);
             pane.cut_web(lifted);
-            if pane.occlude_web(occluded, cx) {
+            if pane.occlude_web(occluded) {
                 shown.push(view.clone());
             }
         }

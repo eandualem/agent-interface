@@ -65,7 +65,7 @@ in native panes too; see [Agents on other machines](#agents-on-other-machines).
 
 A **workspace** is a collection of tabs. A **tab** contains one or more
 **panes**. Each pane holds a terminal session or a native view such as an
-agent's card, Connections, or Documents and Sheets.
+agent's card, Connections, or Documents, Sheets and Code.
 A session is the running work shown inside a terminal pane; closing its pane
 does not send a session-termination command, except for the shell a profile's
 workspace opened for that pane (see Close Pane below).
@@ -764,7 +764,7 @@ revision, rereading only if there is one or its last read failed; the Sheets lis
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
-Documents or Sheets, when you open the library again.
+Documents, Sheets or Code, when you open the library again.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
@@ -1274,10 +1274,10 @@ tab. An empty pane's chooser also lists each agent's browser under that
 agent; choosing one opens the view in that pane. The view's header
 names the agent and the page, by its title or else its site. Below it, the
 page fills the pane as a live picture: all of it, as large as the pane holds
-it, from the pane's top left corner. The agent's browser takes the pane's
-size, the way a terminal does, so the agent works on the page exactly as you
-see it: a tall pane gives it a tall page, and a narrow pane gives it the
-site's narrow layout. Closing the view leaves the agent's browser at that
+it, at the pane's top and centred across it. The agent's browser takes the
+pane's size, the way a terminal does, so the agent works on the page exactly
+as you see it: a tall pane gives it a tall page, and a narrow pane gives it
+the site's narrow layout. Closing the view leaves the agent's browser at that
 size. If the agent sets its own page size, it keeps it until you resize or
 choose the pane again.
 
@@ -1329,7 +1329,9 @@ chose from a row while it is open, since every pane of one browser shows
 the same page. The view's header
 says since when the browser has been open. You can watch and use the page as
 above, but the view doesn't resize it and has no **Open in Chrome**; when the
-pane is smaller than the page, the whole page is scaled down to fit.
+pane is smaller than the page, the whole page is scaled down to fit. A larger
+pane doesn't enlarge a page that is already sharp on a Retina display; it
+leaves space beside it.
 
 A page you chose stays the page you watch: if it closes, the view says
 **This page was closed.** rather than showing another page. A page behind the
@@ -2458,7 +2460,9 @@ are disabled. Native terminal rendering is unchanged.
 
 Documents follow the app’s active light or dark theme. The reader supplies text,
 surface, link and control colours. Translucent backgrounds keep their opacity
-when the theme changes, including over photos and charts. Authored layout, images, SVG and canvas remain
+when the theme changes, including over photos and charts. Coloured text that would be hard to read on its
+background is made lighter or darker until it reads. Pictures and code blocks stay within the page's width, and
+code and table cells get some space around their text unless the document sets its own. Authored layout, images, SVG and canvas remain
 intact; graphics should provide readable contrast in both themes. Stored HTML is unchanged. For themed graphics and standalone exports,
 consume these host CSS variables with fallback colours:
 `--ai-background`, `--ai-surface`, `--ai-text`, `--ai-muted`, `--ai-accent` and
@@ -2765,3 +2769,36 @@ workbook features, while CSV/TSV save one tab as values only. Read any
 warnings it reports. This is not a claim of full
 Excel or Google Sheets compatibility. Cell editing, workbook creation and import
 are managed by agents, with no editing controls in this view.
+
+## Code
+
+Choose **code** under **VIEWS** in an empty pane, or switch to **Code** in the
+workspace bar beside Documents and Sheets, to see the Git repositories checked
+out for this profile's local agents and your open workspace panes.
+
+Repositories that share one Git directory appear once across all their
+worktrees, grouped by the day they were last worked on (the newer of the latest
+commit and changed files on disk). Each row shows the repository name, up to
+two worktrees currently being changed (those with changes from their base
+worked on within the last 14 days) with their `+` and `−` line counts (only the
+newest one in a pane narrower than 1,100 points), the newest commit subject (or
+any read error in place), the local agents
+working there, and when it last changed. Use the left column (or the bar's
+search and choices menu in a narrow pane) to search by repository, worktree,
+agent or commit subject, filter to **All repositories**, **Being changed** (marked
+with a dot whenever any worktree is being changed), or a single agent under
+**Agents** (which shows the working symbol in place of the time while that
+agent is running). Press `/` to focus search, up and down arrows to move
+through the list, and Escape to close an open menu or leave the view.
+
+The last-known list is kept in `code.json` beside your settings so reopening
+Code draws right away before Git runs; a worktree is marked as being changed
+once its changes have been read, never with zeros in the meantime. Code checks
+again when shown or woken,
+and when an agent's folder changes—never on a background timer. A terminal that
+moves to another folder is seen the next time Code is shown. A second pane
+joins a scan that is already running when it brings no new folders (with new
+folders, a new scan replaces it); once a scan finishes, unchanged repositories
+start no Git and a worktree is read again only when its last read is older than
+30 seconds, while a repository with new commits, branches or worktrees is read
+again at once.

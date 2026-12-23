@@ -50,11 +50,8 @@ pub(super) fn control(
                 )
                 .on_click(cx.listener(|pane, _, _, cx| {
                     cx.stop_propagation();
-                    // Versions opens before the page may show again, so it
-                    // never shows between the two menus.
                     pane.documents.more = false;
                     versions::toggle(pane, cx);
-                    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
                     cx.notify();
                 })),
             );
@@ -175,16 +172,14 @@ fn toggle(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         return;
     }
     pane.documents.more = true;
-    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     cx.notify();
 }
 
-/// Close the menu, showing the page under it again. Whether it was open.
+/// Close the menu. Whether it was open.
 pub(super) fn close(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
     if !std::mem::take(&mut pane.documents.more) {
         return false;
     }
-    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     cx.notify();
     true
 }
