@@ -902,7 +902,22 @@ mod view_tests {
                 |c, cx| interval(c, cx) == pace && c.pace == Some(pace),
             );
         };
-        paced(&mut harness, CLOSED_POLL);
+        // The timer set before stands still with the clock: set it anew.
+        let calm = |harness: &mut ConvHarness| {
+            draw_window(&mut harness.visual);
+            wait_until(
+                &mut harness.visual,
+                harness.window,
+                TEST_TIMEOUT,
+                |c, cx| interval(c, cx) == CLOSED_POLL,
+            );
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| c.start_polling(cx))
+                .unwrap();
+            paced(harness, CLOSED_POLL);
+        };
+        calm(&mut harness);
 
         // Seen too soon after the last marker, a reply is marked by the timer.
         let third = |read| {
@@ -926,17 +941,7 @@ mod view_tests {
         harness
             .core
             .push_event_on(NEWS, "conversations.changed", &changed(DOC_ID));
-        wait_until(
-            &mut harness.visual,
-            harness.window,
-            TEST_TIMEOUT,
-            |c, cx| interval(c, cx) == CLOSED_POLL,
-        );
-        harness
-            .window
-            .update(&mut harness.visual, |c, _, cx| c.start_polling(cx))
-            .unwrap();
-        paced(&mut harness, CLOSED_POLL);
+        calm(&mut harness);
 
         // An older message that could not be read is soon tried again.
         let older = format!("{path}&entries=5");
@@ -962,20 +967,9 @@ mod view_tests {
             .window
             .update(&mut harness.visual, |c, _, cx| {
                 c.refresh(cx);
-                c.start_polling(cx);
             })
             .unwrap();
-        wait_until(
-            &mut harness.visual,
-            harness.window,
-            TEST_TIMEOUT,
-            |c, cx| interval(c, cx) == CLOSED_POLL,
-        );
-        harness
-            .window
-            .update(&mut harness.visual, |c, _, cx| c.start_polling(cx))
-            .unwrap();
-        paced(&mut harness, CLOSED_POLL);
+        calm(&mut harness);
 
         harness.core.end_streams(NEWS);
         paced(&mut harness, OPEN_POLL);
