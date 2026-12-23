@@ -2656,6 +2656,11 @@ build-time advisory exception are described below.
 - **`memchr` 2.8.3:** Unlicense OR MIT. Fast byte searches in the `tmux`
   control-mode decoder, `term`'s escape-sequence scanning, `code-text`'s colouring, and `app`'s
   Document marker precheck and HTML tag-boundary scanning.
+- **`regex` 1.13.1:** MIT OR Apache-2.0, pinned exactly. Finds plain text,
+  whole words and regular expressions in `code`'s searches. It never
+  backtracks, so one find takes time in proportion to the length of its line,
+  and between two finds a search can be stopped. GPUI already brings this
+  version, so it adds no package.
 - **`thiserror` 2.0.21:** MIT OR Apache-2.0. The error types of `store`,
   `term`, `tmux` and `code-text`.
 - **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
@@ -3165,6 +3170,16 @@ network folder, a changed `core.excludesFile`, and a commit in a submodule whose
 `.git` is a folder of its own or that stands in another submodule. `cargo run
 --release -p agent-interface-code --example watch_bench` measures it on 50,000
 files.
+
+`matcher::Matcher` says which lines of a text hold what a person looks for:
+plain text or a regular expression, with or without regard to capital letters,
+and only as a whole word if asked. It is made for the search in the open file
+and the one in all files, so that both find the same. It looks at one line at
+a time and without its ending, so no expression reaches over a line. An
+expression can read a long line to its end for each find, so the `Until` is
+looked at after each of them; one find alone cannot be broken off. A byte order
+mark counts as the first character of its line, so `^using` does not find the
+first line of a file that begins with one.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
