@@ -2,7 +2,7 @@
   "name": "Nord",
   "extends": "dark",
   "color": {
-    "outgoing_surface": "#3b4252",
+    "outgoing_surface": "#373d4c",
     "outgoing_border": "#4c566a",
     "ground": "#272c36",
     "chrome": "#404653",

@@ -2,7 +2,7 @@
   "name": "Catppuccin Latte",
   "extends": "light",
   "color": {
-    "outgoing_surface": "#d9dce4",
+    "outgoing_surface": "#e5e8ed",
     "outgoing_border": "#bcc0cc",
     "ground": "#dce0e8",
     "chrome": "#dce0e8",

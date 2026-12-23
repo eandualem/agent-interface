@@ -8,8 +8,8 @@ Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
 its last output stays under the card. Then one agent moves to another machine
 and back, with keys typed at its pane in between, and the panel lists agents on
-other machines, at three widths. Last, Settings, an owner's plan in it, and its
-theme editor.
+other machines, at three widths. Last, Settings, an owner's plan in it, its
+Import menu and its theme editor.
 """
 import json, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -424,6 +424,9 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                 ui.shot("settings-plan")
                 ui.click("Appearance", **pages)
             header = dict(min_x=W // 2, max_y=H // 2)
+            if ui.click("Import", **header):
+                ui.shot("settings-import")
+                close_popover()  # Escape closes the menu before Settings
             if ui.click("Customize", **header) and ui.wait("Revert", **header):
                 ui.key(*["Down"] * 57, settle=3)
                 ui.shot("settings-theme")

@@ -4,7 +4,7 @@
 Usage: xvfb-run -a -s "-screen 0 1710x1076x24" dbus-run-session \
          python3 views.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
 VIEW: activity, interactions, access, skills, policies, plans, usage, team,
-reviews, or all (each in turn in one app session). Shots go to
+reviews, connections, or all (each in turn in one app session). Shots go to
 OUT/<view>/NN-name.png; every request the app made goes to OUT/requests.json.
 Each view is shot in error, empty and full states, opened, and at 900x800.
 HOME, XDG and tmux are private to this run. The provider is fake and refuses
@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
-VIEWS = ["activity", "interactions", "access", "skills", "policies", "plans", "usage", "team", "reviews"]
+VIEWS = ["activity", "interactions", "access", "skills", "policies", "plans", "usage", "team", "reviews", "connections"]
 if len(sys.argv) < 4 or sys.argv[3] not in VIEWS + ["all"]:
     sys.exit(__doc__)
 ROOT, OUT, VIEW = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -652,6 +652,16 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
 
             def reopen(view, close=True):
                 """Close the view (Escape) and open it from the status row; wait for a fresh read of its main endpoint."""
+                if view == "connections":
+                    # Not in the status row: Jump opens it in the empty pane, once. Without an update stream here the app
+                    # reads no connection, so the page says that it is unavailable and offers its sample data.
+                    if close:
+                        return True
+                    ui.key("ctrl+shift+k")
+                    ui.command("xdotool", "type", "--delay", "40", "connections")
+                    ui.poll(lambda: ui.find("Connections", max_x=W // 2, max_y=H // 2), 20)  # Jump's result
+                    ui.key("Return")
+                    return ui.wait("Preview", tries=30, min_x=280, max_y=H - 40)
                 if close:
                     for _ in range(2):  # a second Escape only if the first gave a field's keys back
                         ui.key("Escape")
@@ -876,10 +886,27 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     shot(v, "review-findings")
                     click("Reviews", tries=3)
 
+            def connections(v):
+                # "Connect a profile" took the keys over from "Preview", and OCR misses words on a filled button. With
+                # nothing typed the request cannot be sent, so the form's button is off.
+                ui.key("Return")
+                ui.wait("Their", tries=5, min_x=280)
+                shot(v, "connect-form")
+                ui.key("Escape")
+
             ACTIONS = dict(activity=activity, interactions=interactions, access=access_view, skills=skills, policies=policies,
-                         plans=plans, usage=usage, team=team, reviews=reviews)
-            # Before the default shot: a normal policy, not the base brief the empty view left open.
-            PREP = dict(policies=lambda v: click("process-safety", tries=5))
+                         plans=plans, usage=usage, team=team, reviews=reviews, connections=connections)
+            # Before the default shot: a normal policy, not the base brief the empty view left open; and the
+            # app's own sample data in place of the connections it cannot read.
+            PREP = dict(policies=lambda v: click("process-safety", tries=5), connections=lambda v: click("Preview"))
+
+            def waiting(v):  # the sample's connected profile opens on the message that waits for review
+                if click("Harbor", tries=5):
+                    ui.wait("Waiting", tries=5, min_x=280)
+                    shot(v, "waiting")
+
+            # After the narrow shot, so that the ones before keep their numbers.
+            LAST = dict(connections=waiting)
 
             ui.shot("00-main")
             for v in CHOSEN:
@@ -888,8 +915,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 if not reopen(v, close=False):
                     continue
                 shot(v, "error")
-                MODE.update(fail=False, empty=v != "interactions")
-                if v != "interactions":  # it would keep the empty window until new messages are accepted
+                # Interactions would keep the empty window until new messages are accepted, and
+                # Connections has only its error and its sample data here.
+                MODE.update(fail=False, empty=v not in ("interactions", "connections"))
+                if MODE["empty"]:
                     reopen(v)
                     shot(v, "empty")
                 MODE.update(empty=False)
@@ -900,6 +929,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 ui.resize(900, 800)
                 shot(v, "narrow-900")
                 ui.resize(W, H)
+                LAST.get(v, lambda _: None)(v)
                 ui.key("Escape")
             print("done")
     finally:

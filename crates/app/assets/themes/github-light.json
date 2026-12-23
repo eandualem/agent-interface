@@ -2,7 +2,7 @@
   "name": "GitHub Light",
   "extends": "light",
   "color": {
-    "outgoing_surface": "#f0f3f6",
+    "outgoing_surface": "#f5f7f9",
     "outgoing_border": "#d0d7de",
     "ground": "#eaeef2",
     "chrome": "#eaeef2",

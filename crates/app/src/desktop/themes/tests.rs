@@ -62,6 +62,38 @@ fn a_theme_without_menu_colours_takes_them_from_its_own() {
 }
 
 #[test]
+fn a_dark_menu_comes_down_to_where_its_words_read() {
+    // At 14 %, as the menu above, this theme's labels would have 4.28:1.
+    let soft = resolve_text(
+        "mine",
+        r##"{ "color": { "surface": "#1c1c1c", "text": "#dcdcdc" } }"##,
+    );
+    let c = soft.unwrap().colors;
+    assert_eq!(design::to_hex(c.menu), "#333333");
+    for words in [c.text, c.text_2, c.muted, c.accent_text, c.attention_text] {
+        assert!(contrast(words, c.menu) >= 4.5, "{}", design::to_hex(words));
+    }
+}
+
+#[test]
+fn a_menus_words_read_on_a_row_washed_with_a_see_through_text() {
+    use crate::desktop::components::over;
+    let c = resolve_text(
+        "mine",
+        r##"{ "color": { "text": "#ffffffaa", "text_2": "#a0a0a0", "muted": "#999999" } }"##,
+    )
+    .unwrap()
+    .colors;
+    // As `components::wash` paints it: the text's alpha is replaced.
+    let wash = gpui::Rgba {
+        a: c.wash_strong,
+        ..c.text
+    };
+    let ratio = contrast(c.text_2, over(wash, c.menu));
+    assert!(ratio >= 4.5, "{ratio:.2} on {}", design::to_hex(c.menu));
+}
+
+#[test]
 fn a_theme_without_raised_colours_takes_them_from_its_own() {
     let own = resolve_text(
         "mine",
@@ -183,12 +215,12 @@ fn a_terminal_with_one_half_chosen_stays_readable() {
             "#f8f8f8",
             "#2f3033",
         ),
-        // but nothing moves in a theme that leaves the pair alone, not even
-        // Solarized Light's own, which reads at 4.1:1,
+        // but nothing moves in a theme that leaves the pair alone, as here over
+        // Solarized Dark, whose terminal has a text of its own,
         (
-            r##"{ "extends": "solarized-light", "color": { "accent": "#000000" } }"##,
-            "#fdf6e3",
-            "#657b83",
+            r##"{ "extends": "solarized-dark", "color": { "accent": "#000000" } }"##,
+            "#002b36",
+            "#839496",
         ),
         // nor beside a dim text chosen on purpose, 4.1:1,
         (
