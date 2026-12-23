@@ -2218,7 +2218,7 @@ mod view_tests {
             harness.wheel(-150.);
         }
         assert!(
-            harness.read(|c| c.thread.top_of(&mid_key).is_some_and(|top| top < px(0.0))),
+            harness.down(&mid_key).is_some_and(|top| top < 0.0),
             "expected expanded message top above viewport before Show less"
         );
         let mid_fold = visible_expand(&mut harness.visual, "conversation-entry-1040-expand")
@@ -2232,12 +2232,23 @@ mod view_tests {
             !harness.read(|c| c.expanded.contains(&mid_group)),
             "Show less click did not fold message"
         );
-        let folded_top = harness
-            .read(|c| c.thread.top_of(&mid_key))
-            .expect("folded message not laid out");
+        let folded_top = harness.down(&mid_key).expect("folded message not in sight");
+        let mid_index = harness
+            .read(|c| c.thread.rows.iter().position(|row| row.key == mid_key))
+            .expect("middle row missing");
+        let scroll_top = harness.read(|c| c.thread.list.logical_scroll_top());
+        assert_eq!(
+            scroll_top.item_ix, mid_index,
+            "folded message row did not clamp to top of thread (text down: {folded_top})"
+        );
         assert!(
-            f32::from(folded_top).abs() <= 1.0,
-            "folded message top did not clamp to 0: {folded_top:?}"
+            f32::from(scroll_top.offset_in_item).abs() <= 1.0,
+            "folded message offset did not clamp to 0: {:?}",
+            scroll_top.offset_in_item
+        );
+        assert!(
+            (0.0..=32.0).contains(&folded_top),
+            "folded message text not near viewport top: {folded_top}"
         );
         harness.finish();
     }
